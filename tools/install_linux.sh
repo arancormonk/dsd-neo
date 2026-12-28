@@ -629,6 +629,25 @@ configure_build_install_dsd_neo() {
   validate_installed_dsd_neo
 }
 
+# Whether this install wrote the window: an earlier build may have left the program in either folder.
+window_was_installed() {
+  grep -q '/dsd-neo-gui$' "$BUILD_DIR/install_manifest.txt"
+}
+
+# Opens the window once without a display, which loads the Qt it was built with and every part its first screen needs.
+validate_installed_window() {
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  window_was_installed || return 0
+  window_binary=$(installed_binary_path)-gui
+  if ! smoke_output=$(env "LD_LIBRARY_PATH=$ORIGINAL_LD_LIBRARY_PATH" QT_QPA_PLATFORM=offscreen \
+    QT_QUICK_BACKEND=software "$window_binary" --self-test 2>&1); then
+    printf '%s\n' "$smoke_output" >&2
+    echo "Installed desktop window failed its self-test: $window_binary --self-test" >&2
+    echo "To install without the window, delete that file and run this again with --window off." >&2
+    exit 1
+  fi
+}
+
 prompt_for_packages
 prepare_package_manager
 
@@ -674,6 +693,7 @@ fi
 refresh_system_linker_cache
 export_dependency_environment
 configure_build_install_dsd_neo
+validate_installed_window
 
 cat << EOF
 DSD-neo install complete.
@@ -688,9 +708,8 @@ if [ -n "$DESTDIR_VALUE" ]; then
 fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
-  # What this install wrote: an earlier build may have left the program in either folder.
   window_binary=$(installed_binary_path)-gui
-  if grep -q '/dsd-neo-gui$' "$BUILD_DIR/install_manifest.txt"; then
+  if window_was_installed; then
     echo "Window:      installed (dsd-neo-gui; dsd-neo opens it when started on a desktop without options)"
   elif [ -e "$window_binary" ]; then
     echo "Window:      not built, but an earlier install left $window_binary"

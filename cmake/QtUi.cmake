@@ -49,16 +49,27 @@ function(_dsd_qt_ui_missing _out)
     set(_folder "${CMAKE_BINARY_DIR}/CMakeFiles/dsd-neo-qt-ui")
     set(DSD_QT_UI_REPORT "${_folder}/report.txt")
     file(REMOVE_RECURSE "${_folder}")
-    # Where and how the build itself will look.
+    # Where and how the build itself will look: the parts it found before included, and those it was told to do without.
+    get_cmake_property(_found_before CACHE_VARIABLES)
+    list(FILTER _found_before INCLUDE REGEX "^Qt6.*_DIR$")
+    set(_disabled CMAKE_DISABLE_FIND_PACKAGE_Qt6)
+    foreach(_component IN LISTS DSD_QT_UI_COMPONENTS)
+        list(APPEND _disabled CMAKE_DISABLE_FIND_PACKAGE_Qt6${_component})
+    endforeach()
     set(_settings "")
     foreach(
         _name
         IN
+        LISTS _found_before _disabled
         ITEMS
+            BUILD_TESTING
             CMAKE_APPBUNDLE_PATH
             CMAKE_BUILD_TYPE
             CMAKE_CXX_COMPILER
+            CMAKE_CXX_FLAGS
             CMAKE_C_COMPILER
+            CMAKE_C_FLAGS
+            CMAKE_EXE_LINKER_FLAGS
             CMAKE_FIND_ROOT_PATH
             CMAKE_FIND_ROOT_PATH_MODE_PACKAGE
             CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH
@@ -85,9 +96,11 @@ function(_dsd_qt_ui_missing _out)
             Qt6_ROOT
     )
         if(DEFINED ${_name} AND NOT "${${_name}}" MATCHES "-NOTFOUND$")
+            # Any character a path can hold.
+            string(REGEX REPLACE "([\\\"$])" "\\\\\\1" _value "${${_name}}")
             string(
                 APPEND _settings
-                "set(${_name} [==[${${_name}}]==] CACHE STRING \"\")\n"
+                "set(${_name} \"${_value}\" CACHE STRING \"\")\n"
             )
         endif()
     endforeach()

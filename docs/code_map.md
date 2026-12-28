@@ -28944,7 +28944,9 @@ Qt frontend and desktop window (`cmake/QtUi.cmake`, `DSD_ENABLE_QT_UI`, default 
   `cmake/qt_ui_probe`. AUTO is OFF in a cross build. ON asks for the same version in `src/ui/qt` and `apps/dsd-gui`.
 - AUTO looks in a configure of its own (`cmake/qt_ui_probe`, log in `CMakeFiles/dsd-neo-qt-ui/`), new each time: Qt's
   package files can end the configure that reads them (a newer CMake wanted, a file gone), and `find_package` keeps what it
-  found of a refused Qt in the cache.
+  found of a refused Qt in the cache. It takes over the build's search settings, compilers and flags, and runs `moc` once.
+  Limit: it reads which QML modules are installed and loads none, so a kit whose module lacks a library still counts;
+  `tools/install_linux.sh` runs the installed window's `--self-test`.
 - `DSD_ENABLE_QT_UI_DEFAULT` is what a new build directory starts with. Presets set that one, since a preset's
   `DSD_ENABLE_QT_UI` would replace the directory's own value at each `cmake --preset`.
 - The presets, CI and `tools/scan_build.sh` name a value, so a Qt that happens to be on a machine never changes what they

@@ -17,6 +17,9 @@ MODULES = ("QtQml", "QtQuick", "QtQuick/Window", "QtQuick/Templates", "QtQuick/C
            "QtQuick/Controls/Basic", "QtQuick/Controls/Basic/impl", "QtQuick/Dialogs", "QtQuick/Dialogs/quickimpl",
            "QtQuick/Layouts", "Qt/labs/folderlistmodel")
 
+# A folder on the search path that is no trouble to a build, and none to the lookup either.
+ODD = '/no such/[==[folder]==]/$x/"y"'
+
 PACKAGE = """
 {first}
 set(QT6_INSTALL_PREFIX "{prefix}")
@@ -30,6 +33,9 @@ foreach(_part IN LISTS Qt6_FIND_COMPONENTS)
         set(Qt6_FOUND FALSE)
     endif()
 endforeach()
+if(NOT TARGET Qt6::Core)
+    add_library(Qt6::Core INTERFACE IMPORTED)
+endif()
 """
 
 VERSION = """
@@ -70,6 +76,8 @@ QTS = {
     "without Dialogs": ("6.12.1", without(PARTS, "QuickDialogs2"), MODULES, ""),
     "without Test": ("6.12.1", without(PARTS, "Test"), MODULES, ""),
     "for a newer CMake": ("6.12.1", PARTS, MODULES, "cmake_minimum_required(VERSION 99.0)"),
+    "with a broken test part": ("6.12.1", PARTS, MODULES,
+                                'if("QuickTest" IN_LIST Qt6_FIND_COMPONENTS)\nmessage(FATAL_ERROR "broken")\nendif()'),
     "with a file gone": ("6.12.1", PARTS, MODULES, 'message(FATAL_ERROR "moc is not there")'),
     **{"without " + module: ("6.12.1", PARTS, without(MODULES, module), "") for module in MODULES},
 }
@@ -87,6 +95,9 @@ CASES = (
     ("without Test", [(("-DBUILD_TESTING=ON",), False, "this Qt has no Test")]),
     ("for a newer CMake", [((), False, "the installed Qt cannot be used")]),
     ("with a file gone", [((), False, "the installed Qt cannot be used")]),
+    ("with a broken test part", [((), True, "value: ON")]),
+    ("with a broken test part", [(("-DBUILD_TESTING=ON",), False, "the installed Qt cannot be used")]),
+    ("whole", [(("-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON",), False, "no Qt 6 was found")]),
     ("whole", [(("-DCMAKE_SYSTEM_NAME=Generic",), False, "a cross build has to ask for it")]),
     ("whole", [(("-DDSD_ENABLE_QT_UI=OFF",), False, "value: OFF")]),
     ("none", [(("-DDSD_ENABLE_QT_UI=ON",), True, "value: ON")]),
@@ -125,14 +136,14 @@ def folder_of(root, name):
 def run_case(cmake, root, number, options, case):
     """The configures of one build directory in turn; returns what went wrong."""
     name, configures = case
-    # Only the made-up Qt can be found, not one of this machine.
+    # Only the made-up Qt can be found, not one of this machine; its programs, which a compiler may need, still can.
     base = [cmake, "-S", str(root / "project"), "-B", str(root / "build{}".format(number)), *options,
-            "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF", "-DCMAKE_FIND_USE_CMAKE_SYSTEM_PATH=OFF",
-            "-DCMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF", "-DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF"]
+            "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF", "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY"]
     for asked, built, says in configures:
         if isinstance(asked, str):
             name, asked = asked, ()
-        ran = subprocess.run([*base, "-DCMAKE_PREFIX_PATH=" + folder_of(root, name), *asked],
+        ran = subprocess.run([*base, "-DCMAKE_FIND_ROOT_PATH=" + folder_of(root, name),
+                              "-DCMAKE_PREFIX_PATH={};{}".format(ODD, folder_of(root, name)), *asked],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
         out = " ".join(ran.stdout.decode("utf-8", "replace").split())
         choice = "choice: built" if built else "choice: left out"

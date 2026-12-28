@@ -35,6 +35,11 @@ if(NOT Qt6_FOUND)
     return()
 endif()
 
+# Parts the tests look for. They may be absent, but a broken one would end the build's configure.
+if(BUILD_TESTING)
+    find_package(Qt6 QUIET OPTIONAL_COMPONENTS QuickTest GuiPrivate)
+endif()
+
 if(IS_ABSOLUTE "${QT6_INSTALL_QML}")
     set(_modules "${QT6_INSTALL_QML}")
 else()
@@ -65,4 +70,9 @@ foreach(
         return()
     endif()
 endforeach()
+
+# Generating this runs Qt's own moc once.
+add_library(probe STATIC probe.cpp)
+set_target_properties(probe PROPERTIES AUTOMOC ON)
+target_link_libraries(probe PRIVATE Qt6::Core)
 report("")
