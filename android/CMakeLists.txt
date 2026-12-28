@@ -128,9 +128,9 @@ file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/qt-source")
 execute_process(
     COMMAND
         ${Python3_EXECUTABLE}
-        ${PROJECT_SOURCE_DIR}/tools/android_source_directions.py directions
-        --qt-version "${Qt6Core_VERSION}" --qt-kit "${dsd_neo_qt_kit}" --apk
-        "this app" --dsd-source "${dsd_neo_source}" --output
+        ${PROJECT_SOURCE_DIR}/tools/qt_source_directions.py directions
+        --qt-version "${Qt6Core_VERSION}" --qt-kit "${dsd_neo_qt_kit}" --system
+        android --package "this app" --dsd-source "${dsd_neo_source}" --output
         "${PROJECT_BINARY_DIR}/qt-source/qt-source.txt"
     COMMAND_ERROR_IS_FATAL ANY
 )
@@ -141,7 +141,7 @@ set_property(
     APPEND
     PROPERTY
         CMAKE_CONFIGURE_DEPENDS
-            "${PROJECT_SOURCE_DIR}/tools/android_source_directions.py"
+            "${PROJECT_SOURCE_DIR}/tools/qt_source_directions.py"
             "${dsd_neo_qt_kit}/mkspecs/qconfig.pri"
             "${dsd_neo_qt_kit}/sbom/qtbase-${Qt6Core_VERSION}.spdx.json"
             "${dsd_neo_qt_kit}/sbom/qtdeclarative-${Qt6Core_VERSION}.spdx.json"

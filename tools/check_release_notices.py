@@ -18,7 +18,12 @@ only those.
 --binary-dir names the package's binary folders (the DMG's bin/ and lib/): every file in them
 must be one that a record's map lists under "binaries", so a library no record covers, whose
 notices nothing stages, cannot ship. A macOS name stands for the file of that name and for the
-library <name>.dylib with any version, <name>.<n>[.<n>...].dylib.
+library <name>.dylib with any version, <name>.<n>[.<n>...].dylib; a Linux name for the file and for
+the library <name>.so with any version, <name>.so[.<n>...]; a Windows name for the file in any case.
+
+--binary-tree names folders that also hold other files, such as Qt's plugins and QML modules, the
+frameworks of a macOS app or a whole AppImage: each program and library in them and in their
+subfolders, told by how the file starts, must be one a record lists.
 """
 
 import argparse
@@ -28,7 +33,10 @@ import sys
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_MAPS = {"windows": "windows_release", "android": "android_release", "macos": "macos_release"}
+RELEASE_MAPS = {"windows": "windows_release", "android": "android_release", "macos": "macos_release",
+                "linux": "linux_release"}
+# How a program or library starts: ELF, PE, and Mach-O for one or for several processors.
+NATIVE_FILES = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
 # What QString::trimmed() removes from an index line (QChar::isSpace()): the Unicode space, line and paragraph
 # separators, and TAB, LF, VT, FF, CR and NEL.
 QT_SPACE = ("\t\n\v\f\r\x85 \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
@@ -138,25 +146,40 @@ def check_index(doc, index):
 
 def recorded(name, names, platform):
     """Whether a file name is one the records list for a package."""
+    if platform == "windows":
+        return name.lower() in names
     if name in names:
         return True
-    return platform == "macos" and any(re.fullmatch(re.escape(n) + r"(\.[0-9]+)*\.dylib", name) for n in names)
+    suffix = {"macos": r"(\.[0-9]+)*\.dylib", "linux": r"\.so(\.[0-9]+)*"}.get(platform)
+    return suffix is not None and any(re.fullmatch(re.escape(n) + suffix, name) for n in names)
 
 
-def check_binaries(records, platform, folders):
-    """Return the problems found and the number of files checked in a package's binary folders."""
+def native_files(folder):
+    """The programs and libraries in a folder and its subfolders, without the links to them."""
+    for entry in sorted(folder.rglob("*")):
+        if entry.is_file() and not entry.is_symlink():
+            with entry.open("rb") as stream:
+                if stream.read(4).startswith(NATIVE_FILES):
+                    yield entry
+
+
+def check_binaries(records, platform, folders, trees=()):
+    """Return the problems found and the number of files checked in a package's binary folders and trees."""
     key = RELEASE_MAPS[platform]
     names = {name for component in records["components"] for name in component.get(key, {}).get("binaries", [])}
     problems = []
     count = 0
-    for folder in folders:
+    for folder, tree in [(folder, False) for folder in folders] + [(folder, True) for folder in trees]:
         if not folder.is_dir():
             problems.append(f"missing binary folder {folder}")
             continue
-        for entry in sorted(folder.iterdir()):
+        entries = list(native_files(folder) if tree else sorted(folder.iterdir()))
+        if tree and not entries:
+            problems.append(f"no program or library in {folder}")
+        for entry in entries:
             count += 1
             if not recorded(entry.name, names, platform):
-                problems.append(f"{entry.name} in {folder} is in no record's {key} binaries")
+                problems.append(f"{entry.relative_to(folder).as_posix()} in {folder} is in no record's {key} binaries")
     return problems, count
 
 
@@ -172,6 +195,8 @@ def main():
     parser.add_argument("--index", help="the folder's index of its other files, which must name each of them")
     parser.add_argument("--binary-dir", type=Path, nargs="*", default=[],
                         help="the package's binary folders, whose every file a record must list")
+    parser.add_argument("--binary-tree", type=Path, nargs="*", default=[],
+                        help="folders whose every program and library, at any depth, a record must list")
     args = parser.parse_args()
     records = json.loads(args.components.read_text(encoding="utf-8"))
     problems, mbelib = [], None
@@ -185,7 +210,7 @@ def main():
     problems += found
     if args.index is not None:
         problems += check_index(args.doc_dir, args.index)
-    binary_problems, binaries = check_binaries(records, args.platform, args.binary_dir)
+    binary_problems, binaries = check_binaries(records, args.platform, args.binary_dir, args.binary_tree)
     for problem in problems + binary_problems:
         print(f"ERROR: {problem}", file=sys.stderr)
     if problems:
@@ -195,8 +220,9 @@ def main():
     if problems or binary_problems:
         return 1
     print(f"{args.doc_dir} carries the {count} notices legal/components.json names for {args.platform}.")
-    if args.binary_dir:
-        print(f"The {binaries} binaries in {', '.join(map(str, args.binary_dir))} are each named by a record.")
+    folders = args.binary_dir + args.binary_tree
+    if folders:
+        print(f"The {binaries} binaries in {', '.join(map(str, folders))} are each named by a record.")
     return 0
 
 

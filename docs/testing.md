@@ -4958,8 +4958,8 @@ Qt UI tests (arm64)` in `macos-ci`) and Windows (`Windows • Qt UI tests (MSVC 
 twin in `windows-ctest-seed` fills its caches), each with the Qt version the APK ships. The ASan and UBSan job leaves
 out the suites labelled `qml`. Every job builds the target `dsd-neo_qt_ui_tests`, which takes in each
 `dsd-neo_test_ui_qt_*` executable by its name, so a new test needs no workflow change. Qt for Windows comes from Qt's
-own archives, pinned in `tools/ci-dependency-pins.env` and installed by `tools/ci_fetch_qt_windows.sh`; the other two
-use aqtinstall.
+own archives, pinned in `tools/ci-dependency-pins.env` and installed by `tools/ci_fetch_qt.sh`, which also fetches the
+kits for Linux and macOS that packages are built with; the other two test jobs use aqtinstall.
 
 A Qt test that touches files keeps to what all three platforms share:
 

@@ -60,6 +60,7 @@ Generated (do not edit/commit):
     Saves one recording at a time on another thread, which the close waits for as for any file being written; a cancel or
     `abortDocumentTransfers()` stops it at its next piece and leaves no file.
     `receiverKinds()` names the receivers this build opens, from its own feature macros.
+  - `notice_folder.*`: where a package that carries Qt keeps its licence files, for the Licenses screen.
   - `window_place.*`: the window's first size, and its size, place and fill as it was left, in the settings file under
     `desktopWindow/` (this computer's own: no backup carries it). `Main.qml` leaves a desktop's window hidden until the
     program has placed it. A place no screen shows any more is dropped; Wayland tells and takes none.
@@ -22155,21 +22156,24 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   code of the Qt version the app is built with is (`DecoderHost::qtSourceNotice()`: Qt's
   archive URLs for qtbase, qtdeclarative and qtsvg, from `QT_VERSION_*`, and a pointer to
   `licenses/Qt-SOURCE.txt`, the release's directions with the Public Suffix List's pinned source, which
-  `android/CMakeLists.txt` writes with `tools/android_source_directions.py` from the build's Qt kit and the `qt`
+  `android/CMakeLists.txt` writes with `tools/qt_source_directions.py` from the build's Qt kit and the `qt`
   record's `android_release` map stages), then lists by name
   every file that the package's notice folder (`noticeDirectory()`: `assets:/doc/dsd-neo`
-  in the APK, none in the base host) names in its `notice-index.txt`, in that order
+  in the APK, the package's own `share/doc/dsd-neo` or, in a macOS app, `Resources/doc/dsd-neo` in the desktop window
+  (`apps/dsd-gui/notice_folder.*`: only a folder with an index, so an installation from source, which runs on the
+  computer's Qt, has none), none in the base host) names in its `notice-index.txt`, in that order
   (`licenseFiles()`). A file's text is read and laid out only when it is opened, one at a
   time (`licenseFileText()`; Back returns to the list): together they are near a megabyte.
   A name the index does not give, a path out of the folder or a file the package lacks
   reads as missing. `cmake/stage_android_package.cmake` writes the index from the folder as
-  staged (LICENSE, COPYRIGHT and THIRD_PARTY.md first, then the rest sorted), so a notice an
+  staged (LICENSE, COPYRIGHT and THIRD_PARTY.md first, then the rest sorted), and
+  `tools/write_notice_index.py` that of a desktop package, so a notice an
   `android_release` map adds reaches the screen with no app change. The UI library compiles
   in no notices. `cmake/MbelibNotices.cmake` requires the selected mbelib installation's
   records; the root CMake `legal` install component and `cmake/stage_android_package.cmake`
   carry them into portable packages and Android assets. Each record in `legal/components.json`
   names the notices a package carries for it in a per-platform map (`windows_release`,
-  `android_release`, `macos_release`); `cmake/stage_release_notices.cmake` stages a
+  `android_release`, `macos_release`, `linux_release`); `cmake/stage_release_notices.cmake` stages a
   platform's map (the APK and the macOS DMG), `tools/legal_inventory.py --release-notices
   <platform>` lists it, and `tools/check_release_notices.py` checks a package's
   documentation folder against it, text included (the DMG's staged tree and mounted image,

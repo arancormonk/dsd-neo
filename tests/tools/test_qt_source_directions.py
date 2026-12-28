@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""tools/android_source_directions.py and the APK release steps that publish its text."""
+"""tools/qt_source_directions.py and the release steps that publish its text."""
 
 import json
 import os
@@ -10,11 +10,13 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(os.environ.get("DSD_TEST_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
-TOOL = ROOT / "tools/android_source_directions.py"
+TOOL = ROOT / "tools/qt_source_directions.py"
 WORKFLOW = ROOT / ".github/workflows/android-ci.yaml"
 PSL_COMMIT = "e452c7058d6946bd76952b128c12f5ce87a5acb8"
 PSL_VERSION = "2026-05-14_08-35-31_UTC"
@@ -79,15 +81,24 @@ class SourceDirections(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, check=False)
 
-    def directions(self, kit=None, version=None):
+    def directions(self, *more, kit=None, version=None, system="android",
+                   package="dsd-neo-android-arm64-app-v1.2.3.apk"):
         output = self.work / "directions.txt"
         output.unlink(missing_ok=True)
         result = self.run_tool("directions", "--qt-version", self.version if version is None else version,
                                "--qt-kit", str(kit or self.kit),
-                               "--apk", "dsd-neo-android-arm64-app-v1.2.3.apk",
+                               "--system", system, "--package", package,
                                "--dsd-source", "https://github.com/arancormonk/dsd-neo/tree/v1.2.3",
-                               "--output", str(output))
+                               "--output", str(output), *more)
         return result, output
+
+    def linux_kit(self, *versions):
+        kit = self.make_kit(self.version, qconfig=self.version)
+        (kit / "lib").mkdir()
+        for version in versions:
+            for name in (version, version.split(".")[0]):
+                (kit / f"lib/libicuuc.so.{name}").write_text("", encoding="utf-8")
+        return kit
 
     def test_directions_name_the_shipped_qt_version_and_its_archives(self):
         result, output = self.directions()
@@ -107,6 +118,94 @@ class SourceDirections(unittest.TestCase):
         self.assertIn("https://github.com/arancormonk/dsd-neo/tree/v1.2.3", text)
         # Every Qt version the text names is the one the build used.
         self.assertEqual(set(re.findall(r"\b6\.\d+\.\d+\b", text)), {self.version})
+
+    def test_desktop_directions_name_the_package_and_its_system(self):
+        for system, words in (("macos", "This disk image contains Qt"), ("windows", "for Windows (MSVC 2022, x64)")):
+            with self.subTest(system=system):
+                result, output = self.directions(system=system, package=f"dsd-neo-{system}.x")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = output.read_text(encoding="utf-8")
+                self.assertIn(f"## Qt source code for dsd-neo-{system}.x\n", text)
+                self.assertIn(words, text)
+                self.assertIn("share/doc/dsd-neo/licenses/LGPL-3.0-only.txt", text)
+                self.assertIn(f"qtbase-everywhere-src-{self.version}.tar.xz", text)
+                self.assertIn(PSL_COMMIT, text)
+                for absent in ("APK", "Android", "ICU"):
+                    self.assertNotIn(absent, text)
+
+    def test_the_appimage_names_the_icu_its_qt_is_built_with(self):
+        result, output = self.directions(kit=self.linux_kit("73.2"), system="linux", package="dsd-neo.AppImage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = output.read_text(encoding="utf-8")
+        self.assertIn("ICU 73.2", text)
+        self.assertIn("https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz\n", text)
+
+    def test_a_kit_of_another_system_is_refused(self):
+        cases = {"a Linux package from a kit without ICU": (self.kit, "linux"),
+                 "a Windows package from a Linux kit": (self.linux_kit("73.2"), "windows")}
+        for label, (kit, system) in cases.items():
+            with self.subTest(label):
+                result, output = self.directions(kit=kit, system=system)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertFalse(output.exists())
+
+    def test_the_other_libraries_a_package_carries_are_listed(self):
+        listed = self.work / "others.json"
+        entry = {"name": "libxcb-cursor", "version": "0.1.1-4ubuntu1", "license": "MIT",
+                 "sources": ["https://example.org/a.orig.tar.xz", "https://example.org/a.debian.tar.xz"]}
+        listed.write_text(json.dumps([entry]), encoding="utf-8")
+        result, output = self.directions("--other-sources", str(listed))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = output.read_text(encoding="utf-8")
+        self.assertIn("- libxcb-cursor 0.1.1-4ubuntu1 (MIT):\n  https://example.org/a.orig.tar.xz\n"
+                      "  https://example.org/a.debian.tar.xz\n", text)
+        for label, broken in {
+            "no list": entry, "an empty list": [], "a missing licence": [{k: v for k, v in entry.items() if k != "license"}],
+            "no source": [{**entry, "sources": []}], "a plain http source": [{**entry, "sources": ["http://example.org/a"]}],
+            "a text over two lines": [{**entry, "name": "a\nb"}],
+        }.items():
+            with self.subTest(label):
+                listed.write_text(json.dumps(broken), encoding="utf-8")
+                result, output = self.directions("--other-sources", str(listed))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertFalse(output.exists())
+
+    def test_each_address_is_asked(self):
+        asked = []
+
+        class Server(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                busy = "busy" in self.path and asked.count(self.path) == 1
+                self.send_response(503 if busy else 404 if "gone" in self.path else 200)
+                self.end_headers()
+                self.wfile.write(b"x")
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        text = self.work / "text.txt"
+
+        def links(content):
+            asked.clear()
+            text.write_text(content, encoding="utf-8")
+            return self.run_tool("links", "--directions", str(text), "--retry-delay", "0")
+
+        # One of Qt's archives stands for its checksum file too, and a busy server is asked again.
+        result = links(f"- qtbase: {base}/archive/qt/a.tar.xz\nat {base}/list:\n- {base}/busy.tgz\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(asked, ["/archive/qt/a.tar.xz", "/archive/qt/a.tar.xz.sha256", "/list", "/busy.tgz",
+                                 "/busy.tgz"])
+        result = links(f"{base}/here\n{base}/gone.tgz\n")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{base}/gone.tgz: HTTP 404", result.stderr)
+        self.assertNotIn(f"{base}/here", result.stderr)
+        self.assertEqual(links("no address\n").returncode, 1)
 
     def test_another_version_is_refused(self):
         # The kit the build used must be the version the text names, and the text names only that version.
@@ -168,7 +267,7 @@ class SourceDirections(unittest.TestCase):
         self.assertIn('"${APK_PATH}.qt-source.txt"', tag)
         notes = step(publish, "Add the Qt source directions to the release notes")
         self.assertIn("if: startsWith(github.ref, 'refs/tags/v')", notes)
-        self.assertIn('tools/android_source_directions.py notes', script(notes))
+        self.assertIn('tools/qt_source_directions.py notes', script(notes))
         self.assertIn('--directions "${APK_PATH}.qt-source.txt"', script(notes))
         self.assertIn("gh release edit", script(notes))
         nightly = step(publish, "Upload APK nightly assets (overwrite)")
@@ -179,12 +278,12 @@ class SourceDirections(unittest.TestCase):
         # Android configure writes them with this tool from the build's kit into the build tree, and the qt record's
         # android_release map stages that file into the APK, where the licences screen lists it and points to it.
         cmake = (ROOT / "android/CMakeLists.txt").read_text(encoding="utf-8")
-        call = cmake[cmake.index("tools/android_source_directions.py"):]
+        call = cmake[cmake.index("tools/qt_source_directions.py"):]
         call = " ".join(call[:call.index(")")].split())
-        for words in ("directions", "--qt-version", "--qt-kit", "--apk", "--dsd-source",
+        for words in ("directions", "--qt-version", "--qt-kit", "--system android", "--package", "--dsd-source",
                       '--output "${PROJECT_BINARY_DIR}/qt-source/qt-source.txt"'):
             self.assertIn(words, call)
-        self.assertLess(cmake.index("tools/android_source_directions.py"),
+        self.assertLess(cmake.index("tools/qt_source_directions.py"),
                         cmake.index("cmake/stage_android_package.cmake"))
         # The APK names the repository and commit that built it, as the file published beside it does; android-ci
         # passes them in, and a local build that passes none says so instead of naming a revision.
@@ -199,7 +298,7 @@ class SourceDirections(unittest.TestCase):
         # Editing the tool or the kit's files it reads configures again, so the APK never keeps older directions.
         depends = cmake[cmake.index("CMAKE_CONFIGURE_DEPENDS"):]
         depends = depends[:depends.index(")")]
-        for path in ("${PROJECT_SOURCE_DIR}/tools/android_source_directions.py",
+        for path in ("${PROJECT_SOURCE_DIR}/tools/qt_source_directions.py",
                      "${dsd_neo_qt_kit}/mkspecs/qconfig.pri",
                      *(f"${{dsd_neo_qt_kit}}/sbom/{module}-${{Qt6Core_VERSION}}.spdx.json"
                        for module in ("qtbase", "qtdeclarative", "qtsvg"))):

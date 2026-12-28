@@ -190,6 +190,50 @@ class InventoryTests(unittest.TestCase):
         # DMG carries has one (COMPLETE_RELEASE_MAPS).
         self.assertEqual(legal.COMPLETE_RELEASE_MAPS, {"windows", "android", "macos"})
 
+    def test_linux_release_records_are_checked(self):
+        # The AppImage's map has the shape of the DMG's. Its job does not read the maps yet, so none has to be there.
+        def edit(**release):
+            inventory = copy.deepcopy(self.inventory)
+            record = next(c for c in inventory["components"] if c["id"] == "appimage-openssl")
+            record["linux_release"] = {"binaries": ["libcrypto"], "notices": {
+                "licenses/OpenSSL-3.5-NOTICES.txt": "repo:packaging/appimage/OpenSSL-3.5-NOTICES.txt"}, **release}
+            return inventory
+
+        legal.validate(edit(), ROOT)
+        legal.validate(edit(binaries=["libcrypto", "libQt6Core", "libqxcb", "libxcb-cursor", "dsd-neo-gui"]), ROOT)
+        for label, inventory in {
+            "a library named with its suffix": edit(binaries=["libcrypto.so.3"]),
+            "a plugin named with its suffix": edit(binaries=["libqxcb.so"]),
+            "a file in a folder": edit(binaries=["lib/libcrypto"]),
+            "a file listed twice": edit(binaries=["libcrypto", "libcrypto"]),
+            "no file": edit(binaries=[]),
+            "no notice": edit(notices={}),
+            "a notice the record does not retain": edit(notices={"licenses/x.txt": "repo:LICENSES/ISC.txt"}),
+        }.items():
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                legal.validate(inventory, ROOT)
+        inventory = copy.deepcopy(self.inventory)
+        next(c for c in inventory["components"] if c["id"] == "pdcurses")["linux_release"] = {
+            "binaries": ["libpdcurses"], "notices": {"licenses/p.txt": "vcpkg:pdcurses"}}
+        with self.assertRaises(ValueError):
+            legal.validate(inventory, ROOT)
+
+    def test_the_qt_notice_covers_every_system(self):
+        # One file serves the APK and the desktop packages: a section on code only some systems' Qt has says which.
+        text = (ROOT / "packaging/qt/Qt-NOTICES.txt").read_text(encoding="utf-8")
+        sections = re.findall(r"(?m)^={78}\n(\d+)\. ([^\n]+)\n(?:Systems: ([^\n]+)\.\n)?", text)
+        self.assertEqual([int(number) for number, _, _ in sections], list(range(1, len(sections) + 1)))
+        systems = {name: where for _, name, where in sections}
+        for start, where in (("PCRE2 10", ""), ("Public Suffix List", ""), ("Qt Android Java", "Android"),
+                             ("Wayland protocols", "Linux"), ("KDE application menu", "Linux"), ("XCB-XInput", "Linux"),
+                             ("Cocoa platform plugin", "macOS"), ("Wintab", "Windows"), ("zlib", "Windows")):
+            with self.subTest(section=start):
+                self.assertEqual([w for name, w in systems.items() if name.startswith(start)], [where])
+        # The Linux kits' ICU, whole: its own terms and those of the parts it contains.
+        icu = (ROOT / "packaging/qt/ICU-73.2-LICENSE.txt").read_text(encoding="utf-8")
+        for words in ("Copyright © 1991-2023 Unicode, Inc.", "Third-Party Software Licenses", "BSD License"):
+            self.assertIn(words, icu)
+
     def test_release_notice_listing_follows_the_maps(self):
         # The package checks read the notices each package must carry from the records.
         result = subprocess.run([sys.executable, str(ROOT / "tools/legal_inventory.py"), "--release-notices", "android"],
@@ -539,7 +583,7 @@ class InventoryTests(unittest.TestCase):
         # One Apache-2.0 text for every record that names it: the apache.org file.
         self.assertEqual(apache_sha256(ROOT / "LICENSES/Apache-2.0.txt"), APACHE_SHA256)
         self.assertIn("LICENSES/Apache-2.0.txt", components["openssl"]["notices"])
-        qt = (ROOT / "packaging/android/Qt-NOTICES.txt").read_text(encoding="utf-8")
+        qt = (ROOT / "packaging/qt/Qt-NOTICES.txt").read_text(encoding="utf-8")
         for words in ("This software is based in part on the work of the Independent JPEG Group.",
                       "This software is based in part on the work of the FreeType Team.",
                       "46de0710b594945a5d446ae44354daa386141c6903c53781b2ca547bc62f8f8f",
@@ -568,11 +612,11 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("These are now provided by directions under GPL section 6(d)", status)
         self.assertNotIn("not yet offered with the APK", status)
         delivery = (ROOT / "legal/source-delivery.md").read_text(encoding="utf-8")
-        for words in ("`<APK name>.qt-source.txt`", "`tools/android_source_directions.py`",
+        for words in ("`<APK name>.qt-source.txt`", "`tools/qt_source_directions.py`",
                       "availability depends on Qt's and the Public Suffix List's servers",
                       "leaves the obligation to keep it available with dsd-neo as the\n   distributor"):
             self.assertIn(words, delivery)
-        self.assertIn("tools/android_source_directions.py", components["qt"]["paths"])
+        self.assertIn("tools/qt_source_directions.py", components["qt"]["paths"])
 
     def test_sboms_name_only_the_soapysdr_programs_each_package_carries(self):
         # The AppImage builds SoapySDR without its programs (ENABLE_APPS=OFF) and the DMG without the overlay's tools
