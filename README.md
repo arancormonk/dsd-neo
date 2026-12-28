@@ -220,8 +220,8 @@ build/dev-release/apps/dsd-cli/dsd-neo -h
 cmake --install build/dev-release --prefix "$HOME/.local"   # optional
 ```
 
-With Qt 6.10 or newer installed the build includes the desktop window, which `dsd-neo` opens when you start it on a
-desktop without options. Configure prints whether it is in; the helper script installs that Qt where the distribution
+With Qt 6.10 or newer installed the build includes the desktop window. Once installed, `dsd-neo` opens it when you start
+it on a desktop without options; in the build folder, run `build/dev-release/apps/dsd-gui/dsd-neo-gui`. Configure prints whether it is in; the helper script installs that Qt where the distribution
 has it (`--window off` leaves it out).
 
 Run the tests with a debug build:

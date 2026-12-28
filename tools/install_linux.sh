@@ -639,8 +639,15 @@ validate_installed_window() {
   [ "$DRY_RUN" -eq 0 ] || return 0
   window_was_installed || return 0
   window_binary=$(installed_binary_path)-gui
-  if ! smoke_output=$(env "LD_LIBRARY_PATH=$ORIGINAL_LD_LIBRARY_PATH" QT_QPA_PLATFORM=offscreen \
-    QT_QUICK_BACKEND=software "$window_binary" --self-test 2>&1); then
+  # Folders of its own to write in: not this user's, who may have none (a package build).
+  window_home=$(mktemp -d)
+  window_status=0
+  smoke_output=$(env "LD_LIBRARY_PATH=$ORIGINAL_LD_LIBRARY_PATH" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "HOME=$window_home" "XDG_DATA_HOME=$window_home/data" "XDG_CACHE_HOME=$window_home/cache" \
+    "XDG_CONFIG_HOME=$window_home/config" "XDG_RUNTIME_DIR=$window_home" "$window_binary" --self-test 2>&1) ||
+    window_status=$?
+  rm -rf "$window_home"
+  if [ "$window_status" -ne 0 ]; then
     printf '%s\n' "$smoke_output" >&2
     echo "Installed desktop window failed its self-test: $window_binary --self-test" >&2
     echo "To install without the window, delete that file and run this again with --window off." >&2

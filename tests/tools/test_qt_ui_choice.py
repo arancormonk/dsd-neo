@@ -123,6 +123,8 @@ CASES = (
     ("whole", [(("-DPARENT_SAYS=OFF",), False, "value: OFF"), ((), False, "value: OFF")]),
     # A Qt that was refused is not kept: the same directory finds the one installed next.
     ("without Dialogs", [((), False, "kept: []"), ("whole", True, "Desktop window (dsd-neo-gui): ON")]),
+    # An older Qt ahead on the path is passed over, and what is said is about the one that was taken.
+    ("without Dialogs", [(("old first",), False, "this Qt has no QuickDialogs2")]),
     *(("without " + module, [((), False, "the QML module {} is not installed".format(module.replace("/", ".")))])
       for module in MODULES),
 )
@@ -152,8 +154,11 @@ def run_case(cmake, root, number, options, case):
     for asked, built, says in configures:
         if isinstance(asked, str):
             name, asked = asked, ()
-        ran = subprocess.run([*base, "-DCMAKE_FIND_ROOT_PATH=" + folder_of(root, name),
-                              "-DCMAKE_PREFIX_PATH={};{}".format(ODD, folder_of(root, name)), *asked],
+        folders = folder_of(root, name)
+        if asked == ("old first",):
+            folders, asked = folder_of(root, "old") + ";" + folders, ()
+        ran = subprocess.run([*base, "-DCMAKE_FIND_ROOT_PATH=" + folders,
+                              "-DCMAKE_PREFIX_PATH={};{}".format(ODD, folders), *asked],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
         out = " ".join(ran.stdout.decode("utf-8", "replace").split())
         choice = "choice: built" if built else "choice: left out"
