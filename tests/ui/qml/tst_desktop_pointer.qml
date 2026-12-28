@@ -67,6 +67,31 @@ Item {
     }
 
     Loader {
+        id: besides
+        active: false
+        anchors.fill: parent
+        sourceComponent: Item {
+            id: ground
+            property int under: 0
+            WheelHandler {
+                onWheel: ground.under++
+            }
+            ListView {
+                id: beside
+                objectName: "besideList"
+                Component.onCompleted: Ui.Desktop.scrollBar(beside, true)
+                width: 300
+                height: parent.height
+                model: 200
+                delegate: Item {
+                    width: 100
+                    height: 30
+                }
+            }
+        }
+    }
+
+    Loader {
         id: finders
         active: false
         anchors.fill: parent
@@ -360,6 +385,27 @@ Item {
             mouseRelease(inner, inner.width / 2, 80);
             compare(findChild(sheet, "modalSheetScroll").contentY, 0, "the sheet stays");
             sheets.active = false;
+        }
+
+        // The wheel over a bar in the margin turns its own list, and nothing under it.
+        function test_wheel_over_a_bar_beside_its_view() {
+            testContext.setHostReading("closeQuits", true);
+            besides.active = true;
+            var list = findChild(besides.item, "besideList");
+            var bar = all(besides.item, "desktopScrollBar", [])[0];
+            tryCompare(bar, "visible", true);
+            verify(bar.x >= list.x + list.width, "in the margin");
+            mouseWheel(bar, bar.width / 2, 100, 0, -120);
+            verify(list.contentY > 20, "down");
+            mouseWheel(bar, bar.width / 2, 100, 0, 1200);
+            compare(list.contentY, 0, "and up to its start");
+            compare(besides.item.under, 0, "what lies under it hears nothing");
+            testContext.scrollTouchpad(bar, bar.width / 2, 100, 0, -10, 4);
+            compare(list.contentY, 40, "a touchpad's whole gesture");
+            mousePress(bar, bar.width / 2, 10);
+            verify(bar.pressed, "a press is still the bar's");
+            mouseRelease(bar, bar.width / 2, 10);
+            besides.active = false;
         }
 
         // A call that lands while the thumb is held waits for its release, as under a finger.

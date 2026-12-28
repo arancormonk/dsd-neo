@@ -53,6 +53,33 @@ T.ScrollBar {
         view.movementStarted();
     }
 
+    // The wheel over a bar beside its view: the view's, as it is over a bar that lies on it, not of what is under the bar.
+    function turn(dx, dy) {
+        var by = upright ? dy : Math.abs(dx) > Math.abs(dy) ? dx : dy;
+        if (by === 0)
+            return;
+        view.cancelFlick();
+        view.movementStarted();
+        if (upright)
+            view.contentY = Math.max(view.originY, Math.min(view.contentY - by, view.originY + view.contentHeight - view.height));
+        else
+            view.contentX = Math.max(view.originX, Math.min(view.contentX - by, view.originX + view.contentWidth - view.width));
+    }
+    MouseArea {
+        anchors.fill: parent
+        enabled: bar.beside
+        acceptedButtons: Qt.NoButton // the bar's own
+        onWheel: function (wheel) {
+            // A touchpad's gesture that tells pixels alone is passed on: once its first event is taken, Qt keeps the rest from
+            // everyone. What acts on angles, as the map does, makes nothing of it.
+            wheel.accepted = wheel.angleDelta.x !== 0 || wheel.angleDelta.y !== 0;
+            // A notch goes as far as it does on the page: the system's lines, of 24 pixels each.
+            var notch = Application.styleHints.wheelScrollLines * 24 / 120;
+            var pixels = wheel.pixelDelta.x !== 0 || wheel.pixelDelta.y !== 0;
+            bar.turn(pixels ? wheel.pixelDelta.x : wheel.angleDelta.x * notch, pixels ? wheel.pixelDelta.y : wheel.angleDelta.y * notch);
+        }
+    }
+
     contentItem: Rectangle {
         implicitWidth: 6
         implicitHeight: 6
