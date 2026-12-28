@@ -7,6 +7,8 @@ singleton FileBrowser 1.0 FileBrowser.qml
 singleton Desktop 1.0 Desktop.qml
 
 DesktopScrollBar 1.0 DesktopScrollBar.qml
+DesktopShortcuts 1.0 DesktopShortcuts.qml
 HoverShade 1.0 HoverShade.qml
+SpectrumWheel 1.0 SpectrumWheel.qml
 PlexFlickable 1.0 PlexFlickable.qml
 DeviceStatus 1.0 DeviceStatus.qml

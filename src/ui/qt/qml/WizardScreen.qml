@@ -2285,7 +2285,7 @@ Item {
             Column {
                 id: entryColumn
 
-                width: parent.width
+                width: parent.width - Desktop.barRoom
 
                 Repeater {
                     model: csvSheet.entries

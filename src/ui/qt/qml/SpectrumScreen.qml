@@ -171,8 +171,11 @@ Item {
      * the view: zoom about the pointer, two notches to double or halve.
      */
     function applyWheelZoom(angle, xFraction) {
+        if (pan.active || pinch.active)
+            return; // the fingers or the button have the view, and what a drag leaves over at its end retunes
         screen.stopSweep();
         spectrum.zoomToAnchored(spectrum.zoom * Math.pow(2, angle / 240), xFraction);
+        spectrum.clearOvershoot();
     }
 
     /**
@@ -180,6 +183,8 @@ Item {
      * the end of what the receiver hears and never retunes, which only a drag past that end asks for.
      */
     function applyWheelPan(angle) {
+        if (pan.active || pinch.active)
+            return;
         screen.stopSweep();
         spectrum.viewOffsetHz = spectrum.viewOffsetHz - angle / 120 * 0.1 * spectrum.viewSpanHz;
         spectrum.clearOvershoot();
@@ -435,6 +440,7 @@ Item {
                 spacing: 6
 
                 LiveText {
+                    id: readout
                     objectName: "spectrumCenterReadout"
                     // A drag moves it on every frame; where the radio lands is heard at once,
                     // except a scan's hop (Util.tuneStep), read at the readings' pace.
@@ -462,6 +468,7 @@ Item {
 
             GatedTapHandler {
                 objectName: "spectrumGoToOpen"
+                shadeOver: readout // its own item is a Column, which would lay the shade out as a line of its own
                 enabled: screen.goToAllowed
                 onAllowedTap: goToSheet.open(screen.tunedHz)
             }
@@ -742,6 +749,7 @@ Item {
             id: gestureArea
 
             objectName: "spectrumTapArea"
+            Component.onCompleted: Desktop.wheel(screen, gestureArea)
             anchors.top: statusStrip.bottom
             anchors.topMargin: 4
             anchors.left: parent.left
@@ -894,26 +902,6 @@ Item {
                 onActiveScaleChanged: {
                     if (pinch.active)
                         screen.applyPinch(pinch.activeScale);
-                }
-            }
-
-            WheelHandler {
-                id: wheel
-                enabled: Desktop.on && Navigation.allows(gestureArea)
-                target: null
-                onWheel: function (event) {
-                    if (event.modifiers & Qt.ShiftModifier)
-                        screen.applyWheelPan(event.angleDelta.y);
-                    else
-                        screen.applyWheelZoom(event.angleDelta.y, gestureArea.width > 0 ? wheel.point.position.x / gestureArea.width : 0.5);
-                }
-            }
-            WheelHandler {
-                enabled: wheel.enabled
-                target: null
-                orientation: Qt.Horizontal
-                onWheel: function (event) {
-                    screen.applyWheelPan(event.angleDelta.x);
                 }
             }
 

@@ -1485,6 +1485,7 @@ Window {
         // that no control wants ends at what holds them all. Android's Back comes to the window itself.
         if (Desktop.on)
             contentItem.Keys.forwardTo = [safeArea];
+        Desktop.shortcutsFor(mainRoot, nav);
         mainRoot.pruneScanCompanions();
         updateSystemBars();
         adoptReattachedSession();
@@ -4260,44 +4261,6 @@ Window {
         context: Qt.ApplicationShortcut
         enabled: decoderHost.closeQuits === true
         onActivated: mainRoot.close()
-    }
-    // A desktop's other shortcuts (Desktop.shortcuts lists them for Settings). Each does what a control on screen does.
-    Shortcut {
-        sequences: ["Ctrl+1"]
-        context: Qt.ApplicationShortcut
-        enabled: Desktop.on
-        onActivated: nav.choose(0)
-    }
-    Shortcut {
-        sequences: ["Ctrl+2"]
-        context: Qt.ApplicationShortcut
-        enabled: Desktop.on
-        onActivated: nav.choose(1)
-    }
-    Shortcut {
-        sequences: ["Ctrl+3", "Ctrl+,"]
-        context: Qt.ApplicationShortcut
-        enabled: Desktop.on
-        onActivated: nav.choose(2)
-    }
-    Shortcut {
-        sequence: Desktop.mac ? StandardKey.FullScreen : "F11"
-        context: Qt.ApplicationShortcut
-        enabled: Desktop.on
-        onActivated: mainRoot.toggleFullScreen()
-    }
-    // What the window goes back to: maximised, if that is how it was.
-    property bool fullScreenFromMaximized: false
-    function toggleFullScreen() {
-        if (visibility === Window.FullScreen) {
-            if (fullScreenFromMaximized)
-                showMaximized();
-            else
-                showNormal();
-            return;
-        }
-        fullScreenFromMaximized = visibility === Window.Maximized;
-        showFullScreen();
     }
     ConfirmDialog {
         id: closingSlowlyDialog

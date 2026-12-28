@@ -112,7 +112,7 @@ ModalSheet {
             // the button under it.
             readonly property bool stacked: labelMetrics.advanceWidth + 12 + putBack.implicitWidth > width
 
-            width: ListView.view ? ListView.view.width : 0
+            width: ListView.view ? ListView.view.width - Desktop.barRoom : 0
             height: stacked ? entryLabel.height + 8 + putBack.height : Math.max(entryLabel.height, putBack.height)
 
             TextMetrics {

@@ -257,6 +257,7 @@ Rectangle {
         PlexFlickable {
             id: scroll
             objectName: "modalSheetScroll"
+            barBeside: true
             x: Theme.cardPadding
             y: Theme.cardPadding
             width: Math.max(0, parent.width - 2 * Theme.cardPadding)

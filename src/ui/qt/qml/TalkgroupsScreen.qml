@@ -255,6 +255,7 @@ Item {
 
     ListView {
         id: chips
+        T.ScrollBar.horizontal: Desktop.scrollBarUnder(chips)
         objectName: "talkgroupChips"
 
         anchors.top: search.bottom

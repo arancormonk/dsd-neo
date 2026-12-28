@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtTest
+import QtQuick.Templates as T
 import "../../../src/ui/qt/qml" as Ui
 
 // What a mouse and a keyboard get in a desktop window, and a phone does not: scroll bars, a shade over the control
@@ -16,6 +17,46 @@ Item {
         id: loader
         active: false
         anchors.fill: parent
+    }
+
+    Loader {
+        id: sheets
+        active: false
+        anchors.fill: parent
+        sourceComponent: Ui.ModalSheet {
+            ListView {
+                id: inner
+                objectName: "innerList"
+                T.ScrollBar.vertical: Ui.Desktop.scrollBar(inner)
+                width: parent.width
+                height: 200
+                clip: true
+                model: 100
+                delegate: Item {
+                    width: 100
+                    height: 30
+                }
+            }
+            Item {
+                width: 10
+                height: 800
+            }
+        }
+    }
+
+    Loader {
+        id: finders
+        active: false
+        anchors.fill: parent
+        sourceComponent: Ui.PlexFlickable {
+            contentHeight: 2000
+            Ui.PlexTextField {
+                objectName: "searchHere"
+                takesFind: true
+                y: 100
+                width: 200
+            }
+        }
     }
 
     TestCase {
@@ -207,7 +248,121 @@ Item {
         function test_settings_lists_the_shortcuts(data) {
             testContext.setHostReading("closeQuits", data.desktop);
             load("SettingsScreen.qml");
-            compare(named("settingsShortcuts").visible, data.desktop);
+            compare(findChild(item, "settingsShortcuts") !== null, data.desktop);
+        }
+
+        // The switch in a row that is all one control leaves the row shaded.
+        function test_hover_on_a_rows_switch() {
+            testContext.setHostReading("closeQuits", true);
+            load("SettingsScreen.qml");
+            waitForRendering(item);
+            var row = named("settingsCompactView");
+            for (var x of [40, row.width - 40]) {
+                mouseMove(row, x, row.height / 2);
+                wait(50);
+                compare(shaded(item).length, 1, "at " + x);
+                compare(shaded(item)[0], row, "at " + x);
+            }
+        }
+
+        // A shade is a child of what it lies over: never of a Row, Column or Flow, which would lay it out as one more.
+        function test_no_shade_in_a_positioner_data() {
+            return ["HomeScreen", "HistoryScreen", "SettingsScreen", "SpectrumScreen", "MonitorScreen", "WizardScreen", "ScanListScreen", "SignalSearchScreen", "ExploreSetupScreen", "RadioReferenceScreen", "ImportsScreen", "TalkgroupsScreen", "MapScreen", "OnboardingScreen", "CallRecordingsScreen", "CapturesScreen", "DiagnosticsScreen", "LicensesScreen"].map(function (name) {
+                return {tag: name};
+            });
+        }
+        function test_no_shade_in_a_positioner(data) {
+            testContext.setHostReading("closeQuits", true);
+            load(data.tag + ".qml");
+            for (var shade of all(item, "hoverShade", []))
+                verify(shade.parent.positioningComplete === undefined, String(shade.parent));
+        }
+        function test_hover_on_the_frequency() {
+            testContext.setHostReading("closeQuits", true);
+            load("SpectrumScreen.qml");
+            item.exploring = true;
+            tryVerify(function () {
+                return spectrum.hasData;
+            }, 5000);
+            var readout = named("spectrumCenterReadout");
+            var column = readout.parent.parent;
+            var height = column.height;
+            mouseMove(readout, 10, readout.height / 2);
+            tryVerify(function () {
+                return shaded(item).length === 1;
+            });
+            compare(column.height, height);
+        }
+
+        // Another list's bar in a sheet is one to take hold of, beside the sheet's own; and no control lies under one.
+        function test_a_list_in_a_sheet() {
+            testContext.setHostReading("closeQuits", true);
+            root.height = 560;
+            sheets.active = true;
+            var sheet = sheets.item;
+            sheet.visible = true;
+            var list = findChild(sheet, "innerList");
+            tryVerify(function () {
+                return all(sheet, "desktopScrollBar", []).filter(function (bar) {
+                    return bar.visible;
+                }).length === 2;
+            });
+            var inner = all(list, "desktopScrollBar", [])[0];
+            mousePress(inner, inner.width / 2, 8);
+            mouseMove(inner, inner.width / 2, 80);
+            tryVerify(function () {
+                return list.contentY > 50;
+            });
+            mouseRelease(inner, inner.width / 2, 80);
+            compare(findChild(sheet, "modalSheetScroll").contentY, 0, "the sheet stays");
+            sheets.active = false;
+        }
+
+        // A call that lands while the thumb is held waits for its release, as under a finger.
+        function test_a_call_under_a_held_thumb() {
+            testContext.setHostReading("closeQuits", true);
+            callHistory.clearAll();
+            callHistory.pushMany(40, "TODAY");
+            load("HistoryScreen.qml");
+            var list = named("callLogList");
+            waitForRendering(list);
+            list.positionViewAtBeginning();
+            var bar = all(item, "desktopScrollBar", []).filter(function (one) {
+                return one.view === list;
+            })[0];
+            tryCompare(bar, "visible", true);
+            mousePress(bar, bar.width / 2, 10);
+            verify(bar.pressed);
+            list.contentY = list.originY + 20;
+            callHistory.pushMany(1, "TODAY");
+            wait(100);
+            verify(list.contentY - list.originY > 5, "it holds still");
+            mouseRelease(bar, bar.width / 2, 10);
+            tryVerify(function () {
+                return Math.abs(list.contentY - list.originY) < 1;
+            });
+            callHistory.clearAll();
+        }
+
+        // Find brings its field into view each time, also when the keyboard is on it already.
+        function test_find_shows_the_field() {
+            testContext.setHostReading("closeQuits", true);
+            root.height = 400;
+            finders.active = true;
+            var page = finders.item;
+            var field = findChild(page, "searchHere");
+            for (var i = 0; i < 2; ++i) {
+                page.contentY = 1000;
+                keyClick(Qt.Key_F, Qt.ControlModifier);
+                verify(field.input.activeFocus);
+                verify(page.contentY <= field.y, "shown, time " + (i + 1));
+            }
+            Ui.Desktop.openDialogs = 1;
+            page.contentY = 1000;
+            keyClick(Qt.Key_F, Qt.ControlModifier);
+            compare(page.contentY, 1000, "a file dialog keeps the keys");
+            Ui.Desktop.openDialogs = 0;
+            finders.active = false;
         }
 
         function test_wheel_on_the_spectrum_data() {
@@ -246,6 +401,19 @@ Item {
             for (var i = 0; i < 30; ++i)
                 mouseWheel(area, x, 60, -120, 0);
             compare(spectrum.edgeOvershootHz, 0);
+            // A turn that is mostly sideways only moves the view.
+            spectrum.zoom = 4.0;
+            mouseWheel(area, x, 60, 120, 10);
+            compare(spectrum.zoom, 4.0);
+            // In a drag it does nothing: what a drag leaves over at its end is a request to retune.
+            spectrum.zoom = 2.0;
+            spectrum.viewOffsetHz = 0;
+            mousePress(area, area.width / 2, 60);
+            for (var step = 1; step <= 5; ++step)
+                mouseMove(area, area.width / 2 + 8 * step, 60);
+            mouseWheel(area, area.width / 2 + 40, 60, 0, -480);
+            compare(spectrum.zoom, 2.0);
+            mouseRelease(area, area.width / 2 + 40, 60);
             compare(testContext.manualTuneCalls(), 0);
             mouseWheel(area, x, 60, 0, -1200);
             compare(spectrum.zoom, 1.0);

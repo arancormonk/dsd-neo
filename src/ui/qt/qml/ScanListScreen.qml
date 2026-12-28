@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
+import QtQuick.Templates as T
 import QtQuick.Window
 import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
@@ -941,6 +942,8 @@ Rectangle {
                     font.pixelSize: Theme.fontSize(13)
                 }
                 ListView {
+                    id: targetPreview
+                    T.ScrollBar.vertical: Desktop.scrollBar(targetPreview)
                     objectName: "scanTargetPreview"
                     width: parent.width
                     height: Math.min(320, contentHeight)
@@ -959,7 +962,7 @@ Rectangle {
                         readonly property string typeText: protocol.id === undefined ? String(modelData.type || "")
                             : /-trunk$/.test(modelData.type) ? qsTr("%1 trunked").arg(protocol.label) : protocol.label
 
-                        width: ListView.view.width
+                        width: ListView.view.width - Desktop.barRoom
                         padding: 6
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap

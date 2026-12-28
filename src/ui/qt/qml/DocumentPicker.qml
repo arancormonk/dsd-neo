@@ -89,6 +89,15 @@ QtObject {
         // The host request this picker waits for, 0 when none.
         property real liveRequestId: 0
         property bool dialogPending: false
+        // Qt's own dialog is no part of Navigation: the window's shortcuts wait for it.
+        property bool dialogCounted: false
+        function countDialog(open) {
+            if (open !== dialogCounted) {
+                dialogCounted = open;
+                Desktop.openDialogs += open ? 1 : -1;
+            }
+        }
+        onDialogPendingChanged: countDialog(dialogPending)
         property bool downloads: false
         // Requests this picker gave up (reopened, closed or cancelled) whose
         // answer could still be on its way: a Download-folder pick for one of
@@ -324,6 +333,7 @@ QtObject {
     }
 
     Component.onDestruction: {
+        d.countDialog(false);
         if (d.liveRequestId)
             decoderHost.cancelDocumentRequest(d.liveRequestId);
         if (d.browseToken)

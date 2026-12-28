@@ -44,13 +44,37 @@ QtObject {
         Shortcut {
             required property var field
             sequences: [StandardKey.Find]
-            enabled: Navigation.allows(field) && field.visible && field.enabled
+            enabled: openDialogs === 0 && Navigation.allows(field) && field.visible && field.enabled
+            autoRepeat: false
             onActivated: {
+                Navigation.commitComposing(false); // a word half typed there is part of what is selected
                 field.input.forceActiveFocus();
                 field.input.selectAll();
+                reveal(field);
             }
         }
     }
+    readonly property Component wheelType: Component {
+        SpectrumWheel {}
+    }
+    readonly property Component shortcutsType: Component {
+        DesktopShortcuts {}
+    }
+
+    /** How many of Qt's own file dialogs are open (DocumentPicker). They are no part of Navigation. */
+    property int openDialogs: 0
+
+    /** The width a list leaves free on the right for a bar over it, where it has no margin of its own. */
+    readonly property real barRoom: on ? 14 : 0
+
+    /** Scroll every page and list around @p item so that it shows. */
+    function reveal(item) {
+        for (var node = item.parent; node; node = node.parent) {
+            if (node instanceof Flickable)
+                Theme.revealFocus(node, node.contentItem, item);
+        }
+    }
+
     /**
      * A scroll bar for @p view, for its ScrollBar.vertical; null on a phone. @p beside: in the
      * margin on the view's right, for a list whose rows reach its edge.
@@ -62,6 +86,20 @@ QtObject {
     function hover(item, tap) {
         if (on && item)
             hoverType.createObject(item, {tap: tap});
+    }
+    /** A bar along the bottom of @p view, a list that runs sideways: in the gap under it. */
+    function scrollBarUnder(view) {
+        return on ? scrollBarType.createObject(view.parent, {view: view, beside: true, orientation: Qt.Horizontal}) : null;
+    }
+    /** The wheel for @p screen, the SpectrumScreen, over its @p area. */
+    function wheel(screen, area) {
+        if (on)
+            wheelType.createObject(area, {screen: screen, area: area});
+    }
+    /** The shortcuts of @p app, the window, and its @p tabs. */
+    function shortcutsFor(app, tabs) {
+        if (on)
+            shortcutsType.createObject(app.contentItem, {app: app, tabs: tabs});
     }
     /** Gives @p field, a PlexTextField, the Find shortcut while it can be used. */
     function find(field) {

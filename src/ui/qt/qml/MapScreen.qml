@@ -404,6 +404,7 @@ Item {
     PlexFlickable {
         id: promptScroll
         objectName: "mapTilesPromptScroll"
+        barBeside: true
         accessibleName: qsTr("Map tiles prompt")
         x: Theme.screenPadding
         y: chrome.y + chrome.height + 10

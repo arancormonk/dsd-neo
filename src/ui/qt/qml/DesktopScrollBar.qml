@@ -17,19 +17,21 @@ T.ScrollBar {
     property bool beside: false
 
     objectName: "desktopScrollBar"
-    anchors.top: beside ? view.top : undefined
-    anchors.bottom: beside ? view.bottom : undefined
-    anchors.left: beside ? view.right : undefined
+    readonly property bool upright: orientation === Qt.Vertical
+    anchors.top: !beside ? undefined : upright ? view.top : view.bottom
+    anchors.bottom: beside && upright ? view.bottom : undefined
+    anchors.left: !beside ? undefined : upright ? view.right : view.left
+    anchors.right: beside && !upright ? view.right : undefined
     policy: T.ScrollBar.AsNeeded
-    orientation: Qt.Vertical
     hoverEnabled: true
     focusPolicy: Qt.NoFocus
     activeFocusOnTab: false
     enabled: Navigation.allows(view)
     visible: view.visible && size > 0 && size < 1.0
     // Never too small to take hold of on a long list.
-    minimumSize: height > 0 ? Math.min(1.0, 36 / height) : 0
+    minimumSize: Math.min(1.0, 36 / Math.max(1, upright ? height : width))
     implicitWidth: 12
+    implicitHeight: 12
     padding: 3
     Accessible.ignored: true
     // A drag of the bar is the user's own scroll, as a drag of the page is.
@@ -40,7 +42,8 @@ T.ScrollBar {
 
     contentItem: Rectangle {
         implicitWidth: 6
-        radius: width / 2
+        implicitHeight: 6
+        radius: 3
         color: bar.pressed ? Theme.cyan : Qt.alpha(Theme.textSecondary, bar.hovered ? 0.9 : 0.6)
     }
 }

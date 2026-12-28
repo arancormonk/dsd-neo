@@ -93,6 +93,7 @@ Item {
     PlexFlickable {
         id: scroll
         objectName: "licensesScroll"
+        barBeside: true
         accessibleName: qsTr("Open source licenses")
         visible: screen.openFile.length === 0
         anchors.top: header.bottom
@@ -176,6 +177,7 @@ Item {
     PlexFlickable {
         id: fileScroll
         objectName: "licenseFileScroll"
+        barBeside: true
         accessibleName: screen.openFile
         visible: screen.openFile.length > 0
         anchors.top: header.bottom

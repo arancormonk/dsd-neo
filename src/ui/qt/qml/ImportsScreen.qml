@@ -666,6 +666,8 @@ Item {
             font.pixelSize: Theme.fontSize(14)
         }
         ListView {
+            id: channelRows
+            T.ScrollBar.vertical: Desktop.scrollBar(channelRows)
             objectName: "channelReviewRows"
             width: parent.width
             height: Math.min(400, contentHeight)
@@ -677,7 +679,7 @@ Item {
                 required property var modelData
                 // An nfm or am row (issue #526) has no keys or identifiers: the parser refuses them there.
                 readonly property bool analog: modelData.mode === "nfm" || modelData.mode === "am"
-                width: ListView.view.width
+                width: ListView.view.width - Desktop.barRoom
                 topPadding: 10
                 bottomPadding: 10
                 text: (modelData.name || qsTr("Row %1").arg(modelData.index + 1)) + " · " + modelData.frequency + " MHz · " + (modelData.mode || qsTr("Inherited protocol")) + (analog ? "" : "\n" + [qsTr("Keys: inherit session defaults"), qsTr("Keys: direct override"), qsTr("Keys: automatic collection"), qsTr("Keys: explicitly empty")][modelData.keySource] + "\n" + (modelData.force < 0 ? qsTr("Identifiers: inherit") : modelData.force === 0 ? qsTr("Identifiers: normal signaling") : qsTr("Identifier override: %1").arg(modelData.force.toString(16).toUpperCase()))) + (modelData.mode === "dmr" || modelData.mappings >= 0 ? "\n" + (modelData.mappings < 0 ? qsTr("DMR mappings: inherit") : qsTr("DMR mappings: %1").arg(modelData.mappings)) : "") + "\n" + Util.squelchSummary(modelData.squelchDb, modelData.squelchMarginDb, modelData.squelchNoise) + (analog || modelData.bandwidthHz !== undefined ? "\n" + Util.analogBandwidthSummary(modelData.mode === "am", modelData.bandwidthHz) : "") + (modelData.mode === "nfm" || modelData.toneFilter !== undefined ? "\n" + Util.toneFilterSummary(modelData.toneFilter, modelData.toneList) : "") + (modelData.receiveSummary ? "\n" + modelData.receiveSummary : "")

@@ -18,16 +18,18 @@ Rectangle {
 
     objectName: "hoverShade"
     anchors.fill: parent
-    radius: tap !== null && tap.hoverRadius >= 0 ? tap.hoverRadius : control && control.radius !== undefined ? control.radius : 8
+    radius: control && control.radius !== undefined ? control.radius : 8
     color: Qt.alpha(Theme.textPrimary, 0.05)
-    visible: usable && hover.hovered
+    visible: hover.hovered && usable
 
     HoverHandler {
         id: hover
         parent: shade.parent
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
-        // The innermost control alone: a row's button, not the row as well.
+        // The innermost control alone: a row's button, not the row as well. One that takes no click, as the switch in a
+        // row that is all one control, leaves it to what is around it.
+        enabled: shade.usable
         blocking: true
-        cursorShape: shade.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: Qt.PointingHandCursor
     }
 }
