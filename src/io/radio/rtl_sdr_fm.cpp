@@ -13992,10 +13992,10 @@ rtl_stream_published_plain_fsk(void) {
            && g_pub_complex_rate.load(std::memory_order_relaxed) > 0;
 }
 
-/* The rounded samples per symbol of @p symbol_rate_hz at @p rate_hz, held to the range a profile's TED lands in. */
+/* The rounded samples per symbol of @p symbol_rate_hz in a stream at @p stream_hz, held to the range a profile's TED lands in. */
 static int
-rtl_stream_ted_sps_at(int rate_hz, int symbol_rate_hz) {
-    return rtl_stream_clamp_retune_ted_sps((rate_hz + (symbol_rate_hz / 2)) / symbol_rate_hz);
+rtl_stream_ted_sps_at(int stream_hz, int symbol_rate_hz) {
+    return rtl_stream_clamp_retune_ted_sps((stream_hz + (symbol_rate_hz / 2)) / symbol_rate_hz);
 }
 
 /* Whether the published profile already is what a symbol profile request of these values would apply: a plain FSK
@@ -14016,11 +14016,11 @@ rtl_stream_demod_request_repeats_published(int cqpsk, int rate, int levels, int 
         return 0;
     }
     const int sps = rtl_stream_fsk_profile_ted_sps(g_pub_complex_rate.load(std::memory_order_relaxed), rate);
-    const int output_hz = (int)rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, 0, rate, 1);
+    const int stream_hz = (int)rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, 0, rate, 1);
     return rate == g_pub_symbol_rate.load(std::memory_order_relaxed)
            && levels == g_pub_symbol_levels.load(std::memory_order_relaxed)
            && sps == g_pub_ted_sps.load(std::memory_order_relaxed)
-           && (ted <= 0 || ted == sps || ted == rtl_stream_ted_sps_at(output_hz, rate));
+           && (ted <= 0 || ted == sps || ted == rtl_stream_ted_sps_at(stream_hz, rate));
 }
 
 /* Whether a symbol profile request of these values repeats what the stream will run once its queue drains: the same
@@ -19377,9 +19377,65 @@ profile_step_capture(rtl_stream_test_profile_step_result* r) {
     r->snr_bias_evm_db = rtl_stream_get_snr_bias_evm();
 }
 
-/* One step: a live request consumed at a demod-thread block boundary, a retune profile landed as an external backend's
- * retune does (no finalize designs the output chain after it), or a retune the controller finalizes, with a profile or
- * none. */
+/* A live request consumed at a demod-thread block boundary; with step 5 a digital decode's, taken together with an analog
+ * family request queued before it. Returns 1 when the request was accepted. */
+static int
+profile_step_live_request(const rtl_stream_test_profile_step* step) {
+    int rc = 0;
+    if (step->via_retune == 5) {
+        (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_ANALOG, DSD_ANALOG_DEMOD_FM, 0);
+        rc = rtl_stream_request_decode_demod_profile(step->cqpsk, step->symbol_rate_hz, step->levels,
+                                                     step->channel_profile, step->ted_sps);
+    } else {
+        rc = rtl_stream_request_demod_profile(step->cqpsk, step->symbol_rate_hz, step->levels, step->channel_profile,
+                                              step->ted_sps);
+    }
+    family_test_demod_thread_boundary();
+    return rc == 0 ? 1 : 0;
+}
+
+/* A retune profile landed as an external backend's retune does (no finalize designs the output chain after it), or with
+ * step 2 as the controller lands and finalizes one. Returns 1 when the profile was taken. */
+static int
+profile_step_retune(const dsd_opts* opts, const rtl_stream_test_profile_step* step) {
+    rtl_stream_prepare_retune_profile_for_target_with_gain(kFamilyTestRetuneHz, step->cqpsk, step->symbol_rate_hz,
+                                                           step->levels, step->channel_profile, step->ted_sps, NULL);
+    if (step->via_retune != 2) {
+        return family_test_apply_external_retune(kFamilyTestRetuneHz);
+    }
+    RtlRetuneProfile profile{};
+    const int taken = rtl_stream_take_pending_retune_profile(&profile, 7U, kFamilyTestRetuneHz);
+    (void)family_test_finalize_on_pipeline(&controller, opts, kFamilyTestRetuneHz, taken ? &profile : NULL);
+    return taken;
+}
+
+/* Run @p step by the path its via_retune names (rtl_stream_test_profile_step). Returns 1 when it was taken. */
+static int
+profile_step_run(const dsd_opts* opts, const rtl_stream_test_profile_step* step) {
+    int taken = 1;
+    switch (step->via_retune) {
+        case 1:
+        case 2: return profile_step_retune(opts, step);
+        case 3: (void)family_test_finalize_on_pipeline(&controller, opts, kFamilyTestRetuneHz, NULL); return 1;
+        default: break;
+    }
+    test_stream_set(&g_cqpsk_toggle_test_stream);
+    if (step->via_retune == 4) {
+        rtl_stream_toggle_cqpsk(step->cqpsk);
+    } else {
+        taken = profile_step_live_request(step);
+    }
+    test_stream_set(NULL);
+    return taken;
+}
+
+/* Whether the output resampler holds the sample profile_step_apply() marks its delay line with. */
+static int
+profile_step_resampler_marked(void) {
+    return (demod.resamp_hist && demod.resamp_taps_per_phase > 0 && demod.resamp_hist[0] > 0.5f) ? 1 : 0;
+}
+
+/* One step and what it left: a live request, a retune profile, a controller finalize or the bare CQPSK toggle. */
 static void
 profile_step_apply(const dsd_opts* opts, const rtl_stream_test_profile_step* step,
                    rtl_stream_test_profile_step_result* r) {
@@ -19390,48 +19446,11 @@ profile_step_apply(const dsd_opts* opts, const rtl_stream_test_profile_step* ste
     }
     r->predicted_rate_hz =
         rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, step->cqpsk > 0, step->symbol_rate_hz, 0);
-    if (step->via_retune == 4) {
-        test_stream_set(&g_cqpsk_toggle_test_stream);
-        rtl_stream_toggle_cqpsk(step->cqpsk);
-        test_stream_set(NULL);
-        r->taken = 1;
-    } else if (step->via_retune == 3) {
-        (void)family_test_finalize_on_pipeline(&controller, opts, kFamilyTestRetuneHz, NULL);
-        r->taken = 1;
-    } else if (step->via_retune != 0 && step->via_retune != 5) {
-        rtl_stream_prepare_retune_profile_for_target_with_gain(kFamilyTestRetuneHz, step->cqpsk, step->symbol_rate_hz,
-                                                               step->levels, step->channel_profile, step->ted_sps,
-                                                               NULL);
-        if (step->via_retune == 2) {
-            RtlRetuneProfile profile{};
-            r->taken = rtl_stream_take_pending_retune_profile(&profile, 7U, kFamilyTestRetuneHz);
-            (void)family_test_finalize_on_pipeline(&controller, opts, kFamilyTestRetuneHz, r->taken ? &profile : NULL);
-        } else {
-            r->taken = family_test_apply_external_retune(kFamilyTestRetuneHz);
-        }
-    } else {
-        test_stream_set(&g_cqpsk_toggle_test_stream);
-        if (step->via_retune == 5) {
-            (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_ANALOG, DSD_ANALOG_DEMOD_FM, 0);
-            r->taken = rtl_stream_request_decode_demod_profile(step->cqpsk, step->symbol_rate_hz, step->levels,
-                                                               step->channel_profile, step->ted_sps)
-                               == 0
-                           ? 1
-                           : 0;
-        } else {
-            r->taken = rtl_stream_request_demod_profile(step->cqpsk, step->symbol_rate_hz, step->levels,
-                                                        step->channel_profile, step->ted_sps)
-                               == 0
-                           ? 1
-                           : 0;
-        }
-        family_test_demod_thread_boundary();
-        test_stream_set(NULL);
-    }
+    r->taken = profile_step_run(opts, step);
     profile_step_capture(r);
     r->generation_moved = rtl_stream_output_generation() != generation_before ? 1 : 0;
     r->change_number_moved = rtl_stream_receive_change_seq() != change_before ? 1 : 0;
-    r->resamp_hist_kept = (demod.resamp_hist && demod.resamp_taps_per_phase > 0 && demod.resamp_hist[0] > 0.5f) ? 1 : 0;
+    r->resamp_hist_kept = profile_step_resampler_marked();
 }
 
 extern "C" int
