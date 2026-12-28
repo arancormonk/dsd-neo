@@ -23,6 +23,8 @@ CASES = [
     ("p25p1_c4fm_vc", ["-f1", "-Z"], 24, re.compile(r"IMBE [0-9A-F]+ err = \[0\] \[0\]"), 75, 60),
 ]
 
+NARROW = "DSP bandwidth is too narrow"
+
 
 def replay(binary, sidecar, options, resample, cwd):
     """The replay's output under @p resample; the decoder must end with status 0."""
@@ -60,6 +62,11 @@ def main():
                 counts[resample] = sum(1 for line in text.splitlines() if pattern.search(line))
             assert counts["auto"] >= least and counts["off"] <= most_off, f"{fixture} at {khz} kHz: {counts}"
             print(fixture, khz, "kHz OK", counts)
+            if khz < 16:
+                # The start says the bandwidth is too narrow for the decoder, and not for the M17 encoder, whose monitor
+                # decodes nothing on the same chain.
+                encoder = replay(binary, sidecar, ["-fZ", "-M", "M17:7:DSD-NEO:TEST:48000:1"], "auto", temporary)
+                assert NARROW in text and NARROW not in encoder, f"{fixture} at {khz} kHz: the bandwidth warning"
     print("NARROW BANDWIDTH OK")
 
 

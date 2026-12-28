@@ -92,6 +92,7 @@ main(void) {
     rc |= expect_text(&opts, 8000, 0,
                       "A 8 kHz DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or 48 kHz");
     rc |= expect_text(&opts, 8000, 1, "DSP-BW 8 kHz is too narrow for 12.5 kHz channels; use 24 or 48 kHz");
+    rc |= expect_text(&opts, 23750, 1, "DSP-BW 23.75 kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz");
     rc |= expect_text(&opts, 16000, 1, "DSP-BW 16 kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz");
     return rc;
 }

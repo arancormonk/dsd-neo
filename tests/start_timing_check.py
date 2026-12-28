@@ -36,10 +36,12 @@ def decoder_environment(cwd):
     """The decoders' environment. When a file input ends, the engine falls back to the PulseAudio input, by design,
     and libpulse then makes its runtime folder: in TMPDIR when XDG_RUNTIME_DIR is unset (as on CI runners), where it
     would be left behind. PULSE_RUNTIME_PATH puts it in this test's own temporary folder, which goes with it, and a
-    server that does not exist keeps it from a desktop's real sound server and from starting one."""
+    server that does not exist keeps it from a desktop's real sound server and from starting one. A config or a
+    resampler target of the caller's own is not what these tests decode with."""
     runtime = Path(cwd) / "pulse-runtime"
     environment = dict(os.environ, PULSE_RUNTIME_PATH=str(runtime), PULSE_SERVER=f"unix:{runtime / 'no-server'}")
     environment.pop("DSD_NEO_CONFIG", None)
+    environment.pop("DSD_NEO_RESAMP", None)
     return environment
 
 

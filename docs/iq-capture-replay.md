@@ -1005,7 +1005,8 @@ dsd-neo -fM --iq-replay tests/fixtures/iq/am_airband_real.iq.json --iq-replay-ra
 - A replay's rate follows its rate plan (see [Rate Chain And Resampling](#rate-chain-and-resampling)). A sidecar that
   keeps its recorded chain keeps its complex rate (the DSP bandwidth, for a chain the live I/Q rate step ran), and its
   rate and forced flag decide `digital_resample = "auto"` as live: a capture that runs below 48 kHz is resampled after
-  the demodulator to 48,000 Hz, forced or not. Above that a forced capture whose rate yields a non-integer
+  the demodulator to the default 48,000 Hz target, forced or not. Above that, or toward a `DSD_NEO_RESAMP` target of your
+  own, a forced capture whose rate yields a non-integer
   samples-per-symbol (for example an Airspy's at a 72 kHz DSP bandwidth, 7.5 samples per symbol at 9600 sym/s) is
   resampled to the resampler target, one that was not forced is not. A
   replay the plan resamples or decimates runs as forced. Set `digital_resample = "off"` to never resample. See

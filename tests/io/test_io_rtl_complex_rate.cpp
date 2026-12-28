@@ -659,6 +659,56 @@ test_same_rate_cqpsk_to_fsk(void) {
     return rc;
 }
 
+/* An external backend's move to another channel with a profile that changes nothing about the output chain: the output
+   resampler starts over, or its first outputs on the new channel come from the one left. The same landing repeated on
+   that channel keeps it. A controller retune first forgets where the backend last tuned. */
+int
+expect_external_move_restarts_resampler(void) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    dmr(&opts);
+    const rtl_stream_test_profile_step steps[] = {
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 3},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 1},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 1},
+    };
+    rtl_stream_test_live_chain_result open{};
+    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]];
+    int rc = expect_eq("external move hook",
+                       rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, 24000, 0U, steps,
+                                                                sizeof steps / sizeof steps[0], &open, r),
+                       0);
+    rc |= expect_eq("external move: the output is resampled", r[1].output_rate_hz, 48000);
+    rc |= expect_eq("external move: the resampler starts over", r[1].resamp_hist_kept, 0);
+    rc |= expect_eq("external landing repeated: the resampler goes on", r[2].resamp_hist_kept, 1);
+    return rc;
+}
+
+/* A live profile at a DSP rate under 1.5 samples per symbol lands one sample per symbol, where an open keeps two. The
+   first request so moves the timing and counts as a change of the receive chain; the repeats after it do not. */
+int
+expect_repeats_below_two_sps(void) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    provoice(&opts);
+    const rtl_stream_test_profile_step step = {0, 9600, 2, DSD_CH_LPF_PROFILE_PROVOICE, 5, 0};
+    const rtl_stream_test_profile_step steps[] = {step, step, step};
+    rtl_stream_test_live_chain_result open{};
+    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]];
+    int rc = expect_eq("ProVoice at 12 kHz hook",
+                       rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, 12000, 0U, steps,
+                                                                sizeof steps / sizeof steps[0], &open, r),
+                       0);
+    int ted_before = open.ted_sps;
+    for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        rc |= expect_eq("ProVoice at 12 kHz: a change number for a changed TED alone", r[i].change_number_moved,
+                        r[i].ted_sps != ted_before);
+        ted_before = r[i].ted_sps;
+    }
+    rc |= expect_eq("ProVoice at 12 kHz: the repeats settle", r[2].change_number_moved, 0);
+    return rc;
+}
+
 /* A retune profile with a TED and no symbol profile (a Signal search hand-off queues the decoder's samples per symbol
    alone) keeps the symbol rate the stream runs and is timed for the complex rate too: an Airspy at 24 kHz on DMR,
    queued 10 for a 48 kHz decoder, runs 5. */
@@ -741,6 +791,8 @@ test_profile_timing(void) {
     rc |= expect_p25_grants_at_every_rate();
     rc |= expect_p25_cqpsk_restores();
     rc |= test_same_rate_cqpsk_to_fsk();
+    rc |= expect_external_move_restarts_resampler();
+    rc |= expect_repeats_below_two_sps();
     rc |= expect_ted_only_retune();
     for (const int mode : kModes) {
         rc |= expect_y_scan_transitions(mode);

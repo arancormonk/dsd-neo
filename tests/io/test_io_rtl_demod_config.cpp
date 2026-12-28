@@ -2770,17 +2770,17 @@ expect_tetra_rate_warning(void) {
     tetra.mod_qpsk = 1;
     tetra.rtl_dsp_bw_khz = 48;
     DSD_SNPRINTF(tetra.audio_in_dev, sizeof tetra.audio_in_dev, "%s", "rtl:0:420.1M:30:0:48");
-    rc |= expect_int_eq("TETRA at 48 kHz warns", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 1), 1);
-    rc |= expect_int_eq("TETRA at 48 kHz warns once", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 1), 0);
+    rc |= expect_int_eq("TETRA at 48 kHz warns", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 0), 1);
+    rc |= expect_int_eq("TETRA at 48 kHz warns once", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 0), 0);
     rc |= expect_int_eq("TETRA warning logged once", g_tetra_rate_warnings.load(std::memory_order_relaxed), 1);
     tetra.rtl_dsp_bw_khz = 72;
-    rc |= expect_int_eq("TETRA at 72 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 72000, 1), 0);
-    rc |= expect_int_eq("TETRA at 54 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 54000, 1), 0);
+    rc |= expect_int_eq("TETRA at 72 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 72000, 0), 0);
+    rc |= expect_int_eq("TETRA at 54 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 54000, 0), 0);
     /* An Airspy runs at its DSP bandwidth (issue #806), and is told to set it to 72 kHz in its own spec form. */
     DSD_SNPRINTF(tetra.audio_in_dev, sizeof tetra.audio_in_dev, "%s", "airspy");
     tetra.rtl_dsp_bw_khz = 24;
     (void)take_warnings();
-    rc |= expect_int_eq("TETRA at another rate warns again", rtl_stream_test_warn_low_dsp_bw(&tetra, 24000, 1), 1);
+    rc |= expect_int_eq("TETRA at another rate warns again", rtl_stream_test_warn_low_dsp_bw(&tetra, 24000, 0), 1);
     rc |= expect_int_eq("TETRA warnings logged", g_tetra_rate_warnings.load(std::memory_order_relaxed), 2);
     rc |= expect_int_eq("the Airspy warning names its own spec",
                         take_warnings().find("not 24 kHz; dsd-neo does not change it on its own, so set it to 72 kHz "
@@ -2793,7 +2793,7 @@ expect_tetra_rate_warning(void) {
     dmr.frame_dmr = 1;
     dmr.rtl_dsp_bw_khz = 48;
     rtl_stream_test_reset_tetra_rate_warning();
-    rc |= expect_int_eq("DMR at 50 kHz has no TETRA warning", rtl_stream_test_warn_low_dsp_bw(&dmr, 50000, 0), 0);
+    rc |= expect_int_eq("DMR at 50 kHz has no TETRA warning", rtl_stream_test_warn_low_dsp_bw(&dmr, 50000, 1), 0);
     rc |= expect_int_eq("no TETRA warning for DMR", g_tetra_rate_warnings.load(std::memory_order_relaxed), 2);
     return rc;
 }
@@ -3008,20 +3008,20 @@ expect_low_dsp_bw_warnings(void) {
     p25.mod_qpsk = 1;
     p25.rtl_dsp_bw_khz = 12;
     (void)take_warnings();
-    int rc = expect_int_eq("P25 CQPSK at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 12000, 1), 0);
+    int rc = expect_int_eq("P25 CQPSK at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 12000, 0), 0);
     p25.rtl_dsp_bw_khz = 16;
-    rc |= expect_int_eq("P25 CQPSK at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 16000, 1), 0);
+    rc |= expect_int_eq("P25 CQPSK at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 16000, 0), 0);
     rc |= expect_warning_text("CQPSK: no low-bandwidth warning", take_warnings(), "");
     static dsd_opts dmr;
     DSD_MEMSET(&dmr, 0, sizeof(dmr));
     dmr.frame_dmr = 1;
     dmr.rtl_dsp_bw_khz = 12;
-    rc |= expect_int_eq("DMR at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 12000, 0), 0);
+    rc |= expect_int_eq("DMR at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 12000, 1), 0);
     rc |= expect_warning_text("DMR at 12 kHz: text", take_warnings(),
                               "WARNING: A 12 kHz DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or "
                               "48 kHz.\n");
     dmr.rtl_dsp_bw_khz = 16;
-    rc |= expect_int_eq("DMR at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 16000, 0), 0);
+    rc |= expect_int_eq("DMR at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 16000, 1), 0);
     rc |= expect_warning_text("DMR at 16 kHz: text", take_warnings(),
                               "WARNING: A 16 kHz DSP bandwidth is marginal for DMR and P25 Phase 2; use 24 or 48 kHz "
                               "for more reliable decoding.\n");

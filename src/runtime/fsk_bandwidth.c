@@ -10,6 +10,7 @@
 
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/fsk_bandwidth.h>
 #include <stddef.h>
 #include "dsd-neo/core/opts_fwd.h"
@@ -45,18 +46,22 @@ dsd_fsk_bandwidth_advice(const dsd_opts* opts, int rate_hz, int brief, char* out
         return verdict;
     }
     out[0] = '\0';
-    const int khz = (rate_hz + 500) / 1000;
+    /* Not rounded: a replay at 23,750 Hz must not read as the 24 kHz it is told to use. */
+    char rate_text[32];
+    if (verdict == DSD_FSK_BANDWIDTH_OK || dsd_analog_width_format(rate_hz, rate_text, sizeof rate_text) != 0) {
+        return verdict;
+    }
     if (verdict == DSD_FSK_BANDWIDTH_TOO_NARROW) {
         DSD_SNPRINTF(out, out_size,
-                     brief ? "DSP-BW %d kHz is too narrow for 12.5 kHz channels; use 24 or 48 kHz"
-                           : "A %d kHz DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or 48 kHz",
-                     khz);
-    } else if (verdict == DSD_FSK_BANDWIDTH_MARGINAL) {
+                     brief ? "DSP-BW %s is too narrow for 12.5 kHz channels; use 24 or 48 kHz"
+                           : "A %s DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or 48 kHz",
+                     rate_text);
+    } else {
         DSD_SNPRINTF(out, out_size,
-                     brief ? "DSP-BW %d kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz"
-                           : "A %d kHz DSP bandwidth is marginal for DMR and P25 Phase 2; use 24 or 48 kHz for more "
+                     brief ? "DSP-BW %s is marginal for DMR and P25 Phase 2; use 24 or 48 kHz"
+                           : "A %s DSP bandwidth is marginal for DMR and P25 Phase 2; use 24 or 48 kHz for more "
                              "reliable decoding",
-                     khz);
+                     rate_text);
     }
     return verdict;
 }

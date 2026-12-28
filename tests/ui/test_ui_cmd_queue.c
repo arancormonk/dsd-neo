@@ -29403,14 +29403,14 @@ test_config_reopen_that_changes_the_row_modulation_times_the_row(void) {
  * Issue #578: the row republished to a restarted stream is timed for the modulation the stream will run it with. The
  * stream a digital session's reopen started runs the digital family already, and there a symbol profile request applies
  * the row's own CQPSK state, whatever DSD_NEO_CQPSK says (the override decides the CQPSK family only of an open and of
- * a switch out of the analog family), and keeps the output chain the stream opened on. Each session here reopens as a
+ * a switch out of the analog family). Each session here reopens as a
  * SoapySDR device at a 19,531 Hz demod rate, whose FSK output an open of an FSK mode resamples to 48 kHz. Under
  * DSD_NEO_CQPSK=0 a DMR-configured scanner's stream opens on the FSK discriminator, and a P25 CQPSK row runs CQPSK
  * there, its timing loop at the demod rate: 4 samples per 4800 Bd symbol, not the 10 of the FSK output the override
  * would land a switch on. A P25 session configured for QPSK opens on CQPSK, with no resampler, and a P25 row with its
- * own C4FM runs the FSK discriminator there at the 19,531 Hz output the stream delivers: 4, not the 10 of the 48 kHz a
- * switch onto C4FM would resample to. Under DSD_NEO_CQPSK=1 the DMR scanner's stream opens on CQPSK as well, and a C4FM
- * row reads the same 19,531 Hz: 4.
+ * own C4FM runs the FSK discriminator there, whose output the row's profile takes to 48 kHz as it lands: 10, not the 4 of
+ * the 19,531 Hz the stream delivers until then. Under DSD_NEO_CQPSK=1 the DMR scanner's stream opens on CQPSK as well,
+ * and a C4FM row lands at the same 48 kHz: 10.
  */
 static int
 test_config_reopen_times_the_row_for_the_modulation_it_runs(void) {
@@ -29467,8 +29467,8 @@ test_config_reopen_times_the_row_for_the_modulation_it_runs(void) {
         /* The digital family asked for with it is the one the stream runs: no switch lands. */
         rc |= expect_int(label, g_analog_req_calls == 0 || g_analog_req_family == DSD_RX_FAMILY_DIGITAL, 1);
         rc |= expect_int(label, g_demod_req_calls >= 1 && g_demod_req_cqpsk == cqpsk && g_demod_req_rate == 4800, 1);
-        rc |= expect_int(label, g_demod_req_ted_sps, 4);
-        rc |= expect_int(label, state.samplesPerSymbol, 4);
+        rc |= expect_int(label, g_demod_req_ted_sps, cqpsk ? 4 : 10);
+        rc |= expect_int(label, state.samplesPerSymbol, cqpsk ? 4 : 10);
 
         dsd_scan_mode_leave(&opts, &state);
         reset_rx_family_wrap();
