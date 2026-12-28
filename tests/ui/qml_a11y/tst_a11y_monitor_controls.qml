@@ -168,6 +168,14 @@ Item {
             testContext.setPrefs("monitorDetailsExpanded", false);
         }
 
+        // A group says its readings once SpeechPacer has put them together, which a late timer puts off.
+        function waitUntilNamed(group) {
+            tryVerify(function () {
+                var node = testContext.accessibleNode(group);
+                return node.inTree && node.name.length > 0;
+            }, 7000, "it is named");
+        }
+
         // Issue #902: a group of readings read as one node (the Monitor's ReadingFlow and ReadingRow, the site sheet's
         // fields) is gated as each single reading is. Qt keeps a static text a stop with SetFocus whatever its flags,
         // so out of reach (hidden, or under a sheet) the group is a plain pane, no stop, and a group a screen reader's
@@ -197,7 +205,7 @@ Item {
             var group = findChild(monitor, data.name);
             verify(group !== null);
             tryVerify(function () { return group.visible; });
-            wait(50);
+            waitUntilNamed(group);
             for (var how of ["hidden", "covered"]) {
                 var node = testContext.accessibleNode(group);
                 verify(node.inTree && node.focusable && node.name.length > 0, how + ": shown, a named stop");
@@ -212,7 +220,7 @@ Item {
                     set(data.shown);
                 else
                     Ui.Navigation.modals = [];
-                wait(50);
+                waitUntilNamed(group);
             }
             testContext.setPrefs("monitorDetailsExpanded", false);
         }
@@ -279,6 +287,7 @@ Item {
                 }
             })(sheet);
             verify(fields !== null, "the P25 fields are shown");
+            waitUntilNamed(fields);
             for (var how of ["hidden", "covered"]) {
                 var node = testContext.accessibleNode(fields);
                 verify(node.inTree && node.focusable && node.name.length > 0, how + ": shown, a named stop");
@@ -293,7 +302,7 @@ Item {
                     set({siteProtocol: "P25"});
                 else
                     Ui.Navigation.modals = Ui.Navigation.modals.filter(function (m) { return m !== cover; });
-                wait(50);
+                waitUntilNamed(fields);
             }
             sheet.visible = false;
         }
