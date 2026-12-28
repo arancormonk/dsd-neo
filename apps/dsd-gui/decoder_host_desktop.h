@@ -13,16 +13,17 @@
 
 #include <QObject>
 #include <QPointer>
-#include <QString>
 #include <QStringList>
+#include <QtGlobal>
 #include <memory>
+#include <type_traits>
 
 #include "decoder_host.h"
 #include "engine_run.h"
-#include "quit_coordinator.h"
 
 namespace dsd_gui {
 
+class QuitCoordinator;
 class SessionThread;
 
 /**
@@ -95,6 +96,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     SessionState m_state = Idle;
     SessionState m_told = Idle;     // the state the last signals told of
     SessionState m_toldText = Idle; // and its text, which goes first
+    bool m_telling = false;         // publish() is sending its signals
     quint64 m_change = 0;           // counts the calls of publish() that had something to tell
     bool m_closing = false;
 };

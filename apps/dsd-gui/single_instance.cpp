@@ -5,14 +5,15 @@
 
 #include "single_instance.h"
 
+#include <QChar>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocalSocket>
-#include <QLockFile>
 #include <QThread>
 #include <QTimer>
+#include <QtGlobal>
 #include <algorithm>
 #include <cstdint>
 #include <dsd-neo/platform/env.h>

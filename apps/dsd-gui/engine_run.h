@@ -16,7 +16,6 @@
 #include <dsd-neo/runtime/input_failure.h>
 #include <functional>
 #include <mutex>
-#include <stdint.h>
 #include <string>
 #include <vector>
 

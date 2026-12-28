@@ -5,18 +5,19 @@
 
 #include "decoder_host_desktop.h"
 
-#include <QByteArray>
+#include <QList>
 #include <QPointer>
+#include <QString>
 #include <QStringEncoder>
 #include <QThread>
-#include <algorithm>
-#include <dsd-neo/runtime/log.h>
-#include <iterator>
+#include <Qt>
+#include <stddef.h>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "diagnostics_log.h"
+#include "quit_coordinator.h"
 
 namespace dsd_gui {
 
@@ -70,7 +71,7 @@ DecoderHostDesktop::~DecoderHostDesktop() {
 
 bool
 DecoderHostDesktop::isRunning() const {
-    return m_session != nullptr;
+    return m_state == Running; // it decodes; a session that starts or ends is engineBusy()
 }
 
 bool
@@ -186,6 +187,11 @@ DecoderHostDesktop::refresh() {
     if (!m_session) {
         return;
     }
+    if (m_telling) {
+        // Asked by what hears of a state: the next one waits until all have heard of this.
+        QMetaObject::invokeMethod(this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);
+        return;
+    }
     RunStatus run = m_session->session().status();
     if (m_state == Starting && run.ran) {
         // Told even when it is over by now: the UI hears each step of a session.
@@ -223,34 +229,34 @@ DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
                                || m_result.error != run.error;
     m_result = run;
     m_state = state;
-    if (!resultChanged && m_told == state) {
+    if (!resultChanged && m_told == state && m_toldText == state) {
         return true;
     }
-    const auto active = [](SessionState s) { return s == Starting || s == Running || s == Stopping; };
     const quint64 change = ++m_change;
     const QPointer<DecoderHostDesktop> self(this);
-    const auto isLast = [&self, change] { return self != nullptr && self->m_change == change; };
+    m_telling = true;
     if (resultChanged) {
         Q_EMIT runResultChanged();
     }
-    if (!isLast() || m_told == state) {
-        return isLast();
-    }
-    if (m_toldText != state) {
-        m_toldText = state; // before the signal: a slot that refreshes finds it told
+    const auto isLast = [&self, change] { return self != nullptr && self->m_change == change; };
+    if (isLast() && m_toldText != state) {
+        m_toldText = state;
         Q_EMIT statusTextChanged();
-        if (!isLast()) {
-            return false;
+    }
+    if (isLast() && m_told != state) {
+        const bool runningIsNews = (m_told == Running) != (state == Running);
+        m_told = state;
+        if (runningIsNews) {
+            Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(): each change is heard once
+        } else {
+            Q_EMIT sessionStateChanged();
         }
     }
-    const bool activeChanged = active(m_told) != active(state);
-    m_told = state;
-    if (activeChanged) {
-        Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(), so the UI hears each change once
-    } else {
-        Q_EMIT sessionStateChanged();
+    if (isLast()) {
+        m_telling = false;
+        return true;
     }
-    return isLast();
+    return false; // the later change ends the telling, unless the object is gone
 }
 
 bool

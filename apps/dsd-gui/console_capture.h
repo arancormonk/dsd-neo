@@ -30,7 +30,7 @@ class ConsoleCapture {
     using Sink = std::function<void(const char* bytes, size_t len)>;
 
     /** The most text that waits for the sink; more is left out and said so. */
-    static constexpr size_t kMostWaiting = 1024U * 1024U;
+    static constexpr size_t kMostWaiting = size_t{1024} * 1024;
 
     explicit ConsoleCapture(Sink sink);
     /** Hands over what is waiting, then ends. */

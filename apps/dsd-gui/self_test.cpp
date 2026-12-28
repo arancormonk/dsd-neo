@@ -5,6 +5,7 @@
 
 #include "self_test.h"
 
+#include <QChar>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -20,8 +21,10 @@
 #include <QTimer>
 #include <Qt>
 #include <dsd-neo/core/safe_api.h>
+#include <initializer_list>
 #include <stdio.h>
 
+#include "diagnostics_log.h"
 #include "json_store.h"
 
 namespace dsd_gui {
@@ -49,6 +52,7 @@ SelfTestStores::SelfTestStores() {
 }
 
 SelfTestStores::~SelfTestStores() {
+    dsd_qt::DiagnosticsLog::closeFiles();
     for (const auto place :
          {QStandardPaths::AppDataLocation, QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
         const QString dir = QStandardPaths::writableLocation(place);

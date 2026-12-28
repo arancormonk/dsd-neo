@@ -11,9 +11,9 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
-#include <QFile>
 #include <QGuiApplication>
 #include <QList>
+#include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
@@ -23,13 +23,18 @@
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <functional>
+#include <string>
+#include <type_traits>
+
 #ifdef __linux__
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
 
 #include "../test_support/qt_test_paths.h"
+#include "decoder_host.h"
 #include "decoder_host_desktop.h"
+#include "engine_run.h"
 #include "gui_test_ports.h"
 
 using dsd_gui::DecoderHostDesktop;
@@ -105,7 +110,7 @@ test_a_session_the_user_stops() {
     const Seen seen(host);
     check("idle at first", host.sessionState() == Host::Idle && !host.isRunning() && !host.engineBusy());
     check("starts", host.start(endless()));
-    check("starting at once", host.sessionState() == Host::Starting && host.isRunning() && host.engineBusy());
+    check("starting at once", host.sessionState() == Host::Starting && !host.isRunning() && host.engineBusy());
     check("a second start is refused", !host.start(endless()));
     check("comes to run", wait_until([&host] {
               host.refresh();
@@ -156,6 +161,7 @@ void
 test_a_session_nobody_looks_at() {
     DecoderHostDesktop host;
     const Seen seen(host);
+    QObject::connect(&host, &Host::statusTextChanged, &host, &DecoderHostDesktop::refresh);
     check("short: starts", host.start(endless()));
     check("short: runs", unseen(host, [](const dsd_gui::RunStatus& run) { return run.ran; }));
     host.stop();
@@ -175,7 +181,7 @@ test_a_session_nobody_looks_at() {
               host.refresh();
               return host.sessionState() == Host::Idle;
           }));
-    check("short: as the user's", host.terminalReason() == 2 && !host.isRunning());
+    check("short: as the user's", host.terminalReason() == 2 && !host.engineBusy());
 }
 
 /* A failure the record has no kind for says the decoder's own error, and one of an earlier session is not said again. */
@@ -193,7 +199,7 @@ test_a_failure_says_the_error() {
           host.sessionState() == Host::Failed && host.failureText().contains(QStringLiteral("error: ")));
     qInfo("%s", qPrintable(host.failureText()));
     host.stop();
-    check("error: over", wait_until([&host] { return !host.isRunning(); }));
+    check("error: over", wait_until([&host] { return !host.engineBusy(); }));
     check("error: another start", host.start(endless()) && host.failureText().isEmpty());
     host.stop();
     check("error: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
@@ -230,7 +236,7 @@ test_a_start_on_the_result(const QTemporaryDir& dir) {
     });
     check("result: starts", host.start(absent_file(dir)));
     check("result: the next is taken", wait_until([&restarted] { return restarted; }));
-    check("result: it is the state", host.isRunning() && host.sessionState() == Host::Starting
+    check("result: it is the state", host.engineBusy() && host.sessionState() == Host::Starting
                                          && host.inputFailureKind() == DSD_INPUT_FAILURE_NONE);
     check("result: it runs", wait_until([&host] {
               host.refresh();
@@ -285,8 +291,8 @@ test_a_failure_dismissed_at_once(const QTemporaryDir& dir) {
     QObject::connect(&host, &Host::runningChanged, &host, [&] { told = host.isRunning(); });
     QObject::connect(&host, &Host::sessionStateChanged, &host, [&] { state = host.sessionState(); });
     QObject::connect(&host, &Host::runResultChanged, &host, [&host] { host.dismissFailure(); });
-    check("dismissed: starts", host.start(absent_file(dir)) && told);
-    check("dismissed: over", wait_until([&host] { return !host.isRunning(); }));
+    check("dismissed: starts", host.start(absent_file(dir)));
+    check("dismissed: over", wait_until([&host] { return !host.engineBusy(); }));
     check("dismissed: told", !told && state == Host::Idle && host.sessionState() == Host::Idle);
 }
 
@@ -300,6 +306,25 @@ test_the_host_goes_in_a_start(const QTemporaryDir& dir) {
     check("start: it fails",
           unseen(*host, [](const dsd_gui::RunStatus& run) { return run.phase == dsd_gui::RunPhase::Ended; }));
     check("start: none on what is gone", there != nullptr && !host->start(endless()) && there == nullptr);
+}
+
+/* A failed start tried again on the first word of the failure: every text told in the end is the new session's. */
+void
+test_a_retry_on_the_status(const QTemporaryDir& dir) {
+    DecoderHostDesktop host;
+    QString text;
+    bool retried = false;
+    QObject::connect(&host, &Host::statusTextChanged, &host, [&] { text = host.statusText(); });
+    QObject::connect(&host, &Host::statusTextChanged, &host, [&] {
+        if (host.sessionState() == Host::Failed && !retried) {
+            retried = host.start(endless());
+        }
+    });
+    check("retry on text: starts", host.start(absent_file(dir)));
+    check("retry on text: tried again", wait_until([&retried] { return retried; }));
+    check("retry on text: told", text == host.statusText() && host.engineBusy());
+    host.stop();
+    check("retry on text: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
 }
 
 /* Whoever hears of a change may delete the host. */
@@ -337,7 +362,7 @@ test_no_thread() {
     check("no thread: set up", setrlimit(RLIMIT_NPROC, &none) == 0);
     const bool started = host.start(endless());
     check("no thread: put back", setrlimit(RLIMIT_NPROC, &before) == 0);
-    check("no thread: said", !started && !host.isRunning() && host.sessionState() == Host::Failed
+    check("no thread: said", !started && !host.engineBusy() && host.sessionState() == Host::Failed
                                  && host.failureText().contains(QStringLiteral("no thread")));
     check("no thread: the next start", host.start(endless()));
     host.stop();
@@ -351,7 +376,7 @@ test_closing() {
     check("closing: with no one to ask", !host.quitApp());
     check("closing: a session runs", host.start(endless()));
     host.refuseStarts();
-    check("closing: it is left to its stop", host.isRunning());
+    check("closing: it is left to its stop", host.engineBusy());
     host.stop();
     check("closing: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
     check("closing: nothing starts", !host.start(endless()) && host.sessionState() == Host::Idle);
@@ -395,6 +420,7 @@ main(int argc, char** argv) {
     test_a_start_on_the_result(dir);
     test_a_retry(dir);
     test_a_refresh_on_the_status();
+    test_a_retry_on_the_status(dir);
     test_a_failure_dismissed_at_once(dir);
     test_the_host_goes_in_a_start(dir);
     test_the_host_goes_in_a_slot();

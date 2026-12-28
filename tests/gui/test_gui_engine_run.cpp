@@ -12,19 +12,25 @@
  * replay's clock. No radio and no sound card: file, UDP and replay inputs, null output.
  */
 
+#include <cstdio>
+#include <cstring>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
-
-#include <atomic>
-#include <cstdio>
-#include <cstring>
+#include <dsd-neo/runtime/input_failure.h>
+#include <stdint.h>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
 
 #include "engine_run.h"
 #include "gui_test_ports.h"
@@ -172,6 +178,14 @@ test_failures() {
     RunStatus status = run_to_end({"--frontend", "none", "-i", std::string(g_audio) + ".absent", "-o", "null", "-fa"});
     check("absent file: failed", status.end == RunEnd::Failed && status.code != 0);
     check("absent file: says so", status.failure.kind == DSD_INPUT_FAILURE_FILE);
+#if !DSD_PLATFORM_WIN_NATIVE
+    // One with no writer would hold the session past any stop.
+    const std::string pipe = std::string(g_audio) + "-pipe";
+    check("named pipe: set up", mkfifo(pipe.c_str(), 0600) == 0);
+    status = run_to_end({"--frontend", "none", "-i", pipe, "-o", "null", "-fa"});
+    check("named pipe: refused", status.end == RunEnd::Failed && status.error.find("named pipe") != std::string::npos);
+    check("named pipe: gone", remove(pipe.c_str()) == 0);
+#endif
     status = run_to_end({"--frontend", "none", "--no-such-option"});
     check("bad option: failed", status.end == RunEnd::Failed && status.failure.kind == DSD_INPUT_FAILURE_CONFIGURATION);
     status = run_to_end({});

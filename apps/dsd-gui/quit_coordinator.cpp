@@ -47,8 +47,9 @@ QuitCoordinator::requestOrQuitNow(bool byUser) {
 void
 QuitCoordinator::endOfDesktopSession() {
     (void)request(false);
-    if (m_steps.waitForEnd(kSessionEndMs) && !m_settled) {
-        m_settled = true;
+    const bool ended = m_steps.waitForEnd(kSessionEndMs);
+    if (!m_settled) {
+        m_settled = ended; // still sending uploads, it may have finished its last call by now
         m_steps.settle();
     }
     m_steps.waitForSaves(kSessionSaveMs);

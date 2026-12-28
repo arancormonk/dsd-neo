@@ -12,7 +12,9 @@
 #define DSD_NEO_APPS_DSD_GUI_SINGLE_INSTANCE_H_
 
 #include <QByteArray>
+#include <QList>
 #include <QLocalServer>
+#include <QLockFile>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -21,7 +23,6 @@
 #include <vector>
 
 class QLocalSocket;
-class QLockFile;
 
 namespace dsd_gui {
 

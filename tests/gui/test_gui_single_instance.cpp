@@ -9,20 +9,23 @@
  */
 
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QIODevice>
+#include <QList>
 #include <QLocalSocket>
+#include <QObject>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtLogging>
-#include <functional>
 #include <memory>
 #include <stdio.h>
 #include <vector>
@@ -132,6 +135,7 @@ test_a_closing_owner_is_waited_for(const QString& root) {
 void
 test_a_race(const QString& root) {
     std::vector<Child> children;
+    children.reserve(6);
     for (int i = 0; i < 6; i++) {
         children.push_back(start(root, "here"));
     }

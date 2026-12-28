@@ -68,6 +68,7 @@ test_threads() {
     {
         const ConsoleCapture capture([&got](const char* bytes, size_t len) { got.append(bytes, len); });
         std::vector<std::thread> threads;
+        threads.reserve(kThreads);
         for (int t = 0; t < kThreads; t++) {
             threads.emplace_back([t] {
                 for (int i = 0; i < kLines; i++) {

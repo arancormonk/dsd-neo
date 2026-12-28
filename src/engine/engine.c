@@ -1056,6 +1056,13 @@ dsd_engine_setup_parse_m17_udp_output(dsd_opts* opts) {
     return 0;
 }
 
+/* A stop ends the wait for a peer that answers nothing, which otherwise lasts the system's own connect timeout. */
+static int
+engine_connect_cancelled(void* context) {
+    (void)context;
+    return dsd_exitflag_load() == 1;
+}
+
 static int
 dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
     if (!dsd_opts_audio_in_dev_is_tcp_spec(opts->audio_in_dev)) {
@@ -1078,7 +1085,7 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             return 1;
         }
         LOG_INFO("NOTICE: TCP Direct Link: %s:%d\n", opts->tcp_hostname, opts->tcp_portno);
-        opts->tcp_sockfd = Connect(opts->tcp_hostname, opts->tcp_portno);
+        opts->tcp_sockfd = ConnectBounded(opts->tcp_hostname, opts->tcp_portno, 1, engine_connect_cancelled, NULL);
         if (opts->tcp_sockfd != DSD_INVALID_SOCKET) {
             /* The input's reconnect goes back to the address this connection went to (issue #634). */
             ConnectKeepTcpAudioAddress(opts->tcp_hostname, opts->tcp_portno);
@@ -1104,7 +1111,7 @@ dsd_engine_setup_connect_rigctl_if_enabled(dsd_opts* opts) {
     if (opts->use_rigctl != 1) {
         return;
     }
-    opts->rigctl_sockfd = Connect(opts->rigctlhostname, opts->rigctlportno);
+    opts->rigctl_sockfd = ConnectBounded(opts->rigctlhostname, opts->rigctlportno, 1, engine_connect_cancelled, NULL);
     if (opts->rigctl_sockfd != DSD_INVALID_SOCKET) {
         /* Issue #589: the peer record names the connection before the lifecycle starts the P25 watchdog, whose retunes
            use it; a first request made there would otherwise reset the record while a TCP audio reconnect's Connect()

@@ -9,26 +9,30 @@
  * call and its text arrive where the user looks for them.
  */
 
+#include <QChar>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QList>
-#include <QMetaObject>
+#include <QMap>
+#include <QMetaType>
 #include <QObject>
 #include <QQmlApplicationEngine>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
-#include <QVariantMap>
-#include <QtLogging>
+#include <QtGlobal>
 #include <dsd-neo/platform/env.h>
 #include <functional>
 #include <memory>
+#include <stddef.h>
+#include <utility>
 
 #include "../test_support/qt_test_paths.h"
 #include "call_history_model.h"
 #include "console_capture.h"
+#include "decoder_host.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
 #include "qml_gc_policy.h"

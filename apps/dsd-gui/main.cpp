@@ -12,6 +12,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QList>
+#include <QObject>
 #include <QQmlApplicationEngine>
 #include <QSettings>
 #include <QStandardPaths>
@@ -24,7 +25,9 @@
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/log.h>
+#include <functional>
 #include <memory>
+#include <qflags.h>
 #include <signal.h>
 #include <thread>
 
@@ -102,7 +105,7 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     };
     steps.sessionRuns = [&host] {
         host.refresh();
-        return host.isRunning();
+        return host.engineBusy();
     };
     steps.waitForEnd = [&host](int ms) { return host.waitForEnd(ms); };
     steps.settle = [&engine] {

@@ -5,25 +5,34 @@
 
 #include "engine_run.h"
 
+#include <algorithm>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/shutdown.h>
-#ifdef USE_RADIO
-#include <dsd-neo/io/rtl_device.h>
-#endif
-#include <algorithm>
 #include <iterator>
 #include <memory>
 #include <stdlib.h>
 #include <utility>
+
+#ifdef USE_RADIO
+#include <dsd-neo/io/rtl_device.h>
+#include <dsd-neo/platform/platform.h>
+#endif
+
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
 
 namespace dsd_gui {
 
@@ -44,6 +53,17 @@ struct StateDeleter {
         free(state);
     }
 };
+
+bool
+is_named_pipe(const char* path) {
+#if DSD_PLATFORM_WIN_NATIVE
+    (void)path; // they have names of their own there, which no input takes
+    return false;
+#else
+    struct stat st = {};
+    return stat(path, &st) == 0 && S_ISFIFO(st.st_mode);
+#endif
+}
 
 } // namespace
 
@@ -193,6 +213,13 @@ EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_s
         dsd_engine_release_outputs(opts, state);
         dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, exitCode);
         finish(RunEnd::Failed, exitCode != 0 ? exitCode : 1);
+        return;
+    }
+    if (is_named_pipe(opts->audio_in_dev)) {
+        // Opening one waits for its writer, and no stop reaches that wait.
+        LOG_ERROR("A named pipe is read by dsd-neo at the command line only.\n");
+        dsd_engine_release_outputs(opts, state);
+        finish(RunEnd::Failed, 1);
         return;
     }
     if (opts->api_port > 0) {

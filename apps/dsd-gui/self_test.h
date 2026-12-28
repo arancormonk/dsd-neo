@@ -31,6 +31,8 @@ SelfTestRequest self_test_request(const QStringList& arguments);
  * @brief The stores of a self-test: its own, gone with this object, so it neither reads nor changes the user's, and runs
  * beside a window that is open.
  *
+ * On Windows an empty cache folder can stay: Qt has compiled QML from it mapped until the process ends.
+ *
  * Made once the app has its names, before anything reads a store; it takes a name of its own for the app.
  */
 class SelfTestStores {

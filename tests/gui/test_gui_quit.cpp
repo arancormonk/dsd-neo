@@ -11,9 +11,11 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QList>
+#include <QObject>
 #include <QString>
 #include <QStringList>
-#include <QtLogging>
+#include <QtGlobal>
 #include <dsd-neo/platform/platform.h>
 #include <functional>
 #include <signal.h>
@@ -83,7 +85,7 @@ void
 let_it_look() {
     QElapsedTimer timer;
     timer.start();
-    (void)wait_until([&timer] { return timer.elapsed() > 5 * QuitCoordinator::kPollMs; });
+    (void)wait_until([&timer] { return timer.elapsed() > qint64{5} * QuitCoordinator::kPollMs; });
 }
 
 void
@@ -160,11 +162,12 @@ test_the_desktop_session_ends() {
     QuitCoordinator slow(stuck.steps());
     slow.endOfDesktopSession();
     check("logout: a session that does not end is not waited for, what there is is saved",
-          stuck.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "save"}));
+          stuck.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save"}));
     stuck.sessionRuns = false;
     check("logout: it still closes", wait_until([&stuck] { return stuck.asked.contains("quit"); }));
     check("logout: and saves the rest",
-          stuck.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "save", "settle", "quit"}));
+          stuck.asked
+              == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save", "settle", "quit"}));
 }
 
 /* A step that brings about "Close now": the app leaves once. */

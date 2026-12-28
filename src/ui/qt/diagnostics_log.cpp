@@ -1302,7 +1302,10 @@ DiagnosticsLog::DiagnosticsLog(const QString& directory, TestOptions options)
     }
 }
 
-DiagnosticsLog::~DiagnosticsLog() {
+DiagnosticsLog::~DiagnosticsLog() { stopWriter(); }
+
+void
+DiagnosticsLog::stopWriter() {
     std::unique_lock<std::mutex> lock(m_queueMutex);
     m_stop = true;
     if (m_options.manualDrain) {
@@ -1311,7 +1314,19 @@ DiagnosticsLog::~DiagnosticsLog() {
     }
     lock.unlock();
     m_ready.notify_one();
-    m_writer.join();
+    if (m_writer.joinable()) {
+        m_writer.join();
+    }
+}
+
+void
+DiagnosticsLog::closeFiles() {
+    if (hostDiagnostics().ready.load(std::memory_order_acquire)) {
+        DiagnosticsLog& log = instance();
+        log.stopWriter();
+        closeCurrent(log.m_tail);
+        closeCurrent(log.m_host);
+    }
 }
 
 QString

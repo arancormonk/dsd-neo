@@ -7,9 +7,12 @@
 
 #include <QByteArray>
 #include <QGuiApplication>
+#include <QList>
+#include <QMap>
 #include <QQmlApplicationEngine>
 #include <QString>
-#include <QVariantMap>
+#include <QVariant>
+#include <utility>
 
 namespace dsd_gui {
 
