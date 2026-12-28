@@ -1379,7 +1379,7 @@ jobs:
       # Gradle project the APK came from, so the tracing touches no shipped artifact. The
       # compiler must run inside Gradle's own process for CodeQL to see it.
       - name: Initialize CodeQL (Kotlin)
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: java-kotlin
           build-mode: manual
@@ -1394,7 +1394,7 @@ jobs:
             -Pkotlin.compiler.runViaBuildToolsApi=false compileReleaseKotlin
 
       - name: Perform CodeQL Analysis (Kotlin)
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:java-kotlin
           upload: failure-only
@@ -1404,7 +1404,7 @@ jobs:
         run: python3 tools/codeql_kotlin_sarif.py "$RUNNER_TEMP/codeql-kotlin"
 
       - name: Upload CodeQL results (Kotlin)
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:java-kotlin
           sarif_file: ${{ runner.temp }}/codeql-kotlin
