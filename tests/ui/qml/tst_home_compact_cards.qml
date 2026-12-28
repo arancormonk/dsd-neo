@@ -830,20 +830,20 @@ Item {
             verify(scanLists.add({name: "Harbor and river and coastal\nwatch draft list", sourceType: "usb", isDraft: true}));
             settle();
             var plain = cardOf("Plain Vale");
-            var long = null;
+            var longCard = null;
             for (var entry of entries()) {
                 if (entry.title !== "Plain Vale")
-                    long = findChild(entry, "savedSystemCard");
+                    longCard = findChild(entry, "savedSystemCard");
             }
-            verify(long !== null);
-            var title = part(long, "savedSystemTitle");
+            verify(longCard !== null);
+            var title = part(longCard, "savedSystemTitle");
             compare(title.lineCount, 1, "the long name on one line");
             verify(title.truncated, "the long name is cut");
-            fuzzyCompare(long.height, plain.height, 0.5, "a long name grows the card");
+            fuzzyCompare(longCard.height, plain.height, 0.5, "a long name grows the card");
             for (var word of ["Northern", "interoperability", "imported name"])
                 verify(title.Accessible.name.indexOf(word) >= 0, "the title says " + word + ": " + title.Accessible.name);
-            compare(part(long, "savedSystemSource").lineCount, 1);
-            compactHeight(long, "a long name");
+            compare(part(longCard, "savedSystemSource").lineCount, 1);
+            compactHeight(longCard, "a long name");
             home.showSection("scanLists");
             settle();
             tryCompare(home, "restorePending", false);

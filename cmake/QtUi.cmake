@@ -20,12 +20,12 @@ endif()
 set(DSD_ENABLE_QT_UI
     "${_dsd_qt_ui_asked}"
     CACHE STRING
-    "Build the Qt Quick frontend and the desktop window: AUTO (when Qt 6.9 or newer is complete), ON or OFF"
+    "Build the Qt Quick frontend and the desktop window: AUTO (when Qt 6.10 or newer is complete), ON or OFF"
 )
 set_property(CACHE DSD_ENABLE_QT_UI PROPERTY STRINGS AUTO ON OFF)
 
-# SafeArea, which Main.qml uses, came with this one.
-set(DSD_QT_UI_MINIMUM 6.9)
+# The oldest the Qt tests pass with. The screens load on 6.9 (SafeArea), with binding loops and a crash in accessibility.
+set(DSD_QT_UI_MINIMUM 6.10)
 
 # Sets _out to why AUTO leaves the window out, empty when it can be built. Asks in a configure of its own, new each time:
 # Qt's package files can end the configure that reads them, and leave what they found in its cache.

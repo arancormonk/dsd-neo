@@ -116,7 +116,7 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   ([docs/api.md](docs/api.md)).
 
 On a computer the downloads run from a terminal. A [build from source](#build-from-source) or the AUR package also has a
-desktop window, `dsd-neo-gui`, where Qt 6.9 or newer is installed. The Android app is a full touch app
+desktop window, `dsd-neo-gui`, where Qt 6.10 or newer is installed. The Android app is a full touch app
 with saved systems, scan lists, call history and backup.
 
 Compared with DSD-FME, DSD-neo adds TETRA; a fuller M17 implementation (packet, BERT, M17 over UDP/IP, decryption,
@@ -220,7 +220,7 @@ build/dev-release/apps/dsd-cli/dsd-neo -h
 cmake --install build/dev-release --prefix "$HOME/.local"   # optional
 ```
 
-With Qt 6.9 or newer installed the build includes the desktop window, which `dsd-neo` opens when you start it on a
+With Qt 6.10 or newer installed the build includes the desktop window, which `dsd-neo` opens when you start it on a
 desktop without options. Configure prints whether it is in; the helper script installs that Qt where the distribution
 has it (`--window off` leaves it out).
 

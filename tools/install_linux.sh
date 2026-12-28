@@ -21,7 +21,7 @@ Options:
   --codec2 MODE      Codec2 setup: auto, required, off (default: required)
   --window MODE      Desktop window (dsd-neo-gui) and the Qt it needs: auto,
                      required, off (default: auto, where the distribution's Qt
-                     is 6.9 or newer)
+                     is 6.10 or newer)
   --yes              Do not prompt before installing distro packages
   --dry-run          Print commands without executing them
   -h, --help         Show this help
@@ -358,7 +358,7 @@ package_version() {
   esac | sed -n 's/^\([0-9]*:\)\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\).*/\2/p' | head -n 1
 }
 
-# The window needs Qt 6.9 (cmake/QtUi.cmake), and all of its packages: part of them builds nothing.
+# The window needs Qt 6.10 (cmake/QtUi.cmake), and all of its packages: part of them builds nothing.
 window_packages_usable() {
   [ "$DRY_RUN" -eq 0 ] || return 0
   qt_version=$(package_version "$1")
@@ -366,8 +366,8 @@ window_packages_usable() {
     echo "This distribution has no Qt 6 packages for the desktop window."
     return 1
   fi
-  if [ "${qt_version%%.*}" -lt 6 ] || { [ "${qt_version%%.*}" -eq 6 ] && [ "${qt_version#*.}" -lt 9 ]; }; then
-    echo "The desktop window needs Qt 6.9 or newer; this distribution has $qt_version."
+  if [ "${qt_version%%.*}" -lt 6 ] || { [ "${qt_version%%.*}" -eq 6 ] && [ "${qt_version#*.}" -lt 10 ]; }; then
+    echo "The desktop window needs Qt 6.10 or newer; this distribution has $qt_version."
     return 1
   fi
   if ! all_packages_available "$@"; then

@@ -25,7 +25,7 @@ Item {
     }
     // Held while it has the focus (see OutlineButton).
     activeFocusOnTab: (Navigation.allows(control) && visible && enabled && interactive) || activeFocus
-    // Qt 6.11 has the role of a switch; before it, the nearest one.
+    // Qt 6.11 has the role of a switch. Before it, the nearest one.
     Accessible.role: Accessible.Switch ?? Accessible.CheckBox
     Accessible.name: !Navigation.allows(control) || !visible || !interactive ? "" : accessibleName
     Accessible.focusable: Navigation.allows(control) && visible && interactive

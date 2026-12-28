@@ -91,7 +91,9 @@ Item {
             var counts = testContext.accessibilityCount();
             var role = button.Accessible.role;
             button.destroy();
-            compare(owned(counts, "harnessButton", "ObjectShow"), 1, JSON.stringify(counts.chains));
+            // Raised for a new control from Qt 6.11 on, the first with the role of a switch.
+            if (Accessible.Switch !== undefined)
+                compare(owned(counts, "harnessButton", "ObjectShow"), 1, JSON.stringify(counts.chains));
             compare(owned(counts, "harnessButton", "ObjectCreated"), 1, JSON.stringify(counts.chains));
             compare(role, Accessible.Button);
         }

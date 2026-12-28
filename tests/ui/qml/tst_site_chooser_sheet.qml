@@ -742,11 +742,11 @@ Item {
         // before has lost its own reason above it.
         function test_second_switch_refusal_scrolls_into_view() {
             root.height = 455
-            var long = "This site cannot start. " + "Check its receiver and its options in the editor first. ".repeat(4)
+            var longText = "This site cannot start. " + "Check its receiver and its options in the editor first. ".repeat(4)
             for (var n of ["East", "West", "Ridge"])
                 savedSystems.add({name: n, rrSid: 12, rrSiteId: 100 + n.length, siteName: n, sourceType: "usb", freqMhz: "853.0125"})
             sheet.openFor(0)
-            sheet.switchCheck = function (uid) { return uid !== savedSystems.get(0).uid ? long : "" }
+            sheet.switchCheck = function (uid) { return uid !== savedSystems.get(0).uid ? longText : "" }
             try {
                 sheet.sessionState = 2
                 sheet.currentSiteUid = savedSystems.get(0).uid

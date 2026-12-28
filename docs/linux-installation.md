@@ -70,7 +70,7 @@ Useful options:
   `auto` permits a build without Codec2; `off` disables it.
 - `--window auto|required|off` controls the desktop window `dsd-neo-gui` and the
   Qt packages it needs (default: `auto`). `auto` installs them and builds the
-  window where the distribution's Qt is 6.9 or newer, and otherwise says why not
+  window where the distribution's Qt is 6.10 or newer, and otherwise says why not
   and builds the terminal program alone. `required` fails there instead. `off`
   installs no Qt; use it on a machine without a desktop, where the packages
   (about 120 on Rocky Linux) are of no use. It does not remove a window an
@@ -102,7 +102,7 @@ Stream 10) provides RTL-SDR and SoapySDR but no libairspy. Their default
 `--radio auto` installation includes the backends the distro packages and omits
 the rest; `--radio required` requires all three and fails there.
 
-Ubuntu 24.04, Debian 13 and Debian 12 ship a Qt older than 6.9, so the desktop
+Ubuntu 24.04, Debian 13 and Debian 12 ship a Qt older than 6.10, so the desktop
 window is left out there; every other distribution in the matrix builds it.
 
 Run one Docker validation target:

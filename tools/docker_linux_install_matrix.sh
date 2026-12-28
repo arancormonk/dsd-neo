@@ -75,7 +75,7 @@ radio_mode_for_distro() {
   esac
 }
 
-# These ship a Qt older than the 6.9 the desktop window needs, so the installer leaves it out there.
+# These ship a Qt older than the 6.10 the desktop window needs, so the installer leaves it out there.
 window_mode_for_distro() {
   case "$1" in
     ubuntu-24.04 | debian-13 | debian-12) printf '%s\n' auto ;;

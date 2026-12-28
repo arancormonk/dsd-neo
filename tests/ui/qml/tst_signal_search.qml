@@ -1298,7 +1298,7 @@ Item {
             var panel = findChild(screen, "searchNowPanel");
             var base = model.status;
             var hit = base.hit;
-            var long = "Regional interoperability talkgroup band with a very long name";
+            var longText = "Regional interoperability talkgroup band with a very long name";
             var states = [
                 {tag: "searching", status: {phase: 1, rangeName: "Air band", hit: {}}},
                 {tag: "tuning", status: {phase: 2, hit: {}}},
@@ -1306,10 +1306,10 @@ Item {
                 {tag: "listening", status: {phase: 4}},
                 {tag: "held", status: {phase: 5}},
                 {tag: "paused", status: {phase: 6, hit: Object.assign({}, hit, {ended: true})}},
-                {tag: "long range name", status: {phase: 4, rangeName: long, livePowerValid: true, livePower: -47.2, hit: Object.assign({}, hit, {range: long})}},
+                {tag: "long range name", status: {phase: 4, rangeName: longText, livePowerValid: true, livePower: -47.2, hit: Object.assign({}, hit, {range: longText})}},
                 {tag: "three saved matches", status: {phase: 4, hit: Object.assign({}, hit, {knownNames: ["Warehouse", "Dock security", "Yard"], knownLabel: "Warehouse / Dock security / Yard"})}},
                 {tag: "unresolved", status: {phase: 4, hit: Object.assign({}, hit, {unresolved: true})}},
-                {tag: "longest detail", status: {phase: 4, hit: Object.assign({}, hit, {confirmed: true, protocol: "DMR", access: "CC 15 · " + long, tone: "CTCSS 250.3 Hz", targetText: "Target " + long, sourceText: "Source " + long,
+                {tag: "longest detail", status: {phase: 4, hit: Object.assign({}, hit, {confirmed: true, protocol: "DMR", access: "CC 15 · " + longText, tone: "CTCSS 250.3 Hz", targetText: "Target " + longText, sourceText: "Source " + longText,
                     site: longestSite, slot: 2, crypt: "ALG 84 · KID 0001"})}}
             ];
             var heights = [];
@@ -2811,9 +2811,9 @@ Item {
             return [{tag: "360", width: 360}, {tag: "410", width: 410}];
         }
         function test_fits_a_screen_built_mid_search(data) {
-            var long = "Northern industrial park repeater cluster by the harbour approach";
-            model.status = Object.assign({}, model.status, {phase: 4, rangeName: long,
-                hit: Object.assign({}, model.status.hit, {range: long, unresolved: false, confirmed: true, protocol: "DMR",
+            var longText = "Northern industrial park repeater cluster by the harbour approach";
+            model.status = Object.assign({}, model.status, {phase: 4, rangeName: longText,
+                hit: Object.assign({}, model.status.hit, {range: longText, unresolved: false, confirmed: true, protocol: "DMR",
                     access: "CC 15", tone: "CTCSS 250.3 Hz", targetText: "Target 1234567", sourceText: "Source 7654321",
                     site: "Site 3 · Net 12 · Northern industrial park", slot: 2, crypt: "ALG 21 · KID 0001"})});
             var component = Qt.createComponent(uiDir + "/SignalSearchScreen.qml");

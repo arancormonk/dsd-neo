@@ -262,9 +262,9 @@ Item {
             compare(t.y, s.y + s.h + 8, "the tabs 8 px below the strip");
             // Issue #646: the Listen tabs are fixed while that leaves the body half of Home at least; these landscape
             // phones are shorter, and there the tabs lead the body instead, at rest just where fixed ones would be.
-            var short = ["320 px landscape at 1", "320 px landscape at 1.3", "320 px landscape at 1.6",
+            var shortWindow = ["320 px landscape at 1", "320 px landscape at 1.3", "320 px landscape at 1.6",
                 "360 px landscape at 1.6"].indexOf(data.tag) >= 0;
-            compare(home.tabsFixed, !short, "the tabs fixed");
+            compare(home.tabsFixed, !shortWindow, "the tabs fixed");
             compare(home.tabsFixed, home.fixedExtent <= home.height / 2, "by the short-screen rule");
             if (home.tabsFixed) {
                 compare(b.y, t.y + t.h, "body below the tabs");

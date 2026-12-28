@@ -28937,7 +28937,7 @@ Qt frontend and desktop window (`cmake/QtUi.cmake`, `DSD_ENABLE_QT_UI`, default 
 - The cache holds AUTO, ON or OFF. The module resolves it once, before any subdirectory, into a normal variable of the same
   name that is only ON or OFF and covers the cache's. Every other file tests that variable, so AUTO never reaches a
   condition; read the cache's value with `$CACHE{DSD_ENABLE_QT_UI}`.
-- AUTO is ON when Qt is `DSD_QT_UI_MINIMUM` (6.9: `Main.qml` uses `SafeArea`) or newer with every component that is linked
+- AUTO is ON when Qt is `DSD_QT_UI_MINIMUM` (6.10, the oldest the Qt tests pass with) or newer with every component that is linked
   (`Test` too under `BUILD_TESTING`) and the `qmldir` of every QML module the screens import, directly or through the Basic
   style and Qt's own file dialog. Distributions package those modules apart from the libraries, and a missing one otherwise
   shows only when the window opens. A new linked component goes into the list in `QtUi.cmake`, a new module into

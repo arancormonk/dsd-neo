@@ -13,7 +13,7 @@ DSD-neo uses CMake as its primary build and installation system. Most users do n
 - [mbelib-neo](https://github.com/arancormonk/mbelib-neo) 2.6.16 or newer, which provides the voice codecs (the
   `mbe-neo` CMake package). See [Build mbelib-neo](#build-mbelib-neo). The Windows and Android builds get it through
   vcpkg (`vcpkg.json` and the `vcpkg-ports/mbe-neo` overlay), so they need no separate install.
-- Qt 6.9 or newer (Core, Gui, Network, Qml, Quick, QuickControls2, QuickDialogs2 and the QML modules they come with), only
+- Qt 6.10 or newer (Core, Gui, Network, Qml, Quick, QuickControls2, QuickDialogs2 and the QML modules they come with), only
   for the desktop window `dsd-neo-gui`, which is built when that Qt is found (`-DDSD_ENABLE_QT_UI`, see
   [Build Options](#build-options)). Without it you get the terminal program alone. The Android build pins the version in `tools/ci-dependency-pins.env`.
 - Optional libraries, each detected when it is installed:
@@ -187,7 +187,7 @@ Frontends and behavior:
 
 - `-DDSD_ENABLE_TERMINAL_UI=ON|OFF` — Build the ncurses/PDCurses terminal frontend (default ON).
 - `-DDSD_ENABLE_QT_UI=AUTO|ON|OFF` — Build the Qt Quick frontend in `src/ui/qt` and, off Android, the desktop window
-  `dsd-neo-gui`, installed next to `dsd-neo`. AUTO (the default) builds them when Qt 6.9 or newer is installed with every
+  `dsd-neo-gui`, installed next to `dsd-neo`. AUTO (the default) builds them when Qt 6.10 or newer is installed with every
   part they need, and configure prints a `Desktop window` line with the choice and what was missing; ON stops configure
   when Qt is missing or older; OFF never looks for it. With tests on, AUTO also wants Qt's Test module. The presets
   start a new build directory with OFF, except `dev-release` (AUTO) and `android-app` (ON). An existing build directory

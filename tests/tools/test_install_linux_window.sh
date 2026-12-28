@@ -76,17 +76,17 @@ for entry in apt:qml6-module-qtquick-dialogs dnf:qt6-qtdeclarative-devel zypper:
   apk:qt6-qtdeclarative-dev pacman:qt6-declarative; do
   manager=${entry%%:*}
   package=${entry#*:}
-  for version in 6.9.0 6.12.1 7.0.0; do
+  for version in 6.10.0 6.12.1 7.0.0; do
     try "$manager" "$version" ""
     [[ "$rc" -eq 98 ]] || fail "$manager with Qt $version: ended with $rc before the first download"
     installed || fail "$manager with Qt $version: the window's packages were not installed"
     grep -E "(install|add|-S) .*$package" "$WORK/asked" > /dev/null || fail "$manager: $package was not installed"
   done
-  for version in 5.15.2 6.4.2 6.8.2; do
+  for version in 5.15.2 6.4.2 6.9.3; do
     try "$manager" "$version" ""
     [[ "$rc" -eq 98 ]] || fail "$manager with Qt $version: ended with $rc before the first download"
     ! installed || fail "$manager with Qt $version: installed a Qt the window cannot use"
-    grep -F "needs Qt 6.9 or newer; this distribution has ${version%.*}." "$WORK/output" > /dev/null ||
+    grep -F "needs Qt 6.10 or newer; this distribution has ${version%.*}." "$WORK/output" > /dev/null ||
       fail "$manager with Qt $version: did not say why there is no window"
   done
   try "$manager" 6.12.1 "$package"
