@@ -164,6 +164,7 @@ Item {
 
     ListView {
         id: activityList
+        Component.onCompleted: Desktop.scrollBar(activityList)
         objectName: "activityList"
 
         anchors.top: headerScroll.bottom

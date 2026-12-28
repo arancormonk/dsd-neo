@@ -1485,6 +1485,7 @@ Window {
         // that no control wants ends at what holds them all. Android's Back comes to the window itself.
         if (Desktop.on)
             contentItem.Keys.forwardTo = [safeArea];
+        Desktop.shortcutsFor(mainRoot, nav);
         mainRoot.pruneScanCompanions();
         updateSystemBars();
         adoptReattachedSession();

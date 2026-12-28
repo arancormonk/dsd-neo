@@ -99,6 +99,7 @@ Item {
 
     ListView {
         id: entryList
+        Component.onCompleted: Desktop.scrollBar(entryList, true)
         objectName: "fileBrowserList"
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter

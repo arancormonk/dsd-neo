@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 
 // Keeps a newest-first ListView showing its newest row.
 //
@@ -75,7 +76,7 @@ Item {
         // content away from the press position the Flickable recorded when the
         // finger went down, and the reader's next drag starts by snapping back to
         // it — so wait for the release instead.
-        if (touch.active) {
+        if (root.isHeld()) {
             root.deferred = true
             return
         }
@@ -164,7 +165,7 @@ Item {
         }
         var atStart = offset <= -oldHeight + 0.5
         var next = end + (atStart ? -header.height : offset - (root.anchorDepth - oldDepth))
-        if (touch.active) {
+        if (root.isHeld()) {
             // Applied on release; the view keeps whatever ListView left it at.
             root.pendingShift += root.list.contentY - next
             return
@@ -186,10 +187,8 @@ Item {
         // to be; the pin they never saw, and a header correction owed from under
         // the press, are theirs to drop.
         function onMovingChanged() {
-            if (root.list.moving) {
-                root.deferred = false
-                root.pendingShift = 0
-            }
+            if (root.list.moving)
+                root.dropOwed()
         }
 
         function onHeaderItemChanged() {
@@ -225,17 +224,35 @@ Item {
 
         parent: root.list
 
-        onActiveChanged: {
-            if (touch.active)
-                return
-            if (root.pendingShift !== 0) {
-                root.list.contentY -= root.pendingShift
-                root.pendingShift = 0
-                root.noteOffset()
-            }
-            if (root.deferred)
-                afterRelease.restart()
+        onActiveChanged: root.settleHeld()
+    }
+    // A desktop's scroll bar takes the press on it for itself, so the handler above never sees that one.
+    readonly property var bar: Desktop.on ? root.list.T.ScrollBar.vertical : null
+    // Asked, not bound: a binding could still hold the old answer in the very handler that says it changed.
+    function isHeld() {
+        return touch.active || (root.bar !== null && root.bar.pressed)
+    }
+    onBarChanged: {
+        if (!root.bar)
+            return
+        root.bar.pressedChanged.connect(root.settleHeld)
+        root.bar.thumbMoved.connect(root.dropOwed)
+    }
+    // The reader decides where to be: a pin never seen, and a header correction owed from under the press, are dropped.
+    function dropOwed() {
+        root.deferred = false
+        root.pendingShift = 0
+    }
+    function settleHeld() {
+        if (root.isHeld())
+            return
+        if (root.pendingShift !== 0) {
+            root.list.contentY -= root.pendingShift
+            root.pendingShift = 0
+            root.noteOffset()
         }
+        if (root.deferred)
+            afterRelease.restart()
     }
 
     // The deferred calls run from timers this object owns rather than

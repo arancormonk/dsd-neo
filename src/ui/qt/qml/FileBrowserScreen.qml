@@ -951,6 +951,7 @@ Item {
         }
         Flickable {
             id: crumbList
+            Component.onCompleted: Desktop.scrollBarUnder(crumbList)
             objectName: "fileBrowserCrumbs"
             parent: screen.compactHeader ? header : crumbSlot
             x: screen.compactHeader ? backButton.width + 14 : (crumbSlot.width - width) / 2

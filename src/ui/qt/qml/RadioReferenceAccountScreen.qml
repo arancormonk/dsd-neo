@@ -53,6 +53,7 @@ FocusScope {
     }
 
     PlexFlickable {
+        barBeside: true
         anchors.top: header.bottom
         anchors.left: parent.left
         anchors.right: parent.right

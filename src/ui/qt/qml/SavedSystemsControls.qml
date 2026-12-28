@@ -382,6 +382,7 @@ Column {
             id: systemsSearch
 
             objectName: "systemsSearch"
+            takesFind: true
             width: searchBar.stacked ? parent.width : parent.width - sortPill.width - Theme.gap
             height: implicitHeight
             label: qsTr("Search saved systems")

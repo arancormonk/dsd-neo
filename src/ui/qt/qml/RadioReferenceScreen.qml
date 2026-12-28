@@ -818,6 +818,7 @@ Item {
         PlexTextField {
             id: placeSearch
             objectName: "browseSearch"
+            takesFind: true
             width: parent.width
             label: qsTr("Search %1").arg(browseSheet.title)
             placeholderText: label
@@ -1466,6 +1467,7 @@ Item {
                     PlexTextField {
                         // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
                         objectName: "radioReferenceSiteSearch"
+                        takesFind: true
 
                         width: parent.width - 2 * Theme.cardPadding
                         x: Theme.cardPadding

@@ -1587,6 +1587,14 @@ Item {
                 }
             }
 
+            // KEYBOARD (a desktop window)
+            Loader {
+                active: Desktop.on
+                visible: active
+                width: parent.width
+                sourceComponent: SettingsShortcuts {}
+            }
+
             // ABOUT & SUPPORT
             UiPanel {
                 width: parent.width

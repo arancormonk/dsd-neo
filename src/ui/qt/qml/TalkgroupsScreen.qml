@@ -240,6 +240,7 @@ Item {
     PlexTextField {
         id: search
         objectName: "talkgroupSearch"
+        takesFind: true
 
         anchors.top: countLabel.bottom
         anchors.left: parent.left
@@ -253,6 +254,7 @@ Item {
 
     ListView {
         id: chips
+        Component.onCompleted: Desktop.scrollBarUnder(chips)
         objectName: "talkgroupChips"
 
         anchors.top: search.bottom
@@ -368,6 +370,7 @@ Item {
 
     ListView {
         id: grid
+        Component.onCompleted: Desktop.scrollBar(grid, true)
         objectName: "talkgroupGrid"
 
         anchors.top: bulkActions.bottom

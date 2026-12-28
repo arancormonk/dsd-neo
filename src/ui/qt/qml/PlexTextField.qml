@@ -12,6 +12,12 @@ Rectangle {
     property alias placeholderText: placeholder.text
     property alias inputMethodHints: input.inputMethodHints
     property alias input: input
+    // The field Ctrl+F goes to on a desktop, while its screen is the one in use.
+    property bool takesFind: false
+    Component.onCompleted: {
+        if (takesFind)
+            Desktop.find(control);
+    }
     property bool mono: false
     property string label: placeholderText
     property string hint: ""
@@ -168,6 +174,7 @@ Rectangle {
     }
 
     GatedTapHandler {
+        hoverable: false
         enabled: Navigation.allows(control) && control.enabled
         onAllowedTap: input.forceActiveFocus()
     }

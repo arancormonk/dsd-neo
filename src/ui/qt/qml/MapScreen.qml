@@ -404,6 +404,7 @@ Item {
     PlexFlickable {
         id: promptScroll
         objectName: "mapTilesPromptScroll"
+        barBeside: true
         accessibleName: qsTr("Map tiles prompt")
         x: Theme.screenPadding
         y: chrome.y + chrome.height + 10
@@ -568,6 +569,7 @@ Item {
                 }
             }
             GatedTapHandler {
+                hoverable: false
                 onAllowedTap: function (eventPoint) {
                     screen.tapAt(eventPoint.position.x, eventPoint.position.y);
                 }
@@ -643,6 +645,7 @@ Item {
         PlexFlickable {
             id: status
             objectName: "mapStatus"
+            barBeside: true
             accessibleName: qsTr("Map status")
             visible: screen.mapShown
             readonly property real chipMinimum: 240
@@ -1062,6 +1065,7 @@ Item {
             }
         }
         GatedTapHandler {
+            enabled: screen.attributionLinked
             onAllowedTap: attribution.activate()
         }
     }

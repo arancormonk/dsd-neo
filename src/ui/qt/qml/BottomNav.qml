@@ -12,6 +12,15 @@ Rectangle {
     property int currentIndex: 0
     property bool vertical: false
     signal selected(int index)
+    /** Go to tab @a index, unless something covers the tabs. */
+    function choose(index) {
+        if (!Navigation.allows(nav) || !nav.visible)
+            return;
+        // Issue #718: leaving a screen finishes the word being typed
+        // there, and its field's editing, first.
+        Navigation.commitComposing(true);
+        nav.selected(index);
+    }
 
     height: vertical && parent ? parent.height : Math.max(62, Theme.fontSize(11) + 46)
     color: Theme.dark ? Theme.bg : Theme.panel
@@ -58,12 +67,8 @@ Rectangle {
                 Accessible.ignored: !navigationAllowed || !visible
                 Accessible.onPressAction: choose()
                 function choose() {
-                    if (!enabled || !Navigation.allows(nav) || !nav.visible)
-                        return;
-                    // Issue #718: leaving a screen finishes the word being typed
-                    // there, and its field's editing, first.
-                    Navigation.commitComposing(true);
-                    nav.selected(index);
+                    if (enabled)
+                        nav.choose(index);
                 }
                 Keys.onPressed: function (event) {
                     if (Navigation.activationPress(event, Window.activeFocusItem))

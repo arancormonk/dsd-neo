@@ -49,6 +49,7 @@ Item {
 
     ListView {
         id: rows
+        Component.onCompleted: Desktop.scrollBar(rows)
         objectName: "mapList"
 
         anchors.top: parent.top
@@ -385,6 +386,7 @@ Item {
                 Navigation.activationRelease(event);
             }
             GatedTapHandler {
+                enabled: !row.gap
                 onAllowedTap: row.activate()
             }
             SpeechPacer {

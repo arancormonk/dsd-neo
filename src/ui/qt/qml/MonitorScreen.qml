@@ -2403,6 +2403,7 @@ Item {
     // The one scrolling surface: the list header, then the recent calls.
     ListView {
         id: recentList
+        Component.onCompleted: Desktop.scrollBar(recentList, true)
 
         // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
         objectName: "recentCallsList"

@@ -37,6 +37,15 @@ TapHandler {
     /** The key the press now held began on; null with none taken. */
     property var keyAtPress: null
 
+    /** Whether a mouse over the control shows it as one to click; false for a picture, a field, or a control only held. */
+    property bool hoverable: true
+    /** What that shade lies over: the handler's item, or a part of it where that one is a Row, Column or Flow. */
+    property Item shadeOver: parent
+    Component.onCompleted: {
+        if (hoverable)
+            Desktop.hover(handler.shadeOver, handler);
+    }
+
     /** tapped(), for a tap whose press began, and which ends, while the gate item can take input. */
     signal allowedTap(var eventPoint, int button)
     /** longPressed(), likewise. */

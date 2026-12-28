@@ -941,6 +941,8 @@ Rectangle {
                     font.pixelSize: Theme.fontSize(13)
                 }
                 ListView {
+                    id: targetPreview
+                    Component.onCompleted: Desktop.scrollBar(targetPreview)
                     objectName: "scanTargetPreview"
                     width: parent.width
                     height: Math.min(320, contentHeight)
@@ -959,7 +961,7 @@ Rectangle {
                         readonly property string typeText: protocol.id === undefined ? String(modelData.type || "")
                             : /-trunk$/.test(modelData.type) ? qsTr("%1 trunked").arg(protocol.label) : protocol.label
 
-                        width: ListView.view.width
+                        width: ListView.view.width - Desktop.barRoom
                         padding: 6
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap

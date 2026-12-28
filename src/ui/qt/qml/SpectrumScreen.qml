@@ -166,6 +166,33 @@ Item {
         spectrum.viewOffsetHz = screen.panStartOffsetHz - ((dx / width) * spectrum.viewSpanHz);
     }
 
+    /** Fingers or a button have the view. What a drag leaves over at its end retunes, so nothing else moves it then. */
+    readonly property bool viewHeld: tuneTap.pressed || pan.active || pinch.active
+
+    /**
+     * The mouse wheel turned by @a angle (120 a notch, away from the user positive) at @a xFraction of
+     * the view: zoom about the pointer, two notches to double or halve.
+     */
+    function applyWheelZoom(angle, xFraction) {
+        if (viewHeld)
+            return;
+        screen.stopSweep();
+        spectrum.zoomToAnchored(spectrum.zoom * Math.pow(2, angle / 240), xFraction);
+        spectrum.clearOvershoot();
+    }
+
+    /**
+     * The wheel turned sideways, or with Shift held: move the view a tenth of its width a notch. It stops at
+     * the end of what the receiver hears and never retunes, which only a drag past that end asks for.
+     */
+    function applyWheelPan(angle) {
+        if (viewHeld)
+            return;
+        screen.stopSweep();
+        spectrum.viewOffsetHz = spectrum.viewOffsetHz - angle / 120 * 0.1 * spectrum.viewSpanHz;
+        spectrum.clearOvershoot();
+    }
+
     /**
      * Settle a finished pan: at most one retune, and only if it ran off the edge.
      *
@@ -416,6 +443,7 @@ Item {
                 spacing: 6
 
                 LiveText {
+                    id: readout
                     objectName: "spectrumCenterReadout"
                     // A drag moves it on every frame; where the radio lands is heard at once,
                     // except a scan's hop (Util.tuneStep), read at the readings' pace.
@@ -443,6 +471,7 @@ Item {
 
             GatedTapHandler {
                 objectName: "spectrumGoToOpen"
+                shadeOver: readout // its own item is a Column, which would lay the shade out as a line of its own
                 enabled: screen.goToAllowed
                 onAllowedTap: goToSheet.open(screen.tunedHz)
             }
@@ -723,6 +752,7 @@ Item {
             id: gestureArea
 
             objectName: "spectrumTapArea"
+            Component.onCompleted: Desktop.wheel(screen, gestureArea)
             anchors.top: statusStrip.bottom
             anchors.topMargin: 4
             anchors.left: parent.left
@@ -843,6 +873,8 @@ Item {
             // peak near it. The gate is an affordance only — the engine refuses the
             // tune on its own if trunking took the tuner in the meantime.
             GatedTapHandler {
+                id: tuneTap
+                hoverable: false
                 enabled: !screen.viewOnly && spectrum.hasData
                 onAllowedTap: function (eventPoint) {
                     // Touching the spectrum is taking over; a sweep that carried on

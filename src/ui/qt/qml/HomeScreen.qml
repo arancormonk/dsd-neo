@@ -1809,6 +1809,7 @@ Item {
                             // Long-press manages the card: the design keeps card faces clean,
                             // so destructive actions hide behind the press.
                             GatedTapHandler {
+                                hoverable: false
                                 acceptedButtons: Qt.LeftButton
                                 enabled: !entry.parked
                                 onAllowedLongPress: screen.manageCard(entry.leadUid, card.name, entry.rrLinked, card.hasSites, entry.playUid)
@@ -2415,6 +2416,7 @@ Item {
         }
         ListView {
             id: recentList
+            Component.onCompleted: Desktop.scrollBar(recentList)
             objectName: "homeRecentList"
             anchors.top: recentTitle.bottom
             anchors.left: parent.left

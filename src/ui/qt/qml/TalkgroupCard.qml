@@ -137,6 +137,7 @@ Rectangle {
         }
     }
     GatedTapHandler {
+        hoverable: false
         onAllowedLongPress: card.editRequested()
     }
 }

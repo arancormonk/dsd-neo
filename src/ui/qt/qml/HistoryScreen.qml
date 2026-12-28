@@ -591,6 +591,7 @@ Item {
             PlexTextField {
                 id: search
                 objectName: "historySearch"
+                takesFind: true
                 Binding {
                     target: search
                     property: "text"
@@ -730,6 +731,7 @@ Item {
 
     ListView {
         id: logList
+        Component.onCompleted: Desktop.scrollBar(logList)
 
         // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
         objectName: "callLogList"

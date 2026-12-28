@@ -51,6 +51,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QIODevice>
+#include <QInputDevice>
 #include <QInputMethodEvent>
 #include <QJSEngine>
 #include <QJSValue>
@@ -64,6 +65,7 @@
 #include <QMetaProperty>
 #include <QPoint>
 #include <QPointF>
+#include <QPointingDevice>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
@@ -79,6 +81,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
+#include <QWheelEvent>
 #include <QXmlStreamReader>
 #include <QtQuickTest>
 #include <algorithm>
@@ -6972,6 +6975,31 @@ class Setup : public QObject {
      *
      * @param qmlFiles File names under src/ui/qt/qml, as the tests load them.
      */
+    /**
+     * @brief Two fingers over @p item at @p x, @p y: one gesture of @p steps updates of @p dx, @p dy pixels each, told in
+     * pixels alone, as some touchpads do. QtTest has only the mouse's wheel.
+     */
+    Q_INVOKABLE void
+    scrollTouchpad(QQuickItem* item, qreal x, qreal y, int dx, int dy, int steps) {
+        QQuickWindow* window = item != nullptr ? item->window() : nullptr;
+        if (window == nullptr) {
+            return;
+        }
+        static const QPointingDevice pad(QStringLiteral("test touchpad"), 7701, QInputDevice::DeviceType::TouchPad,
+                                         QPointingDevice::PointerType::Finger,
+                                         QInputDevice::Capability::Position | QInputDevice::Capability::Scroll
+                                             | QInputDevice::Capability::PixelScroll,
+                                         2, 0);
+        const QPointF at = item->mapToScene(QPointF(x, y));
+        for (int i = 0; i <= steps + 1; i++) {
+            const bool moves = i > 0 && i <= steps;
+            const Qt::ScrollPhase phase = i == 0 ? Qt::ScrollBegin : moves ? Qt::ScrollUpdate : Qt::ScrollEnd;
+            QWheelEvent event(at, window->mapToGlobal(at), moves ? QPoint(dx, dy) : QPoint(), QPoint(), Qt::NoButton,
+                              Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, &pad);
+            QCoreApplication::sendEvent(window, &event);
+        }
+    }
+
     /** @brief Frequency of the canned spectrum's peak, so a case need not hard-code it. */
     Q_INVOKABLE double
     // cppcheck-suppress functionStatic // Qt meta-object entry point must remain an instance method.

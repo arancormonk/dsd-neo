@@ -99,6 +99,7 @@ Item {
 
     ListView {
         id: list
+        Component.onCompleted: Desktop.scrollBar(list, true)
         anchors.top: controls.bottom
         anchors.left: parent.left
         anchors.right: parent.right
