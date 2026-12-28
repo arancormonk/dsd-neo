@@ -664,7 +664,8 @@ Column {
         decoderHost.saveRecording(saveSelectionMap, reference);
     }
     // A desktop's save runs on, to a slow network folder for long, and can be stopped; Android's cannot.
-    readonly property bool saveStoppable: Desktop.on && saveSelection > 0 && saveReference.length > 0
+    // Only where the recording it saves is the one shown: another's button says nothing of it.
+    readonly property bool saveStoppable: Desktop.on && saveSelection > 0 && saveReference.length > 0 && !!part && part.path === savePath
     property bool saveStopping: false
     function stopSave() {
         saveStopping = true;

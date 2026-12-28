@@ -895,7 +895,7 @@ Item {
                             required property var modelData
                             objectName: "searchSource_" + modelData.key
                             // A running session's receiver shows whatever it is.
-                            visible: Desktop.opens(modelData.key) || (selected && (Desktop.hasReceiver || screen.sessionActive))
+                            visible: Desktop.opens(modelData.key) || selected
                             text: modelData.label
                             selected: screen.sourceType === modelData.key
                             onClicked: screen.sourceType = modelData.key

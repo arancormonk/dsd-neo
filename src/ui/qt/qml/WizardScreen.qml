@@ -396,7 +396,7 @@ Item {
         editRow = -1;
         editSiteLabel = "";
         step = 0;
-        sourceType = Desktop.hasReceiver ? Desktop.firstKind(preferNetwork ? "rtltcp" : "usb") : "udp";
+        sourceType = Desktop.firstKind(preferNetwork ? "rtltcp" : "usb") || "udp";
         hostField.text = defaultHostFor(sourceType);
         portField.text = defaultPortFor(sourceType);
         wizard.fileText = "";

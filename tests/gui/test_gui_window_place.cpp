@@ -328,6 +328,30 @@ test_filling_the_second_screen(const QString& file) {
     check("second screen: and back", window.geometry() == QRect(1950, 80, 700, 600));
 }
 
+/* Filling the screen, it goes to the other one, as a desktop's own key for that moves it: it opens there again. */
+void
+test_filling_another_screen(const QString& file) {
+    WindowPlaceKeeper::write(file, {QSize(700, 600), QPoint(100, 80), Fill::Maximized, QMargins(2, 2, 2, 2)});
+    const QRect second = QGuiApplication::screens().value(1)->geometry();
+    for (int i = 0; i < 2; i++) {
+        QWindow window;
+        window.setMinimumSize(QSize(420, 560));
+        WindowPlaceKeeper keeper(&window, file);
+        keeper.open();
+        run_for(600);
+        if (i == 0) {
+            window.setScreen(QGuiApplication::screens().value(1)); // all of the move this platform can show
+            run_for(600);
+        } else {
+            check("another screen: filled",
+                  second.contains(window.geometry()) && (window.windowStates() & Qt::WindowMaximized) != 0);
+        }
+    }
+    const std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
+    check("another screen: its own size stays",
+          place && place->size == QSize(700, 600) && place->position && second.contains(*place->position));
+}
+
 /* Two screens of known sizes, whatever the machine has: a list the offscreen platform reads from the current folder. */
 bool
 two_screens(const QTemporaryDir& dir) {
@@ -340,11 +364,15 @@ two_screens(const QTemporaryDir& dir) {
     if (!dir.isValid() || !QDir::setCurrent(dir.path())) {
         return false;
     }
+    for (const char* name : {"QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_ENABLE_HIGHDPI_SCALING", "QT_FONT_DPI",
+                             "QT_USE_PHYSICAL_DPI", "QT_SCALE_FACTOR_ROUNDING_POLICY"}) {
+        qunsetenv(name);
+    }
     FILE* fp = dsd_fopen_private("screens.json", "wb");
     const auto size = static_cast<size_t>(screens.size());
     const bool written = fp != nullptr && fwrite(screens.constData(), 1, size, fp) == size;
     return fp != nullptr && fclose(fp) == 0 && written
-           && qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screens.json") && qunsetenv("QT_SCALE_FACTOR");
+           && qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screens.json");
 }
 
 } // namespace
@@ -363,6 +391,7 @@ main(int argc, char** argv) {
     test_a_window(dir.filePath(QStringLiteral("window.ini")));
     test_filling_and_put_away(dir.filePath(QStringLiteral("away.ini")));
     test_the_real_frame(dir.filePath(QStringLiteral("frame.ini")));
+    test_filling_another_screen(dir.filePath(QStringLiteral("another.ini")));
     test_filling_the_second_screen(dir.filePath(QStringLiteral("second.ini")));
     (void)QDir::setCurrent(start); // Windows removes no folder a program is in
     if (g_failures == 0) {

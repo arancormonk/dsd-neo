@@ -688,6 +688,12 @@ Item {
             compare(button.text, data.desktop ? "Cancel save" : "Save to file");
             compare(button.enabled, data.desktop);
             if (data.desktop) {
+                // Another recording shown meanwhile has no button for this one's save.
+                var path = player.savePath;
+                player.savePath = "/another.wav";
+                compare(button.text, "Save to file");
+                verify(!button.enabled);
+                player.savePath = path;
                 tap("recordingSave");
                 compare(lastHostCall().name, "cancelRecordingTransfer");
                 verify(!button.enabled, "once");

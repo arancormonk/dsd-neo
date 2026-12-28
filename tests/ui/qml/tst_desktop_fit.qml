@@ -301,6 +301,8 @@ Item {
             verify(named("exploreNoReceiver").visible);
             verify(!item.ready());
             load("SignalSearchScreen.qml");
+            item.seed("rtltcp", "192.168.1.10", 1234); // as Home opens it
+            verify(!named("searchPort").visible);
             verify(named("searchNoReceiver").visible);
             verify(!named("searchSource_usb").visible, "nothing to choose");
             verify(!named("searchStartPause").enabled);
@@ -308,6 +310,8 @@ Item {
             item.openFor(-1);
             verify(named("scanNoReceiver").visible);
             verify(!named("scanSource_usb").visible);
+            item.setDraft("name", "Night");
+            verify(!item.validate(), "nothing to scan with");
         }
 
         // The app's receiver can come from another computer's backup: a new system does not start on one this build lacks.

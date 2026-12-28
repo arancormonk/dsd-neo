@@ -554,6 +554,10 @@ Rectangle {
             showValidation(qsTr("Name this scan list."), nameField);
             return false;
         }
+        if (!draft.sourceType) {
+            showValidation(Desktop.noReceiverText); // a new list has nothing to scan with here
+            return false;
+        }
         if (!validateTunerSettings() || !validateEntrySettings())
             return false;
         // Gate r1 F7: Save holds the list to its own tuner, as it is stored; what
@@ -993,8 +997,7 @@ Rectangle {
                     DecodeChip {
                         required property var modelData
                         objectName: "scanSource_" + modelData.value
-                        // A saved list's own stays in sight; a new one has none this build does not open.
-                        visible: Desktop.opens(modelData.value) || (selected && (Desktop.hasReceiver || screen.editRow >= 0))
+                        visible: Desktop.opens(modelData.value) || selected
                         text: modelData.label
                         selected: screen.draft.sourceType === modelData.value
                         onClicked: {

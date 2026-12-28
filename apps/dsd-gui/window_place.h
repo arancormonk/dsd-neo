@@ -80,6 +80,7 @@ class WindowPlaceKeeper : public QObject {
     void settleLatest();
     void fitToFrame();
     void note();
+    void noteScreen();
     void keep(const QRect& normal);
 
     QPointer<QWindow> m_window;

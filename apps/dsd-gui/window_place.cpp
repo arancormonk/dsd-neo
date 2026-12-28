@@ -27,6 +27,8 @@ constexpr int kSettleMs = 400;
 constexpr uint64_t kStoodMs = 50;
 /* As much of the window's top as it takes to get hold of it. */
 constexpr QSize kHandle(120, 24);
+/* How far from a screen's corner a window is put that has had no place there. */
+constexpr int kFromCorner = 40;
 /* No screen is this large: a size or position beyond it is a damaged file's. */
 constexpr int kLargest = 32767;
 
@@ -50,6 +52,16 @@ fill_of(Qt::WindowStates states) {
         return WindowPlace::Fill::FullScreen;
     }
     return (states & Qt::WindowMaximized) != 0 ? WindowPlace::Fill::Maximized : WindowPlace::Fill::None;
+}
+
+/* What each of @p screens has free for windows. */
+QList<QRect>
+free_areas(const QList<QScreen*>& screens) {
+    QList<QRect> areas;
+    for (const QScreen* screen : screens) {
+        areas.append(screen->availableGeometry());
+    }
+    return areas;
 }
 
 /* Whether the window is on the screen at a size of its own. */
@@ -115,15 +127,11 @@ WindowPlaceKeeper::open() {
         return;
     }
     const QList<QScreen*> known = QGuiApplication::screens(); // the main one is first
-    QList<QRect> screens;
-    for (const QScreen* screen : known) {
-        screens.append(screen->availableGeometry());
-    }
     std::optional<WindowPlace> saved = read(m_file);
     if (saved && !positions_known()) {
         saved->position.reset(); // of another session, which could tell it
     }
-    m_place = place_to_open(saved, screens, m_window->minimumSize());
+    m_place = place_to_open(saved, free_areas(known), m_window->minimumSize());
     // Before there is a platform window: it is made there, so one that opens filling the screen fills that one and goes
     // back to this place.
     m_window->resize(m_place.size);
@@ -137,6 +145,7 @@ WindowPlaceKeeper::open() {
     connect(m_window, &QWindow::xChanged, this, &WindowPlaceKeeper::changed);
     connect(m_window, &QWindow::yChanged, this, &WindowPlaceKeeper::changed);
     connect(m_window, &QWindow::windowStateChanged, this, &WindowPlaceKeeper::changed);
+    connect(m_window, &QWindow::screenChanged, this, &WindowPlaceKeeper::changed);
     switch (m_place.fill) {
         case WindowPlace::Fill::Maximized: m_window->showMaximized(); break;
         case WindowPlace::Fill::FullScreen: m_window->showFullScreen(); break;
@@ -207,7 +216,24 @@ WindowPlaceKeeper::note() {
     if ((m_window->windowStates() & Qt::WindowMinimized) == 0) { // put away, it comes back as it was
         m_place.fill = fill_of(m_window->windowStates());
     }
+    noteScreen();
     write(m_file, m_place);
+}
+
+/* A window filling a screen can be moved to another without having a place of its own there: it is given one, near that
+ * screen's corner, so it opens there again. */
+void
+WindowPlaceKeeper::noteScreen() {
+    const QScreen* screen = m_window->screen();
+    if (m_place.fill == WindowPlace::Fill::None || screen == nullptr || !positions_known()) {
+        return;
+    }
+    const QList<QScreen*> known = QGuiApplication::screens();
+    const WindowPlace next = place_to_open(m_place, free_areas(known), m_window->minimumSize());
+    if (!next.position || known.value(next.screen) != screen) {
+        const QPoint corner = screen->availableGeometry().topLeft();
+        m_place.position = corner + QPoint(m_place.frame.left() + kFromCorner, m_place.frame.top() + kFromCorner);
+    }
 }
 
 std::optional<WindowPlace>
