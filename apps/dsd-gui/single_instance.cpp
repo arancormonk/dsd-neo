@@ -63,7 +63,7 @@ server_name(const QString& key) {
     // Not QStandardPaths' runtime folder: where there is none it makes one in the temp folder, and leaves it. Nor the temp
     // folder, which two starts can have set differently.
     const QString runtime = QFile::decodeName(dsd_env_value("XDG_RUNTIME_DIR").c_str());
-    const QString path = runtime + QLatin1Char('/') + name;
+    QString path = runtime + QLatin1Char('/') + name;
     if (QDir::isAbsolutePath(runtime) && QFileInfo(runtime).isDir() && QFile::encodeName(path).size() <= kRoom) {
         return path;
     }
@@ -82,7 +82,7 @@ noted_name(const QString& lockPath, const QString& otherwise) {
     QFile note(note_path(lockPath));
     // A named pipe there would wait for a writer.
     const bool readable = QFileInfo(note).isFile() && note.open(QIODevice::ReadOnly);
-    QString name = readable ? QString::fromUtf8(note.read(kLongestNote)) : QString();
+    const QString name = readable ? QString::fromUtf8(note.read(kLongestNote)) : QString();
     return name.isEmpty() ? otherwise : name;
 }
 

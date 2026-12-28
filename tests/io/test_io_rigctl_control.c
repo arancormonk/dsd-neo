@@ -597,6 +597,15 @@ test_connect_bounded_cancel_and_failures_close_the_socket(void) {
     assert(ConnectBounded("nowhere.invalid", 7360, 0, NULL, NULL) == 86);
     assert(g_resolve_count == 2);
 
+    /* No socket to be had: that error, not the failed lookup's 0. */
+    reset_stubs();
+    g_create_result = DSD_INVALID_SOCKET;
+    g_send_errno = 4712;
+    g_error_set = 0;
+    assert(ConnectBounded("audio.example", 7360, 1, NULL, NULL) == DSD_INVALID_SOCKET);
+    assert(g_error_set == 4712);
+    g_send_errno = 0;
+
     reset_stubs();
     assert(ConnectBounded("", 7361, 1, NULL, NULL) == DSD_INVALID_SOCKET);
     assert(ConnectBounded("audio.example", 0, 1, NULL, NULL) == DSD_INVALID_SOCKET);

@@ -16,10 +16,10 @@
 
 namespace dsd_gui {
 
-/* Self-contained: the app's own screens need the stores this start could not have. */
+/* Self-contained: the app's own screens need the stores this start could not have, and the Qt Quick Controls module, whose
+   absence can be what there is to say. */
 static const char k_window[] = R"(
 import QtQuick
-import QtQuick.Controls.Basic
 
 Window {
     id: root
@@ -45,13 +45,37 @@ Window {
             Accessible.role: Accessible.AlertMessage
             Accessible.name: text
         }
-        Button {
+        Rectangle {
             anchors.right: parent.right
-            text: qsTr("Close")
+            width: label.implicitWidth + 32
+            height: Math.max(40, label.implicitHeight + 16)
+            radius: 6
+            color: area.pressed ? "#2a3140" : area.containsMouse ? "#222836" : "#1a1f2a"
+            border.width: activeFocus ? 2 : 1
+            border.color: activeFocus ? "#4fd1e0" : "#5a6375"
             focus: true
-            onClicked: root.close()
+            Keys.onSpacePressed: root.close()
             Keys.onReturnPressed: root.close()
+            Keys.onEnterPressed: root.close()
             Keys.onEscapePressed: root.close()
+            Accessible.role: Accessible.Button
+            Accessible.name: label.text
+            Accessible.focusable: true
+            Accessible.onPressAction: root.close()
+            Text {
+                id: label
+                anchors.centerIn: parent
+                text: qsTr("Close")
+                color: "#e8eaf0"
+                font.pixelSize: 15
+                Accessible.ignored: true
+            }
+            MouseArea {
+                id: area
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: root.close()
+            }
         }
     }
 }
