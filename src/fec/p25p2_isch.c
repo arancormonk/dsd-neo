@@ -4,7 +4,7 @@
  */
 /*-------------------------------------------------------------------------------
  * p25p2_isch.c
- * P25 Phase 2 I-ISCH codeword table, moved from ez.cpp
+ * P25 Phase 2 I-ISCH codeword table (its lookup is in p25p2_fec.cpp)
  *
  * original copyrights for portions used below (OP25)
  *

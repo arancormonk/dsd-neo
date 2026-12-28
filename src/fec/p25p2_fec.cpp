@@ -3,7 +3,7 @@
  * Copyright (C) 2025 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 /*-------------------------------------------------------------------------------
- * ez.cpp
+ * p25p2_fec.cpp
  * P25 Phase 2 Reed-Solomon codes and ISCH map lookup
  *
  * original copyrights for portions used below (OP25)
@@ -14,7 +14,7 @@
 
 #include <climits>
 #include <dsd-neo/fec/ReedSolomon.hpp>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/fec/p25p2_isch.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <stddef.h>
@@ -196,7 +196,7 @@ rs28_encode(const Rs28Layout& layout, const int* payload, int* parity) {
  * @return Number of symbols corrected (erasures that held the right value not counted), or < 0 on failure.
  */
 int
-ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasures) {
+p25p2_rs_ess(int payload[96], int parity[168], const int* erasures, int n_erasures) {
     return rs28_decode_list(kEssLayout, payload, parity, erasures, n_erasures, 0);
 }
 
@@ -210,7 +210,7 @@ ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasure
  * @return Number of sent symbols corrected, or < 0 on failure.
  */
 int
-ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_erasures) {
+p25p2_rs_facch(int payload[156], int parity[114], const int* erasures, int n_erasures) {
     return rs28_decode_list(kFacchLayout, payload, parity, erasures, n_erasures, kFacchLayout.pad);
 }
 
@@ -224,27 +224,27 @@ ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_eras
  * @return Number of sent symbols corrected, or < 0 on failure.
  */
 int
-ez_rs28_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures) {
+p25p2_rs_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures) {
     return rs28_decode_list(kSacchLayout, payload, parity, erasures, n_erasures, kSacchLayout.pad);
 }
 
 int
-ez_rs28_facch_fixed(int payload[156], int parity[114]) {
+p25p2_rs_facch_fixed(int payload[156], int parity[114]) {
     return rs28_decode_fixed(kFacchLayout, payload, parity);
 }
 
 int
-ez_rs28_sacch_fixed(int payload[180], int parity[132]) {
+p25p2_rs_sacch_fixed(int payload[180], int parity[132]) {
     return rs28_decode_fixed(kSacchLayout, payload, parity);
 }
 
 void
-ez_rs28_facch_encode(const int payload[156], int parity[114]) {
+p25p2_rs_facch_encode(const int payload[156], int parity[114]) {
     rs28_encode(kFacchLayout, payload, parity);
 }
 
 void
-ez_rs28_sacch_encode(const int payload[180], int parity[132]) {
+p25p2_rs_sacch_encode(const int payload[180], int parity[132]) {
     rs28_encode(kSacchLayout, payload, parity);
 }
 
@@ -301,7 +301,7 @@ seed_get_bit(const uint64_t* row, int bit) {
 /* The check rows of one code: parity bit i of a codeword is the XOR of the payload bits whose unit payload encodes to a
    parity with bit i set, so that XOR plus parity bit i is 0. */
 void
-seed_check_rows(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layout) {
+seed_check_rows(p25p2_seed_tables* tables, int kind, const Rs28Layout& layout) {
     const int n_payload = layout.n_payload * 6;
     const int n_parity = layout.n_parity * 6;
     int parity[RS28_ROOTS * 6] = {0};
@@ -321,7 +321,7 @@ seed_check_rows(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layout
 }
 
 void
-seed_burst_bits(ez_p25p2_seed_tables* tables, int kind, const BitRun* runs, size_t n_runs) {
+seed_burst_bits(p25p2_seed_tables* tables, int kind, const BitRun* runs, size_t n_runs) {
     int k = 0;
     for (size_t r = 0; r < n_runs; r++) {
         for (int i = 0; i < runs[r].count; i++) {
@@ -332,9 +332,9 @@ seed_burst_bits(ez_p25p2_seed_tables* tables, int kind, const BitRun* runs, size
 
 /* The seed rows of one code: what each check row XORs of the scrambling bits, at every superframe slot. */
 void
-seed_code_rows(ez_p25p2_seed_tables* tables, int kind, const uint64_t* masks) {
+seed_code_rows(p25p2_seed_tables* tables, int kind, const uint64_t* masks) {
     const int n_bits = tables->payload_bits[kind] + tables->checks[kind];
-    for (int t = 0; t < EZ_P25P2_SEED_SLOTS; t++) {
+    for (int t = 0; t < P25P2_SEED_SLOTS; t++) {
         const int start = P2_SEQUENCE_START + (P2_TIMESLOT_BITS * t);
         for (int i = 0; i < tables->checks[kind]; i++) {
             uint64_t row = 0;
@@ -349,7 +349,7 @@ seed_code_rows(ez_p25p2_seed_tables* tables, int kind, const uint64_t* masks) {
 }
 
 void
-seed_tables_kind(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layout, const BitRun* runs, size_t n_runs,
+seed_tables_kind(p25p2_seed_tables* tables, int kind, const Rs28Layout& layout, const BitRun* runs, size_t n_runs,
                  const uint64_t* masks) {
     tables->payload_bits[kind] = layout.n_payload * 6;
     tables->checks[kind] = layout.n_parity * 6;
@@ -360,15 +360,15 @@ seed_tables_kind(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layou
 
 } // namespace
 
-const ez_p25p2_seed_tables*
-ez_p25p2_seed_tables_get(void) {
-    static const ez_p25p2_seed_tables* tables = []() noexcept -> const ez_p25p2_seed_tables* {
+const p25p2_seed_tables*
+p25p2_seed_tables_get(void) {
+    static const p25p2_seed_tables* tables = []() noexcept -> const p25p2_seed_tables* {
         try {
-            ez_p25p2_seed_tables* built = new ez_p25p2_seed_tables();
+            p25p2_seed_tables* built = new p25p2_seed_tables();
             seed_sequence_masks(built->sequence);
-            seed_tables_kind(built, EZ_P25P2_SEED_FACCH, kFacchLayout, kFacchRuns,
+            seed_tables_kind(built, P25P2_SEED_FACCH, kFacchLayout, kFacchRuns,
                              sizeof(kFacchRuns) / sizeof(kFacchRuns[0]), built->sequence);
-            seed_tables_kind(built, EZ_P25P2_SEED_SACCH, kSacchLayout, kSacchRuns,
+            seed_tables_kind(built, P25P2_SEED_SACCH, kSacchLayout, kSacchRuns,
                              sizeof(kSacchRuns) / sizeof(kSacchRuns[0]), built->sequence);
             return built;
         } catch (...) {

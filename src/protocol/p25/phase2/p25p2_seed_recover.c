@@ -6,7 +6,7 @@
 /*
  * P25 Phase 2 scrambling code recovery (issue #804). A carrier's FACCH and SACCH bursts are scrambled with a sequence
  * that is linear in the 44-bit code WACN|SYSID|NAC, and their Reed-Solomon codes are linear over GF(2), so one burst's
- * 114 (FACCH) or 132 (SACCH) parity checks are equations in the code's 44 bits (ez_p25p2_seed_tables). With the burst's
+ * 114 (FACCH) or 132 (SACCH) parity checks are equations in the code's 44 bits (p25p2_seed_tables). With the burst's
  * superframe slot T known, one burst without errors fixes the code with 70 or 88 checks to spare; bursts with errors
  * are solved with their least reliable symbols erased.
  *
@@ -18,7 +18,7 @@
  * A burst is left to the normal path only when the code in force passes that same check, which is what proves a code
  * (p25p2_acch_verdict): one the normal path decodes with soft erasures proves nothing, so recovery still tries it.
  *
- * Nothing here allocates per window or per burst: the tables are built once per process (ez_p25p2_seed_tables_get())
+ * Nothing here allocates per window or per burst: the tables are built once per process (p25p2_seed_tables_get())
  * and the context once per decoder state, at its first located window on an unproven carrier.
  */
 
@@ -28,7 +28,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
@@ -51,7 +51,7 @@ enum {
     SR_SLOTS = 12,
     SR_CODE_BITS = 44,
     SR_SYMBOL_BITS = 6,
-    SR_MAX_SYMBOLS = EZ_P25P2_SEED_MAX_BITS / SR_SYMBOL_BITS,
+    SR_MAX_SYMBOLS = P25P2_SEED_MAX_BITS / SR_SYMBOL_BITS,
     SR_MAX_CODES = 16,
     /* Checks left once the code and the erased symbols are fixed: a burst of noise satisfies them by chance with
        2^-16, so a solve ends with at most 9 (FACCH) or 12 (SACCH) symbols erased. */
@@ -85,11 +85,11 @@ typedef struct {
 
 /* One scrambled FACCH or SACCH of the window, as received. */
 typedef struct {
-    int kind; /* EZ_P25P2_SEED_FACCH or EZ_P25P2_SEED_SACCH */
+    int kind; /* P25P2_SEED_FACCH or P25P2_SEED_SACCH */
     p25p2_acch_kind acch;
-    int t;                                   /* superframe slot */
-    uint64_t bits[EZ_P25P2_SEED_WORDS];      /* codeword bits, packed as the check rows */
-    uint16_t reliab[EZ_P25P2_SEED_MAX_BITS]; /* |LLR| of each */
+    int t;                                /* superframe slot */
+    uint64_t bits[P25P2_SEED_WORDS];      /* codeword bits, packed as the check rows */
+    uint16_t reliab[P25P2_SEED_MAX_BITS]; /* |LLR| of each */
 } sr_burst;
 
 /* What one burst did. */
@@ -110,13 +110,13 @@ typedef struct {
 
 /* One check row while symbols are erased: the codeword bits it still holds, and the code bits with its syndrome. */
 typedef struct {
-    uint64_t check[EZ_P25P2_SEED_WORDS];
+    uint64_t check[P25P2_SEED_WORDS];
     uint64_t seed;
 } sr_row;
 
 /* The rows that still constrain the code are rows[0..n_rows-1]; each erased bit takes one row with it. */
 typedef struct {
-    sr_row rows[EZ_P25P2_SEED_MAX_CHECKS];
+    sr_row rows[P25P2_SEED_MAX_CHECKS];
     int n_rows;
 } sr_system;
 
@@ -167,19 +167,19 @@ sr_bit(const uint64_t* row, int bit) {
 }
 
 static int
-sr_n_bits(const ez_p25p2_seed_tables* tables, int kind) {
+sr_n_bits(const p25p2_seed_tables* tables, int kind) {
     return tables->payload_bits[kind] + tables->checks[kind];
 }
 
 /* The scrambled FACCH or SACCH of window timeslot @p ts, if it carries one. */
 static int
-sr_load_burst(const ez_p25p2_seed_tables* tables, const dsd_state* state, int ts, sr_burst* burst) {
+sr_load_burst(const p25p2_seed_tables* tables, const dsd_state* state, int ts, sr_burst* burst) {
     const int duid = p25p2_window_duid(ts);
     if (duid == SR_DUID_FACCH) {
-        burst->kind = EZ_P25P2_SEED_FACCH;
+        burst->kind = P25P2_SEED_FACCH;
         burst->acch = P25P2_ACCH_FACCH;
     } else if (duid == SR_DUID_SACCH) {
-        burst->kind = EZ_P25P2_SEED_SACCH;
+        burst->kind = P25P2_SEED_SACCH;
         burst->acch = P25P2_ACCH_SACCH;
     } else {
         return 0;
@@ -201,10 +201,10 @@ sr_load_burst(const ez_p25p2_seed_tables* tables, const dsd_state* state, int ts
 /* Whether the burst, descrambled with @p code, passes Reed-Solomon with only the punctured symbols erased and its MAC
    CRC: what proves a code on the normal path (p25p2_acch_verdict). Writes nothing but local buffers. */
 static int
-sr_try_code(const ez_p25p2_seed_tables* tables, const sr_burst* burst, uint64_t code) {
+sr_try_code(const p25p2_seed_tables* tables, const sr_burst* burst, uint64_t code) {
     const int start = SR_SEQUENCE_START + (SR_TIMESLOT_BITS * burst->t);
-    int payload[EZ_P25P2_SEED_MAX_BITS];
-    int parity[EZ_P25P2_SEED_MAX_CHECKS];
+    int payload[P25P2_SEED_MAX_BITS];
+    int parity[P25P2_SEED_MAX_CHECKS];
     const int n_payload = tables->payload_bits[burst->kind];
     const int n_bits = sr_n_bits(tables, burst->kind);
     for (int k = 0; k < n_bits; k++) {
@@ -216,19 +216,19 @@ sr_try_code(const ez_p25p2_seed_tables* tables, const sr_burst* burst, uint64_t 
             parity[k - n_payload] = bit;
         }
     }
-    const int ec = burst->kind == EZ_P25P2_SEED_FACCH ? ez_rs28_facch_fixed(payload, parity)
-                                                      : ez_rs28_sacch_fixed(payload, parity);
+    const int ec =
+        burst->kind == P25P2_SEED_FACCH ? p25p2_rs_facch_fixed(payload, parity) : p25p2_rs_sacch_fixed(payload, parity);
     return ec >= 0 && p25p2_acch_checksum_ok(burst->acch, payload);
 }
 
 /* The burst's equations: each check row with its syndrome over the received bits. */
 static void
-sr_system_init(sr_system* sys, const ez_p25p2_seed_tables* tables, const sr_burst* burst) {
+sr_system_init(sr_system* sys, const p25p2_seed_tables* tables, const sr_burst* burst) {
     sys->n_rows = tables->checks[burst->kind];
     for (int i = 0; i < sys->n_rows; i++) {
         sr_row* row = &sys->rows[i];
         int ones = 0;
-        for (int w = 0; w < EZ_P25P2_SEED_WORDS; w++) {
+        for (int w = 0; w < P25P2_SEED_WORDS; w++) {
             row->check[w] = tables->check[burst->kind][i][w];
             ones += dsd_popcount64(row->check[w] & burst->bits[w]);
         }
@@ -257,7 +257,7 @@ sr_erase_bit(sr_system* sys, int bit) {
     for (int i = 0; i < sys->n_rows; i++) {
         sr_row* row = &sys->rows[i];
         if (row->check[word] & mask) {
-            for (int w = 0; w < EZ_P25P2_SEED_WORDS; w++) {
+            for (int w = 0; w < P25P2_SEED_WORDS; w++) {
                 row->check[w] ^= taken.check[w];
             }
             row->seed ^= taken.seed;
@@ -269,7 +269,7 @@ sr_erase_bit(sr_system* sys, int bit) {
    0 when they disagree, -1 when they no longer fix them all. */
 static int
 sr_eliminate(const sr_system* sys, uint64_t* code) {
-    uint64_t rows[EZ_P25P2_SEED_MAX_CHECKS];
+    uint64_t rows[P25P2_SEED_MAX_CHECKS];
     const int n = sys->n_rows;
     for (int i = 0; i < n; i++) {
         rows[i] = sys->rows[i].seed;
@@ -311,7 +311,7 @@ sr_eliminate(const sr_system* sys, uint64_t* code) {
 
 /* The burst's sent RS symbols, least reliable first by their weakest bit. */
 static int
-sr_symbol_order(const ez_p25p2_seed_tables* tables, const sr_burst* burst, int* order) {
+sr_symbol_order(const p25p2_seed_tables* tables, const sr_burst* burst, int* order) {
     const int n_symbols = sr_n_bits(tables, burst->kind) / SR_SYMBOL_BITS;
     uint16_t weakest[SR_MAX_SYMBOLS];
     for (int s = 0; s < n_symbols; s++) {
@@ -336,7 +336,7 @@ sr_symbol_order(const ez_p25p2_seed_tables* tables, const sr_burst* burst, int* 
    only one any larger erasure set can give, so it is the burst's one candidate: kept when it is a valid code under
    which the burst passes its checks. */
 static int
-sr_solve(const ez_p25p2_seed_tables* tables, const sr_burst* burst, uint64_t* code_out) {
+sr_solve(const p25p2_seed_tables* tables, const sr_burst* burst, uint64_t* code_out) {
     sr_system sys;
     int order[SR_MAX_SYMBOLS];
     sr_system_init(&sys, tables, burst);
@@ -365,7 +365,7 @@ sr_solve(const ez_p25p2_seed_tables* tables, const sr_burst* burst, uint64_t* co
 
 /* The first of the session's learned codes the burst passes under, skipping the two already tried. */
 static int
-sr_try_learned(const dsd_state* state, sr_learned* learned, const ez_p25p2_seed_tables* tables, const sr_burst* burst,
+sr_try_learned(const dsd_state* state, sr_learned* learned, const p25p2_seed_tables* tables, const sr_burst* burst,
                const uint64_t* tried, uint64_t* code_out) {
     if (!learned->loaded) {
         learned->count = dsd_signal_search_p25p2_codes(state, learned->codes, SR_MAX_CODES);
@@ -383,8 +383,8 @@ sr_try_learned(const dsd_state* state, sr_learned* learned, const ez_p25p2_seed_
 
 /* The candidate the burst passes under, other than the two already tried: a learned code, else a solved one. */
 static int
-sr_find_candidate(const dsd_state* state, sr_learned* learned, const ez_p25p2_seed_tables* tables,
-                  const sr_burst* burst, const uint64_t* tried, uint64_t* code) {
+sr_find_candidate(const dsd_state* state, sr_learned* learned, const p25p2_seed_tables* tables, const sr_burst* burst,
+                  const uint64_t* tried, uint64_t* code) {
     return sr_try_learned(state, learned, tables, burst, tried, code) || sr_solve(tables, burst, code);
 }
 
@@ -392,7 +392,7 @@ sr_find_candidate(const dsd_state* state, sr_learned* learned, const ez_p25p2_se
    changes: a burst the code in force passes drops the candidate, which that code's proof makes moot. */
 static sr_burst_result
 sr_process_burst(const dsd_state* state, p25p2_seed_recover_ctx* ctx, sr_learned* learned,
-                 const ez_p25p2_seed_tables* tables, const sr_burst* burst) {
+                 const p25p2_seed_tables* tables, const sr_burst* burst) {
     const uint64_t in_force = sr_code_in_force(state);
     if (in_force != 0U && sr_try_code(tables, burst, in_force)) {
         DSD_MEMSET(&ctx->pending, 0, sizeof(ctx->pending));
@@ -472,7 +472,7 @@ p25p2_seed_recover_window(const dsd_opts* opts, dsd_state* state, int isch_locat
     }
     p25p2_seed_recover_ctx* ctx = sr_ctx_peek(state);
     sr_ctx_next_window(ctx, state, position_contradicted);
-    const ez_p25p2_seed_tables* tables = (position_contradicted || !isch_located) ? NULL : ez_p25p2_seed_tables_get();
+    const p25p2_seed_tables* tables = (position_contradicted || !isch_located) ? NULL : p25p2_seed_tables_get();
     ctx = tables ? sr_ctx_get(state) : NULL;
     if (!ctx) {
         return;

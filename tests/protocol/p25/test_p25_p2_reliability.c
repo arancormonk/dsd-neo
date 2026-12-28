@@ -433,7 +433,7 @@ stub_seal_lcch_crc16(int* payload) {
 
 int
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-ez_rs28_facch(int* payload, int* parity, const int* erasures, int n_erasures) {
+p25p2_rs_facch(int* payload, int* parity, const int* erasures, int n_erasures) {
     (void)parity;
     (void)erasures;
     g_facch_calls++;
@@ -449,7 +449,7 @@ ez_rs28_facch(int* payload, int* parity, const int* erasures, int n_erasures) {
 
 int
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-ez_rs28_sacch(int* payload, int* parity, const int* erasures, int n_erasures) {
+p25p2_rs_sacch(int* payload, int* parity, const int* erasures, int n_erasures) {
     (void)parity;
     (void)erasures;
     g_sacch_calls++;
@@ -468,7 +468,7 @@ ez_rs28_sacch(int* payload, int* parity, const int* erasures, int n_erasures) {
 
 int
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-ez_rs28_ess(int* payload, int* parity, const int* erasures, int n_erasures) {
+p25p2_rs_ess(int* payload, int* parity, const int* erasures, int n_erasures) {
     (void)parity;
     (void)erasures;
     if (n_erasures == 0) {

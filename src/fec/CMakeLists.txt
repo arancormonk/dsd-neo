@@ -10,7 +10,7 @@ target_sources(
         rs-12-9.c
         trellis34.c
         hamming_10_6_3.cpp
-        ez.cpp
+        p25p2_fec.cpp
         p25p2_isch.c
 )
 

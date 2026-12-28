@@ -72,11 +72,11 @@ void LFSR128(dsd_state* state);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void p25_lfsr128_slot(dsd_state* state, int slot);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-int ez_rs28_facch(int* payload, int* parity, const int* erasures, int n_erasures);
+int p25p2_rs_facch(int* payload, int* parity, const int* erasures, int n_erasures);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-int ez_rs28_sacch(int* payload, int* parity, const int* erasures, int n_erasures);
+int p25p2_rs_sacch(int* payload, int* parity, const int* erasures, int n_erasures);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-int ez_rs28_ess(int* payload, int* parity, const int* erasures, int n_erasures);
+int p25p2_rs_ess(int* payload, int* parity, const int* erasures, int n_erasures);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 int isch_lookup_soft(uint64_t isch, const uint8_t reliab40[40]);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
@@ -235,7 +235,7 @@ p25_lfsr128_slot(dsd_state* state, int slot) {
 }
 
 int
-ez_rs28_facch(int* payload, int* parity, const int* erasures, int n_erasures) {
+p25p2_rs_facch(int* payload, int* parity, const int* erasures, int n_erasures) {
     (void)payload;
     (void)parity;
     (void)erasures;
@@ -244,7 +244,7 @@ ez_rs28_facch(int* payload, int* parity, const int* erasures, int n_erasures) {
 }
 
 int
-ez_rs28_sacch(int* payload, int* parity, const int* erasures, int n_erasures) {
+p25p2_rs_sacch(int* payload, int* parity, const int* erasures, int n_erasures) {
     (void)payload;
     (void)parity;
     (void)erasures;
@@ -253,7 +253,7 @@ ez_rs28_sacch(int* payload, int* parity, const int* erasures, int n_erasures) {
 }
 
 int
-ez_rs28_ess(int* payload, int* parity, const int* erasures, int n_erasures) {
+p25p2_rs_ess(int* payload, int* parity, const int* erasures, int n_erasures) {
     (void)payload;
     (void)parity;
     (void)erasures;

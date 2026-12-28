@@ -15985,15 +15985,15 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   clear call then showed as encrypted. The retry (`p25p1_rs_*_soft_reliability()`, `src/protocol/p25/phase1/`) erases at
   most 7, 5 and 2 symbols (`P25P1_*_MAX_SOFT_ERASURES` in `<dsd-neo/protocol/p25/p25p1_soft.h>`, with the bound they
   come from). Test: `P25P1_SOFT_RS`.
-- `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64)
+- `p25p2_fec.cpp` / `<dsd-neo/fec/p25p2_fec.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64)
   (`ReedSolomon_63<14>`). The ESS is RS(44,16,29), shortened by 19 with every parity symbol sent. FACCH and SACCH are
   shortened at the front and punctured at the back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent
   parity 35..53, punctured 54..62), SACCH RS(52,30,23) (0..4 shortened, payload 5..34, sent parity 35..56, punctured
   57..62). Shortened symbols are known zeros, never erasures (issue #804): erasing them as well cut FACCH from 9
   correctable errors to 5 and SACCH from 11 to 8, and let about 1.2e-3 of random FACCH words pass by "correcting" a
   symbol that is zero on air.
-  - Coordinates: callers pass erasures as full RS(63,35) indices, the ESS as its own 0..43. `ez_rs28_facch()` and
-    `ez_rs28_sacch()` drop shortened, out-of-range and repeated ones and turn the rest into the codec's parity-first
+  - Coordinates: callers pass erasures as full RS(63,35) indices, the ESS as its own 0..43. `p25p2_rs_facch()` and
+    `p25p2_rs_sacch()` drop shortened, out-of-range and repeated ones and turn the rest into the codec's parity-first
     positions (62 minus the full index). The punctured symbols must be in the list (the fixed lists in
     `p25p2_frame.c`; the soft-erasure ranking in `p25p2_soft.c` adds sent symbols only).
   - A decode is accepted only when its codeword lies within 2 x errors + erasures <= 28 of the received word, where a
@@ -16003,12 +16003,12 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
     the bound each comes from): 4 for FACCH, 6 for SACCH and 20 for the ESS, whose 28 erased parity symbols would
     decode any word into an ALG and key ID.
   - The return value counts the sent symbols the decode changed; punctured fills are not counted. A failed decode
-    writes nothing. `ez_rs28_ess()` counts in the same unit (an erasure that held the right value is no
+    writes nothing. `p25p2_rs_ess()` counts in the same unit (an erasure that held the right value is no
     correction), so the terminal's ESS, FACCH and SACCH average corrections compare.
-  - `ez_rs28_facch_fixed()` and `ez_rs28_sacch_fixed()` erase the punctured symbols only, for trial
-    decodes. `ez_rs28_facch_encode()` and `ez_rs28_sacch_encode()` give the sent parity of a payload. Tests:
+  - `p25p2_rs_facch_fixed()` and `p25p2_rs_sacch_fixed()` erase the punctured symbols only, for trial
+    decodes. `p25p2_rs_facch_encode()` and `p25p2_rs_sacch_encode()` give the sent parity of a payload. Tests:
     `P25_P2_RS_SHORTENED`, `P25_P2_ESS_CARRIER`, `P25_P2_RS28_LIMITS`, `P25_P2_FACCH_RS`, `FEC_BLOCK_CODES`.
-  - `ez_p25p2_seed_tables_get()` (issue #804): a scrambled FACCH or SACCH as GF(2) equations in its 44-bit scrambling
+  - `p25p2_seed_tables_get()` (issue #804): a scrambled FACCH or SACCH as GF(2) equations in its 44-bit scrambling
     code, for P25 Phase 2 code recovery. Per kind: the burst bit of each sent codeword bit (the layouts
     `p25p2_frame.c` gathers by), the 114 (FACCH) or 132 (SACCH) check rows over the codeword bits (built from
     unit-payload encodes), and per superframe slot T each row's mask over the code (the scrambler, a Fibonacci LFSR
@@ -16924,10 +16924,10 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   FACCH (DUID 9) or SACCH (DUID 3) of a located window is tried in turn under the code in force (a burst that passes it
   ends the window and drops any candidate: the normal path proves the code; a burst the normal path decodes only with
   soft erasures proves nothing, so recovery still tries it), the candidate waiting for confirmation, the Signal search
-  session's learned codes, then a code solved from the burst itself (`ez_p25p2_seed_tables_get()`: Gaussian
+  session's learned codes, then a code solved from the burst itself (`p25p2_seed_tables_get()`: Gaussian
   elimination over the code's 44 bits, then the least reliable RS symbols by their weakest bit's LLR erased one more at
   a time while 16 checks stay spare, so at most 9 FACCH or 12 SACCH symbols; the first consistent solution is the
-  burst's only one). A try descrambles into local buffers and needs `ez_rs28_*_fixed()` and the real MAC CRC
+  burst's only one). A try descrambles into local buffers and needs `p25p2_rs_*_fixed()` and the real MAC CRC
   (`p25p2_acch_checksum_ok()`, whatever `-F` says), and a code is a candidate only with no zero or all-ones WACN, SYSID
   or NAC (as `p25p2_duid_has_valid_site()`). A candidate (state-ext slot 29, `DSD_STATE_EXT_PROTO_P25P2_SEED_RECOVER`)
   keeps its superframe slot, window serial, `carrier_seq` and alignment generation; it is confirmed only by a burst of

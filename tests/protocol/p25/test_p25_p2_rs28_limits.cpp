@@ -20,9 +20,9 @@
 #include "dsd-neo/core/safe_api.h"
 
 extern "C" {
-int ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasures);
-int ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_erasures);
-int ez_rs28_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures);
+int p25p2_rs_ess(int payload[96], int parity[168], const int* erasures, int n_erasures);
+int p25p2_rs_facch(int payload[156], int parity[114], const int* erasures, int n_erasures);
+int p25p2_rs_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures);
 }
 
 static const int FACCH_FIXED_ERASURES[9] = {54, 55, 56, 57, 58, 59, 60, 61, 62};
@@ -133,12 +133,12 @@ decode(const AcchShape& shape, const std::vector<uint8_t>& rx, int payload[180])
         parity_offset += 6;
     }
     if (shape.pad == ESS.pad) {
-        return ez_rs28_ess(payload, parity_bits, nullptr, 0);
+        return p25p2_rs_ess(payload, parity_bits, nullptr, 0);
     }
     if (shape.pad == FACCH.pad) {
-        return ez_rs28_facch(payload, parity_bits, FACCH_FIXED_ERASURES, 9);
+        return p25p2_rs_facch(payload, parity_bits, FACCH_FIXED_ERASURES, 9);
     }
-    return ez_rs28_sacch(payload, parity_bits, SACCH_FIXED_ERASURES, 6);
+    return p25p2_rs_sacch(payload, parity_bits, SACCH_FIXED_ERASURES, 6);
 }
 
 static int

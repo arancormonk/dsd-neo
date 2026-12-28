@@ -20,7 +20,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/protocol/p25/p25p2_frame.h>
@@ -336,7 +336,7 @@ test_ladder_continues_past_crc_failure(void) {
     for (int b = 0; b < 6; b++) {
         w_payload[((OTHER_SYMBOL - 9) * 6) + b] = (0x2D >> (5 - b)) & 1;
     }
-    ez_rs28_facch_encode(w_payload, w_parity);
+    p25p2_rs_facch_encode(w_payload, w_parity);
     int rc = 0;
     int parity_symbols[19];
     int n_parity = 0;

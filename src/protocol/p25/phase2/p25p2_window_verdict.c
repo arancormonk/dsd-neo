@@ -8,7 +8,7 @@
 
 #include "p25p2_window_verdict.h"
 
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/fec/p25p2_isch.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <stdint.h>

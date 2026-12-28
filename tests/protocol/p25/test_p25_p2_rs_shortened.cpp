@@ -20,7 +20,7 @@
  */
 
 #include <algorithm>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <exception>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,8 +42,8 @@ struct AcchFormat {
     void (*encode)(const int*, int*);
 };
 
-const AcchFormat kFacch = {"FACCH", 9, 26, 19, 9, ez_rs28_facch, ez_rs28_facch_fixed, ez_rs28_facch_encode};
-const AcchFormat kSacch = {"SACCH", 5, 30, 22, 11, ez_rs28_sacch, ez_rs28_sacch_fixed, ez_rs28_sacch_encode};
+const AcchFormat kFacch = {"FACCH", 9, 26, 19, 9, p25p2_rs_facch, p25p2_rs_facch_fixed, p25p2_rs_facch_encode};
+const AcchFormat kSacch = {"SACCH", 5, 30, 22, 11, p25p2_rs_sacch, p25p2_rs_sacch_fixed, p25p2_rs_sacch_encode};
 
 const int kFacchPunctured[9] = {54, 55, 56, 57, 58, 59, 60, 61, 62};
 const int kSacchPunctured[6] = {57, 58, 59, 60, 61, 62};
@@ -438,7 +438,7 @@ test_ess_counts_changed_symbols(void) {
         int parity[168];
         symbols_to_bits(&rx[19], 16, payload);
         symbols_to_bits(&rx[35], 28, parity);
-        int ec = ez_rs28_ess(payload, parity, kErasures, 6);
+        int ec = p25p2_rs_ess(payload, parity, kErasures, 6);
         int want[96];
         symbols_to_bits(&full[19], 16, want);
         bool exact = true;
@@ -454,7 +454,7 @@ test_ess_counts_changed_symbols(void) {
     return rc;
 }
 
-/* One ESS word (indices 0..43) through ez_rs28_ess(); whether the payload came back as @p want. */
+/* One ESS word (indices 0..43) through p25p2_rs_ess(); whether the payload came back as @p want. */
 int
 decode_ess(const uint8_t* rx, const int* erasures, int n_erasures, const uint8_t* want, bool* exact) {
     int payload[96];
@@ -463,7 +463,7 @@ decode_ess(const uint8_t* rx, const int* erasures, int n_erasures, const uint8_t
     symbols_to_bits(rx, 16, payload);
     symbols_to_bits(rx + 16, 28, parity);
     symbols_to_bits(want, 16, want_bits);
-    const int ec = ez_rs28_ess(payload, parity, erasures, n_erasures);
+    const int ec = p25p2_rs_ess(payload, parity, erasures, n_erasures);
     *exact = std::equal(payload, payload + 96, want_bits);
     return ec;
 }
@@ -690,7 +690,7 @@ test_random_words_rarely_pass(void) {
         for (int& bit : parity) {
             bit = (int)(rng() & 1);
         }
-        if (ez_rs28_facch_fixed(payload, parity) >= 0) {
+        if (p25p2_rs_facch_fixed(payload, parity) >= 0) {
             passes++;
         }
     }

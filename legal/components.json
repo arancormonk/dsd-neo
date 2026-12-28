@@ -276,7 +276,7 @@
       "name": "Mixed-origin legacy helpers",
       "paths": [
         "src/core/util/dsd_misc.c",
-        "src/fec/ez.cpp",
+        "src/fec/p25p2_fec.cpp",
         "src/protocol/p25/p25_crc.c",
         "src/protocol/p25/phase2/p25p2_frame.c",
         "src/protocol/ysf/ysf.c"
