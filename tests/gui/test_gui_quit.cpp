@@ -192,6 +192,8 @@ test_a_step_that_hurries() {
 void
 test_signals() {
     signal(SIGHUP, SIG_IGN); // as nohup leaves it
+    signal(SIGINT, SIG_DFL); // a shell starts a background program with it ignored
+    signal(SIGTERM, SIG_DFL);
     QObject owner;
     int calls = 0;
     int last = 0;

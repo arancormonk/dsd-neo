@@ -1100,6 +1100,7 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
         /* An M17-only session (-fz) waits for its server; under Auto, as in any other mode, a refused connect is an
            error. */
         if (dsd_m17_only_session(opts)) {
+            dsd_neo_log_capture_forget(); /* tried again: not what a later failure is about */
             dsd_sleep_ms(1000);
             continue;
         }

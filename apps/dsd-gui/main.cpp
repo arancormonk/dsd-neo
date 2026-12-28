@@ -29,6 +29,7 @@
 #include <memory>
 #include <qflags.h>
 #include <signal.h>
+#include <system_error>
 #include <thread>
 
 #include "app_prefs.h"
@@ -45,6 +46,7 @@
 #include "qt_ui.h"
 #include "quit_coordinator.h"
 #include "quit_signals.h"
+#include "recording_store.h"
 #include "self_test.h"
 #include "settings_path.h"
 #include "signal_search_model.h"
@@ -64,12 +66,20 @@ says(const QQmlApplicationEngine& engine, bool (Model::*question)() const) {
     return model != nullptr && (model->*question)();
 }
 
+/* Whether a recording the user deleted is still there, held by an upload or the player: the list ends with the app. */
+bool
+deletes_waiting(const QQmlApplicationEngine& engine) {
+    const auto* recordings = engine.findChild<dsd_qt::RecordingStore*>();
+    return recordings != nullptr && recordings->deletesWaiting() > 0;
+}
+
 /* Whether a file is being read in or written out: an import, a backup, an export, or what the UI remembers. */
 bool
 files_busy(const QQmlApplicationEngine& engine) {
     return says(engine, &dsd_qt::ImportService::busy) || says(engine, &dsd_qt::BackupModel::busy)
            || says(engine, &dsd_qt::CallHistoryExporter::busy) || says(engine, &dsd_qt::SignalSearchModel::exportBusy)
-           || says(engine, &dsd_qt::CallHistoryModel::saving) || says(engine, &dsd_qt::HeardTalkgroupStore::writing);
+           || says(engine, &dsd_qt::CallHistoryModel::saving) || says(engine, &dsd_qt::HeardTalkgroupStore::writing)
+           || deletes_waiting(engine);
 }
 
 /* The folders whose files have one writer: the app's data, and the settings and the exports in the making, which another
@@ -86,10 +96,14 @@ owned_folders() {
 /* The process ends after @p ms, unless it has by then: the last resort for a disk or a reader that never answers. */
 void
 end_within(int ms, int code) {
-    std::thread([ms, code] {
-        QThread::msleep(static_cast<unsigned long>(ms));
-        std::_Exit(code);
-    }).detach();
+    try {
+        std::thread([ms, code] {
+            QThread::msleep(static_cast<unsigned long>(ms));
+            std::_Exit(code);
+        }).detach();
+    } catch (const std::system_error&) {
+        LOG_WARN("No thread to end the app with, should it hang.\n"); // it closes as it would have
+    }
 }
 
 dsd_gui::QuitSteps

@@ -48,8 +48,7 @@ digest(const QByteArray& text) {
     return QCryptographicHash::hash(text, QCryptographicHash::Sha256).toHex().left(24);
 }
 
-/* Where the holder listens. A socket's path has little room (104 bytes on macOS), which a long temp folder uses up: then
-   the next place is taken, by every start alike. */
+/* Where the holder listens. A socket's path has little room (104 bytes on macOS), which a long folder uses up. */
 QString
 server_name(const QString& key) {
     const QString name = QStringLiteral("dsd-neo-") + key;
@@ -57,13 +56,12 @@ server_name(const QString& key) {
     return name;
 #else
     constexpr qsizetype kRoom = 90; // Qt binds in a folder of its own beside it first
-    // Not QStandardPaths' runtime folder: where there is none it makes one in the temp folder, and leaves it.
+    // Not QStandardPaths' runtime folder: where there is none it makes one in the temp folder, and leaves it. Nor the temp
+    // folder, which two starts can have set differently.
     const QString runtime = QFile::decodeName(dsd_env_value("XDG_RUNTIME_DIR").c_str());
-    for (const QString& dir : {runtime, QDir::tempPath()}) {
-        const QString path = dir + QLatin1Char('/') + name;
-        if (QDir::isAbsolutePath(dir) && QFileInfo(dir).isDir() && QFile::encodeName(path).size() <= kRoom) {
-            return path;
-        }
+    const QString path = runtime + QLatin1Char('/') + name;
+    if (QDir::isAbsolutePath(runtime) && QFileInfo(runtime).isDir() && QFile::encodeName(path).size() <= kRoom) {
+        return path;
     }
     return QStringLiteral("/tmp/") + name;
 #endif

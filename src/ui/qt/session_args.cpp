@@ -1386,8 +1386,10 @@ constexpr SessionArgsErrorText k_error_texts[] = {
      "The app decides where call recordings are saved and when they are deleted. Remove -7, --wav-journal and "
      "--rdio-api-delete-after-upload from the extra decoder arguments."},
     {SessionArgsError::WindowOption,
-     "On a desktop the app sets the display, the sound output and the settings file itself. Remove options such as -N, "
-     "-o, -h, --frontend and --config from the extra decoder arguments."},
+     "On a desktop the app sets the display (-N, --frontend), the sound output (-o) and the settings file (--config, "
+     "--profile) itself, serves no control API (--api), and can't run options that only print or ask something (such "
+     "as "
+     "-h, -O, --rtl-list or --interactive-setup). Remove them from the extra decoder arguments."},
     {SessionArgsError::CallRecordingStaticWav,
      "The -w option records to one file and can't run while Record calls is on. Remove it from the extra decoder "
      "arguments, or turn off Record calls in Settings."},
