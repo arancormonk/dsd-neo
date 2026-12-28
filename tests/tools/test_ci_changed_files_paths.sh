@@ -81,6 +81,20 @@ echo "PASS symlinks planted in the output directory do not empty the lists"
 git checkout -q -f --detach "$base"
 git clean -q -fdx
 
+# A file replaced by a symlink is a type change to git, and is still a changed file.
+ln -sf ../../docs/notes.md src/core/base.c
+git add -A
+git commit -q -m "source replaced by a link"
+[[ "$(git diff --name-status "$base" HEAD)" == T* ]] || fail "not a type change: $(git diff --name-status "$base" HEAD)"
+GITHUB_OUTPUT="$WORK/type.out" bash "$SCRIPT" --base "$base" --head HEAD \
+  --no-header-expansion --out-dir "$WORK/type" > /dev/null
+for list in changed_paths.txt semgrep_targets.txt; do
+  grep -qx 'src/core/base.c' "$WORK/type/$list" || fail "$list lost a file replaced by a symlink"
+done
+echo "PASS a file replaced by a symlink is listed"
+git checkout -q -f --detach "$base"
+git clean -q -fdx
+
 # A directory, or a link to one, where a list goes fails the helper: the rename
 # would put the list inside it, and the path would read as an empty list.
 expect_refused() {
@@ -192,6 +206,49 @@ git commit -q -m 'build glue'
 expect_full_scan "the build glue beside the vendored snapshots keeps the scoped analysis" "$base" 0
 git checkout -q -f --detach "$base"
 git clean -q -fdx
+
+# The Semgrep job checks the versions its lockfile installs, and skips unless a
+# scanned path or this flag asks for it: a lockfile bump on its own must start it.
+expect_semgrep_full_scan() {
+  local path="$1"
+  local want="$2"
+  git checkout -q -f --detach "$base"
+  mkdir -p "$(dirname "$path")"
+  printf 'changed\n' > "$path"
+  git add -A
+  git commit -q -m "change $path"
+  GITHUB_OUTPUT="$WORK/semgrep.out" bash "$SCRIPT" --base "$base" --head HEAD \
+    --out-dir "$WORK/semgrep-lists" > /dev/null
+  grep -qx "semgrep_full_scan=$want" "$WORK/semgrep.out" || fail "$path: $(cat "$WORK/semgrep.out")"
+  rm -f "$WORK/semgrep.out"
+}
+expect_semgrep_full_scan_when_deleted() {
+  local path="$1"
+  git checkout -q -f --detach "$base"
+  mkdir -p "$(dirname "$path")"
+  printf 'present\n' > "$path"
+  git add -A
+  git commit -q -m "add $path"
+  git rm -q "$path"
+  git commit -q -m "delete $path"
+  GITHUB_OUTPUT="$WORK/semgrep.out" bash "$SCRIPT" --base HEAD~1 --head HEAD \
+    --out-dir "$WORK/semgrep-lists" > /dev/null
+  grep -qx 'semgrep_full_scan=1' "$WORK/semgrep.out" || fail "deleted $path: $(cat "$WORK/semgrep.out")"
+  rm -f "$WORK/semgrep.out"
+}
+for path in semgrep/rules.yml .github/requirements/semgrep.in .github/requirements/semgrep.txt .github/semgrep-overrides.txt; do
+  expect_semgrep_full_scan "$path" 1
+  expect_semgrep_full_scan_when_deleted "$path"
+done
+for path in .github/requirements/lizard.txt src/core/base.c; do
+  expect_semgrep_full_scan "$path" 0
+done
+expect_semgrep_full_scan .github/semgrep-overrides.txt 1
+grep -qx '.github/semgrep-overrides.txt' "$WORK/semgrep-lists/dependency_scan_targets.txt" ||
+  fail 'the Semgrep overrides do not start the dependency scan'
+git checkout -q -f --detach "$base"
+git clean -q -fdx
+echo 'PASS a Semgrep rule or version change or deletion starts the full Semgrep scan'
 
 # Only known prose-only changes can skip native jobs before runner allocation.
 # Deleting or renaming a source, changing a fixture, or editing unknown inputs

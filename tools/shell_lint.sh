@@ -47,12 +47,15 @@ if ! command -v shfmt > /dev/null 2>&1; then
 fi
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
-  mapfile -t FILES < <(
+  # Raw names (-z): git otherwise quotes one with non-ASCII bytes, quotes or tabs, and a
+  # quoted name is no file, so it would drop out below unchecked. Sorted as bytes: a locale can
+  # hold two different names equal, and -u then drops one.
+  mapfile -d '' -t FILES < <(
     {
-      git ls-files '*.sh' '.githooks/*'
-      git ls-files --others --exclude-standard -- '*.sh' '.githooks/*'
-      git grep -Il '^#!.*sh' -- ':!build/**' ':!src/third_party/**' ':!vcpkg_installed/**' || true
-    } | sort -u
+      git ls-files -z '*.sh' '.githooks/*'
+      git ls-files -z --others --exclude-standard -- '*.sh' '.githooks/*'
+      git grep -zIl '^#!.*sh' -- ':!build/**' ':!src/third_party/**' ':!vcpkg_installed/**' || true
+    } | LC_ALL=C sort -zu
   )
 fi
 

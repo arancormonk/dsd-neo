@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Replacements for the vulnerable versions Semgrep pins, for `uv pip compile --override`.
+# Kept out of .github/requirements/ and its subdirectories: Dependabot compiles what it
+# finds there with pip-compile, which has no overrides and fails on these conflicts.
+# GHSA-84m7-p3x7-pcfv: Semgrep pins mcp==1.29.0.
+mcp==1.30.0
+# GHSA-53pm-wgxf-c6qf, GHSA-5fhc-4v76-7q52: Semgrep's wcmatch~=8.3 pin holds wcmatch
+# below the fixed 13.0.
+wcmatch==13.0.2

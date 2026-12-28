@@ -39,10 +39,20 @@ is_build_input() {
   return 1
 }
 
+# What can change the Semgrep verdict on any file: a rule, or the Semgrep that CI
+# installs. The CI job also checks the installed versions, so a change to the
+# lockfile alone must start it.
+is_semgrep_input() {
+  case "$1" in
+    semgrep/* | .github/requirements/semgrep.in | .github/requirements/semgrep.txt | .github/semgrep-overrides.txt) return 0 ;;
+  esac
+  return 1
+}
+
 # What the OSV scan reads, a deleted input included: the scan then says what is gone.
 is_dependency_scan_input() {
   case "$1" in
-    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | android/package/build.gradle | legal/android-runtime-lock.json | tools/android_osv_packages.py | CMakeLists.txt)
+    .github/dependabot.yml | .github/requirements/* | .github/semgrep-overrides.txt | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | android/package/build.gradle | legal/android-runtime-lock.json | tools/android_osv_packages.py | CMakeLists.txt)
       return 0
       ;;
   esac

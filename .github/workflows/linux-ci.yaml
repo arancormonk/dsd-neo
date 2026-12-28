@@ -1246,7 +1246,7 @@ jobs:
 
       - name: Install Semgrep
         if: github.event_name != 'pull_request' || steps.changed.outputs.semgrep_targets != '0' || steps.changed.outputs.semgrep_full_scan == '1'
-        # The complete lockfile overrides Semgrep's vulnerable MCP, OpenTelemetry and wcmatch pins; see docs/dependencies.md.
+        # The complete lockfile overrides Semgrep's vulnerable MCP and wcmatch pins; see docs/dependencies.md.
         run: |
           python -m pip install --require-hashes --no-deps -r .github/requirements/semgrep.txt
           python - <<'PY'
@@ -1255,15 +1255,12 @@ jobs:
 
           check = subprocess.run([sys.executable, "-m", "pip", "check"], capture_output=True, text=True)
           expected = sorted([
-              "semgrep 1.185.0 has requirement mcp==1.29.0, but you have mcp 1.30.0.",
-              "semgrep 1.185.0 has requirement opentelemetry-api~=1.37.0, but you have opentelemetry-api 1.45.2.",
-              "semgrep 1.185.0 has requirement opentelemetry-exporter-otlp-proto-http~=1.37.0, but you have opentelemetry-exporter-otlp-proto-http 1.45.2.",
-              "semgrep 1.185.0 has requirement opentelemetry-sdk~=1.37.0, but you have opentelemetry-sdk 1.45.2.",
-              "semgrep 1.185.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0.2.",
+              "semgrep 1.190.0 has requirement mcp==1.29.0, but you have mcp 1.30.0.",
+              "semgrep 1.190.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0.2.",
           ])
           if check.returncode != 1 or sorted(check.stdout.splitlines()) != expected or check.stderr:
               sys.exit(f"Unexpected Semgrep dependency check: {check.stdout}{check.stderr}")
-          print("Semgrep dependencies verified; only the documented MCP, OpenTelemetry and wcmatch overrides differ.")
+          print("Semgrep dependencies verified; only the documented MCP and wcmatch overrides differ.")
           PY
 
       - name: Run Semgrep
@@ -1273,7 +1270,7 @@ jobs:
           DSD_SEMGREP_SARIF_OUT: .semgrep.sarif
           SEMGREP_FULL_SCAN: ${{ steps.changed.outputs.semgrep_full_scan }}
         run: |
-          # A rule edit can change the verdict on any file, so scan the whole tree.
+          # A new rule or Semgrep version can change the verdict on any file, so scan the whole tree.
           if [[ "${{ github.event_name }}" == "pull_request" && "${SEMGREP_FULL_SCAN}" != "1" ]]; then
             mapfile -t targets < .ci/changed-files/semgrep_targets.txt
             tools/semgrep.sh --strict -- "${targets[@]}"
@@ -1289,7 +1286,7 @@ jobs:
           sarif_file: .semgrep.sarif
 
       - name: Upload Semgrep output
-        if: always() && (github.event_name != 'pull_request' || steps.changed.outputs.semgrep_targets != '0')
+        if: always() && (github.event_name != 'pull_request' || steps.changed.outputs.semgrep_targets != '0' || steps.changed.outputs.semgrep_full_scan == '1')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: semgrep-report

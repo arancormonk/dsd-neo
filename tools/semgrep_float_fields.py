@@ -11,6 +11,7 @@ Names that are also declared with an integer type anywhere in the tree are
 dropped so an int member with the same name does not trip the rule.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -32,9 +33,9 @@ def main() -> int:
     names = set()
     for header in HEADERS:
         names |= set(SCALAR.findall((ROOT / header).read_text()))
-    files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "include", "src", "apps", "tests", "android"],
-                           capture_output=True, text=True, check=True).stdout.split()
-    tree = "\n".join((ROOT / f).read_text(errors="ignore") for f in files
+    files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "include", "src", "apps", "tests", "android"],
+                           capture_output=True, check=True).stdout.split(b"\0")
+    tree = "\n".join((ROOT / f).read_text(errors="ignore") for f in map(os.fsdecode, files)
                      if f.endswith((".h", ".hpp", ".c", ".cpp")))
     kept = [n for n in sorted(names) if not re.search(INTEGER_TYPES + re.escape(n) + r"\b(?!\s*\()", tree)]
     sys.stdout.write("|".join(kept) + "\n")
