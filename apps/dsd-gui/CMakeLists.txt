@@ -79,17 +79,11 @@ if(UNIX AND NOT APPLE)
     # first. Written at install time, when the prefix is final (cmake --install --prefix).
     install(
         CODE
-            "
-        set(_dsd_bindir \"${CMAKE_INSTALL_BINDIR}\")
-        if(NOT IS_ABSOLUTE \"\${_dsd_bindir}\")
-            set(_dsd_bindir \"\${CMAKE_INSTALL_PREFIX}/\${_dsd_bindir}\")
-        endif()
-        string(REPLACE \"%\" \"%%\" DSD_NEO_EXECUTABLE \"\${_dsd_bindir}/dsd-neo\")
-        configure_file(
-            \"${CMAKE_CURRENT_SOURCE_DIR}/dsd-neo.desktop.in\"
-            \"${CMAKE_CURRENT_BINARY_DIR}/dsd-neo.desktop\" @ONLY)
-    "
+            "set(DSD_NEO_BINDIR \"${CMAKE_INSTALL_BINDIR}\")
+             set(DSD_NEO_ENTRY_IN \"${CMAKE_CURRENT_SOURCE_DIR}/dsd-neo.desktop.in\")
+             set(DSD_NEO_ENTRY_OUT \"${CMAKE_CURRENT_BINARY_DIR}/dsd-neo.desktop\")"
     )
+    install(SCRIPT ${PROJECT_SOURCE_DIR}/cmake/WriteDesktopEntry.cmake)
     install(
         FILES ${CMAKE_CURRENT_BINARY_DIR}/dsd-neo.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications

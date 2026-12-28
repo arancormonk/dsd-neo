@@ -12,7 +12,6 @@
 #define DSD_NEO_APPS_DSD_GUI_LAUNCH_WORD_H_
 
 #include <QString>
-#include <QStringList>
 #include <QtGlobal>
 
 namespace dsd_gui {
@@ -23,7 +22,7 @@ namespace dsd_gui {
  */
 class LaunchWord {
   public:
-    explicit LaunchWord(const QStringList& arguments);
+    LaunchWord(int argc, const char* const* argv);
     ~LaunchWord();
     LaunchWord(const LaunchWord&) = delete;
     LaunchWord& operator=(const LaunchWord&) = delete;

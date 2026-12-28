@@ -57,7 +57,7 @@ static int
 start_was_the_windows(int* argc, char** argv, int* exit_rc) {
     char config[32];
     char no_bootstrap[32];
-    char api_port[32];
+    char api_port[DSD_ENV_PATH_MAX]; // as much as the command line reads of it
     dsd_launch_facts facts;
     facts.argc = *argc;
     facts.first_argument = *argc > 1 ? argv[1] : NULL;

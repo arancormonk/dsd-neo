@@ -21,13 +21,20 @@ static HANDLE g_start = NULL;
 /* The program while its word is awaited. The console calls the handler on a thread of its own. */
 static HANDLE volatile g_child = NULL;
 static volatile LONG g_cancelled = 0;
+/* The start is this program's own again: what the console sends does what it does without a window. */
+static volatile LONG g_over = 0;
+
+static int
+is_set(volatile LONG* flag) {
+    return InterlockedCompareExchange(flag, 0, 0) != 0;
+}
 
 static BOOL WINAPI
 cancel(DWORD event) {
     (void)event;
-    if (InterlockedCompareExchange(&g_cancelled, 0, 0) == 0) {
+    if (!is_set(&g_cancelled)) {
         if (WaitForSingleObject(g_start, 0) != WAIT_OBJECT_0) {
-            return TRUE; // the window has it
+            return !is_set(&g_over); // the window has it, or this program took it back
         }
         InterlockedExchange(&g_cancelled, 1);
     }
@@ -111,25 +118,30 @@ read_word(HANDLE in, char* word, size_t size) {
     word[strcspn(word, "\r\n")] = '\0';
 }
 
+/* No window came of it. Take the start back, for the terminal: false when it had been called off. */
+static int
+take_back(void) {
+    InterlockedExchange(&g_over, 1);
+    return WaitForSingleObject(g_start, 0) == WAIT_OBJECT_0;
+}
+
 static dsd_window_result
 follow(const PROCESS_INFORMATION* process, HANDLE in, int* exit_rc) {
     char word[16];
-    (void)AllowSetForegroundWindow(process->dwProcessId); // the user started this one, and the window stands for it
     InterlockedExchangePointer((PVOID volatile*)&g_child, process->hProcess);
-    if (InterlockedCompareExchange(&g_cancelled, 0, 0) != 0) {
+    if (is_set(&g_cancelled)) {
         (void)TerminateProcess(process->hProcess, 1); // asked before the handler knew what to end
     }
     read_word(in, word, sizeof word);
+    const int stands = strcmp(word, "open") == 0 || strcmp(word, "raised") == 0;
+    if (!stands && strcmp(word, "busy") != 0) {
+        (void)WaitForSingleObject(process->hProcess, INFINITE); // still to be ended by Ctrl+C if it hangs
+    }
     InterlockedExchangePointer((PVOID volatile*)&g_child, NULL);
-    if (strcmp(word, "open") == 0 || strcmp(word, "raised") == 0) {
-        *exit_rc = 0;
+    if (stands || strcmp(word, "busy") == 0) {
+        *exit_rc = stands ? 0 : 1;
         return DSD_WINDOW_DONE;
     }
-    if (strcmp(word, "busy") == 0 || InterlockedCompareExchange(&g_cancelled, 0, 0) != 0) {
-        *exit_rc = 1;
-        return DSD_WINDOW_DONE;
-    }
-    (void)WaitForSingleObject(process->hProcess, INFINITE);
     return DSD_WINDOW_FAILED;
 }
 
@@ -152,7 +164,11 @@ dsd_launch_window(const char* argv0, int* exit_rc) {
     if (g_start != NULL && CreatePipe(&in, &out, &inherited, 0)) {
         (void)SetHandleInformation(in, HANDLE_FLAG_INHERIT, 0);
         InterlockedExchange(&g_cancelled, 0);
+        InterlockedExchange(&g_over, 0);
         (void)SetConsoleCtrlHandler(cancel, TRUE);
+        // The user started this one, and whichever window comes forward stands for it. Before there is a child, which may
+        // hand the right on to a window that is open: granted later, it would be taken from that one again.
+        (void)AllowSetForegroundWindow(ASFW_ANY);
         PROCESS_INFORMATION process = {0};
         const int started = spawn(program, out, &process);
         (void)CloseHandle(out);
@@ -160,17 +176,14 @@ dsd_launch_window(const char* argv0, int* exit_rc) {
             result = follow(&process, in, exit_rc);
             (void)CloseHandle(process.hThread);
             (void)CloseHandle(process.hProcess);
-        } else if (InterlockedCompareExchange(&g_cancelled, 0, 0) != 0) {
+        }
+        if (result == DSD_WINDOW_FAILED && !take_back()) {
             *exit_rc = 1;
             result = DSD_WINDOW_DONE;
         }
         (void)SetConsoleCtrlHandler(cancel, FALSE);
         (void)CloseHandle(in);
     }
-    if (g_start != NULL) {
-        (void)CloseHandle(g_start);
-        g_start = NULL;
-    }
-    free(program);
+    free(program); // g_start stays: the handler can still be running on its thread
     return result;
 }

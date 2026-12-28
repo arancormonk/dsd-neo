@@ -34,14 +34,20 @@ namespace {
 // Written by the handler, so plain and set before it is installed. Both ends live as long as the process.
 int g_signal_pipe[2] = {-1, -1};
 
+/* When a signal came, not when the event loop got round to it. Small enough to pass the pipe in one piece. */
+struct Arrival {
+    uint64_t at;
+    int number;
+};
+
 extern "C" void
 note_quit_signal(int number) {
     const int saved = errno;
-    const char byte = static_cast<char>(number);
+    const Arrival arrival = {dsd_realtime_mono_ms(), number}; // reads one clock, which a handler may
     ssize_t written = 0;
     // Any other failure is a full pipe, which already holds a signal the UI has yet to read.
     do {
-        written = write(g_signal_pipe[1], &byte, 1);
+        written = write(g_signal_pipe[1], &arrival, sizeof arrival);
     } while (written < 0 && errno == EINTR);
     errno = saved;
 }
@@ -77,19 +83,17 @@ dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSi
         return false;
     }
     auto* notifier = new QSocketNotifier(g_signal_pipe[0], QSocketNotifier::Read, owner);
-    QObject::connect(notifier, &QSocketNotifier::activated, owner,
-                     [call = std::move(onSignal), last = char(0), since = uint64_t(0)]() mutable {
-                         char byte = 0;
-                         while (read(g_signal_pipe[0], &byte, 1) == 1) {
-                             const uint64_t now = dsd_realtime_mono_ms();
-                             if (byte == last && now - since < dsd_gui::kOneSignalMs) {
-                                 continue;
-                             }
-                             last = byte;
-                             since = now;
-                             call(byte);
-                         }
-                     });
+    QObject::connect(
+        notifier, &QSocketNotifier::activated, owner, [call = std::move(onSignal), last = Arrival{0, 0}]() mutable {
+            Arrival arrival = {0, 0};
+            while (read(g_signal_pipe[0], &arrival, sizeof arrival) == sizeof arrival) {
+                const bool again = arrival.number == last.number && arrival.at - last.at < dsd_gui::kOneSignalMs;
+                if (!again) {
+                    last = arrival;
+                    call(arrival.number);
+                }
+            }
+        });
     const bool interrupt = catch_signal(SIGINT);
     const bool terminate = catch_signal(SIGTERM);
     const bool hangup = catch_signal(SIGHUP);

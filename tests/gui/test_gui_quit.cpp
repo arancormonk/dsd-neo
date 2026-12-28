@@ -15,6 +15,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QtGlobal>
 #include <dsd-neo/platform/platform.h>
 #include <functional>
@@ -231,8 +232,13 @@ test_signals() {
     check("signals: twice at once is one", calls == 2);
     raise(SIGINT);
     check("signals: a second one later is a second", wait_until([&calls] { return calls == 3; }));
+    // By when they came, however late the app gets to them.
+    raise(SIGTERM);
+    QThread::msleep(static_cast<unsigned long>(dsd_gui::kOneSignalMs) + 100);
+    raise(SIGTERM);
+    check("signals: two while the app was busy are two", wait_until([&calls] { return calls == 5; }));
     let_it_look();
-    check("signals: an ignored SIGHUP stays ignored", calls == 3 && last == SIGINT);
+    check("signals: an ignored SIGHUP stays ignored", calls == 5 && last == SIGTERM);
 }
 #endif
 

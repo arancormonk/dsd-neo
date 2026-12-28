@@ -42,8 +42,9 @@ Generated (do not edit/commit):
     `launch_window_win32.c` find `dsd-neo-gui` beside the program's own file, start it once and hear one word from it over
     a pipe (`launch_window.h` has the contract; `apps/dsd-gui/launch_word.*` is the other end). After "open" the start is
     the window's for good; a program that ends without a word has touched no data, so the terminal may take over. On
-    POSIX it runs in a process group of its own and gets each signal once, through `dsd-neo`: it takes a second one for
-    "close now". No Qt is linked into `dsd-neo`, which must start where Qt cannot.
+    POSIX both are one job, so the terminal stops, continues and hangs up both; `dsd-neo` passes on what it is sent, and
+    the window takes the same signal twice within `kOneSignalMs` (`quit_signals.h`) for one, since a Ctrl+C reaches it both
+    ways and a second one means "close now". On Windows a semaphore says who has the start, the window or Ctrl+C. No Qt is linked into `dsd-neo`, which must start where Qt cannot.
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window

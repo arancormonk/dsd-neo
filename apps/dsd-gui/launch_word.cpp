@@ -6,7 +6,6 @@
 #include "launch_word.h"
 
 #include <QByteArray>
-#include <QChar>
 #include <QLatin1String>
 #include <QList>
 #include <stddef.h>
@@ -27,14 +26,15 @@ namespace {
 
 /* The numbers after `--launched=`; none when there is no such argument or one of them is no number. */
 QList<quint32>
-handed_down(const QStringList& arguments) {
-    const QLatin1String option("--launched=");
+handed_down(int argc, const char* const* argv) {
+    const QByteArray option("--launched=");
     QList<quint32> numbers;
-    for (const QString& argument : arguments.mid(1)) {
+    for (int i = 1; i < argc; i++) {
+        const QByteArray argument(argv[i]);
         if (!argument.startsWith(option)) {
             continue;
         }
-        for (const QString& part : argument.mid(option.size()).split(QLatin1Char(','))) {
+        for (const QByteArray& part : argument.mid(option.size()).split(',')) {
             bool number = false;
             numbers.append(part.toUInt(&number));
             if (!number) {
@@ -48,8 +48,8 @@ handed_down(const QStringList& arguments) {
 
 } // namespace
 
-LaunchWord::LaunchWord(const QStringList& arguments) {
-    const QList<quint32> handles = handed_down(arguments);
+LaunchWord::LaunchWord(int argc, const char* const* argv) {
+    const QList<quint32> handles = handed_down(argc, argv);
 #ifdef _WIN32
     if (handles.size() != 2) {
         return;

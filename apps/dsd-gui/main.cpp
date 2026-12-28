@@ -230,6 +230,7 @@ main(int argc, char* argv[]) {
     // Before any thread starts, which is when the environment may be written; Qt reads this of it for each QML engine.
     // nosemgrep: dsd-neo.no-environment-write -- Qt's own input, written by the first line of main()
     (void)dsd_qt::applyQmlGcPolicy();
+    dsd_gui::LaunchWord launched(argc, argv); // before anything can start a process that would inherit its pipe
     dsd_qt::ui_apply_style();
 
     const QGuiApplication app(argc, argv);
@@ -250,7 +251,6 @@ main(int argc, char* argv[]) {
     (void)signal(SIGPIPE, SIG_IGN); // a reader that goes away costs its output an error, never the app
 #endif
     // A dsd-neo that started this one goes on in its terminal if it ends without a word: nothing is read or written yet.
-    dsd_gui::LaunchWord launched(QCoreApplication::arguments());
     if (launched.awaited() && !dsd_gui::shows_windows(QGuiApplication::platformName())) {
         return 1;
     }

@@ -42,7 +42,7 @@ class Install:
         shutil.copy2(dsd_neo, self.program)
         if stand_in:
             shutil.copy2(stand_in, os.path.join(folder, "dsd-neo-gui" + SUFFIX))
-        self.mark = os.path.join(folder, "ran")
+        self.mark = os.path.join(os.path.dirname(folder), "ran")  # a name any code page has
         self.libraries = os.path.dirname(os.path.abspath(dsd_neo))
 
     def environment(self, plan, screen=True, extra=None):
@@ -160,6 +160,9 @@ def signals(install):
     os.killpg(process.pid, signal.SIGINT)
     err = text_of(process.communicate(timeout=60)[1])
     check("Ctrl+C", process.returncode == 7 and "stand-in: signals" in err, "rc {} {}".format(process.returncode, err))
+    begun = time.monotonic()
+    got, _, err = install.run("-:0:leave", "--gui")
+    check("a process left behind with the pipe", got == 1 and time.monotonic() - begun < 15, "rc {} {}".format(got, err))
     process = install.start("-:0:wait")
     until(process, "stand-in: started")
     process.send_signal(signal.SIGTERM)
@@ -178,7 +181,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         install = Install(os.path.join(folder, "a folder \u00fc \u65e5"), dsd_neo, stand_in)
         got, _, err = install.run("open:0", "--gui")
-        if got == 1 and "shows no windows" in err:
+        if got == 1 and "shows no windows" in err and (WINDOWS or sys.platform == "darwin"):
             print("this session shows no windows: only the starts without one are checked")
             check("not started without a screen", not install.ran())
             left_alone(install)

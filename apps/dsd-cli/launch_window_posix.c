@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -25,6 +26,9 @@
 #include <stdint.h>
 #define dsd_environ (*_NSGetEnviron())
 #else
+#ifndef __linux__
+#include <sys/stat.h>
+#endif
 #ifndef _GNU_SOURCE
 extern char** environ; // declared by unistd.h with it
 #endif
@@ -53,6 +57,34 @@ pass_on(int number) {
     errno = saved;
 }
 
+#if !defined(__linux__) && !defined(__APPLE__)
+/* The program @p name as the shell that ran it found it: an empty folder in the list is the current one. */
+static int
+find_in_path(const char* name, char* out) {
+    char folders[PATH_MAX];
+    const size_t need = dsd_env_copy("PATH", folders, sizeof folders);
+    if (need == 0 || need > sizeof folders) {
+        return 0;
+    }
+    for (const char* folder = folders;;) {
+        const size_t length = strcspn(folder, ":");
+        char path[PATH_MAX];
+        struct stat about;
+        const int whole =
+            DSD_SNPRINTF(path, sizeof path, "%.*s/%s", length > 0 ? (int)length : 1, length > 0 ? folder : ".", name);
+        if (whole > 0 && (size_t)whole < sizeof path && stat(path, &about) == 0 && S_ISREG(about.st_mode)
+            && access(path, X_OK) == 0) {
+            return realpath(path, out) != NULL;
+        }
+        if (folder[length] == '\0') {
+            break;
+        }
+        folder += length + 1U;
+    }
+    return 0;
+}
+#endif
+
 /* This program's own file, links resolved: a link in another folder still finds the window beside the real one. */
 static int
 own_file(const char* argv0, char* out) {
@@ -65,23 +97,10 @@ own_file(const char* argv0, char* out) {
     uint32_t size = sizeof path;
     return _NSGetExecutablePath(path, &size) == 0 && realpath(path, out) != NULL;
 #else
-    if (argv0 == NULL || strchr(argv0, '/') != NULL) {
-        return argv0 != NULL && realpath(argv0, out) != NULL;
-    }
-    // As the shell that ran it found it.
-    char folders[PATH_MAX];
-    if (dsd_env_copy("PATH", folders, sizeof folders) == 0) {
+    if (argv0 == NULL) {
         return 0;
     }
-    char* rest = NULL;
-    for (char* folder = strtok_r(folders, ":", &rest); folder != NULL; folder = strtok_r(NULL, ":", &rest)) {
-        char path[PATH_MAX];
-        const int length = DSD_SNPRINTF(path, sizeof path, "%s/%s", folder, argv0);
-        if (length > 0 && (size_t)length < sizeof path && access(path, X_OK) == 0) {
-            return realpath(path, out) != NULL;
-        }
-    }
-    return 0;
+    return strchr(argv0, '/') != NULL ? realpath(argv0, out) != NULL : find_in_path(argv0, out);
 #endif
 }
 
@@ -121,29 +140,59 @@ has_screen(void) {
 #endif
 }
 
-/* The word, without its line end; empty when the pipe closed without one. */
-static void
-read_word(int fd, char* word, size_t size) {
-    size_t have = 0;
-    while (have + 1U < size) {
-        const ssize_t got = read(fd, word + have, size - 1U - have);
+/* How often the child is looked at while its word is awaited. */
+#define LOOK_MS 100
+
+/* Whether @p child has ended; it stays to be reaped, so its number is nobody else's while signals may be sent to it. */
+static int
+has_ended(pid_t child, int wait) {
+    siginfo_t info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    int rc = 0;
+    do {
+        rc = waitid(P_PID, (id_t)child, &info, WEXITED | WNOWAIT | (wait ? 0 : WNOHANG));
+    } while (rc != 0 && errno == EINTR);
+    return rc != 0 || info.si_pid == child;
+}
+
+/* Take what is in the pipe into @p word, of which @p have are there. Whether there is a whole line, or no more to come. */
+static int
+take_word(int fd, char* word, size_t size, size_t* have) {
+    while (*have + 1U < size) {
+        const ssize_t got = read(fd, word + *have, size - 1U - *have);
         if (got < 0 && errno == EINTR) {
-            continue; // passed on; the program ends, and the pipe with it
+            continue;
         }
         if (got <= 0) {
-            break;
+            return got == 0;
         }
-        have += (size_t)got;
-        if (memchr(word, '\n', have) != NULL) {
-            break;
+        *have += (size_t)got;
+        if (memchr(word, '\n', *have) != NULL) {
+            return 1;
+        }
+    }
+    return 1;
+}
+
+/* The child's word, without its line end; empty when it ended or closed the pipe without one. Its end counts by itself: a
+ * process it left behind can hold the pipe open. */
+static void
+hear_word(pid_t child, int fd, char* word, size_t size) {
+    size_t have = 0;
+    for (int ended = 0; !take_word(fd, word, size, &have) && !ended;) {
+        ended = has_ended(child, 0); // then once more: the word can have come just before
+        if (!ended) {
+            struct pollfd look = {fd, POLLIN, 0};
+            (void)poll(&look, 1, LOOK_MS);
         }
     }
     word[have] = '\0';
     word[strcspn(word, "\n")] = '\0';
 }
 
+/* The exit code of @p child, which has ended. */
 static int
-wait_for(pid_t child) {
+reap(pid_t child) {
     int status = 0;
     while (waitpid(child, &status, 0) < 0) {
         if (errno != EINTR) {
@@ -164,7 +213,7 @@ open_pipe(int* in, int* out) {
     *out = fcntl(ends[1], F_DUPFD, STDERR_FILENO + 1);
     (void)close(ends[0]);
     (void)close(ends[1]);
-    if (*in >= 0 && *out >= 0) {
+    if (*in >= 0 && *out >= 0 && fcntl(*in, F_SETFL, O_NONBLOCK) == 0) {
         return 1;
     }
     if (*in >= 0) {
@@ -292,10 +341,11 @@ dsd_launch_window(const char* argv0, int* exit_rc) {
     if (started) {
         g_child = (sig_atomic_t)child;
         (void)sigprocmask(SIG_SETMASK, &before.mask, NULL); // what came since is passed on now
-        read_word(in, word, sizeof word);
-        code = wait_for(child);
+        hear_word(child, in, word, sizeof word);
+        (void)has_ended(child, 1);
         hold_signals();
         g_child = 0;
+        code = reap(child);
     }
     (void)close(in);
     const dsd_window_result result = outcome(word, code, exit_rc);

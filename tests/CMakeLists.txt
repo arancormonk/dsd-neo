@@ -11952,6 +11952,15 @@ target_include_directories(
 )
 target_link_libraries(dsd-neo_test_cli_launch_rule PRIVATE dsd-neo_test_support)
 add_test(NAME CLI_LAUNCH_RULE COMMAND dsd-neo_test_cli_launch_rule)
+if(UNIX)
+    add_test(
+        NAME CLI_LAUNCH_DESKTOP_ENTRY
+        COMMAND
+            ${CMAKE_COMMAND} -D DSD_NEO_SOURCE_DIR=${PROJECT_SOURCE_DIR} -D
+            DSD_NEO_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR} -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckDesktopEntry.cmake
+    )
+endif()
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_executable(dsd-neo_test_launch_stand_in cli/launch_stand_in.c)
