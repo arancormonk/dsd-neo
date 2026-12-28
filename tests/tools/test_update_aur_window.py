@@ -18,14 +18,18 @@ RECIPE = ("pkgname=dsd-neo\ndepends=(\n    'openssl'\n    'curl'\n)\nmakedepends
 class AurWindowTests(unittest.TestCase):
     def test_a_recipe_gains_the_window_once(self):
         updated = aur.update(RECIPE)
-        self.assertIn("    'curl'\n    'qt6-base'\n    'qt6-declarative'\n)\nmakedepends=(\n    'cmake'\n)", updated)
+        self.assertIn("    'curl'\n    'qt6-base>=6.10'\n    'qt6-declarative>=6.10'\n)\nmakedepends=(\n    'cmake'\n)", updated)
         self.assertIn("        -DCMAKE_INSTALL_PREFIX=/usr \\\n        -DDSD_ENABLE_QT_UI=ON \\\n        -DBUILD_TESTING=OFF",
                       updated)
         self.assertEqual(aur.update(updated), updated)
 
-    def test_a_dependency_with_a_version_is_there(self):
+    def test_the_minimum_is_the_builds(self):
+        self.assertIn("set(DSD_QT_UI_MINIMUM {})".format(aur.MINIMUM), (ROOT / "cmake/QtUi.cmake").read_text())
+
+    def test_an_older_minimum_is_raised(self):
         updated = aur.update(RECIPE.replace("'curl'", "'qt6-base>=6.9'"))
         self.assertEqual(updated.count("qt6-base"), 1)
+        self.assertIn("    'qt6-base>=6.10'\n", updated)
         self.assertEqual(updated.count("qt6-declarative"), 1)
 
     def test_an_unknown_recipe_is_refused(self):

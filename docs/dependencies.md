@@ -399,5 +399,5 @@ makepkg's sources, supplies the offline override, and rejects a stale pin; both
 AUR CI jobs run it.
 
 `python3 tools/update_aur_window.py /path/to/PKGBUILD` gives a recipe the desktop
-window: `qt6-base` and `qt6-declarative` in `depends`, and
+window: `qt6-base` and `qt6-declarative`, 6.10 or newer, in `depends`, and
 `-DDSD_ENABLE_QT_UI=ON`. Both AUR CI jobs run it too.

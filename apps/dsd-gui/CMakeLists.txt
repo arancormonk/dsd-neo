@@ -56,7 +56,11 @@ if(WIN32)
     target_sources(dsd-neo-gui PRIVATE dsd-neo.rc)
 endif()
 # On Windows a window program: started from Explorer it opens no console.
-set_target_properties(dsd-neo-gui PROPERTIES WIN32_EXECUTABLE ON)
+# Installed, it still finds a Qt that is outside the system's library folders.
+set_target_properties(
+    dsd-neo-gui
+    PROPERTIES WIN32_EXECUTABLE ON INSTALL_RPATH_USE_LINK_PATH ON
+)
 target_link_libraries(
     dsd-neo-gui
     PRIVATE

@@ -34,8 +34,10 @@ foreach(_part IN LISTS Qt6_FIND_COMPONENTS)
     endif()
 endforeach()
 if(NOT TARGET Qt6::Core)
-    add_library(Qt6::Core INTERFACE IMPORTED)
+    add_library(Qt6::Core {kind} IMPORTED)
 endif()
+function(qt_add_resources)
+endfunction()
 """
 
 VERSION = """
@@ -60,6 +62,8 @@ else()
     message(STATUS "choice: left out")
 endif()
 message(STATUS "value: ${{DSD_ENABLE_QT_UI}}, asked: $CACHE{{DSD_ENABLE_QT_UI}}, kept: [$CACHE{{Qt6_DIR}}]")
+get_property(kind CACHE DSD_ENABLE_QT_UI PROPERTY TYPE)
+message(STATUS "type: ${{kind}}")
 """
 
 
@@ -78,6 +82,9 @@ QTS = {
     "for a newer CMake": ("6.12.1", PARTS, MODULES, "cmake_minimum_required(VERSION 99.0)"),
     "with a broken test part": ("6.12.1", PARTS, MODULES,
                                 'if("QuickTest" IN_LIST Qt6_FIND_COMPONENTS)\nmessage(FATAL_ERROR "broken")\nendif()'),
+    "over OpenGL": ("6.12.1", PARTS, MODULES,
+                    'if(CMAKE_DISABLE_FIND_PACKAGE_OpenGL)\nmessage(FATAL_ERROR "no OpenGL")\nendif()'),
+    "static": ("6.12.1", PARTS, MODULES, "", "STATIC"),
     "with a file gone": ("6.12.1", PARTS, MODULES, 'message(FATAL_ERROR "moc is not there")'),
     **{"without " + module: ("6.12.1", PARTS, without(MODULES, module), "") for module in MODULES},
 }
@@ -97,6 +104,9 @@ CASES = (
     ("with a file gone", [((), False, "the installed Qt cannot be used")]),
     ("with a broken test part", [((), True, "value: ON")]),
     ("with a broken test part", [(("-DBUILD_TESTING=ON",), False, "the installed Qt cannot be used")]),
+    ("over OpenGL", [((), True, "value: ON")]),
+    ("over OpenGL", [(("-DCMAKE_DISABLE_FIND_PACKAGE_OpenGL=ON",), False, "the installed Qt cannot be used")]),
+    ("static", [((), False, "this Qt is a static one")]),
     ("whole", [(("-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON",), False, "no Qt 6 was found")]),
     ("whole", [(("-DCMAKE_SYSTEM_NAME=Generic",), False, "a cross build has to ask for it")]),
     ("whole", [(("-DDSD_ENABLE_QT_UI=OFF",), False, "value: OFF")]),
@@ -107,7 +117,7 @@ CASES = (
     ("whole", [(("-DDSD_ENABLE_QT_UI_DEFAULT=OFF",), False, "asked: OFF"),
                (("-DDSD_ENABLE_QT_UI=ON",), True, "asked: ON"),
                (("-DDSD_ENABLE_QT_UI_DEFAULT=OFF",), True, "asked: ON")]),
-    ("whole", [(("-DDSD_ENABLE_QT_UI:BOOL=OFF",), False, "value: OFF"),
+    ("whole", [(("-DDSD_ENABLE_QT_UI:BOOL=OFF",), False, "type: STRING"),
                (("-DDSD_ENABLE_QT_UI_DEFAULT=AUTO",), False, "value: OFF")]),
     # A parent project's word holds from the first configure on.
     ("whole", [(("-DPARENT_SAYS=OFF",), False, "value: OFF"), ((), False, "value: OFF")]),
@@ -118,11 +128,11 @@ CASES = (
 )
 
 
-def make_qt(prefix, version, parts, modules, first):
+def make_qt(prefix, version, parts, modules, first, kind="INTERFACE"):
     package = prefix / "lib/cmake/Qt6"
     package.mkdir(parents=True)
     named = "set(_made_up_parts {})\n".format(" ".join(parts))
-    (package / "Qt6Config.cmake").write_text(named + PACKAGE.format(prefix=prefix.as_posix(), first=first))
+    (package / "Qt6Config.cmake").write_text(named + PACKAGE.format(prefix=prefix.as_posix(), first=first, kind=kind))
     (package / "Qt6ConfigVersion.cmake").write_text(VERSION.format(version=version))
     for module in modules:
         (prefix / "qml" / module).mkdir(parents=True, exist_ok=True)

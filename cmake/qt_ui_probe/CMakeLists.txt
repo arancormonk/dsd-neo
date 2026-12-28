@@ -71,8 +71,20 @@ foreach(
     endif()
 endforeach()
 
-# Generating this runs Qt's own moc once.
+# The window's program does not link the QML modules in, which a static Qt needs.
+get_target_property(_kind Qt6::Core TYPE)
+if(_kind STREQUAL "STATIC_LIBRARY")
+    report("this Qt is a static one")
+    return()
+endif()
+
+# Generating this runs Qt's own moc once, and checks what each part brings along.
 add_library(probe STATIC probe.cpp)
 set_target_properties(probe PROPERTIES AUTOMOC ON)
-target_link_libraries(probe PRIVATE Qt6::Core)
+foreach(_component IN LISTS DSD_QT_UI_COMPONENTS ITEMS QuickTest GuiPrivate)
+    if(TARGET Qt6::${_component})
+        target_link_libraries(probe PRIVATE Qt6::${_component})
+    endif()
+endforeach()
+qt_add_resources(probe "probe" PREFIX "/" FILES probe.cpp)
 report("")

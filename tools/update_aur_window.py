@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 PACKAGES = ("qt6-base", "qt6-declarative")
+MINIMUM = "6.10"  # DSD_QT_UI_MINIMUM in cmake/QtUi.cmake
 OPTION = "-DDSD_ENABLE_QT_UI=ON"
 
 
@@ -16,8 +17,9 @@ def update(text):
         raise ValueError("Unsupported PKGBUILD: expected one depends list, an entry a line")
     listed = depends.group(1)
     for package in PACKAGES:
-        if not re.search(rf"^\s*'{re.escape(package)}(?:[<>=][^']*)?'", listed, flags=re.MULTILINE):
-            listed += f"    '{package}'\n"
+        wanted = f"    '{package}>={MINIMUM}'\n"
+        if wanted not in listed:
+            listed = re.sub(rf"^\s*'{re.escape(package)}(?:[<>=][^']*)?'\n", "", listed, flags=re.MULTILINE) + wanted
     text = text[:depends.start(1)] + listed + text[depends.end(1):]
     if OPTION not in text:
         if "DSD_ENABLE_QT_UI" in text:
