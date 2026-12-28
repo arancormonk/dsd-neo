@@ -17,6 +17,7 @@
 #include <climits>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 
@@ -76,21 +77,27 @@ LaunchWord::LaunchWord(int argc, const char* const* argv) {
 
 LaunchWord::~LaunchWord() { close(); }
 
-void
+bool
 LaunchWord::say(const char* word) {
     if (!awaited()) {
-        return;
+        return true;
     }
     const QByteArray line = QByteArray(word) + '\n';
 #ifdef _WIN32
     DWORD written = 0;
-    (void)WriteFile(reinterpret_cast<HANDLE>(m_pipe), line.constData(), static_cast<DWORD>(line.size()), &written,
-                    nullptr);
+    const bool said = WriteFile(reinterpret_cast<HANDLE>(m_pipe), line.constData(), static_cast<DWORD>(line.size()),
+                                &written, nullptr)
+                      != 0;
 #else
-    // A line this short goes in one piece or not at all. A dsd-neo that is gone hears nothing: SIGPIPE is ignored.
-    while (write(static_cast<int>(m_pipe), line.constData(), static_cast<size_t>(line.size())) < 0 && errno == EINTR) {}
+    // A line this short goes in one piece or not at all. SIGPIPE is ignored.
+    ssize_t written = 0;
+    do {
+        written = write(static_cast<int>(m_pipe), line.constData(), static_cast<size_t>(line.size()));
+    } while (written < 0 && errno == EINTR);
+    const bool said = written == line.size();
 #endif
     close();
+    return said;
 }
 
 bool
@@ -100,8 +107,7 @@ LaunchWord::open() {
         return false;
     }
 #endif
-    say("open");
-    return true;
+    return say("open");
 }
 
 void

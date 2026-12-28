@@ -33,11 +33,11 @@ class LaunchWord {
         return m_pipe != kNone;
     }
 
-    /** @brief Say @p word, "raised" or "busy"; the first is the only one heard. */
-    void say(const char* word);
+    /** @brief Say @p word, "raised" or "busy"; the first is the only one heard. @return false when it could not be said. */
+    bool say(const char* word);
     /**
      * @brief Say "open": from here the start is this program's.
-     * @return false when it has been called off meanwhile (Windows; elsewhere the signal itself ends this program).
+     * @return false when it has been called off meanwhile, or dsd-neo could not be told and may start in its terminal.
      */
     bool open();
 

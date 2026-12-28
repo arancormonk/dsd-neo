@@ -263,15 +263,15 @@ main(int argc, char* argv[]) {
                 return 1;
             }
             break;
-        case dsd_gui::SingleInstance::Claim::Raised: launched.say("raised"); return 0;
+        case dsd_gui::SingleInstance::Claim::Raised: (void)launched.say("raised"); return 0;
         case dsd_gui::SingleInstance::Claim::Elsewhere:
-            launched.say("busy");
+            (void)launched.say("busy");
             return cannot_open(selfTest.asked,
                                QCoreApplication::translate("main", "DSD-neo is already open on another desktop "
                                                                    "or with other settings. Close it there, then "
                                                                    "open it here."));
         case dsd_gui::SingleInstance::Claim::NoStores:
-            launched.say("busy");
+            (void)launched.say("busy");
             return cannot_open(selfTest.asked,
                                QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
                                    .arg(owned_folders().join(QStringLiteral(", "))));

@@ -193,6 +193,8 @@ def signals(install):
 
 def main():
     dsd_neo, stand_in = sys.argv[1:3]
+    if not WINDOWS:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)  # ignored under nohup, and inherited
     with tempfile.TemporaryDirectory() as folder:
         install = Install(os.path.join(folder, "a folder \u00fc \u65e5"), dsd_neo, stand_in)
         got, _, err = install.run("open:0", "--gui")
