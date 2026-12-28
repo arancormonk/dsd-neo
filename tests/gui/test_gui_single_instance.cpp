@@ -21,6 +21,7 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -74,8 +75,14 @@ run_child(const QStringList& args) {
 using Child = std::unique_ptr<QProcess>;
 
 Child
-start(const QString& root, const char* setting, int waitMs = 10000, const char* mode = "open") {
+start(const QString& root, const char* setting, int waitMs = 10000, const char* mode = "open",
+      const QString& runtime = QString()) {
     auto child = std::make_unique<QProcess>();
+    if (!runtime.isEmpty()) {
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), runtime);
+        child->setProcessEnvironment(environment);
+    }
     child->setProcessChannelMode(QProcess::ForwardedErrorChannel);
     child->start(QCoreApplication::applicationFilePath(),
                  {QStringLiteral("--child"), root, QString::fromLatin1(setting), QString::number(waitMs),
@@ -164,6 +171,29 @@ test_two_folders_are_two_apps(const QString& a, const QString& b) {
     check("two folders: two owners", line_of(first) == "owner" && line_of(second) == "owner");
     end(first);
     end(second);
+}
+
+/* What killed owners leave outside their folders goes with the next owner that ends well. */
+void
+tidy(const QString& root) {
+    SingleInstance instance({root}, "tidy");
+    check("tidy", instance.claim() == Claim::Owner);
+}
+
+/* Two starts whose environments name other runtime folders still meet. */
+void
+test_other_runtime_folders(const QString& root) {
+    const Child first = start(root, "here", 10000, "open", QStringLiteral("/no/such/folder"));
+    check("runtime: owner", line_of(first) == "owner");
+    const Child second = start(root, "here");
+    check("runtime: raised all the same", line_of(second) == "raised");
+    (void)second->waitForFinished(10000);
+    end(first);
+    const Child third = start(root, "here", 10000, "open", QStringLiteral("/no/such/folder"));
+    check("runtime: taken over", line_of(third) == "owner");
+    end(third);
+    const Child last = start(root, "here", 10000, "closing", QStringLiteral("/no/such/folder"));
+    check("runtime: one that ends well", line_of(last) == "owner" && last->waitForFinished(10000));
 }
 
 /* Two data folders with one settings folder are one app: the settings have one writer too. */
@@ -257,10 +287,16 @@ main(int argc, char** argv) {
         test_a_race(dir.filePath(QStringLiteral("race%1").arg(i)));
     }
     test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
+    test_other_runtime_folders(dir.filePath("j"));
     test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
     test_silent_peers(dir.filePath("h"));
     test_an_empty_lock(dir.filePath("i"));
     test_no_stores(dir.path());
+    for (const QString& root : {QStringLiteral("D\u00e9v #1 50%/data"), QStringLiteral("b"), QStringLiteral("race0"),
+                                QStringLiteral("race1"), QStringLiteral("race2"), QStringLiteral("c"),
+                                QStringLiteral("d"), QStringLiteral("e"), QStringLiteral("f"), QStringLiteral("g")}) {
+        tidy(dir.filePath(root));
+    }
     if (g_failures == 0) {
         qInfo("GUI_SINGLE_INSTANCE: all passed");
     }

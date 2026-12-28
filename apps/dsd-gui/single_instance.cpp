@@ -42,13 +42,15 @@ constexpr int kRequestMs = 5000; // how long a second start may take to ask and 
 constexpr int kRetryMs = 100;
 /* A request is one short line; a peer that sends more, or nothing, is dropped. */
 constexpr qint64 kLongestLine = 256;
+constexpr qint64 kLongestNote = 4096;
 
 QByteArray
 digest(const QByteArray& text) {
     return QCryptographicHash::hash(text, QCryptographicHash::Sha256).toHex().left(24);
 }
 
-/* Where the holder listens. A socket's path has little room (104 bytes on macOS), which a long folder uses up. */
+/* Where a holder listens, for it to note beside its lock (noted_name()). A socket's path has little room (104 bytes on
+   macOS), which a long folder uses up. */
 QString
 server_name(const QString& key) {
     const QString name = QStringLiteral("dsd-neo-") + key;
@@ -65,6 +67,19 @@ server_name(const QString& key) {
     }
     return QStringLiteral("/tmp/") + name;
 #endif
+}
+
+/* The note beside @p lockPath of where its holder listens: another start can have other folders in its environment. */
+QString
+note_path(const QString& lockPath) {
+    return lockPath.chopped(4) + QStringLiteral("socket"); // window.lock, window.socket
+}
+
+QString
+noted_name(const QString& lockPath, const QString& otherwise) {
+    QFile note(note_path(lockPath));
+    const QString name = note.open(QIODevice::ReadOnly) ? QString::fromUtf8(note.read(kLongestNote)) : QString();
+    return name.isEmpty() ? otherwise : name;
 }
 
 /* A process killed as it made its lock leaves one that names nobody. Only such a one goes by its age: Qt takes it away once
@@ -121,7 +136,10 @@ SingleInstance::SingleInstance(QStringList folders, QByteArray setting, QObject*
 
 SingleInstance::~SingleInstance() {
     for (Place& place : m_places) {
-        place.server.reset(); // before the lock goes: the next holder makes the same name
+        if (place.server != nullptr) {
+            place.server.reset(); // before the lock goes: the next holder makes the same name
+            (void)QFile::remove(note_path(place.lock->fileName()));
+        }
     }
 }
 
@@ -179,7 +197,7 @@ SingleInstance::claim(int waitMs) {
         }
         take_over_unfinished(*taken->lock);
         let_come_forward(*taken->lock);
-        const QByteArray said = ask(taken->name);
+        const QByteArray said = ask(noted_name(taken->lock->fileName(), taken->name));
         if (said == "raised") {
             return Claim::Raised;
         }
@@ -212,6 +230,12 @@ SingleInstance::listen(Place& place) {
     });
     server->setSocketOptions(QLocalServer::UserAccessOption);
     (void)QLocalServer::removeServer(place.name); // left by a holder that crashed: the lock says there is none now
+    QFile note(note_path(place.lock->fileName()));
+    const QByteArray name = place.name.toUtf8();
+    if (!note.open(QIODevice::WriteOnly) || note.write(name) != name.size()) {
+        LOG_WARN("Where this window listens could not be noted: %s\n", qPrintable(note.errorString()));
+    }
+    note.close();
     if (!server->listen(place.name)) {
         LOG_WARN("A second start cannot bring this window forward: %s\n", qPrintable(server->errorString()));
     }

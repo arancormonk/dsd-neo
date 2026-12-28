@@ -383,6 +383,12 @@ RecordingStore::~RecordingStore() {
     m_storageReads->fetch_add(1U, std::memory_order_release);
 }
 
+bool
+RecordingStore::deleting() const {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    return !m_deleteQueue.isEmpty();
+}
+
 void
 RecordingStore::setRoots(const QStringList& roots) {
     const std::lock_guard<std::mutex> lock(m_mutex);

@@ -247,6 +247,12 @@ class CaptureStore : public QObject {
     quint64 listingsLanded() const;
     void setFileIdentity(FileIdentity identity);
 
+    /** @brief Whether a remove() accepted has not been answered yet. */
+    bool
+    deleting() const {
+        return !m_deleting.isEmpty();
+    }
+
   Q_SIGNALS:
     void capturesChanged();
     void watchingChanged();

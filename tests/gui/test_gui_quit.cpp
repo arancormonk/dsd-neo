@@ -170,6 +170,23 @@ test_the_desktop_session_ends() {
               == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save", "settle", "quit"}));
 }
 
+/* A logout announced and called off: saved, and the app goes on. */
+void
+test_a_logout_called_off() {
+    FakeApp app;
+    QuitCoordinator quit(app.steps());
+    quit.saveNow();
+    let_it_look();
+    check("called off: saved, no more",
+          app.asked == QStringList({"settle", "save"}) && quit.taking() == Taking::NotAsked);
+    app.sessionRuns = false;
+    (void)quit.request();
+    check("called off: closes later", wait_until([&app] { return app.asked.contains("quit"); }));
+    app.asked.clear();
+    quit.endOfDesktopSession();
+    check("called off: nothing after the end", app.asked.isEmpty());
+}
+
 /* A step that brings about "Close now": the app leaves once. */
 void
 test_a_step_that_hurries() {
@@ -223,6 +240,7 @@ main(int argc, char** argv) {
     test_now_after_the_save();
     test_a_second_signal();
     test_the_desktop_session_ends();
+    test_a_logout_called_off();
     test_a_step_that_hurries();
 #if !DSD_PLATFORM_WIN_NATIVE
     test_signals();

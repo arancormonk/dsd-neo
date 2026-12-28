@@ -2823,12 +2823,16 @@ test_single_play_hold_only(void) {
     host.playRecording(path(1));
     host.playing(path(1));
     expect("a single recording's play holds its file", host.playbackHoldPath() == path(1));
+    expect("no delete is asked for", !s.store.deleting());
     s.store.deleteRecording(id(1));
+    expect("one is from the moment it is accepted", s.store.deleting()); // what a closing app goes by
     s.pass();
-    expect("so its delete waits", QFileInfo::exists(path(1)) && s.store.deletesWaiting() == 1);
+    expect("so its delete waits", QFileInfo::exists(path(1)) && s.store.deletesWaiting() == 1 && s.store.deleting());
     host.playingItem(path(2), dsd_qt::DecoderHost::PlaybackParts);
     expect("parts starting hold nothing", host.playbackHoldPath().isEmpty());
     expect("and let go of the single file held before", waitGone(path(1)));
+    s.pass();
+    expect("done, none is asked for any more", !s.store.deleting());
     s.store.deleteRecording(id(2));
     expect("a part playing is deleted under it", waitGone(path(2)));
     host.playingItem(path(3), dsd_qt::DecoderHost::PlaybackPlaylist);

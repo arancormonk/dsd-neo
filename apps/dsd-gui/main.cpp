@@ -36,12 +36,14 @@
 #include "backup_model.h"
 #include "call_history_exporter.h"
 #include "call_history_model.h"
+#include "capture_store.h"
 #include "console_capture.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
 #include "heard_talkgroup_store.h"
 #include "import_service.h"
 #include "json_store.h"
+#include "map_tile_worker.h"
 #include "qml_gc_policy.h"
 #include "qt_ui.h"
 #include "quit_coordinator.h"
@@ -66,20 +68,14 @@ says(const QQmlApplicationEngine& engine, bool (Model::*question)() const) {
     return model != nullptr && (model->*question)();
 }
 
-/* Whether a recording the user deleted is still there, held by an upload or the player: the list ends with the app. */
-bool
-deletes_waiting(const QQmlApplicationEngine& engine) {
-    const auto* recordings = engine.findChild<dsd_qt::RecordingStore*>();
-    return recordings != nullptr && recordings->deletesWaiting() > 0;
-}
-
-/* Whether a file is being read in or written out: an import, a backup, an export, or what the UI remembers. */
+/* Whether a file is being read in, written out or deleted: an import, a backup, an export, what the UI remembers, or a
+   recording the user is rid of, which an upload or the player can still hold. */
 bool
 files_busy(const QQmlApplicationEngine& engine) {
     return says(engine, &dsd_qt::ImportService::busy) || says(engine, &dsd_qt::BackupModel::busy)
            || says(engine, &dsd_qt::CallHistoryExporter::busy) || says(engine, &dsd_qt::SignalSearchModel::exportBusy)
            || says(engine, &dsd_qt::CallHistoryModel::saving) || says(engine, &dsd_qt::HeardTalkgroupStore::writing)
-           || deletes_waiting(engine);
+           || says(engine, &dsd_qt::RecordingStore::deleting) || says(engine, &dsd_qt::CaptureStore::deleting);
 }
 
 /* The folders whose files have one writer: the app's data, and the settings and the exports in the making, which another
@@ -189,10 +185,14 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
         LOG_WARN("The window could not take over the quit signals; they end it at once.\n");
     }
 #ifndef QT_NO_SESSIONMANAGER
+    // A logout is announced, and can still be called off: what there is is saved, and nothing ends.
     QObject::connect(
-        &app, &QGuiApplication::commitDataRequest, &quit, [&quit] { quit.endOfDesktopSession(); },
-        Qt::DirectConnection);
+        &app, &QGuiApplication::commitDataRequest, &quit, [&quit] { quit.saveNow(); }, Qt::DirectConnection);
 #endif
+
+    // It comes about: on Windows the process ends when this returns, with no event loop left. After an ordinary close there
+    // is nothing left to do.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &quit, [&quit] { quit.endOfDesktopSession(); });
 
     instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
     QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine, [&engine] { come_forward(engine); });
@@ -256,6 +256,8 @@ main(int argc, char* argv[]) {
     end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
     engine.reset();              // the models save what they hold as they go, before the host they read
     host.reset();
+    // A map tile being stored writes to the cache folder, which is this process's until the instance goes.
+    (void)dsd_qt::MapTileWorker::shutdownThreads(dsd_qt::MapTileWorker::kShutdownJoinMs);
     dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns
     // The decoder's last lines, once nothing prints any more.
     console.stop();

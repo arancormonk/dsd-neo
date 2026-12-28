@@ -158,8 +158,11 @@ struct Rig {
             }
         }
         const int request = store->remove(id, root.isEmpty() ? this->root() : root);
+        const bool deleting = store->deleting(); // what a closing app goes by
         expect("a delete is answered later", !removed.contains(request));
         expect("a delete is answered", wait_until([this, request]() { return removed.contains(request); }));
+        expect("one that was done was under way until then",
+               (deleting || !removed.value(request).value(QStringLiteral("ok")).toBool()) && !store->deleting());
         return removed.value(request);
     }
 

@@ -59,7 +59,9 @@ class QuitCoordinator : public QObject {
     bool request(bool byUser = true);
     /** @brief request() from a signal: the second one does not wait any longer. */
     void requestOrQuitNow(bool byUser);
-    /** @brief The user logs out or shuts down: end the session and save now, before this returns, then close. */
+    /** @brief Save what the UI has by now, within a moment, and change nothing else. */
+    void saveNow();
+    /** @brief The process is about to end: end the session and save, before this returns. Nothing once the app has left. */
     void endOfDesktopSession();
 
     void keepWaiting();

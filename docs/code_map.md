@@ -54,8 +54,8 @@ Generated (do not edit/commit):
     `DecoderHost::closeQuits()`), Ctrl+Q, SIGINT, SIGTERM, SIGHUP and a restore's `quitApp()` refuse further starts, stop
     the session, let the UI save its last rows (`UiController::settleForQuit()`), wait for files being read or written and
     leave the event loop. After 10 s the UI offers to close at once; a second signal does: what the
-    UI has is saved and the process ends within 3 s. After the event loop the teardown has 10 s. A logout waits 2 s for the session
-    and 1 s for the saves.
+    UI has is saved and the process ends within 3 s. After the event loop the teardown has 10 s. A logout that is announced
+    only saves; one that comes about waits 2 s for the session and 1 s for the saves.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
     another desktop session, or with another `DSD_NEO_CONFIG`, is told so.

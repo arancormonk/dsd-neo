@@ -45,7 +45,16 @@ QuitCoordinator::requestOrQuitNow(bool byUser) {
 }
 
 void
+QuitCoordinator::saveNow() {
+    m_steps.settle();
+    m_steps.waitForSaves(kSessionSaveMs);
+}
+
+void
 QuitCoordinator::endOfDesktopSession() {
+    if (m_left) {
+        return;
+    }
     (void)request(false);
     const bool ended = m_steps.waitForEnd(kSessionEndMs);
     if (!m_settled) {

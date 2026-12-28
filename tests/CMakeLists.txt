@@ -35126,6 +35126,16 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
             TIMEOUT 120
     )
+    # Its stores, where the platform reads these: the home folder of a package builder may not be writable.
+    set_property(
+        TEST GUI_SELF_TEST
+        APPEND
+        PROPERTY
+            ENVIRONMENT
+                "XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/data"
+                "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/config"
+                "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/cache"
+    )
 endif()
 
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a
