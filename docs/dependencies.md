@@ -145,6 +145,7 @@ CI and local quality tools are tracked through:
 
 - `.github/requirements/*.in`
 - `.github/requirements/*.txt`
+- `.github/semgrep-overrides.txt`
 - `.github/dependabot.yml`
 - `.github/workflows/*.yml`
 - `tools/*.sh` and `tools/lib/*.sh`
@@ -152,30 +153,34 @@ CI and local quality tools are tracked through:
 Hashed Python requirements are used where Python tooling is installed in CI.
 GitHub Actions are pinned to immutable commit SHAs by policy.
 
-Semgrep 1.185.0 pins three vulnerable dependency ranges:
+Semgrep 1.190.0 pins two vulnerable dependency ranges:
 
 - `mcp==1.29.0`, which is affected by
   [GHSA-84m7-p3x7-pcfv](https://github.com/modelcontextprotocol/python-sdk/security/advisories/GHSA-84m7-p3x7-pcfv).
-  The Semgrep requirements override it with `mcp==1.30.0`.
-- `opentelemetry-*~=1.37.0` and `~=0.58b0`, which hold `opentelemetry-api` below
-  the fix for [GHSA-xcq7-p3pf-p88h](https://github.com/advisories/GHSA-xcq7-p3pf-p88h).
-  The Semgrep requirements override the OpenTelemetry packages Semgrep names
-  with 1.45.2 and 0.66b2, so the family stays in step.
+  `.github/semgrep-overrides.txt` replaces it with `mcp==1.30.0`.
 - `wcmatch~=8.3`, which holds `wcmatch` below the fixes for
   [GHSA-53pm-wgxf-c6qf](https://github.com/advisories/GHSA-53pm-wgxf-c6qf) (11.2)
   and [GHSA-5fhc-4v76-7q52](https://github.com/advisories/GHSA-5fhc-4v76-7q52) (13.0).
-  The Semgrep requirements override it with `wcmatch==13.0.2`.
+  `.github/semgrep-overrides.txt` replaces it with `wcmatch==13.0.2`.
 
 Regenerate the complete hashed lockfile with the command in its header, including
-`--override .github/requirements/semgrep.in`. Install it with
+`--override .github/semgrep-overrides.txt`. Install it with
 `python -m pip install --require-hashes --no-deps -r .github/requirements/semgrep.txt`
 in a dedicated Python 3.14 environment. CI checks that `pip check` reports only
-the exact Semgrep/MCP, Semgrep/OpenTelemetry and Semgrep/wcmatch metadata conflicts, then runs
+the exact Semgrep/MCP and Semgrep/wcmatch metadata conflicts, then runs
 the Semgrep guardrails. When a Semgrep release accepts a patched version, drop
-that override and its expected conflict lines. When none remain, also remove
+that override and its expected conflict line. When none remain, also remove
 `--no-deps` and the expected-conflict check; regenerate the lockfile and require
 an ordinary `pip check` to pass. Bumping the Semgrep pin changes the version in
 the expected conflict lines too. This affects CI tooling only.
+
+The overrides stay outside `.github/requirements/` because Dependabot compiles
+the files there with pip-compile, which has no override option: with the
+overrides in `semgrep.in` it failed on the conflict and proposed no Semgrep
+update at all. A Dependabot pull request for Semgrep is therefore a notice, not
+a finished change. Its lockfile holds the vulnerable versions and the `pip check`
+step rejects it, so regenerate the lockfile with the overrides and update the
+expected conflict lines before merging.
 
 The C/C++ quality jobs run in the pinned Arch Linux image
 (`ARCHLINUX_BASE_DEVEL_IMAGE`) through `tools/ci_arch_toolchain.sh`, which takes

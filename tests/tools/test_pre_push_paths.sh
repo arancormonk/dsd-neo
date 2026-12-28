@@ -102,6 +102,30 @@ run_hook "$(git rev-parse HEAD)" "$vendored" || true
 grep -q 'analysis_full=1' "$WORK/out" || fail "deleting a vendored file did not ask for the full tree: $(cat "$WORK/out")"
 echo "PASS deleting a vendored file analyzes the whole tree"
 
+# The Semgrep that CI installs changes with its lockfile and overrides, deleted ones
+# included, so each asks for the full Semgrep scan; an ordinary source change does not.
+for path in semgrep/dsd-neo.yml .github/requirements/semgrep.in .github/requirements/semgrep.txt \
+  .github/semgrep-overrides.txt; do
+  git checkout -q -f --detach "$base"
+  mkdir -p "$(dirname "$path")"
+  printf 'changed\n' > "$path"
+  git add -A
+  git commit -q -m "change $path"
+  semgrep_input=$(git rev-parse HEAD)
+  run_hook "$semgrep_input" "$base" || true
+  grep -q 'semgrep_full=1' "$WORK/out" || fail "$path did not ask for the full Semgrep scan: $(cat "$WORK/out")"
+  git rm -q "$path"
+  git commit -q -m "delete $path"
+  run_hook "$(git rev-parse HEAD)" "$semgrep_input" || true
+  grep -q 'semgrep_full=1' "$WORK/out" || fail "deleting $path did not ask for the full Semgrep scan: $(cat "$WORK/out")"
+done
+git checkout -q -f --detach "$base"
+printf 'int unrelated;\n' > base.c
+git commit -q -am 'source change without a Semgrep input'
+run_hook "$(git rev-parse HEAD)" "$base" || true
+grep -q 'semgrep_full=0' "$WORK/out" || fail "a source change asked for the full Semgrep scan: $(cat "$WORK/out")"
+echo "PASS changing or deleting a Semgrep rule, lockfile or override asks for the full Semgrep scan"
+
 # Moving a file out of a dependency removes it from the dependency, though git would
 # call it a rename.
 git checkout -q -f --detach "$vendored"

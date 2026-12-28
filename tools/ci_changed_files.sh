@@ -153,8 +153,9 @@ trap 'rm -f "$DIFF_RAW"' EXIT
 # would let every job that consumes it skip its work and pass.
 # --no-renames: a rename is listed as its deletion and its addition, so a file
 # moved out of a dependency (src/third_party, say) still counts as a change to it.
-if ! git diff -z --name-only --no-renames --diff-filter=ACMRD "${BASE_REF}...${HEAD_REF}" > "$DIFF_RAW"; then
-  if ! git diff -z --name-only --no-renames --diff-filter=ACMRD "$BASE_REF" "$HEAD_REF" > "$DIFF_RAW"; then
+# T: a file replaced by a symlink (or the reverse) is a type change, not a modification.
+if ! git diff -z --name-only --no-renames --diff-filter=ACMRTD "${BASE_REF}...${HEAD_REF}" > "$DIFF_RAW"; then
+  if ! git diff -z --name-only --no-renames --diff-filter=ACMRTD "$BASE_REF" "$HEAD_REF" > "$DIFF_RAW"; then
     echo "ci-changed-files: git diff between ${BASE_REF} and ${HEAD_REF} failed" >&2
     exit 1
   fi
@@ -227,6 +228,12 @@ for p in "${changed_paths[@]}"; do
     android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*) continue ;;
   esac
 
+  # A new rule or Semgrep version can change the verdict on any file, so scan the whole tree.
+  # Read before the existence check: without its lockfile the job cannot install Semgrep.
+  if is_semgrep_input "$p"; then
+    semgrep_full_scan=1
+  fi
+
   if [[ ! -e "$p" && ! -L "$p" ]]; then
     case "$p" in
       *.c | *.cc | *.cpp | *.cxx) analysis_inventory=1 ;;
@@ -240,11 +247,6 @@ for p in "${changed_paths[@]}"; do
     src/* | include/* | apps/* | tests/* | tools/* | android/* | .github/workflows/*.yml | .github/workflows/*.yaml)
       semgrep_targets+=("$p")
       ;;
-  esac
-
-  # A rule edit can change the verdict on any file, so scan the whole tree.
-  case "$p" in
-    semgrep/*) semgrep_full_scan=1 ;;
   esac
 
   case "$p" in

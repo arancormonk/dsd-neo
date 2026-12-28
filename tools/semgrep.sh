@@ -115,18 +115,19 @@ if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
   for target in "${TARGETS[@]}"; do
     if [[ -d "$target" ]]; then
       DIR_TARGETS=()
-      while IFS= read -r path; do
-        DIR_TARGETS+=("$path")
-      done < <(git ls-files --cached --others --exclude-standard -- "$target" | while IFS= read -r path; do
+      # Raw names (-z): git otherwise quotes one with non-ASCII bytes, quotes or tabs, and
+      # a quoted name is no file, so it would drop out unscanned.
+      mapfile -d '' -t LISTED < <(git ls-files -z --cached --others --exclude-standard -- "$target")
+      for path in "${LISTED[@]}"; do
         # Vendored upstream snapshots keep upstream code; keep in step with
         # tools/ci_changed_files.sh and .githooks/pre-push, which drop the same paths.
         case "$path" in
           src/third_party/* | android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*) continue ;;
         esac
         if [[ -f "$path" ]]; then
-          printf '%s\n' "$path"
+          DIR_TARGETS+=("$path")
         fi
-      done)
+      done
       if [[ ${#DIR_TARGETS[@]} -gt 0 ]]; then
         EXPANDED_TARGETS+=("${DIR_TARGETS[@]}")
       else

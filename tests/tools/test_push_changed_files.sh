@@ -95,7 +95,7 @@ git update-ref -d refs/remotes/origin/far
 expect_paths "no remote branches: compared with the empty tree" origin "$zeros" \
   src/keep.c src/x.c src/y.c src/z.c
 
-# A diff filter replaces ACMR: the hook asks for D to see the dependencies a push
+# A diff filter replaces ACMRT: the hook asks for D to see the dependencies a push
 # deletes, which the default list leaves out.
 git checkout -q --detach "$head"
 git rm -q src/keep.c
@@ -112,7 +112,19 @@ if bash "$SCRIPT" origin refs/heads/topic "$deleted_head" "$head" 'D --output=x'
   fail "a diff filter that is not git's letters was accepted"
 fi
 grep -q 'invalid diff filter' "$WORK/err" || fail "bad filter not reported: $(cat "$WORK/err")"
-echo "PASS a diff filter replaces ACMR, and only git's filter letters are accepted"
+echo "PASS a diff filter replaces ACMRT, and only git's filter letters are accepted"
+
+# A file replaced by a symlink is a type change to git, and is still a changed file.
+git checkout -q -f --detach "$head"
+ln -sf keep.c src/x.c
+git add src
+git commit -q -m "source replaced by a link"
+linked=$(git rev-parse HEAD)
+[[ "$(git diff --name-status "$head" "$linked")" == T* ]] || fail "not a type change: $(git diff --name-status "$head" "$linked")"
+bash "$SCRIPT" origin refs/heads/topic "$linked" "$head" > "$WORK/paths"
+mapfile -d '' -t got < "$WORK/paths"
+[[ "${got[*]}" == "src/x.c" ]] || fail "a file replaced by a symlink was not listed: ${got[*]}"
+echo "PASS a file replaced by a symlink is listed"
 
 git config diff.context notanumber
 if bash "$SCRIPT" origin refs/heads/topic "$head" "$c1" > "$WORK/paths" 2> "$WORK/err"; then

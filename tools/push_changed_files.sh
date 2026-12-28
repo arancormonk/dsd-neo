@@ -18,10 +18,10 @@ usage() {
   cat << 'USAGE'
 Usage: tools/push_changed_files.sh <remote-name> <local-ref> <local-sha> <remote-sha> [<diff-filter>]
 
-Writes the paths the push of <local-sha> adds, copies, modifies or renames
-(--diff-filter=ACMR), NUL-separated and unquoted, to stdout. The arguments are
+Writes the paths the push of <local-sha> adds, copies, modifies, renames or
+turns into a symlink or back (--diff-filter=ACMRT), NUL-separated and unquoted, to stdout. The arguments are
 one line of a pre-push hook's input, plus the remote's name. A <diff-filter>
-(git diff's letters, e.g. D for the paths the push deletes) replaces ACMR.
+(git diff's letters, e.g. D for the paths the push deletes) replaces ACMRT.
 Renames are not detected: a renamed file is listed as deleted and added.
 
 - An existing ref is compared with what the remote has (<remote-sha>...<local-sha>).
@@ -43,7 +43,7 @@ if [[ $# -ne 4 && $# -ne 5 ]]; then
   usage >&2
   exit 2
 fi
-diff_filter="${5:-ACMR}"
+diff_filter="${5:-ACMRT}"
 if [[ ! "$diff_filter" =~ ^[ACDMRTUXB]+$ ]]; then
   echo "push-changed-files: invalid diff filter '${diff_filter}'" >&2
   exit 2
