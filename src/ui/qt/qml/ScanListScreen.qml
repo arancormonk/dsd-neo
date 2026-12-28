@@ -361,7 +361,7 @@ Rectangle {
 
     function prefillFromAppReceiver(fresh) {
         var receiver = prefs.appReceiver || ({});
-        if (!ReceiverText.isSet(receiver) || receiver.damaged === true)
+        if (!ReceiverText.isSet(receiver) || receiver.damaged === true || !Desktop.opens(receiver.kind))
             return fresh;
         var next = Object.assign({}, fresh, {sourceType: receiver.kind});
         if (receiver.kind === "usb")
@@ -993,7 +993,8 @@ Rectangle {
                     DecodeChip {
                         required property var modelData
                         objectName: "scanSource_" + modelData.value
-                        visible: Desktop.opens(modelData.value) || selected
+                        // A saved list's own stays in sight; a new one has none this build does not open.
+                        visible: Desktop.opens(modelData.value) || (selected && (Desktop.hasReceiver || screen.editRow >= 0))
                         text: modelData.label
                         selected: screen.draft.sourceType === modelData.value
                         onClicked: {

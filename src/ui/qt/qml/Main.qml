@@ -1466,7 +1466,25 @@ Window {
         if (host && typeof host.setDarkAppearance === "function")
             host.setDarkAppearance(Theme.dark);
     }
+    // A page that goes with the keyboard on it leaves it nowhere, and a key press is then lost. Only while this window is
+    // the one in use: another in front has the keyboard for a while, and Qt gives it back to the field that had it.
+    onActiveFocusItemChanged: {
+        if (Desktop.on)
+            keysTaken.restart();
+    }
+    Timer {
+        id: keysTaken
+        interval: 0
+        onTriggered: {
+            if (mainRoot.active && mainRoot.activeFocusItem === null)
+                safeArea.forceActiveFocus();
+        }
+    }
     Component.onCompleted: {
+        // A desktop's Escape is a key press, and the screens are beside the safe area that takes it, not in it: a key
+        // that no control wants ends at what holds them all. Android's Back comes to the window itself.
+        if (Desktop.on)
+            contentItem.Keys.forwardTo = [safeArea];
         mainRoot.pruneScanCompanions();
         updateSystemBars();
         adoptReattachedSession();
@@ -1477,24 +1495,6 @@ Window {
     onActiveChanged: {
         if (active)
             updateSystemBars();
-    }
-    // Opening and closing a page takes the focus off whatever had it. A desktop's Escape is a key press, which then
-    // still needs a place to arrive; Android's Back comes to the window itself.
-    onActiveFocusItemChanged: {
-        if (Desktop.on && focusNowhere())
-            keysTaken.restart();
-    }
-    function focusNowhere() {
-        return activeFocusItem === null || activeFocusItem === contentItem;
-    }
-    // Once what closed or opened has settled. A timer, not Qt.callLater: that one still runs after the window has gone.
-    Timer {
-        id: keysTaken
-        interval: 0
-        onTriggered: {
-            if (mainRoot.focusNowhere())
-                safeArea.forceActiveFocus();
-        }
     }
     Connections {
         target: Theme

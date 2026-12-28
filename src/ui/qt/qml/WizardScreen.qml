@@ -441,7 +441,7 @@ Item {
     // one it was found on.
     function prefillFromAppReceiver() {
         var receiver = prefs.appReceiver || ({});
-        if (!ReceiverText.isSet(receiver) || receiver.damaged === true)
+        if (!ReceiverText.isSet(receiver) || receiver.damaged === true || !Desktop.opens(receiver.kind))
             return;
         sourceType = receiver.kind;
         if (receiver.kind === "usb")

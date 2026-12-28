@@ -110,6 +110,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
         RunStatus run;
     };
 
+    void readySave();
     void endSave(int result, const QStringList& missing, qint64 size);
     void endSession(bool abandonUploads);
     void settle();

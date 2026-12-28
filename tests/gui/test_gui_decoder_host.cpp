@@ -513,10 +513,26 @@ test_a_save_is_stopped(const QTemporaryDir& dir) {
     QObject::connect(&host, &Host::recordingTransferFinished, &host,
                      [&results](int, int result, int) { results.append(result); });
     host.cancelRecordingTransfer(); // nothing runs: nothing to stop later either
-    check("stopped: begins", host.saveRecording(selection, reference));
+    {
+        // From what hears that it began: before its thread is there, so it always stops.
+        QObject scope;
+        QObject::connect(&host, &Host::recordingTransferChanged, &scope, [&host] {
+            if (host.recordingTransferActive()) {
+                host.cancelRecordingTransfer();
+            }
+        });
+        check("stopped: begins", host.saveRecording(selection, reference));
+        check("stopped: as cancelled", wait_until([&results] { return !results.isEmpty(); })
+                                           && results == QList<int>{Host::TransferCancelled} && !QFile::exists(copy));
+    }
+    // While it runs: stopped, or done before the word arrived, and the file says the same.
+    results.clear();
+    check("stopped, running: begins", host.saveRecording(selection, reference));
     host.cancelRecordingTransfer();
-    check("stopped: as cancelled", wait_until([&results] { return !results.isEmpty(); })
-                                       && results == QList<int>{Host::TransferCancelled} && !QFile::exists(copy));
+    check("stopped, running: ends", wait_until([&results] { return !results.isEmpty(); }));
+    check("stopped, running: as the file is",
+          results == QList<int>{QFile::exists(copy) ? Host::TransferDone : Host::TransferCancelled});
+    (void)QFile::remove(copy);
     results.clear();
     check("stopped: the next one begins", host.saveRecording(selection, reference));
     check("stopped: and is done", wait_until([&results] { return !results.isEmpty(); })
@@ -524,8 +540,9 @@ test_a_save_is_stopped(const QTemporaryDir& dir) {
     results.clear();
     check("aborted: begins", host.saveRecording(selection, reference));
     host.abortDocumentTransfers();
-    check("aborted: fails", wait_until([&results] { return !results.isEmpty(); })
-                                && results == QList<int>{Host::TransferFailed} && !QFile::exists(copy));
+    check("aborted: ends", wait_until([&results] { return !results.isEmpty(); }));
+    check("aborted: as the file is",
+          results == QList<int>{QFile::exists(copy) ? Host::TransferDone : Host::TransferFailed});
     check("aborted: none begins after it", !host.saveRecording(selection, reference));
 }
 

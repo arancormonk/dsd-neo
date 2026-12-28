@@ -11,7 +11,6 @@
 #ifndef DSD_NEO_APPS_DSD_GUI_WINDOW_PLACE_H_
 #define DSD_NEO_APPS_DSD_GUI_WINDOW_PLACE_H_
 
-#include <QElapsedTimer>
 #include <QList>
 #include <QMargins>
 #include <QObject>
@@ -21,6 +20,7 @@
 #include <QSize>
 #include <QString>
 #include <QTimer>
+#include <cstdint>
 #include <optional>
 #include <type_traits>
 
@@ -37,6 +37,8 @@ struct WindowPlace {
     Fill fill = Fill::None;
     /** What the desktop puts around that size: its title bar and borders. They count when it has to fit a screen. */
     QMargins frame = kUsualFrame;
+    /** Which of the screens it opens on, counted from the main one. Not saved. */
+    int screen = 0;
 
     /** Until a window has shown what its desktop puts there: a title bar, about as high as they come. */
     static constexpr QMargins kUsualFrame{0, 32, 0, 0};
@@ -76,6 +78,7 @@ class WindowPlaceKeeper : public QObject {
   private:
     void changed();
     void settleLatest();
+    void fitToFrame();
     void note();
     void keep(const QRect& normal);
 
@@ -85,8 +88,9 @@ class WindowPlaceKeeper : public QObject {
     /* Where the window has just come to be, while it fills no screen. A change of size arrives before the change of
      * state it comes from, so it is no place to keep until it has stood a moment. */
     std::optional<QRect> m_latest;
-    QElapsedTimer m_latestAge;
+    uint64_t m_latestSince = 0;
     QTimer m_settled;
+    bool m_fitted = false; // to the frame the desktop really gives it
 };
 
 } // namespace dsd_gui

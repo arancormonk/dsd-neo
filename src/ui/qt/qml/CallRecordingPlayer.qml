@@ -660,7 +660,15 @@ Column {
             return;
         }
         saveReference = reference;
+        saveStopping = false;
         decoderHost.saveRecording(saveSelectionMap, reference);
+    }
+    // A desktop's save runs on, to a slow network folder for long, and can be stopped; Android's cannot.
+    readonly property bool saveStoppable: Desktop.on && saveSelection > 0 && saveReference.length > 0
+    property bool saveStopping: false
+    function stopSave() {
+        saveStopping = true;
+        decoderHost.cancelRecordingTransfer();
     }
     function saveCancelled() {
         if (saveSelection <= 0)
@@ -1151,12 +1159,17 @@ Column {
         OutlineButton {
             objectName: "recordingSave"
             width: decoderHost.shareSupported ? (parent.width - parent.spacing) / 2 : parent.width
-            text: qsTr("Save to file")
-            enabled: !player.storageAway && player.saveSelection === 0
+            text: player.saveStoppable ? qsTr("Cancel save") : qsTr("Save to file")
+            enabled: player.saveStoppable ? !player.saveStopping : !player.storageAway && player.saveSelection === 0
             pressKey: function () {
-                return player.shownKey();
+                return player.saveStoppable + ":" + player.shownKey();
             }
-            onClicked: player.saveToFile()
+            onClicked: {
+                if (player.saveStoppable)
+                    player.stopSave();
+                else
+                    player.saveToFile();
+            }
         }
     }
 

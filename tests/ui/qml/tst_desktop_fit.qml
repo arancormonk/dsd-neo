@@ -89,7 +89,7 @@ Item {
         // The keys themselves: Escape goes on working after it had nothing to do.
         function pressEscape() {
             tryVerify(function () {
-                return item.activeFocusItem !== null && item.activeFocusItem !== item.contentItem;
+                return item.activeFocusItem !== null;
             }, 1000, "the keyboard is somewhere");
             keyClick(Qt.Key_Escape);
         }
@@ -112,6 +112,60 @@ Item {
                 pressEscape();
             }
             verify(item.visible);
+        }
+
+        // From a control the keyboard is on, too: the screens are beside what takes Escape, not in it.
+        function test_escape_from_a_control_data() {
+            return [
+                {tag: "Explore", open: "exploreSetupOpen"},
+                {tag: "Signal search", open: "signalSearchOpen"},
+                {tag: "Diagnostics", open: "diagnosticsOpen"}
+            ];
+        }
+        function test_escape_from_a_control(data) {
+            loadMain(true);
+            item.requestActivate();
+            tryVerify(function () {
+                return item.active;
+            });
+            item[data.open] = true;
+            wait(300);
+            keyClick(Qt.Key_Tab);
+            verify(item.activeFocusItem !== null && item.activeFocusItem !== item.contentItem, "Tab reaches a control");
+            pressEscape();
+            verify(!item[data.open]);
+        }
+
+        // Another window in front takes the keyboard for a while; the field in use has it again afterwards.
+        function test_the_field_keeps_the_keyboard_over_another_window() {
+            loadMain(true);
+            item.requestActivate();
+            tryVerify(function () {
+                return item.active;
+            });
+            item.currentTab = 1;
+            var field = findChild(findChild(item, "idleHistoryScreen"), "historySearch").input;
+            field.forceActiveFocus();
+            var other = createTemporaryObject(otherWindow, root);
+            other.requestActivate();
+            tryVerify(function () {
+                return other.active && !item.active;
+            });
+            wait(50);
+            item.requestActivate();
+            tryVerify(function () {
+                return item.active;
+            });
+            tryCompare(field, "activeFocus", true);
+        }
+        Component {
+            id: otherWindow
+            Window {
+                width: 100
+                height: 100
+                visible: true
+                transientParent: null
+            }
         }
 
         // At the smallest size Setup is taller than the window: Tab brings what it reaches into view.
@@ -248,10 +302,27 @@ Item {
             verify(!item.ready());
             load("SignalSearchScreen.qml");
             verify(named("searchNoReceiver").visible);
+            verify(!named("searchSource_usb").visible, "nothing to choose");
             verify(!named("searchStartPause").enabled);
             load("ScanListScreen.qml");
             item.openFor(-1);
             verify(named("scanNoReceiver").visible);
+            verify(!named("scanSource_usb").visible);
+        }
+
+        // The app's receiver can come from another computer's backup: a new system does not start on one this build lacks.
+        function test_an_app_receiver_this_build_lacks() {
+            useHost(true, []);
+            testContext.useAppPrefs(true);
+            try {
+                verify(prefs.setAppReceiver({kind: "usb"}));
+                load("WizardScreen.qml");
+                item.openForAdd(false);
+                compare(item.sourceType, "udp");
+            } finally {
+                testContext.clearAppReceiver();
+                testContext.useAppPrefs(false);
+            }
         }
 
         // A detection is saved on the receiver it was found on, even where this build opens another.

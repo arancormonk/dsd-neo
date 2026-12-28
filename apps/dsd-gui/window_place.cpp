@@ -15,6 +15,7 @@
 #include <QWindow>
 #include <Qt>
 #include <QtGlobal>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <qflags.h>
 
 namespace dsd_gui {
@@ -23,7 +24,7 @@ namespace {
 
 constexpr int kSettleMs = 400;
 /* The changes that come of one act, a maximizing say, are closer together than this; two acts of a user are not. */
-constexpr int kStoodMs = 50;
+constexpr uint64_t kStoodMs = 50;
 /* As much of the window's top as it takes to get hold of it. */
 constexpr QSize kHandle(120, 24);
 /* No screen is this large: a size or position beyond it is a damaged file's. */
@@ -70,20 +71,22 @@ place_to_open(const std::optional<WindowPlace>& saved, const QList<QRect>& scree
     WindowPlace place = saved.value_or(WindowPlace{kFirstWindowSize});
     if (place.position) {
         const QRect whole = QRect(*place.position, place.size).marginsAdded(place.frame);
-        QRect best;
+        int best = -1;
         qint64 most = 0;
-        for (const QRect& area : screens) {
+        for (int i = 0; i < screens.size(); i++) {
+            const QRect& area = screens.at(i);
             const QRect opened = QRect(*place.position, fitted(place, area, smallest)).marginsAdded(place.frame);
             const QRect handle = area.intersected(QRect(opened.topLeft(), QSize(opened.width(), kHandle.height())));
             const QRect shown = area.intersected(whole);
             const qint64 much = static_cast<qint64>(shown.width()) * shown.height();
             if (handle.width() >= kHandle.width() && handle.height() >= kHandle.height() && much > most) {
-                best = area;
+                best = i;
                 most = much;
             }
         }
-        if (best.isValid()) {
-            place.size = fitted(place, best, smallest);
+        if (best >= 0) {
+            place.size = fitted(place, screens.at(best), smallest);
+            place.screen = best;
             return place;
         }
         place.position.reset();
@@ -111,8 +114,9 @@ WindowPlaceKeeper::open() {
     if (m_window == nullptr) {
         return;
     }
+    const QList<QScreen*> known = QGuiApplication::screens(); // the main one is first
     QList<QRect> screens;
-    for (const QScreen* screen : QGuiApplication::screens()) { // the main one is first
+    for (const QScreen* screen : known) {
         screens.append(screen->availableGeometry());
     }
     std::optional<WindowPlace> saved = read(m_file);
@@ -120,12 +124,14 @@ WindowPlaceKeeper::open() {
         saved->position.reset(); // of another session, which could tell it
     }
     m_place = place_to_open(saved, screens, m_window->minimumSize());
-    // A window that opens filling the screen goes back to the place its platform window had before.
-    m_window->create();
+    // Before there is a platform window: it is made there, so one that opens filling the screen fills that one and goes
+    // back to this place.
     m_window->resize(m_place.size);
     if (m_place.position) {
+        m_window->setScreen(known.value(m_place.screen));
         m_window->setPosition(*m_place.position);
     }
+    m_window->create();
     connect(m_window, &QWindow::widthChanged, this, &WindowPlaceKeeper::changed);
     connect(m_window, &QWindow::heightChanged, this, &WindowPlaceKeeper::changed);
     connect(m_window, &QWindow::xChanged, this, &WindowPlaceKeeper::changed);
@@ -136,6 +142,7 @@ WindowPlaceKeeper::open() {
         case WindowPlace::Fill::FullScreen: m_window->showFullScreen(); break;
         case WindowPlace::Fill::None: m_window->showNormal(); break;
     }
+    m_settled.start();
 }
 
 void
@@ -146,14 +153,16 @@ WindowPlaceKeeper::changed() {
     settleLatest();
     if (fills_none(m_window->windowStates())) {
         m_latest = m_window->geometry();
-        m_latestAge.start();
+        m_latestSince = dsd_realtime_mono_ms();
+    } else if ((m_window->windowStates() & Qt::WindowMinimized) == 0) {
+        m_place.fill = fill_of(m_window->windowStates()); // at once: put away the next moment, it still comes back so
     }
     m_settled.start();
 }
 
 void
 WindowPlaceKeeper::settleLatest() {
-    if (m_latest && m_latestAge.elapsed() >= kStoodMs) {
+    if (m_latest && dsd_realtime_mono_ms() - m_latestSince >= kStoodMs) {
         keep(*m_latest);
     }
     m_latest.reset();
@@ -166,6 +175,23 @@ WindowPlaceKeeper::keep(const QRect& normal) {
     m_place.position = positions_known() ? std::optional<QPoint>(normal.topLeft()) : std::nullopt;
 }
 
+/* It opened by a guess at its frame, or by the frame of another day's desktop: once its own is known, it is fitted to
+ * the screen, the one time. */
+void
+WindowPlaceKeeper::fitToFrame() {
+    const QScreen* screen = m_window->screen();
+    if (m_fitted || screen == nullptr) {
+        return;
+    }
+    m_fitted = true;
+    m_place.frame = m_window->frameMargins();
+    m_place.size = m_window->size();
+    const QSize size = fitted(m_place, screen->availableGeometry(), m_window->minimumSize());
+    if (size != m_window->size()) {
+        m_window->resize(size);
+    }
+}
+
 void
 WindowPlaceKeeper::note() {
     m_settled.stop();
@@ -174,6 +200,7 @@ WindowPlaceKeeper::note() {
     }
     settleLatest();
     if (fills_none(m_window->windowStates())) {
+        fitToFrame();
         keep(m_window->geometry());
         m_place.frame = m_window->frameMargins(); // none on a desktop that puts none there
     }

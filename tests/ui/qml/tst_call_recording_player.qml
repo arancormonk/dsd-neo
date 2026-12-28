@@ -672,6 +672,33 @@ Item {
             verify(item("recordingSave").enabled);
         }
 
+        // A desktop's save runs on, so the button that began it stops it; a phone's only waits.
+        function test_a_running_save_can_be_stopped_data() {
+            return [{tag: "desktop", desktop: true}, {tag: "phone", desktop: false}];
+        }
+        function test_a_running_save_can_be_stopped(data) {
+            testContext.setHostReading("closeQuits", data.desktop);
+            openWith([rec("t-1", pathA, 12000)]);
+            recordings.setSelection(9, 96000, [pathA]);
+            var player = item("historyRecording");
+            var button = item("recordingSave");
+            tap("recordingSave");
+            verify(!button.enabled, "the picker is open");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            compare(button.text, data.desktop ? "Cancel save" : "Save to file");
+            compare(button.enabled, data.desktop);
+            if (data.desktop) {
+                tap("recordingSave");
+                compare(lastHostCall().name, "cancelRecordingTransfer");
+                verify(!button.enabled, "once");
+            }
+            testContext.finishRecordingTransfer(player.saveSelection, 2, 0);
+            compare(button.text, "Save to file");
+            verify(button.enabled);
+            compare(item("recordingNotice").text, "");
+            testContext.setHostReading("closeQuits", false);
+        }
+
         // Issue #940: another transfer running (a capture save, say) refuses
         // the save before anything is selected or a picker opens.
         function test_save_refused_while_another_transfer_runs() {

@@ -99,13 +99,13 @@ DecoderHostDesktop::beginRecordingTransfer(const QStringList& paths, const QStri
     (void)fileIds;
     if (documentTransfersAborted() || zip || policy != TransferPolicyRecordings || paths.size() != 1
         || expected.size() != 1) {
+        readySave();
         return false;
     }
     if (m_save) {
         m_save->wait(); // it has told its end, which is why this one may begin: only its return is left
     }
-    m_saveStop.store(false);
-    m_saveCancelled = false;
+    // A cancel may have come already, from what heard that this began: the save then stops before it writes.
     m_save.reset(QThread::create([this, path = paths.first(), file = expected.first(), reference, token] {
         QStringList missing;
         const int result = saveRecordingToLocalDocument(path, file, reference, token, &m_saveStop, missing);
@@ -116,6 +116,7 @@ DecoderHostDesktop::beginRecordingTransfer(const QStringList& paths, const QStri
     m_save->start();
     if (!m_save->isRunning() && !m_save->isFinished()) {
         m_save.reset(); // no thread could be made: no end would ever come
+        readySave();
         return false;
     }
     return true;
@@ -128,7 +129,15 @@ DecoderHostDesktop::endSave(int result, const QStringList& missing, qint64 size)
     } else if (result == TransferFailed && m_saveCancelled) {
         result = TransferCancelled;
     }
+    readySave(); // first: what hears of the end may begin the next
     finishRecordingTransfer(result, missing);
+}
+
+/* The next save starts with no word to stop. */
+void
+DecoderHostDesktop::readySave() {
+    m_saveCancelled = false;
+    m_saveStop.store(false);
 }
 
 void

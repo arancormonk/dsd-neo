@@ -8,7 +8,10 @@
  * @brief Where the desktop window opens (apps/dsd-gui/window_place.h).
  */
 
+#include <QByteArray>
+#include <QByteArrayView>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
@@ -16,6 +19,7 @@
 #include <QMargins>
 #include <QPoint>
 #include <QRect>
+#include <QScreen>
 #include <QSettings>
 #include <QSize>
 #include <QString>
@@ -24,10 +28,13 @@
 #include <QWindow>
 #include <Qt>
 #include <QtLogging>
+#include <cstdio>
+#include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <initializer_list>
 #include <optional>
 #include <qflags.h>
+#include <qtenvironmentvariables.h>
 
 #include "window_place.h"
 
@@ -268,18 +275,96 @@ test_a_window(const QString& file) {
     }
 }
 
+void
+test_filling_and_put_away(const QString& file) {
+    WindowPlaceKeeper::write(file, {QSize(700, 600), std::nullopt, Fill::None});
+    {
+        QWindow window;
+        window.setMinimumSize(QSize(420, 560));
+        WindowPlaceKeeper keeper(&window, file);
+        keeper.open();
+        run_for(600);
+        window.setWindowStates(Qt::WindowMaximized);
+        run_for(150); // sooner than the change is saved
+        window.setWindowStates(Qt::WindowMaximized | Qt::WindowMinimized);
+        run_for(100);
+    }
+    const std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
+    check("put away: it still comes back filling the screen",
+          place && place->fill == Fill::Maximized && place->size == QSize(700, 600));
+}
+
+/* The first size is made with a guess at the frame; the real one, two pixels all around here, is known later. */
+void
+test_the_real_frame(const QString& file) {
+    WindowPlaceKeeper::write(file, {QSize(5000, 5000), std::nullopt, Fill::None});
+    QWindow window;
+    window.setMinimumSize(QSize(420, 560));
+    WindowPlaceKeeper keeper(&window, file);
+    keeper.open();
+    const QRect area = window.screen()->availableGeometry();
+    check("frame: fits the screen with it", wait_until([&window, &area] {
+              return window.frameMargins().left() == 2 && window.width() == area.width() - 4
+                     && window.height() <= area.height() - 4;
+          }));
+    window.resize(5000, 700);
+    run_for(600);
+    check("frame: only the first time, what the user does stays", window.width() == 5000);
+}
+
+/* It fills the screen it was on, and goes back to its place there. */
+void
+test_filling_the_second_screen(const QString& file) {
+    WindowPlaceKeeper::write(file, {QSize(700, 600), QPoint(1950, 80), Fill::Maximized, QMargins(2, 2, 2, 2)});
+    QWindow window;
+    window.setMinimumSize(QSize(420, 560));
+    WindowPlaceKeeper keeper(&window, file);
+    keeper.open();
+    run_for(600);
+    const QRect second = QGuiApplication::screens().value(1)->geometry();
+    check("second screen: filled", second.contains(window.geometry()) && window.width() > second.width() - 50);
+    window.showNormal();
+    run_for(100);
+    check("second screen: and back", window.geometry() == QRect(1950, 80, 700, 600));
+}
+
+/* Two screens of known sizes, whatever the machine has: a list the offscreen platform reads from the current folder. */
+bool
+two_screens(const QTemporaryDir& dir) {
+    const QByteArray screens =
+        R"({"synchronousWindowSystemEvents": false, "windowFrameMargins": true, "screens": [
+            {"name": "one", "x": 0, "y": 0, "width": 1920, "height": 1050,
+             "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1},
+            {"name": "two", "x": 1920, "y": 0, "width": 2560, "height": 1440,
+             "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]})";
+    if (!dir.isValid() || !QDir::setCurrent(dir.path())) {
+        return false;
+    }
+    FILE* fp = dsd_fopen_private("screens.json", "wb");
+    const auto size = static_cast<size_t>(screens.size());
+    const bool written = fp != nullptr && fwrite(screens.constData(), 1, size, fp) == size;
+    return fp != nullptr && fclose(fp) == 0 && written
+           && qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screens.json") && qunsetenv("QT_SCALE_FACTOR");
+}
+
 } // namespace
 
 int
 main(int argc, char** argv) {
-    const QGuiApplication app(argc, argv);
+    const QString start = QDir::currentPath();
     const QTemporaryDir dir;
-    if (!dir.isValid()) {
+    if (!two_screens(dir)) {
         return 1;
     }
+    const QGuiApplication app(argc, argv);
+    check("two screens", QGuiApplication::screens().size() == 2);
     test_the_choice();
     test_the_file(dir.filePath(QStringLiteral("file.ini")));
     test_a_window(dir.filePath(QStringLiteral("window.ini")));
+    test_filling_and_put_away(dir.filePath(QStringLiteral("away.ini")));
+    test_the_real_frame(dir.filePath(QStringLiteral("frame.ini")));
+    test_filling_the_second_screen(dir.filePath(QStringLiteral("second.ini")));
+    (void)QDir::setCurrent(start); // Windows removes no folder a program is in
     if (g_failures == 0) {
         qInfo("GUI_WINDOW_PLACE: all passed");
     }
