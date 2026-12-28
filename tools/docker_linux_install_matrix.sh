@@ -75,6 +75,14 @@ radio_mode_for_distro() {
   esac
 }
 
+# These ship a Qt older than the 6.9 the desktop window needs, so the installer leaves it out there.
+window_mode_for_distro() {
+  case "$1" in
+    ubuntu-24.04 | debian-13 | debian-12) printf '%s\n' auto ;;
+    *) printf '%s\n' required ;;
+  esac
+}
+
 validate_image_pin() {
   image=$1
   if [[ ! "$image" =~ @sha256:[0-9a-f]{64}$ ]]; then
@@ -167,8 +175,9 @@ run_one() {
   }
   validate_image_pin "$image"
   radio_mode=$(radio_mode_for_distro "$distro")
+  window_mode=$(window_mode_for_distro "$distro")
 
-  echo "==> Validating $distro with $image (radio: $radio_mode)"
+  echo "==> Validating $distro with $image (radio: $radio_mode, window: $window_mode)"
 
   list_archive_paths |
     tar --null -T - -cf - |
@@ -177,6 +186,7 @@ run_one() {
       --env "DSD_NEO_BUILD_JOBS=$JOBS" \
       --env "DSD_NEO_MATRIX_TESTS=$RUN_TESTS" \
       --env "DSD_NEO_MATRIX_RADIO=$radio_mode" \
+      --env "DSD_NEO_MATRIX_WINDOW=$window_mode" \
       "$image" \
       sh -lc '
         set -eu
@@ -203,10 +213,22 @@ run_one() {
         tar -xf - -C /workspace
         cd /workspace
         chmod +x tools/install_linux.sh tools/fetch-pinned-git.sh
+        # The window where this distribution has the Qt for it, drawn once without a display; none elsewhere.
+        check_window() {
+          if [ "$DSD_NEO_MATRIX_WINDOW" = required ]; then
+            test -x "$1/bin/dsd-neo-gui"
+            test -f "$1/share/applications/dsd-neo.desktop"
+            QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$1/bin/dsd-neo-gui" --self-test
+          else
+            test ! -e "$1/bin/dsd-neo-gui"
+          fi
+        }
+
         echo "==> Default user-prefix install"
         tools/install_linux.sh --yes --build-dir /tmp/dsd-neo-build-user
         test -x "$HOME/.local/bin/dsd-neo"
         "$HOME/.local/bin/dsd-neo" -h > /dev/null
+        check_window "$HOME/.local"
 
         echo "==> System-prefix staged install"
         tools/install_linux.sh \
@@ -216,9 +238,11 @@ run_one() {
           --build-dir /tmp/dsd-neo-build \
           --destdir /tmp/dsd-neo-root \
           --radio "$DSD_NEO_MATRIX_RADIO" \
-          --codec2 required
+          --codec2 required \
+          --window "$DSD_NEO_MATRIX_WINDOW"
         test -x /tmp/dsd-neo-root/usr/local/bin/dsd-neo
         /tmp/dsd-neo-root/usr/local/bin/dsd-neo -h > /dev/null
+        check_window /tmp/dsd-neo-root/usr/local
 
         if [ "${DSD_NEO_MATRIX_TESTS:-1}" -eq 0 ]; then
           exit 0
@@ -238,7 +262,8 @@ run_one() {
           -DDSD_ENABLE_FAST_MATH=OFF \
           -DDSD_WARNINGS_AS_ERRORS=OFF \
           -DDSD_ENABLE_RTLSDR=ON \
-          -DDSD_ENABLE_SOAPYSDR=ON
+          -DDSD_ENABLE_SOAPYSDR=ON \
+          -DDSD_ENABLE_QT_UI=OFF
         cmake --build /tmp/dsd-neo-build-debug -j "$DSD_NEO_BUILD_JOBS"
         ctest_status=0
         ctest --test-dir /tmp/dsd-neo-build-debug -j "$DSD_NEO_BUILD_JOBS" --output-on-failure || ctest_status=$?

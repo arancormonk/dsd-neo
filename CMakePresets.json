@@ -10,7 +10,8 @@
       "name": "warnings-as-errors",
       "hidden": true,
       "cacheVariables": {
-        "DSD_WARNINGS_AS_ERRORS": "ON"
+        "DSD_WARNINGS_AS_ERRORS": "ON",
+        "DSD_ENABLE_QT_UI": "OFF"
       }
     },
     {
@@ -35,7 +36,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTING": "OFF",
         "DSD_ENABLE_LTO": "ON",
-        "DSD_ENABLE_FAST_MATH": "ON"
+        "DSD_ENABLE_FAST_MATH": "ON",
+        "DSD_ENABLE_QT_UI": "AUTO"
       }
     },
     {
@@ -264,6 +266,7 @@
         "BUILD_TESTING": "OFF",
         "DSD_ENABLE_NATIVE": "OFF",
         "DSD_ENABLE_TERMINAL_UI": "OFF",
+        "DSD_ENABLE_QT_UI": "OFF",
         "DSD_AUDIO_BACKEND": "aaudio",
         "DSD_FORCE_RADIO_PIPELINE": "ON",
         "DSD_ENABLE_RTLSDR": "ON",

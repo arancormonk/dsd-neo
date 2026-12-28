@@ -397,3 +397,7 @@ For AUR, run `python3 tools/update_aur_tetra_crypto.py /path/to/PKGBUILD` next t
 the PFFFT helper and regenerate `.SRCINFO`. It adds the archive and checksum to
 makepkg's sources, supplies the offline override, and rejects a stale pin; both
 AUR CI jobs run it.
+
+`python3 tools/update_aur_window.py /path/to/PKGBUILD` gives a recipe the desktop
+window: `qt6-base` and `qt6-declarative` in `depends`, and
+`-DDSD_ENABLE_QT_UI=ON`. Both AUR CI jobs run it too.

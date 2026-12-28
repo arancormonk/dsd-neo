@@ -118,7 +118,7 @@ option(
 )
 option(DSD_ENABLE_SOAPYSDR "Enable SoapySDR backend support" ON)
 option(DSD_ENABLE_TERMINAL_UI "Enable ncurses/PDCurses terminal frontend" ON)
-option(DSD_ENABLE_QT_UI "Enable the Qt Quick frontend (src/ui/qt)" OFF)
+include(cmake/QtUi.cmake) # DSD_ENABLE_QT_UI
 # The third-party TCP JSON control/telemetry API is desktop-only; Android does
 # not build or link it.
 option(

@@ -413,7 +413,7 @@ jobs:
               # Shipped binaries target the baseline CPU; aarch64 runs under QEMU user
               # emulation, which CMake does not see as cross-compiling.
               cmake -S . -B build/appimage -G Ninja -DCMAKE_BUILD_TYPE=Release -DDSD_ENABLE_LTO=OFF \
-                -DDSD_ENABLE_NATIVE=OFF \
+                -DDSD_ENABLE_NATIVE=OFF -DDSD_ENABLE_QT_UI=OFF \
                 -DDSD_REQUIRE_RTLSDR=ON -DDSD_REQUIRE_SOAPYSDR=ON -DDSD_REQUIRE_AIRSPY=ON \
                 -DOPENSSL_ROOT_DIR="$DEPS" \
                 -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF

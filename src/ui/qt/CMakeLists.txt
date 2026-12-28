@@ -6,6 +6,7 @@
 # dialog never opens.
 find_package(
     Qt6
+    ${DSD_QT_UI_MINIMUM}
     REQUIRED
     COMPONENTS Core Gui Qml Quick QuickControls2 QuickDialogs2
 )

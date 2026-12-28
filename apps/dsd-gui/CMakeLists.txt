@@ -3,6 +3,7 @@
 # own shell (android/). Installed beside dsd-neo, which starts it (apps/dsd-cli/launch_window.h).
 find_package(
     Qt6
+    ${DSD_QT_UI_MINIMUM}
     REQUIRED
     COMPONENTS Core Gui Network Qml Quick
 )

@@ -13,8 +13,9 @@ DSD-neo uses CMake as its primary build and installation system. Most users do n
 - [mbelib-neo](https://github.com/arancormonk/mbelib-neo) 2.6.16 or newer, which provides the voice codecs (the
   `mbe-neo` CMake package). See [Build mbelib-neo](#build-mbelib-neo). The Windows and Android builds get it through
   vcpkg (`vcpkg.json` and the `vcpkg-ports/mbe-neo` overlay), so they need no separate install.
-- Qt 6 (Core, Gui, Qml, Quick, QuickControls2, QuickDialogs2), only for the Qt frontend (`-DDSD_ENABLE_QT_UI=ON`).
-  The Android build pins the version in `tools/ci-dependency-pins.env`.
+- Qt 6.9 or newer (Core, Gui, Network, Qml, Quick, QuickControls2, QuickDialogs2 and the QML modules they come with), only
+  for the desktop window `dsd-neo-gui`, which is built when that Qt is found (`-DDSD_ENABLE_QT_UI`, see
+  [Build Options](#build-options)). Without it you get the terminal program alone. The Android build pins the version in `tools/ci-dependency-pins.env`.
 - Optional libraries, each detected when it is installed:
   - librtlsdr for RTL-SDR dongles (2.0.3 or newer for the RTL-SDR Blog V4/V4L), plus the libusb-1.0 headers for
     RTL-SDR stall recovery (usually installed with librtlsdr's development package).
@@ -35,6 +36,9 @@ Package hints:
   `sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build libssl-dev libsndfile1-dev libpulse-dev libncurses-dev pkg-config librtlsdr-dev libusb-1.0-0-dev libairspy-dev libsoapysdr-dev libcodec2-dev libcurl4-openssl-dev libexpat1-dev`.
   Older releases may ship SoapySDR 0.7.x, which is too old; install or build SoapySDR 0.8.1 or newer if you want that
   backend. Their `librtlsdr-dev` may also be older than 2.0.3, which an RTL-SDR Blog V4 needs.
+  For the desktop window add
+  `qt6-base-dev qt6-declarative-dev qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtquick-controls qml6-module-qtquick-dialogs qt6-wayland`.
+  Ubuntu 26.04 has a new enough Qt; Ubuntu 24.04 and Debian 13 do not.
 - macOS (Homebrew): `brew install cmake ninja openssl libsndfile ncurses pulseaudio rtl-sdr airspy soapysdr codec2`.
 - Windows: source builds use the `win-msvc-*` presets in `CMakePresets.json` with vcpkg; set `VCPKG_ROOT` first. The
   presets build with Ninja and the compiler of the Visual Studio you use: open the folder in Visual Studio, or run
@@ -182,8 +186,12 @@ Radio backends:
 Frontends and behavior:
 
 - `-DDSD_ENABLE_TERMINAL_UI=ON|OFF` — Build the ncurses/PDCurses terminal frontend (default ON).
-- `-DDSD_ENABLE_QT_UI=ON|OFF` — Build the Qt Quick frontend in `src/ui/qt` (default OFF; requires Qt 6). The Android app
-  uses it, and off Android this also builds the desktop window `dsd-neo-gui`, which is not installed yet.
+- `-DDSD_ENABLE_QT_UI=AUTO|ON|OFF` — Build the Qt Quick frontend in `src/ui/qt` and, off Android, the desktop window
+  `dsd-neo-gui`, installed next to `dsd-neo`. AUTO (the default) builds them when Qt 6.9 or newer is installed with every
+  part they need, and configure prints a `Desktop window` line with the choice and what was missing; ON stops configure
+  when Qt is missing or older; OFF never looks for it. With tests on, AUTO also wants Qt's Test module. The presets set
+  OFF, except `dev-release` (AUTO) and `android-app` (ON). An existing build directory keeps the value it has: pass
+  `-DDSD_ENABLE_QT_UI=AUTO` once to change it.
 - `-DDSD_ENABLE_API=ON|OFF` — Build the TCP JSON control and telemetry API (`--api`, [docs/api.md](api.md); default
   ON, always OFF on Android).
 - `-DCOLORS=OFF` — Disable ncurses color output.

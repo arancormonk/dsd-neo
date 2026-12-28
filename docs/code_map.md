@@ -5,8 +5,8 @@ should be included via `#include <dsd-neo/...>`.
 
 ## Top-Level Layout
 
-- `apps/` — executable targets (`apps/dsd-cli` → `dsd-neo`; `apps/dsd-gui` → `dsd-neo-gui`, only with
-  `DSD_ENABLE_QT_UI=ON` and never for `ANDROID`)
+- `apps/` — executable targets (`apps/dsd-cli` → `dsd-neo`; `apps/dsd-gui` → `dsd-neo-gui`, only when
+  `DSD_ENABLE_QT_UI` comes to ON and never for `ANDROID`)
 - `src/<module>/` — implementation code for each module, built as static libraries (`add_library(<name> STATIC)`)
   that are linked into the programs and never installed; the top-level `CMakeLists.txt` keeps `BUILD_SHARED_LIBS` off
   inside the project, so a packager's `BUILD_SHARED_LIBS=ON` cannot make any of them shared
@@ -22138,7 +22138,7 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
 
 - Path: `src/ui`
 - Targets: `dsd-neo_ui_terminal` (option `DSD_ENABLE_TERMINAL_UI`, default ON), `dsd-neo_ui_qt`
-  (option `DSD_ENABLE_QT_UI`, default OFF)
+  (option `DSD_ENABLE_QT_UI`, default AUTO)
 - Legal resources: the licences screen (`LicensesScreen.qml`) first shows where the source
   code of the Qt version the app is built with is (`DecoderHost::qtSourceNotice()`: Qt's
   archive URLs for qtbase, qtdeclarative and qtsvg, from `QT_VERSION_*`, and a pointer to
@@ -28931,6 +28931,21 @@ Additional includes of interest:
 - Tests live under `tests/<area>` and are wired with CTest; run with `ctest --preset dev-debug --output-on-failure`.
 
 Top‑level build files: `CMakeLists.txt`, `CMakePresets.json`, `apps/CMakeLists.txt`, `tests/CMakeLists.txt`
+
+Qt frontend and desktop window (`cmake/QtUi.cmake`, `DSD_ENABLE_QT_UI`, default AUTO):
+
+- The cache holds AUTO, ON or OFF. The module resolves it once, before any subdirectory, into a normal variable of the same
+  name that is only ON or OFF and covers the cache's. Every other file tests that variable, so AUTO never reaches a
+  condition; read the cache's value with `$CACHE{DSD_ENABLE_QT_UI}`.
+- AUTO is ON when Qt is `DSD_QT_UI_MINIMUM` (6.9: `Main.qml` uses `SafeArea`) or newer with every component that is linked
+  (`Test` too under `BUILD_TESTING`) and the `qmldir` of every QML module the screens import. Distributions package those
+  modules apart from the libraries, and a missing one otherwise shows only when the window opens. A new linked component
+  or imported module goes into the lists there. AUTO is OFF for `ANDROID`. ON asks for the same version in `src/ui/qt` and
+  `apps/dsd-gui`.
+- The presets, CI and `tools/scan_build.sh` name a value, so a Qt that happens to be on a machine never changes what they
+  build. `TOOLS_QT_UI_CHOICE` runs the module over small projects with made-up Qt packages and checks the presets.
+- `tools/install_linux.sh --window` and `tools/update_aur_window.py` bring Qt into the bootstrap install and the AUR
+  recipes (`TOOLS_INSTALL_LINUX_WINDOW`, `TOOLS_UPDATE_AUR_WINDOW`).
 
 Native CPU tuning (`cmake/NativeArch.cmake`, `DSD_ENABLE_NATIVE`, default ON):
 
