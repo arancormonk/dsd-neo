@@ -159,6 +159,38 @@ cannot_open(bool selfTest, const QString& why) {
     return 1;
 }
 
+/* Load the UI and run it until it quits. The program's exit code. */
+int
+run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
+           dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest) {
+    if (!dsd_qt::ui_load(engine, &host)) {
+        return cannot_open(selfTest.asked, QCoreApplication::translate(
+                                               "main", "The window could not be loaded. A part of Qt it needs may be "
+                                                       "missing: install DSD-neo again."));
+    }
+    dsd_gui::QuitCoordinator quit(
+        quit_steps(host, engine, selfTest.asked ? 1 : 0)); // a self-test cut short has not passed
+    host.setQuitCoordinator(&quit);
+    if (!dsd_gui::watch_quit_signals(&quit, [&quit](int number) { quit.requestOrQuitNow(number == SIGINT); })) {
+        LOG_WARN("The window could not take over the quit signals; they end it at once.\n");
+    }
+#ifndef QT_NO_SESSIONMANAGER
+    QObject::connect(
+        &app, &QGuiApplication::commitDataRequest, &quit, [&quit] { quit.endOfDesktopSession(); },
+        Qt::DirectConnection);
+#endif
+
+    instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
+    QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine, [&engine] { come_forward(engine); });
+
+    if (selfTest.asked) {
+        dsd_gui::self_test_start(engine, selfTest.picture);
+    }
+    const int rc = QGuiApplication::exec();
+    instance.setClosing(nullptr); // it asked what goes with this call
+    return rc;
+}
+
 } // namespace
 
 int
@@ -205,29 +237,7 @@ main(int argc, char* argv[]) {
 
     auto host = std::make_unique<dsd_gui::DecoderHostDesktop>();
     auto engine = std::make_unique<QQmlApplicationEngine>();
-    if (!dsd_qt::ui_load(*engine, host.get())) {
-        return 1;
-    }
-    dsd_gui::QuitCoordinator quit(
-        quit_steps(*host, *engine, selfTest.asked ? 1 : 0)); // a self-test cut short has not passed
-    host->setQuitCoordinator(&quit);
-    if (!dsd_gui::watch_quit_signals(&quit, [&quit](int number) { quit.requestOrQuitNow(number == SIGINT); })) {
-        LOG_WARN("The window could not take over the quit signals; they end it at once.\n");
-    }
-#ifndef QT_NO_SESSIONMANAGER
-    QObject::connect(
-        &app, &QGuiApplication::commitDataRequest, &quit, [&quit] { quit.endOfDesktopSession(); },
-        Qt::DirectConnection);
-#endif
-
-    instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
-    QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, engine.get(),
-                     [&engine] { come_forward(*engine); });
-
-    if (selfTest.asked) {
-        dsd_gui::self_test_start(*engine, selfTest.picture);
-    }
-    const int rc = QGuiApplication::exec();
+    const int rc = run_window(app, *engine, *host, instance, selfTest);
     host->refuseStarts();
     end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
     engine.reset();              // the models save what they hold as they go, before the host they read

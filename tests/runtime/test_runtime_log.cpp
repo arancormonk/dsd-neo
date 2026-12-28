@@ -216,6 +216,16 @@ test_log_capture_keeps_this_threads_first_error(void) {
     assert(std::strcmp(reason, "row 3: a reason far longer than") == 0);
     assert(std::strstr(logged, "row 3: a reason") != nullptr && std::strstr(logged, "a later error") != nullptr
            && std::strstr(logged, "after the capture") != nullptr);
+
+    /* One that was got over makes room for the next. */
+    char got_over[64];
+    dsd_neo_log_capture_error(got_over, sizeof got_over);
+    LOG_ERROR("optional\n");
+    dsd_neo_log_capture_forget();
+    LOG_ERROR("fatal\n");
+    assert(strcmp(got_over, "fatal\n") == 0);
+    dsd_neo_log_capture_error(nullptr, 0);
+    dsd_neo_log_capture_forget();
 }
 
 /* #832 gate r3: the captured reason is the message as formatted, in UTF-8, even when the terminal output falls back to

@@ -137,6 +137,7 @@ DecoderHostDesktop::start(const QStringList& argv) {
         put_utf8(argv.at(static_cast<qsizetype>(i)), args[i]);
     }
     m_session = std::make_unique<SessionThread>(std::move(args));
+    m_sessionNumber++;
     // Queued: it is handled here, on the UI's thread, once the session's own thread is done.
     connect(m_session.get(), &QThread::finished, this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);
     m_session->start();
@@ -192,9 +193,10 @@ DecoderHostDesktop::refresh() {
     if (latest() == Starting && run.ran && (run.phase == RunPhase::Ended || run.stopRequested)) {
         // Told even when it is over by now: the UI hears each step of a session.
         const QPointer<DecoderHostDesktop> self(this);
+        const quint64 session = m_sessionNumber;
         publish(Running, RunStatus());
-        if (self == nullptr || !m_session) {
-            return; // what heard it deleted this object, or has seen to the end
+        if (self == nullptr || !m_session || m_sessionNumber != session) {
+            return; // what heard it deleted this object, or has seen to the end, and may have started another
         }
     }
     if (run.phase == RunPhase::Ended) {

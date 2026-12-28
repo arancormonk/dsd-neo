@@ -99,6 +99,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     void apply(const Change& change);
 
     std::unique_ptr<SessionThread> m_session;
+    quint64 m_sessionNumber = 0; // of the last one started
     QPointer<QuitCoordinator> m_quit;
     RunStatus m_result; // how the last session ended
     SessionState m_state = Idle;

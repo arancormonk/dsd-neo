@@ -328,6 +328,28 @@ test_a_restart_before_all_have_heard() {
                                     && seen.states.first() == Host::Starting && seen.states.last() == Host::Idle);
 }
 
+/* A session over before the UI looked, a slot that refreshes and another that starts again: the new session is left be. */
+void
+test_a_restart_inside_a_refresh() {
+    DecoderHostDesktop host;
+    bool again = false;
+    QObject::connect(&host, &Host::statusTextChanged, &host, &DecoderHostDesktop::refresh);
+    QObject::connect(&host, &Host::sessionStateChanged, &host, [&] {
+        if (host.sessionState() == Host::Idle && !again) {
+            again = host.start(endless());
+        }
+    });
+    check("inside: starts", host.start(endless()));
+    check("inside: runs unseen", unseen(host, [](const dsd_gui::RunStatus& run) { return run.ran; }));
+    host.stop();
+    check("inside: over unseen, and the next runs", wait_until([&] {
+              host.refresh();
+              return again && host.sessionState() == Host::Running;
+          }));
+    host.stop();
+    check("inside: ends", wait_until([&host] { return host.sessionState() == Host::Idle && !host.engineBusy(); }));
+}
+
 /* A failed start tried again on the first word of the failure: every text told in the end is the new session's. */
 void
 test_a_retry_on_the_status(const QTemporaryDir& dir) {
@@ -441,6 +463,7 @@ main(int argc, char** argv) {
     test_a_retry(dir);
     test_a_refresh_on_the_status();
     test_a_restart_before_all_have_heard();
+    test_a_restart_inside_a_refresh();
     test_a_retry_on_the_status(dir);
     test_a_failure_dismissed_at_once(dir);
     test_the_host_goes_in_a_start(dir);

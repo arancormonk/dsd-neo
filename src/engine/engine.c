@@ -1093,13 +1093,16 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             LOG_INFO("NOTICE: TCP Connection Success!\n");
             return 0;
         }
+        const int code = dsd_socket_get_error();
+        if (dsd_exitflag_load() == 1) {
+            continue; /* a stop ended the wait: no failure, and no second try */
+        }
         /* An M17-only session (-fz) waits for its server; under Auto, as in any other mode, a refused connect is an
            error. */
         if (dsd_m17_only_session(opts)) {
             dsd_sleep_ms(1000);
             continue;
         }
-        const int code = dsd_socket_get_error();
         dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
         LOG_ERROR("TCP Connection Failure.\n");
         return -1;
@@ -1121,6 +1124,7 @@ dsd_engine_setup_connect_rigctl_if_enabled(dsd_opts* opts) {
         return;
     }
     LOG_ERROR("RIGCTL Connection Failure - RIGCTL Features Disabled\n");
+    dsd_neo_log_capture_forget(); /* the session goes on without it: not what a later failure is about */
     opts->use_rigctl = 0;
 }
 
