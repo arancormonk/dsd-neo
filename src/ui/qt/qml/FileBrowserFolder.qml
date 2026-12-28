@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 
 // Issue #830: an open folder in the file browser: its rows (folders first, as
 // listed), Show more, and, while it shows no rows, why (empty, a problem) with
@@ -99,6 +100,7 @@ Item {
 
     ListView {
         id: entryList
+        T.ScrollBar.vertical: Desktop.scrollBar(entryList, true)
         objectName: "fileBrowserList"
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter

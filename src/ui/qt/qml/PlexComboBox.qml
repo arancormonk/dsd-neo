@@ -225,4 +225,5 @@ ComboBox {
         }
     }
     FocusFrame {}
+    Component.onCompleted: Desktop.hover(control, null)
 }

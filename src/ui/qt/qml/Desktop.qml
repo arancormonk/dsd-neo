@@ -5,7 +5,7 @@ pragma Singleton
 import QtQuick
 
 // What differs where the app is a window on a computer rather than a phone's
-// screen: some words, and which receivers this build can open.
+// screen: some words, which receivers this build can open, and what a mouse needs.
 QtObject {
     /** Whether the app is a desktop window (DecoderHost.closeQuits). */
     readonly property bool on: typeof decoderHost !== "undefined" && !!decoderHost && decoderHost.closeQuits === true
@@ -33,4 +33,53 @@ QtObject {
     function firstKind(kind) {
         return opens(kind) ? kind : hasReceiver ? kinds[0] : "";
     }
+
+    readonly property Component scrollBarType: Component {
+        DesktopScrollBar {}
+    }
+    readonly property Component hoverType: Component {
+        HoverShade {}
+    }
+    readonly property Component findType: Component {
+        Shortcut {
+            required property var field
+            sequences: [StandardKey.Find]
+            enabled: Navigation.allows(field) && field.visible && field.enabled
+            onActivated: {
+                field.input.forceActiveFocus();
+                field.input.selectAll();
+            }
+        }
+    }
+    /**
+     * A scroll bar for @p view, for its ScrollBar.vertical; null on a phone. @p beside: in the
+     * margin on the view's right, for a list whose rows reach its edge.
+     */
+    function scrollBar(view, beside) {
+        return on ? scrollBarType.createObject(beside ? view.parent : view, {view: view, beside: beside === true}) : null;
+    }
+    /** Shows the mouse over @p item, a control whose GatedTapHandler is @p tap, or null for a Qt Quick Control. */
+    function hover(item, tap) {
+        if (on && item)
+            hoverType.createObject(item, {tap: tap});
+    }
+    /** Gives @p field, a PlexTextField, the Find shortcut while it can be used. */
+    function find(field) {
+        if (on)
+            findType.createObject(field, {field: field});
+    }
+
+    // How the shortcuts are written on this computer, and the ones Settings lists.
+    readonly property bool mac: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+    function keyName(key) {
+        return mac ? "\u2318" + key : "Ctrl+" + key;
+    }
+    readonly property var shortcuts: [
+        {text: qsTr("Listen, History, Settings"), keys: [keyName("1"), keyName("2"), keyName("3")].join(", ")},
+        {text: qsTr("Search the list on screen"), keys: keyName("F")},
+        {text: qsTr("Open Settings"), keys: keyName(",")},
+        {text: qsTr("Full screen"), keys: mac ? "\u2303\u2318F" : "F11"},
+        {text: qsTr("Back"), keys: "Esc"},
+        {text: qsTr("Quit"), keys: keyName("Q")}
+    ]
 }

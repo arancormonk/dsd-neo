@@ -568,6 +568,7 @@ Item {
                 }
             }
             GatedTapHandler {
+                hoverable: false
                 onAllowedTap: function (eventPoint) {
                     screen.tapAt(eventPoint.position.x, eventPoint.position.y);
                 }

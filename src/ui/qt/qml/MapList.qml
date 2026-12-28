@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 import "Util.js" as Util
 import "MapText.js" as MapText
 
@@ -49,6 +50,7 @@ Item {
 
     ListView {
         id: rows
+        T.ScrollBar.vertical: Desktop.scrollBar(rows)
         objectName: "mapList"
 
         anchors.top: parent.top

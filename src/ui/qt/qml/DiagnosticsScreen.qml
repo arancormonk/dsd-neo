@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
+import QtQuick.Templates as T
 import QtQuick.Window
 
 Item {
@@ -99,6 +100,7 @@ Item {
 
     ListView {
         id: list
+        T.ScrollBar.vertical: Desktop.scrollBar(list, true)
         anchors.top: controls.bottom
         anchors.left: parent.left
         anchors.right: parent.right

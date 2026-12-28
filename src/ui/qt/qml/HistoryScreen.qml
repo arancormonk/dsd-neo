@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 import "Util.js" as Util
 
 // The call log, searchable like a phone's call history. Day groups, dimmed and
@@ -591,6 +592,7 @@ Item {
             PlexTextField {
                 id: search
                 objectName: "historySearch"
+                takesFind: true
                 Binding {
                     target: search
                     property: "text"
@@ -730,6 +732,7 @@ Item {
 
     ListView {
         id: logList
+        T.ScrollBar.vertical: Desktop.scrollBar(logList)
 
         // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
         objectName: "callLogList"

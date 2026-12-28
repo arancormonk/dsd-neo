@@ -167,6 +167,25 @@ Item {
     }
 
     /**
+     * The mouse wheel turned by @a angle (120 a notch, away from the user positive) at @a xFraction of
+     * the view: zoom about the pointer, two notches to double or halve.
+     */
+    function applyWheelZoom(angle, xFraction) {
+        screen.stopSweep();
+        spectrum.zoomToAnchored(spectrum.zoom * Math.pow(2, angle / 240), xFraction);
+    }
+
+    /**
+     * The wheel turned sideways, or with Shift held: move the view a tenth of its width a notch. It stops at
+     * the end of what the receiver hears and never retunes, which only a drag past that end asks for.
+     */
+    function applyWheelPan(angle) {
+        screen.stopSweep();
+        spectrum.viewOffsetHz = spectrum.viewOffsetHz - angle / 120 * 0.1 * spectrum.viewSpanHz;
+        spectrum.clearOvershoot();
+    }
+
+    /**
      * Settle a finished pan: at most one retune, and only if it ran off the edge.
      *
      * @a cancelled marks a drag that ended for a reason other than the finger
@@ -843,6 +862,7 @@ Item {
             // peak near it. The gate is an affordance only — the engine refuses the
             // tune on its own if trunking took the tuner in the meantime.
             GatedTapHandler {
+                hoverable: false
                 enabled: !screen.viewOnly && spectrum.hasData
                 onAllowedTap: function (eventPoint) {
                     // Touching the spectrum is taking over; a sweep that carried on
@@ -874,6 +894,26 @@ Item {
                 onActiveScaleChanged: {
                     if (pinch.active)
                         screen.applyPinch(pinch.activeScale);
+                }
+            }
+
+            WheelHandler {
+                id: wheel
+                enabled: Desktop.on && Navigation.allows(gestureArea)
+                target: null
+                onWheel: function (event) {
+                    if (event.modifiers & Qt.ShiftModifier)
+                        screen.applyWheelPan(event.angleDelta.y);
+                    else
+                        screen.applyWheelZoom(event.angleDelta.y, gestureArea.width > 0 ? wheel.point.position.x / gestureArea.width : 0.5);
+                }
+            }
+            WheelHandler {
+                enabled: wheel.enabled
+                target: null
+                orientation: Qt.Horizontal
+                onWheel: function (event) {
+                    screen.applyWheelPan(event.angleDelta.x);
                 }
             }
 

@@ -6,5 +6,7 @@ singleton LineBoxes 1.0 LineBoxes.qml
 singleton FileBrowser 1.0 FileBrowser.qml
 singleton Desktop 1.0 Desktop.qml
 
+DesktopScrollBar 1.0 DesktopScrollBar.qml
+HoverShade 1.0 HoverShade.qml
 PlexFlickable 1.0 PlexFlickable.qml
 DeviceStatus 1.0 DeviceStatus.qml

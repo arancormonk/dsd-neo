@@ -128,6 +128,8 @@ qt_add_resources(
         qml/Navigation.qml
         qml/LineBoxes.qml
         qml/Desktop.qml
+        qml/DesktopScrollBar.qml
+        qml/HoverShade.qml
         qml/NavigationLayer.qml
         qml/FocusFrame.qml
         qml/IconButton.qml

@@ -79,6 +79,10 @@ Generated (do not edit/commit):
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
   (`Desktop.text(phone, computer)`), the receivers offered (`opens()`, `firstKind()`, `hasReceiver`) and how wide a page's column grows.
   `ui_words.h` does the words for the UI's C++; `main.cpp` turns it to a computer's.
+  It also makes what only a mouse and a keyboard need, and nothing of it on a phone: `scrollBar(view)` for a page or list,
+  `hover(item, tap)` for a control (every `GatedTapHandler` asks for it; `hoverable: false` on a picture or a field) and
+  `find(field)` for Ctrl+F (`PlexTextField.takesFind`). `shortcuts` is the list Settings shows; the tabs' and full screen's
+  are in `Main.qml`. The wheel on the spectrum moves the view alone and never retunes.
 - Extra decoder options may not take what the window decides (`session_args_window_extra_error()`).
 
 ## Engine

@@ -41,6 +41,7 @@ Switch {
             click();
     }
     FocusFrame {}
+    Component.onCompleted: Desktop.hover(control, null)
     // Issue #718: the word composing in a field is committed before this
     // takes the focus on a press, as a choice made mid-word keeps the word
     // (a field that saves on editingFinished would save it without it). A

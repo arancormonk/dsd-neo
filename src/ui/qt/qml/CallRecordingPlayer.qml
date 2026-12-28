@@ -1038,6 +1038,7 @@ Column {
                     }
 
                     GatedTapHandler {
+                        hoverable: false
                         enabled: seekBar.seekable
                         onPressBegan: seekBar.pressToken = Number(decoderHost.playbackToken)
                         onAllowedTap: function (eventPoint) {

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 import DsdNeo 1.0
 import "Util.js" as Util
 
@@ -2403,6 +2404,7 @@ Item {
     // The one scrolling surface: the list header, then the recent calls.
     ListView {
         id: recentList
+        T.ScrollBar.vertical: Desktop.scrollBar(recentList, true)
 
         // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
         objectName: "recentCallsList"

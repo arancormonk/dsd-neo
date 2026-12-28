@@ -96,6 +96,7 @@ UiPanel {
     }
 
     GatedTapHandler {
+        hoverable: false
         onAllowedLongPress: card.edit()
     }
 }

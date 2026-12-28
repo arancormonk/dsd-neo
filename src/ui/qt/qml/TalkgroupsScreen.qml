@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 
 Item {
     id: screen
@@ -240,6 +241,7 @@ Item {
     PlexTextField {
         id: search
         objectName: "talkgroupSearch"
+        takesFind: true
 
         anchors.top: countLabel.bottom
         anchors.left: parent.left
@@ -368,6 +370,7 @@ Item {
 
     ListView {
         id: grid
+        T.ScrollBar.vertical: Desktop.scrollBar(grid, true)
         objectName: "talkgroupGrid"
 
         anchors.top: bulkActions.bottom

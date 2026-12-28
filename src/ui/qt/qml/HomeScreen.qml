@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import QtQuick.Templates as T
 import "Util.js" as Util
 import "ReceiverText.js" as ReceiverText
 
@@ -1809,6 +1810,7 @@ Item {
                             // Long-press manages the card: the design keeps card faces clean,
                             // so destructive actions hide behind the press.
                             GatedTapHandler {
+                                hoverable: false
                                 acceptedButtons: Qt.LeftButton
                                 enabled: !entry.parked
                                 onAllowedLongPress: screen.manageCard(entry.leadUid, card.name, entry.rrLinked, card.hasSites, entry.playUid)
@@ -2415,6 +2417,7 @@ Item {
         }
         ListView {
             id: recentList
+            T.ScrollBar.vertical: Desktop.scrollBar(recentList)
             objectName: "homeRecentList"
             anchors.top: recentTitle.bottom
             anchors.left: parent.left

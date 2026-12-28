@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
+import QtQuick.Templates as T
 
 Flickable {
     id: viewport
     property string accessibleName: qsTr("Scrollable content")
+    T.ScrollBar.vertical: Desktop.scrollBar(viewport)
     Accessible.role: Accessible.Pane
     Accessible.name: !navigationAllowed || !visible ? "" : accessibleName
     Accessible.focusable: false
