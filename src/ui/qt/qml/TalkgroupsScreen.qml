@@ -2,7 +2,6 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
-import QtQuick.Templates as T
 
 Item {
     id: screen
@@ -255,7 +254,7 @@ Item {
 
     ListView {
         id: chips
-        T.ScrollBar.horizontal: Desktop.scrollBarUnder(chips)
+        Component.onCompleted: Desktop.scrollBarUnder(chips)
         objectName: "talkgroupChips"
 
         anchors.top: search.bottom
@@ -371,7 +370,7 @@ Item {
 
     ListView {
         id: grid
-        T.ScrollBar.vertical: Desktop.scrollBar(grid, true)
+        Component.onCompleted: Desktop.scrollBar(grid, true)
         objectName: "talkgroupGrid"
 
         anchors.top: bulkActions.bottom

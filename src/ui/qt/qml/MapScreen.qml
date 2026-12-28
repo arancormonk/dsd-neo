@@ -645,6 +645,7 @@ Item {
         PlexFlickable {
             id: status
             objectName: "mapStatus"
+            barBeside: true
             accessibleName: qsTr("Map status")
             visible: screen.mapShown
             readonly property real chipMinimum: 240
@@ -1064,6 +1065,7 @@ Item {
             }
         }
         GatedTapHandler {
+            enabled: screen.attributionLinked
             onAllowedTap: attribution.activate()
         }
     }

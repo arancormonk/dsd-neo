@@ -3,6 +3,7 @@
 
 pragma Singleton
 import QtQuick
+import QtQuick.Templates as T
 
 // What differs where the app is a window on a computer rather than a phone's
 // screen: some words, which receivers this build can open, and what a mouse needs.
@@ -76,11 +77,12 @@ QtObject {
     }
 
     /**
-     * A scroll bar for @p view, for its ScrollBar.vertical; null on a phone. @p beside: in the
-     * margin on the view's right, for a list whose rows reach its edge.
+     * Gives @p view a scroll bar; a phone gets none. @p beside: in the margin on the view's right,
+     * for a list whose rows reach its edge.
      */
-    function scrollBar(view, beside) {
-        return on ? scrollBarType.createObject(beside ? view.parent : view, {view: view, beside: beside === true}) : null;
+    function scrollBar(view: Flickable, beside: bool) {
+        if (on)
+            view.T.ScrollBar.vertical = scrollBarType.createObject(beside ? view.parent : view, {view: view, beside: beside});
     }
     /** Shows the mouse over @p item, a control whose GatedTapHandler is @p tap, or null for a Qt Quick Control. */
     function hover(item, tap) {
@@ -88,8 +90,9 @@ QtObject {
             hoverType.createObject(item, {tap: tap});
     }
     /** A bar along the bottom of @p view, a list that runs sideways: in the gap under it. */
-    function scrollBarUnder(view) {
-        return on ? scrollBarType.createObject(view.parent, {view: view, beside: true, orientation: Qt.Horizontal}) : null;
+    function scrollBarUnder(view: Flickable) {
+        if (on)
+            view.T.ScrollBar.horizontal = scrollBarType.createObject(view.parent, {view: view, beside: true, orientation: Qt.Horizontal});
     }
     /** The wheel for @p screen, the SpectrumScreen, over its @p area. */
     function wheel(screen, area) {

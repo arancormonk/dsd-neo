@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Window
 import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
@@ -943,7 +942,7 @@ Rectangle {
                 }
                 ListView {
                     id: targetPreview
-                    T.ScrollBar.vertical: Desktop.scrollBar(targetPreview)
+                    Component.onCompleted: Desktop.scrollBar(targetPreview)
                     objectName: "scanTargetPreview"
                     width: parent.width
                     height: Math.min(320, contentHeight)

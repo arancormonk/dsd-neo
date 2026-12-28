@@ -2,7 +2,6 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
-import QtQuick.Templates as T
 
 // The channels or trunk-scan targets avoided this session (issue #672), opened
 // from the monitor's SCAN AVOIDS row: each with Put back, which returns that
@@ -75,7 +74,7 @@ ModalSheet {
 
     ListView {
         id: list
-        T.ScrollBar.vertical: Desktop.scrollBar(list)
+        Component.onCompleted: Desktop.scrollBar(list)
         objectName: "scanAvoidList"
         width: parent.width
         // At most a little over half the panel, so Put all back and Done stay

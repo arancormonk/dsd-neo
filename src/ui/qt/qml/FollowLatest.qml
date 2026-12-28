@@ -187,10 +187,8 @@ Item {
         // to be; the pin they never saw, and a header correction owed from under
         // the press, are theirs to drop.
         function onMovingChanged() {
-            if (root.list.moving) {
-                root.deferred = false
-                root.pendingShift = 0
-            }
+            if (root.list.moving)
+                root.dropOwed()
         }
 
         function onHeaderItemChanged() {
@@ -234,12 +232,16 @@ Item {
     function isHeld() {
         return touch.active || (root.bar !== null && root.bar.pressed)
     }
-    Connections {
-        target: root.bar
-
-        function onPressedChanged() {
-            root.settleHeld()
-        }
+    onBarChanged: {
+        if (!root.bar)
+            return
+        root.bar.pressedChanged.connect(root.settleHeld)
+        root.bar.thumbMoved.connect(root.dropOwed)
+    }
+    // The reader decides where to be: a pin never seen, and a header correction owed from under the press, are dropped.
+    function dropOwed() {
+        root.deferred = false
+        root.pendingShift = 0
     }
     function settleHeld() {
         if (root.isHeld())

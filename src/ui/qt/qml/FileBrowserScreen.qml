@@ -2,7 +2,6 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Window
 import "Util.js" as Util
 
@@ -952,7 +951,7 @@ Item {
         }
         Flickable {
             id: crumbList
-            T.ScrollBar.horizontal: Desktop.scrollBarUnder(crumbList)
+            Component.onCompleted: Desktop.scrollBarUnder(crumbList)
             objectName: "fileBrowserCrumbs"
             parent: screen.compactHeader ? header : crumbSlot
             x: screen.compactHeader ? backButton.width + 14 : (crumbSlot.width - width) / 2

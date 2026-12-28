@@ -2,7 +2,6 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Window
 import "Util.js" as Util
 
@@ -296,7 +295,7 @@ Item {
 
     ListView {
         id: fileList
-        T.ScrollBar.vertical: Desktop.scrollBar(fileList, true)
+        Component.onCompleted: Desktop.scrollBar(fileList, true)
 
         // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
         objectName: "importedFilesList"
@@ -667,7 +666,7 @@ Item {
         }
         ListView {
             id: channelRows
-            T.ScrollBar.vertical: Desktop.scrollBar(channelRows)
+            Component.onCompleted: Desktop.scrollBar(channelRows)
             objectName: "channelReviewRows"
             width: parent.width
             height: Math.min(400, contentHeight)

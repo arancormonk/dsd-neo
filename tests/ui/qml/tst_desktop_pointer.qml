@@ -3,7 +3,6 @@
 
 import QtQuick
 import QtTest
-import QtQuick.Templates as T
 import "../../../src/ui/qt/qml" as Ui
 
 // What a mouse and a keyboard get in a desktop window, and a phone does not: scroll bars, a shade over the control
@@ -27,7 +26,7 @@ Item {
             ListView {
                 id: inner
                 objectName: "innerList"
-                T.ScrollBar.vertical: Ui.Desktop.scrollBar(inner)
+                Component.onCompleted: Ui.Desktop.scrollBar(inner)
                 width: parent.width
                 height: 200
                 clip: true
@@ -40,6 +39,29 @@ Item {
             Item {
                 width: 10
                 height: 800
+            }
+        }
+    }
+
+    Loader {
+        id: followers
+        active: false
+        anchors.fill: parent
+        sourceComponent: Item {
+            ListView {
+                id: followed
+                objectName: "followed"
+                Component.onCompleted: Ui.Desktop.scrollBar(followed)
+                anchors.fill: parent
+                model: 200
+                delegate: Item {
+                    width: 100
+                    height: 30
+                }
+            }
+            Ui.FollowLatest {
+                objectName: "follow"
+                list: followed
             }
         }
     }
@@ -344,6 +366,27 @@ Item {
             callHistory.clearAll();
         }
 
+        // A thumb that moves is the reader choosing where to be: what was owed from under the press is dropped.
+        function test_a_moved_thumb_drops_what_was_owed() {
+            testContext.setHostReading("closeQuits", true);
+            followers.active = true;
+            var list = findChild(followers.item, "followed");
+            var follow = findChild(followers.item, "follow");
+            var bar = all(list, "desktopScrollBar", [])[0];
+            tryCompare(bar, "visible", true);
+            waitForRendering(list);
+            mousePress(bar, bar.width / 2, 10);
+            verify(follow.isHeld());
+            follow.pendingShift = 60;
+            mouseMove(bar, bar.width / 2, 60);
+            compare(follow.pendingShift, 0);
+            var at = list.contentY;
+            verify(at > 0);
+            mouseRelease(bar, bar.width / 2, 60);
+            compare(list.contentY, at);
+            followers.active = false;
+        }
+
         // Find brings its field into view each time, also when the keyboard is on it already.
         function test_find_shows_the_field() {
             testContext.setHostReading("closeQuits", true);
@@ -405,10 +448,17 @@ Item {
             spectrum.zoom = 4.0;
             mouseWheel(area, x, 60, 120, 10);
             compare(spectrum.zoom, 4.0);
+            // A touchpad that tells pixels alone is heard for its whole gesture, not its first move.
+            spectrum.zoom = 1.0;
+            testContext.scrollTouchpad(area, x, 60, 0, 20, 6);
+            fuzzyCompare(spectrum.zoom, 2.0, 0.001);
             // In a drag it does nothing: what a drag leaves over at its end is a request to retune.
             spectrum.zoom = 2.0;
             spectrum.viewOffsetHz = 0;
             mousePress(area, area.width / 2, 60);
+            mouseMove(area, area.width / 2 + 3, 60); // held, and no drag yet
+            mouseWheel(area, area.width / 2 + 3, 60, 0, -240);
+            compare(spectrum.zoom, 2.0);
             for (var step = 1; step <= 5; ++step)
                 mouseMove(area, area.width / 2 + 8 * step, 60);
             mouseWheel(area, area.width / 2 + 40, 60, 0, -480);

@@ -34,6 +34,14 @@ T.ScrollBar {
     implicitHeight: 12
     padding: 3
     Accessible.ignored: true
+    /** The hand on the bar moved: the view goes where it says. (`position` also changes as the content does.) */
+    signal thumbMoved
+    PointHandler {
+        onTranslationChanged: {
+            if (active)
+                bar.thumbMoved();
+        }
+    }
     // A drag of the bar is the user's own scroll, as a drag of the page is.
     onPressedChanged: {
         if (pressed)

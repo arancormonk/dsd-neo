@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
-import QtQuick.Templates as T
 
 Flickable {
     id: viewport
     property string accessibleName: qsTr("Scrollable content")
     /** Its scroll bar stands in the margin on its right: for a page whose content reaches its edge. */
     property bool barBeside: false
-    T.ScrollBar.vertical: Desktop.scrollBar(viewport, barBeside)
+    Component.onCompleted: Desktop.scrollBar(viewport, barBeside)
     Accessible.role: Accessible.Pane
     Accessible.name: !navigationAllowed || !visible ? "" : accessibleName
     Accessible.focusable: false

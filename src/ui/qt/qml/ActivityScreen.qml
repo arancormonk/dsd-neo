@@ -2,7 +2,6 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
-import QtQuick.Templates as T
 import "Util.js" as Util
 
 // The session's unit activity: logins, talkgroup joins, denials and radio
@@ -165,7 +164,7 @@ Item {
 
     ListView {
         id: activityList
-        T.ScrollBar.vertical: Desktop.scrollBar(activityList)
+        Component.onCompleted: Desktop.scrollBar(activityList)
         objectName: "activityList"
 
         anchors.top: headerScroll.bottom
