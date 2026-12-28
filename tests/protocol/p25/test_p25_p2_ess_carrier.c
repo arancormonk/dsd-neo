@@ -21,7 +21,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/protocol/dmr/dmr_utf8_text.h>
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
@@ -119,7 +119,7 @@ receive_ess_a(const int ess_b[96], int garbled) {
     for (int i = 0; i < 96; i++) {
         payload[84 + i] = ess_b[i];
     }
-    ez_rs28_sacch_encode(payload, parity);
+    p25p2_rs_sacch_encode(payload, parity);
     for (int symbol = 0; symbol < ESS_A_SYMBOLS; symbol++) {
         const int weak = symbol < garbled || symbol >= ESS_A_KNOWN;
         for (int bit = 0; bit < 6; bit++) {

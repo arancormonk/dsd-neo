@@ -9,7 +9,7 @@
  * hard nearest-codeword read.
  *
  * Every word of the set lies at least 14 bits from every other, the S-ISCH included, so a word within 6 bits of one is
- * nearer it than any other. isch_lookup() and isch_lookup_soft() (ez.h) correct up to 7, past that radius.
+ * nearer it than any other. isch_lookup() and isch_lookup_soft() (p25p2_fec.h) correct up to 7, past that radius.
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_FEC_P25P2_ISCH_H_

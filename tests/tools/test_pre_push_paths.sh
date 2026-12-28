@@ -75,7 +75,7 @@ git commit -q -am 'ordinary source change'
 run_hook "$(git rev-parse HEAD)" "$base" || true
 grep -q 'analysis_full=0' "$WORK/out" || fail "a source change asked for the full tree: $(cat "$WORK/out")"
 echo "PASS an ordinary source change keeps the analysis to the changed files"
-for path in tools/ci-dependency-pins.env cmake/Pffft.cmake cmake/TetraCrypto.cmake src/third_party/ezpwd/rs \
+for path in tools/ci-dependency-pins.env cmake/Pffft.cmake cmake/TetraCrypto.cmake src/third_party/sample/file.h \
   android/third_party/libusb/libusb.h android/third_party/librtlsdr/rtl-sdr.h \
   android/third_party/libairspy/airspy.h; do
   git checkout -q -f --detach "$base"
@@ -91,12 +91,12 @@ done
 # A push that only deletes a dependency file asks for the full tree as well, where
 # the per-ref path list (additions and changes) is empty.
 git checkout -q -f --detach "$base"
-mkdir -p src/third_party/ezpwd
-printf 'vendored\n' > src/third_party/ezpwd/rs
+mkdir -p src/third_party/sample
+printf 'vendored\n' > src/third_party/sample/file.h
 git add -A
 git commit -q -m 'vendored file'
 vendored=$(git rev-parse HEAD)
-git rm -q src/third_party/ezpwd/rs
+git rm -q src/third_party/sample/file.h
 git commit -q -m 'drop vendored file'
 run_hook "$(git rev-parse HEAD)" "$vendored" || true
 grep -q 'analysis_full=1' "$WORK/out" || fail "deleting a vendored file did not ask for the full tree: $(cat "$WORK/out")"
@@ -106,7 +106,7 @@ echo "PASS deleting a vendored file analyzes the whole tree"
 # call it a rename.
 git checkout -q -f --detach "$vendored"
 mkdir -p docs
-git mv src/third_party/ezpwd/rs docs/rs
+git mv src/third_party/sample/file.h docs/file.h
 git commit -q -m 'move vendored file out'
 run_hook "$(git rev-parse HEAD)" "$vendored" || true
 grep -q 'analysis_full=1' "$WORK/out" || fail "moving a vendored file out did not ask for the full tree: $(cat "$WORK/out")"

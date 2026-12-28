@@ -10,7 +10,7 @@ target_sources(
         rs-12-9.c
         trellis34.c
         hamming_10_6_3.cpp
-        ez.cpp
+        p25p2_fec.cpp
         p25p2_isch.c
 )
 
@@ -19,7 +19,5 @@ target_include_directories(
     PUBLIC ${PROJECT_SOURCE_DIR}/include
     PRIVATE ${_PUBLIC_INCLUDES}
 )
-
-target_link_libraries(dsd-neo_fec PRIVATE dsd-neo_ezpwd)
 
 target_link_libraries(dsd-neo_fec PRIVATE dsd-neo_warnings)

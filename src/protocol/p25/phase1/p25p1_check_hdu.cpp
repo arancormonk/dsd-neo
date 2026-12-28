@@ -11,16 +11,10 @@ static DSDGolay24 golay24;
 
 namespace {
 
-static DSDReedSolomon_36_20_17*
+const DSDReedSolomon_36_20_17&
 reed_solomon_36_20_17_instance(void) {
-    static DSDReedSolomon_36_20_17* instance = []() noexcept -> DSDReedSolomon_36_20_17* {
-        try {
-            return new DSDReedSolomon_36_20_17();
-        } catch (...) {
-            return nullptr;
-        }
-    }();
-    return instance;
+    static const DSDReedSolomon_36_20_17 codec;
+    return codec;
 }
 
 } // namespace
@@ -37,20 +31,12 @@ check_and_fix_golay_24_12(char* dodeca, const char* parity, int* fixed_errors) {
 
 int
 check_and_fix_redsolomon_36_20_17(char* data, const char* parity) {
-    const DSDReedSolomon_36_20_17* rs = reed_solomon_36_20_17_instance();
-    if (rs == nullptr) {
-        return 1;
-    }
-    return rs->decode(data, parity);
+    return reed_solomon_36_20_17_instance().decode(data, parity);
 }
 
 int
 check_and_fix_redsolomon_36_20_17_soft(char* data, const char* parity, const int* erasures, int n_erasures) {
-    const DSDReedSolomon_36_20_17* rs = reed_solomon_36_20_17_instance();
-    if (rs == nullptr) {
-        return 1;
-    }
-    return rs->decode_soft(data, parity, erasures, n_erasures);
+    return reed_solomon_36_20_17_instance().decode_soft(data, parity, erasures, n_erasures);
 }
 
 int

@@ -17,7 +17,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/fec/p25p2_isch.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/p25/p25.h>
@@ -344,7 +344,7 @@ parity64(uint64_t v) {
 
 /* Whether the tables' burst bits are the builder's for @p kind. */
 static int
-layout_matches(const ez_p25p2_seed_tables* tables, int kind, int duid) {
+layout_matches(const p25p2_seed_tables* tables, int kind, int duid) {
     const int first_symbol = kind ? 5 : 9;
     const int n_bits = tables->payload_bits[kind] + tables->checks[kind];
     int ok = tables->payload_bits[kind] == (kind ? 180 : 156) && tables->checks[kind] == (kind ? 132 : 114);
@@ -360,7 +360,7 @@ layout_matches(const ez_p25p2_seed_tables* tables, int kind, int duid) {
 /* For @p kind at slot @p t: every check row XORs to 0 over the builder's codeword (@p checks_ok), and over its
    scrambled all-zero codeword to the seed row's parity with @p code (@p seeds_ok). */
 static void
-rows_match(const ez_p25p2_seed_tables* tables, int kind, int duid, uint64_t code, int t, int trial, int* checks_ok,
+rows_match(const p25p2_seed_tables* tables, int kind, int duid, uint64_t code, int t, int trial, int* checks_ok,
            int* seeds_ok) {
     const int n_bits = tables->payload_bits[kind] + tables->checks[kind];
     int t0 = 0;
@@ -396,14 +396,14 @@ random_code(void) {
 
 /* Whether the sequence masks give what p25p2_generate_scramble_bits() generates, for a few random codes. */
 static int
-sequence_matches(const ez_p25p2_seed_tables* tables) {
+sequence_matches(const p25p2_seed_tables* tables) {
     int ok = 1;
     for (int trial = 0; trial < 4; trial++) {
         const uint64_t code = random_code();
-        uint8_t sequence[EZ_P25P2_SEED_SEQUENCE_BITS];
+        uint8_t sequence[P25P2_SEED_SEQUENCE_BITS];
         p25p2_generate_scramble_bits(code >> 24, (code >> 12) & 0xFFFU, code & 0xFFFU, sequence,
-                                     EZ_P25P2_SEED_SEQUENCE_BITS);
-        for (int j = 0; j < EZ_P25P2_SEED_SEQUENCE_BITS; j++) {
+                                     P25P2_SEED_SEQUENCE_BITS);
+        for (int j = 0; j < P25P2_SEED_SEQUENCE_BITS; j++) {
             ok &= sequence[j] == parity64(tables->sequence[j] & code);
         }
     }
@@ -416,7 +416,7 @@ sequence_matches(const ez_p25p2_seed_tables* tables) {
    scrambler's sequence. */
 static int
 test_tables_match_direct_encoding(void) {
-    const ez_p25p2_seed_tables* tables = ez_p25p2_seed_tables_get();
+    const p25p2_seed_tables* tables = p25p2_seed_tables_get();
     int rc = expect("the tables are built", tables != NULL);
     if (tables == NULL) {
         return rc;
