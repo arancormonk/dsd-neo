@@ -43,7 +43,27 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
 - Play saved MBE files: `dsd-neo -r *.mbe`
 - Decode MBE to a WAV (no speaker output): `dsd-neo -o null -w decoded.wav -r call.mbe`
 
-Tip: If you run with no arguments and no config is loaded, `dsd-neo` starts the interactive setup (respects
+### The Window Or The Terminal
+
+A `dsd-neo` that comes with the desktop window (`dsd-neo-gui`, beside it) opens it when started with no arguments, which
+is also what a double-click does. With any argument it decodes in the terminal.
+
+- `dsd-neo --gui` opens the window, or says why it cannot and exits with 1.
+- `dsd-neo --console` starts in the terminal, as no arguments do without a window.
+- Each works as the only argument.
+
+A start without arguments stays in the terminal where the session shows no windows (over SSH without a display, a
+service), where the window cannot open, and where one of these is set, since they prepare a start in the terminal:
+`DSD_NEO_CONFIG`, `DSD_NEO_NO_BOOTSTRAP` (unless it is off) and `DSD_NEO_API_PORT` (unless it is 0). SSH with X
+forwarding shows windows, so the window opens. A script or service that runs `dsd-neo` alone in a graphical session
+should use `--console`.
+
+`dsd-neo` waits for the window, passes Ctrl+C and a request to end on to it, and exits as it does. On Windows it ends as
+soon as the window is open. There is one window for each user: a second start brings it forward.
+
+### First-Run Questions
+
+Tip: If you run in the terminal with no arguments and no config is loaded, `dsd-neo` starts the interactive setup (respects
 `DSD_NEO_NO_BOOTSTRAP`). When a config file is enabled and loads successfully, a no-arg run reuses it; use
 `--interactive-setup` to force the wizard. Its RTL-SDR question, `RTL device (index or serial)`, reads the answer as
 the device field of `-i rtl:<dev>:...` does (an index such as `0`, or a USB serial such as `00000001`; `serial=1090`

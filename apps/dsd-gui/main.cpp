@@ -11,6 +11,7 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QList>
 #include <QObject>
 #include <QQmlApplicationEngine>
@@ -43,6 +44,7 @@
 #include "heard_talkgroup_store.h"
 #include "import_service.h"
 #include "json_store.h"
+#include "launch_word.h"
 #include "map_tile_worker.h"
 #include "qml_gc_policy.h"
 #include "qt_ui.h"
@@ -228,11 +230,14 @@ main(int argc, char* argv[]) {
     // Before any thread starts, which is when the environment may be written; Qt reads this of it for each QML engine.
     // nosemgrep: dsd-neo.no-environment-write -- Qt's own input, written by the first line of main()
     (void)dsd_qt::applyQmlGcPolicy();
+    dsd_gui::LaunchWord launched(argc, argv); // before anything can start a process that would inherit its pipe
     dsd_qt::ui_apply_style();
 
     const QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("DSD-neo"));
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo"));
+    QGuiApplication::setDesktopFileName(QStringLiteral("dsd-neo")); // Wayland takes the icon from that entry
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/dsd-gui/dsd-neo.png")));
     const dsd_gui::SelfTestRequest selfTest = dsd_gui::self_test_request(QCoreApplication::arguments());
     std::unique_ptr<dsd_gui::SelfTestStores> selfTestStores;
     if (selfTest.asked) {
@@ -242,17 +247,31 @@ main(int argc, char* argv[]) {
         }
     }
 
+#ifdef SIGPIPE
+    (void)signal(SIGPIPE, SIG_IGN); // a reader that goes away costs its output an error, never the app
+#endif
+    // A dsd-neo that started this one goes on in its terminal if it ends without a word: nothing is read or written yet.
+    if (launched.awaited() && !dsd_gui::shows_windows(QGuiApplication::platformName())) {
+        return 1;
+    }
+
     // Before the first store is read: they have one writer.
     dsd_gui::SingleInstance instance(owned_folders(), dsd_gui::place_of_start());
     switch (instance.claim()) {
-        case dsd_gui::SingleInstance::Claim::Owner: break;
-        case dsd_gui::SingleInstance::Claim::Raised: return 0;
+        case dsd_gui::SingleInstance::Claim::Owner:
+            if (!launched.open()) {
+                return 1;
+            }
+            break;
+        case dsd_gui::SingleInstance::Claim::Raised: (void)launched.say("raised"); return 0;
         case dsd_gui::SingleInstance::Claim::Elsewhere:
+            (void)launched.say("busy");
             return cannot_open(selfTest.asked,
                                QCoreApplication::translate("main", "DSD-neo is already open on another desktop "
                                                                    "or with other settings. Close it there, then "
                                                                    "open it here."));
         case dsd_gui::SingleInstance::Claim::NoStores:
+            (void)launched.say("busy");
             return cannot_open(selfTest.asked,
                                QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
                                    .arg(owned_folders().join(QStringLiteral(", "))));
@@ -260,9 +279,6 @@ main(int argc, char* argv[]) {
 
     // The signals are the window's, not a session's: it closes on them as it does from its own button.
     (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_NO_SIGNAL_HANDLERS", "1");
-#ifdef SIGPIPE
-    signal(SIGPIPE, SIG_IGN); // a reader that goes away costs its output an error, never the app
-#endif
 
     // What the decoder prints; the log's messages reach Diagnostics by its own tap, which ui_load() installs.
     dsd_qt::DiagnosticsLog::StreamCapture records(dsd_qt::DiagnosticsLog::instance(), QStringLiteral("stderr"));

@@ -52,6 +52,7 @@ RULES = (
 
 WINDOWS = "needs the Windows SDK: cppcheck reads it and the MSVC build compiles it with /WX"
 EXCEPTIONS = {
+    "apps/dsd-cli/launch_window_win32.c": WINDOWS,
     "cmake/native_arch_probe.c": "a configure-time probe that no target compiles",
     "semgrep/dsd-neo.c": "a Semgrep rule fixture; it holds violations on purpose",
     "semgrep/dsd-neo.cpp": "a Semgrep rule fixture; it holds violations on purpose",

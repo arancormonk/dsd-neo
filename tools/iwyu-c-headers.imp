@@ -68,4 +68,6 @@
   # Likewise glibc's fopencookie() stream callbacks (a GNU extension, _GNU_SOURCE): <stdio.h> declares
   # fopencookie() and owns cookie_io_functions_t, which glibc defines in a private <bits/types/...> header.
   { symbol: ["cookie_io_functions_t", private, "<stdio.h>", public] },
+  # Likewise waitid()'s P_PID: POSIX has it in <sys/wait.h>, glibc defines it in <bits/types/idtype_t.h>.
+  { symbol: ["P_PID", private, "<sys/wait.h>", public] },
 ]

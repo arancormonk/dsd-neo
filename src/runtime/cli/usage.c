@@ -19,6 +19,11 @@ dsd_cli_usage_section_intro(void) {
     printf("\n");
     printf("Usage: dsd-neo [options]            Decoder/Trunking Mode\n");
     printf("  or:  dsd-neo [options] -r <files> Read/Play saved mbe data from file(s)\n");
+    printf("  or:  dsd-neo                      Open the window, where it is installed and can be shown; else as\n");
+    printf("                                    --console\n");
+    printf("  or:  dsd-neo --gui                Open the window, or say why it cannot\n");
+    printf("  or:  dsd-neo --console            Start in the terminal without options: first-run questions, then "
+           "decode\n");
     printf("  or:  dsd-neo -h                   Show help\n");
     printf("  Refused: a long option where a value belongs (except as the value of --api-token, --profile and the\n");
     printf("  others that take any text), a word that is no option or value (except -r's files and one .ini), and\n");

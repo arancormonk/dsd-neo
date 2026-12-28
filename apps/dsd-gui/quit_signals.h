@@ -11,11 +11,18 @@
 #ifndef DSD_NEO_APPS_DSD_GUI_QUIT_SIGNALS_H_
 #define DSD_NEO_APPS_DSD_GUI_QUIT_SIGNALS_H_
 
+#include <cstdint>
 #include <functional>
 
 class QObject;
 
 namespace dsd_gui {
+
+/**
+ * How soon the same signal again is still the one before. A terminal's Ctrl+C reaches the window twice when dsd-neo
+ * started it, once by itself and once passed on (apps/dsd-cli/launch_window_posix.c); a second one a user means comes later.
+ */
+constexpr uint64_t kOneSignalMs = 400;
 
 /**
  * @brief Call @p onSignal from @p owner's event loop for each of the three signals.

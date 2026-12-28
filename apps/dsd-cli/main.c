@@ -23,6 +23,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/engine/engine.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/exitflag.h>
 #ifdef USE_RADIO
@@ -36,9 +37,65 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "frontend.h"
+#include "launch_rule.h"
+#include "launch_window.h"
 
-int
-main(int argc, char** argv) {
+/* The variable @p name in @p buf, or NULL without it. One longer than that ends in a mark, so that it is not taken for the
+ * short value it starts with. */
+static const char*
+read_variable(const char* name, char* buf, size_t size) {
+    const size_t need = dsd_env_copy(name, buf, size);
+    if (need > size) {
+        buf[size - 2U] = '?';
+    }
+    return need > 0 ? buf : NULL;
+}
+
+/* Open the desktop window where this start asks for one and this session shows it. Whether that was all: *exit_rc then
+ * holds what to exit with. Otherwise the command line goes on, with *argc cut to a start without arguments if need be. */
+static int
+start_was_the_windows(int* argc, char** argv, int* exit_rc) {
+    char config[32];
+    char no_bootstrap[32];
+    char api_port[DSD_ENV_PATH_MAX]; // as much as the command line reads of it
+    dsd_launch_facts facts;
+    facts.argc = *argc;
+    facts.first_argument = *argc > 1 ? argv[1] : NULL;
+    facts.config = read_variable("DSD_NEO_CONFIG", config, sizeof config);
+    facts.no_bootstrap = read_variable("DSD_NEO_NO_BOOTSTRAP", no_bootstrap, sizeof no_bootstrap);
+    facts.api_port = read_variable("DSD_NEO_API_PORT", api_port, sizeof api_port);
+    const dsd_launch_choice choice = dsd_launch_choose(&facts);
+    if (choice == DSD_LAUNCH_TERMINAL) {
+        return 0;
+    }
+    if (choice == DSD_LAUNCH_TERMINAL_ASKED) {
+        *argc = 1;
+        return 0;
+    }
+    const char* why = NULL;
+    int tried = 0;
+    switch (dsd_launch_window(argv[0], exit_rc)) {
+        case DSD_WINDOW_DONE: return 1;
+        case DSD_WINDOW_NO_PROGRAM: why = "this installation has no window (dsd-neo-gui)"; break;
+        case DSD_WINDOW_NO_SCREEN: why = "this session shows no windows"; break;
+        case DSD_WINDOW_FAILED:
+            why = "the window could not open";
+            tried = 1;
+            break;
+    }
+    if (choice == DSD_LAUNCH_WINDOW_ASKED) {
+        DSD_FPRINTF(stderr, "dsd-neo --gui: %s.\n", why != NULL ? why : "no window");
+        *exit_rc = 1;
+        return 1;
+    }
+    if (tried) {
+        DSD_FPRINTF(stderr, "dsd-neo: %s; starting in the terminal instead.\n", why);
+    }
+    return 0;
+}
+
+static int
+run_command_line(int argc, char** argv) {
     dsd_opts* opts = calloc(1, sizeof(dsd_opts));
     dsd_state* state = calloc(1, sizeof(dsd_state));
     if (!opts || !state) {
@@ -105,4 +162,10 @@ main(int argc, char** argv) {
     free(opts);
     free(state);
     return rc;
+}
+
+int
+main(int argc, char** argv) {
+    int window_rc = 0;
+    return start_was_the_windows(&argc, argv, &window_rc) ? window_rc : run_command_line(argc, argv);
 }
