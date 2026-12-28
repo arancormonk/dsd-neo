@@ -13989,25 +13989,31 @@ rtl_stream_apply_demod_profile_params(int cqpsk, int sym_rate, int levels, int c
     }
 }
 
-/* Whether the published profile is one a symbol profile request at @p rate leaves as it is apart from its values: the
- * FSK discriminator with CQPSK off, at a complex rate @p rate divides (so the TED the request lands at, the complex rate
- * over the symbol rate, is exact). */
+/* Whether the published profile is one a symbol profile request leaves as it is apart from its values: the FSK
+ * discriminator with CQPSK off, at a known complex rate. */
 static int
-rtl_stream_published_plain_fsk(int rate) {
-    const int complex_rate = g_pub_complex_rate.load(std::memory_order_relaxed);
+rtl_stream_published_plain_fsk(void) {
     return g_pub_cqpsk_enable.load(std::memory_order_relaxed) == 0
            && g_pub_output_kind.load(std::memory_order_relaxed) == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR
-           && complex_rate > 0 && complex_rate % rate == 0;
+           && g_pub_complex_rate.load(std::memory_order_relaxed) > 0;
+}
+
+/* The rounded samples per symbol of @p symbol_rate_hz at @p rate_hz, held to the range a profile's TED lands in. */
+static int
+rtl_stream_ted_sps_at(int rate_hz, int symbol_rate_hz) {
+    return rtl_stream_clamp_retune_ted_sps((rate_hz + (symbol_rate_hz / 2)) / symbol_rate_hz);
 }
 
 /* Whether the published profile already is what a symbol profile request of these values would apply: a plain FSK
  * profile (rtl_stream_published_plain_fsk()) with CQPSK left off, the same rate and levels, a channel
- * profile the request passes through as it is, and the TED the request lands at the published one. Conservative:
- * anything the request's own transforms could change (CQPSK, the TETRA profile, an M17 encoder's WIDE channel) reads as
- * no repeat. */
+ * profile the request passes through as it is, and the TED the request lands at (rtl_stream_landing_ted_sps()) the
+ * published one. The decoder names its own samples per symbol, counted at the output rate it reads, which
+ * digital_resample can hold off the complex rate, so either count is the profile's. Conservative: anything the
+ * request's own transforms could change (CQPSK, the TETRA profile, an M17 encoder's WIDE channel) reads as no
+ * repeat. */
 static int
 rtl_stream_demod_request_repeats_published(int cqpsk, int rate, int levels, int chan, int ted) {
-    if (cqpsk > 0 || !rtl_stream_published_plain_fsk(rate)) {
+    if (cqpsk > 0 || !rtl_stream_published_plain_fsk()) {
         return 0;
     }
     if (chan < DSD_CH_LPF_PROFILE_WIDE || chan >= DSD_CH_LPF_PROFILE_TETRA
@@ -14015,10 +14021,12 @@ rtl_stream_demod_request_repeats_published(int cqpsk, int rate, int levels, int 
         || chan != g_pub_running_channel_profile.load(std::memory_order_relaxed)) {
         return 0;
     }
-    const int sps = g_pub_complex_rate.load(std::memory_order_relaxed) / rate;
-    return sps >= 2 && sps <= 64 && rate == g_pub_symbol_rate.load(std::memory_order_relaxed)
+    const int sps = rtl_stream_ted_sps_at(g_pub_complex_rate.load(std::memory_order_relaxed), rate);
+    const int output_hz = (int)rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, 0, rate, 1);
+    return rate == g_pub_symbol_rate.load(std::memory_order_relaxed)
            && levels == g_pub_symbol_levels.load(std::memory_order_relaxed)
-           && sps == g_pub_ted_sps.load(std::memory_order_relaxed) && (ted <= 0 || ted == sps);
+           && sps == g_pub_ted_sps.load(std::memory_order_relaxed)
+           && (ted <= 0 || ted == sps || ted == rtl_stream_ted_sps_at(output_hz, rate));
 }
 
 /* Whether a symbol profile request of these values repeats what the stream will run once its queue drains: the same
@@ -14583,7 +14591,7 @@ rtl_stream_landing_ted_sps(int ted_sps, int symbol_rate_hz) {
     if (ted_sps <= 0 || symbol_rate_hz <= 0 || demod.complex_rate <= 0) {
         return ted_sps;
     }
-    return rtl_stream_clamp_retune_ted_sps((demod.complex_rate + (symbol_rate_hz / 2)) / symbol_rate_hz);
+    return rtl_stream_ted_sps_at(demod.complex_rate, symbol_rate_hz);
 }
 
 /* Drop a queued analog request whose width the demod rate it landed at cannot filter, which

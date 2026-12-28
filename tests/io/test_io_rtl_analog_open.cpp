@@ -624,6 +624,53 @@ test_repeated_symbol_profile_moves_no_change_number(void) {
     return rc;
 }
 
+/* The same repeat on a stream whose FSK output is resampled: the decoder times the profile for the output rate it reads,
+ * the front end for its own complex rate, and a request that names the decoder's samples per symbol is still a repeat.
+ * So it is where the complex rate gives the symbol rate no whole number of samples. Another TED still is none. */
+static int
+expect_repeat_on_resampled_output(const char* fixture, ReplayRate rate) {
+    char metadata_path[DSD_TEST_PATH_MAX];
+    const std::vector<uint8_t> payload(393216U, 127U);
+    if (make_replay_fixture_with(rate, fixture, payload, 0, metadata_path, sizeof(metadata_path)) != 0) {
+        return 1;
+    }
+    std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
+    prepare_analog_replay_opts(opts.get(), metadata_path, 0);
+    opts->iq_replay_loop = 1;
+    opts->digital_resample_mode = DSD_DIGITAL_RESAMPLE_ON;
+    RtlSdrContext* ctx = NULL;
+    if (rtl_stream_create(opts.get(), &ctx) != 0 || !ctx || rtl_stream_start(ctx) != 0
+        || started_open(opts.get()) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: could not start the replay\n", fixture);
+        if (ctx) {
+            rtl_stream_destroy(ctx);
+        }
+        return 1;
+    }
+    (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, DSD_ANALOG_DEMOD_FM, 0);
+    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10);
+    int rc = expect_int("resampled: the DMR profile lands", read_until(ctx, digital_dmr_profile_published), 0);
+    rc |= expect_int("resampled: and settles", read_until(ctx, receive_requests_settled), 0);
+    rc |= expect_int("resampled: the output runs at 48 kHz", (int)rtl_stream_output_rate(ctx), 48000);
+    const uint32_t chg0 = rtl_stream_receive_change_seq();
+    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10);
+    rc |= expect_int("resampled: the decoder's repeat moves no change number",
+                     (int)(rtl_stream_receive_change_seq() - chg0), 0);
+    rc |= expect_int("resampled: the repeat settles", read_until(ctx, receive_requests_settled), 0);
+    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 7);
+    rc |= expect_int("resampled: another TED moves it", (int)(rtl_stream_receive_change_seq() - chg0), 1);
+    (void)rtl_stream_stop(ctx);
+    (void)rtl_stream_destroy(ctx);
+    return rc;
+}
+
+static int
+test_repeated_symbol_profile_on_resampled_output(void) {
+    int rc = expect_repeat_on_resampled_output("dsdneo_analog_open_repeat_24k", {768000U, 32U, 1U, 24000U});
+    rc |= expect_repeat_on_resampled_output("dsdneo_analog_open_repeat_12k", {384000U, 32U, 1U, 12000U});
+    return rc;
+}
+
 static int
 encoder_squelch_active(void) {
     rtl_stream_squelch_status st;
@@ -753,6 +800,7 @@ main(void) {
     rc |= test_fa_start_switches_to_digital_through_the_stream();
     rc |= test_fz_start_keeps_the_encoder_front_end();
     rc |= test_repeated_symbol_profile_moves_no_change_number();
+    rc |= test_repeated_symbol_profile_on_resampled_output();
     rc |= remove_fixture_dirs();
 
     if (rc == 0) {
