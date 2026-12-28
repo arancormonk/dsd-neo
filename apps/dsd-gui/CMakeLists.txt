@@ -20,6 +20,7 @@ target_sources(
         self_test.cpp
         single_instance.cpp
         startup_message.cpp
+        window_place.cpp
 )
 set_target_properties(dsd-neo_gui PROPERTIES AUTOMOC ON)
 target_include_directories(
@@ -34,6 +35,8 @@ target_link_libraries(
         dsd-neo_warnings
         dsd-neo_engine
         dsd-neo_app_control
+        dsd-neo_feature_radio
+        dsd-neo_feature_airspy
         dsd-neo_feature_rtlsdr
         dsd-neo_feature_codec2
         ${LIBS}

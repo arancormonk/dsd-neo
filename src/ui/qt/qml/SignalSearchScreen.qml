@@ -134,7 +134,7 @@ Item {
     }
     /** Fill the receiver as Home opens the screen; that is not an edit. */
     function seed(type, hostName, portNumber) {
-        sourceType = type;
+        sourceType = Desktop.firstKind(type);
         host = hostName;
         setPort(portNumber);
         openedSource = sourceValue();
@@ -882,6 +882,9 @@ Item {
                         model: [{ key: "usb", label: qsTr("USB dongle") }, { key: "airspy", label: "Airspy" }, { key: "rtltcp", label: "RTL-TCP" }]
                         DecodeChip {
                             required property var modelData
+                            objectName: "searchSource_" + modelData.key
+                            // A running session's receiver shows whatever it is.
+                            visible: Desktop.opens(modelData.key) || selected
                             text: modelData.label
                             selected: screen.sourceType === modelData.key
                             onClicked: screen.sourceType = modelData.key

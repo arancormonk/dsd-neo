@@ -695,12 +695,13 @@ Item {
             }
         }
 
-        function test_onboarding_desktop_wording_unchanged() {
+        // A host that brokers no USB access opens its receiver itself: the card claims none is there.
+        function test_onboarding_claims_no_receiver_without_a_broker() {
             testContext.useLifecycleHost(false);
             home.visible = false;
             onboarding.visible = true;
-            tryCompare(findChild(onboarding, "dongleStatusTitle"), "text", "RTL-SDR dongle connected");
-            compare(findChild(onboarding, "dongleStatusText").text, "RTL2832U · USB-OTG · ready");
+            tryCompare(findChild(onboarding, "dongleStatusTitle"), "text", "Plug in your receiver");
+            compare(findChild(onboarding, "dongleStatusText").text, "An RTL-SDR, or an Airspy R2 or Mini. No receiver? Use one on the network, or replay a file.");
             compare(findChild(onboarding, "dongleRetry").visible, false);
         }
     }

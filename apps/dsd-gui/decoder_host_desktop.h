@@ -14,7 +14,10 @@
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
+#include <QThreadPool>
 #include <QtGlobal>
+#include <atomic>
+#include <dsd-neo/platform/file_compat.h>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -65,6 +68,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
         return true;
     }
 
+    /** @brief The ones this program was built with. */
+    QStringList receiverKinds() const override;
+
     bool
     stopsWhileStarting() const override {
         return true;
@@ -85,6 +91,13 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
 
     /** @brief The app is closing: start nothing more. A session that runs is left to stop(). */
     void refuseStarts();
+
+  protected:
+    /** One recording, on a thread of its own: the window goes on while a slow disk or a network folder takes it. */
+    bool beginRecordingTransfer(const QStringList& paths, const QStringList& names,
+                                const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
+                                const RecordingSelectionToken& token, int policy,
+                                const QList<qint64>& fileIds) override;
 
   private:
     /* A change the UI is still to hear of. */
@@ -108,6 +121,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     std::vector<Change> m_changes; // in order; the first is being told while m_telling
     bool m_telling = false;
     bool m_closing = false;
+
+    std::atomic<bool> m_savesAborted{false}; // read by a save, which is over before this object goes
+    QThreadPool m_saves;
 };
 
 } // namespace dsd_gui

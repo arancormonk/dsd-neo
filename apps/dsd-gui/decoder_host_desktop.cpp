@@ -12,6 +12,7 @@
 #include <QThread>
 #include <Qt>
 #include <QtGlobal>
+#include <dsd-neo/platform/file_compat.h>
 #include <stddef.h>
 #include <string>
 #include <utility>
@@ -61,13 +62,57 @@ put_utf8(const QString& text, std::string& out) {
     out.resize(static_cast<size_t>(end - out.data()));
 }
 
-DecoderHostDesktop::DecoderHostDesktop(QObject* parent) : dsd_qt::DecoderHost(parent) {}
+DecoderHostDesktop::DecoderHostDesktop(QObject* parent) : dsd_qt::DecoderHost(parent) { m_saves.setMaxThreadCount(1); }
 
 DecoderHostDesktop::~DecoderHostDesktop() {
+    m_savesAborted.store(true); // it stops at its next piece, and keeps nothing
+    m_saves.waitForDone();
     if (m_session) {
         m_session->session().requestStop(false);
         m_session->wait();
     }
+}
+
+QStringList
+DecoderHostDesktop::receiverKinds() const {
+    QStringList kinds;
+#ifdef USE_RTLSDR
+    kinds.append(QStringLiteral("usb"));
+#endif
+#ifdef USE_AIRSPY
+    kinds.append(QStringLiteral("airspy"));
+#endif
+#ifdef USE_RADIO
+    kinds.append(QStringLiteral("rtltcp")); // needs no driver, only what turns a radio's samples into a signal
+#endif
+    return kinds;
+}
+
+bool
+DecoderHostDesktop::beginRecordingTransfer(const QStringList& paths, const QStringList& names,
+                                           const QList<dsd_file_identity_t>& expected, const QString& reference,
+                                           bool zip, const RecordingSelectionToken& token, int policy,
+                                           const QList<qint64>& fileIds) {
+    (void)names;
+    (void)fileIds;
+    if (documentTransfersAborted() || zip || policy != TransferPolicyRecordings || paths.size() != 1
+        || expected.size() != 1) {
+        return false;
+    }
+    m_saves.start([this, path = paths.first(), file = expected.first(), reference, token] {
+        QStringList missing;
+        const int result = saveRecordingToLocalDocument(path, file, reference, token, &m_savesAborted, missing);
+        QMetaObject::invokeMethod(
+            this,
+            [this, result, missing, size = file.size] {
+                if (result == TransferDone) {
+                    publishRecordingTransferProgress(size, size);
+                }
+                finishRecordingTransfer(result, missing);
+            },
+            Qt::QueuedConnection);
+    });
+    return true;
 }
 
 bool

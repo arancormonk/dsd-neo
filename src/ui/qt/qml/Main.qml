@@ -8,9 +8,12 @@ import "Util.js" as Util
 Window {
     id: mainRoot
 
-    visible: true
+    // A desktop's window is shown by its program, once it has its size and place there.
+    visible: !Desktop.on
     width: 420
     height: 900
+    minimumWidth: Desktop.on ? 420 : 0
+    minimumHeight: Desktop.on ? 560 : 0
     title: qsTr("DSD-neo")
     color: Theme.bg
     // The one platform read in this file (the QML tests stand in Android for it).
@@ -1447,6 +1450,9 @@ Window {
             currentTab = 0;
             return;
         }
+        // A desktop has nothing further back: Esc never closes the window or ends a session.
+        if (Desktop.on)
+            return;
         if (!prefs.backgroundListening && sessionActive())
             decoderHost.stop();
         if (!decoderHost.moveToBackground())

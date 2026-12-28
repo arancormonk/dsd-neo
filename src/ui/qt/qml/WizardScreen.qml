@@ -396,7 +396,7 @@ Item {
         editRow = -1;
         editSiteLabel = "";
         step = 0;
-        sourceType = preferNetwork ? "rtltcp" : "usb";
+        sourceType = Desktop.firstKind(preferNetwork ? "rtltcp" : "usb");
         hostField.text = defaultHostFor(sourceType);
         portField.text = defaultPortFor(sourceType);
         wizard.fileText = "";
@@ -472,7 +472,7 @@ Item {
         editRow = -1;
         editSiteLabel = "";
         step = 1;
-        sourceType = sys && sys.sourceType === "airspy" ? "airspy" : (sys && sys.sourceType === "rtltcp") ? "rtltcp" : "usb";
+        sourceType = Desktop.firstKind(sys && sys.sourceType === "airspy" ? "airspy" : (sys && sys.sourceType === "rtltcp") ? "rtltcp" : "usb");
         hostField.text = sys && sys.host ? sys.host : defaultHostFor(sourceType);
         portField.text = sys && sys.port > 0 ? String(sys.port) : defaultPortFor(sourceType);
         wizard.fileText = "";
@@ -1238,6 +1238,8 @@ Item {
                             required property var modelData
 
                             objectName: "wizardSource_" + modelData.key
+                            // A saved system keeps showing the kind it is on.
+                            visible: Desktop.opens(modelData.key) || selected
                             text: modelData.label
                             selected: wizard.sourceType === modelData.key
                             onClicked: {
@@ -1268,7 +1270,7 @@ Item {
                 ReadableText {
                     width: parent.width
                     visible: wizard.sourceType === "usb"
-                    text: qsTr("An RTL-SDR dongle on a USB-OTG cable. Most public-safety listening starts here.")
+                    text: Desktop.text(qsTr("An RTL-SDR dongle on a USB-OTG cable. Most public-safety listening starts here."), qsTr("An RTL-SDR dongle in a USB port. Most public-safety listening starts here."))
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(13)
                     color: Theme.textSubdued
@@ -2193,6 +2195,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Theme.screenPadding
+        anchors.leftMargin: Desktop.sideMargin(wizard.width)
+        anchors.rightMargin: Desktop.sideMargin(wizard.width)
         anchors.bottomMargin: Math.max(22, wizard.height - Theme.keyboardTop(wizard) + 8)
         text: wizard.step < 2 ? qsTr("Continue") : qsTr("Save system")
         // Not while a replay copy runs: the system would save the earlier file.

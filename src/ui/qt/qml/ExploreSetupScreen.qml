@@ -63,7 +63,7 @@ Item {
 
     /** Fill the fields from what the last explore used, or from sane firsts. */
     function reset(prefSource, prefHost, prefPort, prefFreqMhz) {
-        screen.sourceType = prefSource === "airspy" ? "airspy" : (prefSource === "rtltcp") ? "rtltcp" : "usb";
+        screen.sourceType = Desktop.firstKind(prefSource === "airspy" ? "airspy" : (prefSource === "rtltcp") ? "rtltcp" : "usb");
         hostField.text = prefHost && prefHost.length > 0 ? prefHost : "192.168.1.10";
         portField.text = String(prefPort > 0 ? prefPort : 1234);
         // 800 MHz is where most of the traffic this app decodes lives, so an
@@ -188,6 +188,7 @@ Item {
                         required property var modelData
 
                         objectName: "exploreSource_" + modelData.key
+                        visible: Desktop.opens(modelData.key)
                         text: modelData.label
                         selected: screen.sourceType === modelData.key
                         onClicked: screen.sourceType = modelData.key
@@ -305,6 +306,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Theme.screenPadding
+        anchors.leftMargin: Desktop.sideMargin(screen.width)
+        anchors.rightMargin: Desktop.sideMargin(screen.width)
         anchors.bottomMargin: Math.max(22, screen.height - Theme.keyboardTop(screen) + 8)
         text: qsTr("Start exploring")
         inputValid: screen.ready()

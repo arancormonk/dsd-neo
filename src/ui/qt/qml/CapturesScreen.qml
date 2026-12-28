@@ -465,7 +465,7 @@ Item {
     function askDelete(row) {
         subject = row;
         confirmDelete.title = qsTr("Delete the capture from %1?").arg(screen.rowTitle(row));
-        confirmDelete.message = qsTr("Both of its files, the samples and their description, are deleted from this phone. This can't be undone.");
+        confirmDelete.message = Desktop.text(qsTr("Both of its files, the samples and their description, are deleted from this phone. This can't be undone."), qsTr("Both of its files, the samples and their description, are deleted from this computer. This can't be undone."));
         confirmDelete.confirmText = qsTr("Delete capture");
         confirmDelete.open();
     }

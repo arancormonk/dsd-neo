@@ -8,23 +8,35 @@
  * @brief What the UI sees of the desktop window's sessions (apps/dsd-gui/decoder_host_desktop.h), over the real engine.
  */
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QIODevice>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QtLogging>
+#include <QUrl>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QtGlobal>
+#include <cstdio>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <functional>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #ifdef __linux__
 #include <sys/resource.h>
@@ -424,6 +436,77 @@ test_closing() {
     check("closing: nothing starts", !host.start(endless()) && host.sessionState() == Host::Idle);
 }
 
+/* What the recording store hands over for the file at @p path. */
+QVariantMap
+selection_of(const QString& path) {
+    dsd_file_identity_t file{};
+    FILE* fp = dsd_fopen_existing_regular_file(path.toUtf8().constData(), "rb");
+    check("save: the recording is there", fp != nullptr && dsd_file_stream_identity(fp, &file) == 0);
+    if (fp != nullptr) {
+        (void)fclose(fp);
+    }
+    return {{QStringLiteral("selection"), 7},
+            {QStringLiteral("paths"), QStringList{path}},
+            {QStringLiteral("sizes"), QVariantList{static_cast<qint64>(file.size)}},
+            {QStringLiteral("mtimeSecs"), QVariantList{static_cast<qint64>(file.mtime_s)}},
+            {QStringLiteral("mtimeNanos"), QVariantList{static_cast<int>(file.mtime_ns)}}};
+}
+
+/* A recording is saved on a thread of its own: the call returns before it is, and the end comes through the event loop. */
+void
+test_a_recording_is_saved(const QTemporaryDir& dir) {
+    const QString path = dir.filePath(QStringLiteral("call.wav"));
+    const QByteArray sound(3000000, 'x');
+    QFile file(path);
+    check("save: recording made", file.open(QIODevice::WriteOnly) && file.write(sound) == sound.size());
+    file.close();
+    const QVariantMap selection = selection_of(path);
+    const auto saved = [](const QString& at) {
+        QFile copy(at);
+        return copy.open(QIODevice::ReadOnly) ? copy.readAll() : QByteArray();
+    };
+
+    DecoderHostDesktop host;
+    QList<int> results;
+    QObject::connect(&host, &Host::recordingTransferFinished, &host,
+                     [&results](int, int result, int) { results.append(result); });
+    const QString copy = dir.filePath(QStringLiteral("copy.wav"));
+    const QString reference = QUrl::fromLocalFile(copy).toString();
+    check("save: begins", host.saveRecording(selection, reference));
+    check("save: is told of later", host.recordingTransferActive() && results.isEmpty());
+    check("save: one at a time", !host.saveRecording(selection, reference));
+    check("save: ends", wait_until([&results] { return results.size() == 2; }));
+    check("save: the second was refused, the first done",
+          results.contains(Host::TransferBusy) && results.contains(Host::TransferDone));
+    check("save: nothing runs after it", !host.recordingTransferActive());
+    check("save: all of it is there", saved(copy) == sound);
+
+    results.clear();
+    check("save: a changed recording begins", file.open(QIODevice::Append) && file.write("y") == 1);
+    file.close();
+    const QString other = dir.filePath(QStringLiteral("other.wav"));
+    check("save: like any", host.saveRecording(selection, QUrl::fromLocalFile(other).toString()));
+    check("save: and ends as changed", wait_until([&results] { return !results.isEmpty(); })
+                                           && results == QList<int>{Host::TransferChanged} && !QFile::exists(other));
+}
+
+/* The host goes with a recording being saved: it waits for it, and the file is whole or not there. */
+void
+test_the_host_goes_in_a_save(const QTemporaryDir& dir) {
+    const QString path = dir.filePath(QStringLiteral("long.wav"));
+    const QByteArray sound(20000000, 'z');
+    QFile file(path);
+    check("save, gone: recording made", file.open(QIODevice::WriteOnly) && file.write(sound) == sound.size());
+    file.close();
+    const QString copy = dir.filePath(QStringLiteral("long-copy.wav"));
+    {
+        DecoderHostDesktop host;
+        check("save, gone: begins", host.saveRecording(selection_of(path), QUrl::fromLocalFile(copy).toString()));
+    }
+    QCoreApplication::processEvents(); // its end, told to nobody
+    check("save, gone: whole or not there", !QFile::exists(copy) || QFileInfo(copy).size() == sound.size());
+}
+
 /* The host goes with a session running: it ends it and waits. */
 void
 test_the_host_goes_first() {
@@ -473,6 +556,8 @@ main(int argc, char** argv) {
 #endif
     test_closing();
     test_the_host_goes_first();
+    test_a_recording_is_saved(dir);
+    test_the_host_goes_in_a_save(dir);
     if (g_failures == 0) {
         qInfo("GUI_DECODER_HOST: all passed");
     }

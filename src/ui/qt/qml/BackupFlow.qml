@@ -236,7 +236,7 @@ Item {
             return qsTr("Another backup task is still running. Try again in a moment.");
         case "StagingFailed":
             // This phone, not the file: the same file can be tried again.
-            return qsTr("Couldn't prepare the restore on this phone. Free some storage and try again.");
+            return Desktop.text(qsTr("Couldn't prepare the restore on this phone. Free some storage and try again."), qsTr("Couldn't prepare the restore on this computer. Free some storage and try again."));
         case "SourceChanged":
             // A session appends to its lists while it listens.
             return qsTr("Your setup changed while the backup was being made. Try again.");
@@ -250,7 +250,7 @@ Item {
             return qsTr("Couldn't save the backup there. Try again, or choose another place.");
         if (action === "commit")
             return qsTr("Couldn't start the restore. Try again.");
-        return qsTr("Couldn't read that file. Choose it again, or copy it to this phone first.");
+        return Desktop.text(qsTr("Couldn't read that file. Choose it again, or copy it to this phone first."), qsTr("Couldn't read that file. Choose it again, or copy it to this computer first."));
     }
 
     // ---- export ----
@@ -494,7 +494,7 @@ Item {
         // Without a leading "v", as Settings shows this build's version.
         var version = String(summary.app || "").replace(/^v/, "");
         var source = day.length && version.length ? Util.fill(qsTr("the backup from %1 (DSD-neo %2)"), [day, version]) : day.length ? qsTr("the backup from %1").arg(day) : version.length ? qsTr("the backup (DSD-neo %1)").arg(version) : qsTr("the backup");
-        var question = Util.fill(qsTr("Replace this phone's saved systems (%1), scan lists (%2), imported files (%3), decryption profiles (%4), search ranges and settings with %5? Call history and replay recordings on this phone are kept. Call recordings are kept up to the backup's Storage limit; oldest recordings are removed first. Signal search detections are kept up to the backup's limits; a limit it does not have goes back to the newest 1,000, or to no age limit."), [count(summary.systems), count(summary.scanLists), count(summary.libraryFiles), count(summary.profiles), source]);
+        var question = Util.fill(Desktop.text(qsTr("Replace this phone's saved systems (%1), scan lists (%2), imported files (%3), decryption profiles (%4), search ranges and settings with %5? Call history and replay recordings on this phone are kept. Call recordings are kept up to the backup's Storage limit; oldest recordings are removed first. Signal search detections are kept up to the backup's limits; a limit it does not have goes back to the newest 1,000, or to no age limit."), qsTr("Replace this computer's saved systems (%1), scan lists (%2), imported files (%3), decryption profiles (%4), search ranges and settings with %5? Call history and replay recordings on this computer are kept. Call recordings are kept up to the backup's Storage limit; oldest recordings are removed first. Signal search detections are kept up to the backup's limits; a limit it does not have goes back to the newest 1,000, or to no age limit.")), [count(summary.systems), count(summary.scanLists), count(summary.libraryFiles), count(summary.profiles), source]);
         var notes = [];
         var replays = count(summary.recordingsToChoose);
         if (replays === 1)
@@ -638,7 +638,7 @@ Item {
         ReadableText {
             objectName: "backupExportScope"
             width: parent.width
-            text: qsTr("Includes your settings, saved systems, scan lists, imported files, decryption profiles with their keys, and search ranges. Call history, call recordings, and replay recordings stay on this phone.")
+            text: Desktop.text(qsTr("Includes your settings, saved systems, scan lists, imported files, decryption profiles with their keys, and search ranges. Call history, call recordings, and replay recordings stay on this phone."), qsTr("Includes your settings, saved systems, scan lists, imported files, decryption profiles with their keys, and search ranges. Call history, call recordings, and replay recordings stay on this computer."))
             wrapMode: Text.Wrap
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(13)

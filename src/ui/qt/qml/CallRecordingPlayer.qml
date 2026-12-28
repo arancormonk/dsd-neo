@@ -714,7 +714,7 @@ Column {
         var several = parts.length > 1;
         confirmDelete.target = {id: part.id, path: part.path, size: part.identitySize, mtimeSec: part.mtimeSec, mtimeNanos: part.mtimeNanos};
         confirmDelete.ordinal = several ? current + 1 : 0;
-        confirmDelete.message = several ? qsTr("Part %1 is deleted from this phone. The other parts and the call stay in History.").arg(current + 1) : deleteMessage;
+        confirmDelete.message = several ? Desktop.text(qsTr("Part %1 is deleted from this phone. The other parts and the call stay in History."), qsTr("Part %1 is deleted from this computer. The other parts and the call stay in History.")).arg(current + 1) : deleteMessage;
         confirmDelete.open();
     }
     function deleteConfirmed() {

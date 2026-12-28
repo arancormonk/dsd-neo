@@ -62,7 +62,7 @@ Item {
 
         ReadableText {
             width: parent.width
-            text: qsTr("Current-process decoder and host diagnostics plus a bounded redacted persistent tail from previous runs, including how Android says recent app processes ended. No crash stacks.")
+            text: Desktop.text(qsTr("Current-process decoder and host diagnostics plus a bounded redacted persistent tail from previous runs, including how Android says recent app processes ended. No crash stacks."), qsTr("Current-process decoder and host diagnostics plus a bounded redacted persistent tail from previous runs. No crash stacks."))
             wrapMode: Text.Wrap
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(14)

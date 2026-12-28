@@ -830,6 +830,14 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
         return desktop;
     }
 
+    /* The receivers the build opens; all of them unless a case says otherwise. */
+    QStringList kinds = dsd_qt::DecoderHost::receiverKinds();
+
+    QStringList
+    receiverKinds() const override {
+        return kinds;
+    }
+
     bool
     stopsWhileStarting() const override {
         return desktop;
@@ -7437,6 +7445,11 @@ class Setup : public QObject {
         m_lifecycle_host->desktop = desktop;
         m_lifecycle_host->closeCalls.clear();
         m_lifecycle_host->setSlowClose(false);
+        // Constant in the app, so nothing announces it: what reads it for the whole app (Desktop.qml) is told here.
+        QQmlContext* ctx = m_engine->rootContext();
+        if (ctx->contextProperty(QStringLiteral("decoderHost")).value<QObject*>() == m_lifecycle_host) {
+            ctx->setContextProperty(QStringLiteral("decoderHost"), m_lifecycle_host);
+        }
     }
 
     Q_INVOKABLE void

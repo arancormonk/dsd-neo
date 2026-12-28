@@ -266,14 +266,14 @@ ModalSheet {
         width: parent.width
         height: Math.max(48, implicitHeight)
         visible: sheet.listed
-        text: sheet.removeArmed ? qsTr("Tap again to remove") : qsTr("Remove")
+        text: sheet.removeArmed ? Desktop.text(qsTr("Tap again to remove"), qsTr("Click again to remove")) : qsTr("Remove")
         onClicked: {
             if (sheet.submitted)
                 return;
             if (!sheet.removeArmed) {
                 sheet.removeArmed = true;
                 // TalkBack hears the question the button now asks.
-                Navigation.announce(sheet, removeButton, qsTr("Tap again to remove"));
+                Navigation.announce(sheet, removeButton, Desktop.text(qsTr("Tap again to remove"), qsTr("Click again to remove")));
                 return;
             }
             sheet.removeArmed = false;
@@ -294,14 +294,14 @@ ModalSheet {
         width: parent.width
         height: Math.max(48, implicitHeight)
         visible: sheet.remembered
-        text: sheet.forgetArmed ? qsTr("Tap again to forget") : qsTr("Forget this talkgroup")
+        text: sheet.forgetArmed ? Desktop.text(qsTr("Tap again to forget"), qsTr("Click again to forget")) : qsTr("Forget this talkgroup")
         onClicked: {
             if (sheet.submitted || !sheet.heardList)
                 return;
             if (!sheet.forgetArmed) {
                 sheet.forgetArmed = true;
                 // TalkBack hears the question the button now asks.
-                Navigation.announce(sheet, forgetButton, qsTr("Tap again to forget"));
+                Navigation.announce(sheet, forgetButton, Desktop.text(qsTr("Tap again to forget"), qsTr("Click again to forget")));
                 return;
             }
             sheet.forgetArmed = false;
