@@ -472,6 +472,10 @@ test_deadline_seam_per_thread(void) {
 int
 main(void) {
     int rc = 0;
+    /* The caller's own resampler target or CQPSK override is not what these cases expect. */
+    (void)dsd_test_unsetenv("DSD_NEO_RESAMP");
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    dsd_neo_config_init();
     rc |= test_realtime_deadline_long_pass();
     rc |= test_deadline_seam_per_thread();
     rc |= test_forced_capture_steps();

@@ -59,14 +59,14 @@ def main():
                 text = replay(binary, sidecar, options, resample, temporary)
                 assert f"demod={khz * 1000} Hz" in text and f"output={output_hz} Hz" in text, (
                     f"{fixture} at {khz} kHz, {resample}: not the chain under test\n{text}")
+                assert (NARROW in text) == (khz < 16), f"{fixture} at {khz} kHz, {resample}: the bandwidth warning"
                 counts[resample] = sum(1 for line in text.splitlines() if pattern.search(line))
             assert counts["auto"] >= least and counts["off"] <= most_off, f"{fixture} at {khz} kHz: {counts}"
             print(fixture, khz, "kHz OK", counts)
             if khz < 16:
-                # The start says the bandwidth is too narrow for the decoder, and not for the M17 encoder, whose monitor
-                # decodes nothing on the same chain.
+                # Not for the M17 encoder, whose monitor decodes nothing on the same chain.
                 encoder = replay(binary, sidecar, ["-fZ", "-M", "M17:7:DSD-NEO:TEST:48000:1"], "auto", temporary)
-                assert NARROW in text and NARROW not in encoder, f"{fixture} at {khz} kHz: the bandwidth warning"
+                assert NARROW not in encoder, f"{fixture} at {khz} kHz: the bandwidth warning"
     print("NARROW BANDWIDTH OK")
 
 

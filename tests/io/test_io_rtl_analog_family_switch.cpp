@@ -2038,6 +2038,9 @@ test_noted_digital_modes_scope(void) {
 int
 main(void) {
     dsd_neo_log_set_tap(capture_error_log, NULL);
+    /* The caller's own resampler target or CQPSK override is not what these cases expect. */
+    (void)dsd_test_unsetenv("DSD_NEO_RESAMP");
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
     dsd_neo_config_init();
     const family_case cases[] = {
         {"P25 C4FM",

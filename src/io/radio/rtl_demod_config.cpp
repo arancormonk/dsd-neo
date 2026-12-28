@@ -753,7 +753,8 @@ rtl_demod_digital_resample_target_for(int output_kind, int digital_resample_mode
         return target;
     }
     if (target == kDigitalResampleFullRateHz && in_rate < target) {
-        /* Whoever chose the rate, and whatever the symbol rate: the frame-sync hunt then never moves the output rate. */
+        /* Whoever chose the rate, and whichever of the decoders' symbol rates runs (each divides 48 kHz, checked above): the
+           frame-sync hunt then never moves the output rate. */
         return target;
     }
     /* Above it (or toward a target of the user's own), only a rate the device forced that gives no whole number of

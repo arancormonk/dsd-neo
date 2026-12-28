@@ -3614,6 +3614,10 @@ expect_rate_refresh_leaves_cqpsk_profile(void) {
 
 int
 main(void) {
+    /* The caller's own resampler target or CQPSK override is not what these cases expect. */
+    (void)dsd_test_unsetenv("DSD_NEO_RESAMP");
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    dsd_neo_config_init();
     /* First: the note it checks is logged once per process. */
     int rc = expect_family_entry_notes_am_iq_dc_bypass();
     /*
