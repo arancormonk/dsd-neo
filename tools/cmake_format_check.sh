@@ -59,15 +59,14 @@ is_cmake_file() {
 }
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
-  mapfile -t FILES < <(
+  # Raw names (-z): git otherwise quotes one with non-ASCII bytes, quotes or tabs, and a
+  # quoted name is no file, so it would drop out below unchecked. Sorted as bytes: a locale can
+  # hold two different names equal, and -u then drops one.
+  mapfile -d '' -t FILES < <(
     {
-      git ls-files
-      git ls-files --others --exclude-standard
-    } | while IFS= read -r f; do
-      if is_cmake_file "$f"; then
-        printf '%s\n' "$f"
-      fi
-    done | sort -u
+      git ls-files -z
+      git ls-files -z --others --exclude-standard
+    } | LC_ALL=C sort -zu
   )
 fi
 

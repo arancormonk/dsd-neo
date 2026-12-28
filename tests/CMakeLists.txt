@@ -331,6 +331,18 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_check_test_tmp_leftovers.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        find_package(Git QUIET)
+        if(Python3_Interpreter_FOUND AND GIT_FOUND)
+            add_test(
+                NAME TOOLS_LINT_FILE_NAMES
+                COMMAND
+                    ${Python3_EXECUTABLE} -I -X utf8
+                    ${PROJECT_SOURCE_DIR}/tests/tools/test_lint_file_names.py
+                    ${PROJECT_SOURCE_DIR} ${DSD_NEO_BASH_EXECUTABLE}
+                    ${GIT_EXECUTABLE}
+            )
+        endif()
         add_test(
             NAME TOOLS_CI_CHANGED_FILES_HEADER_EXPANSION
             COMMAND

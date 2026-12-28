@@ -42,11 +42,14 @@ if ! command -v actionlint > /dev/null 2>&1; then
 fi
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
-  mapfile -t FILES < <(
+  # Raw names (-z): git otherwise quotes one with non-ASCII bytes, quotes or tabs, and a
+  # quoted name is no file, so it would drop out below unchecked. Sorted as bytes: a locale can
+  # hold two different names equal, and -u then drops one.
+  mapfile -d '' -t FILES < <(
     {
-      git ls-files '.github/workflows/*.yml' '.github/workflows/*.yaml'
-      git ls-files --others --exclude-standard -- '.github/workflows/*.yml' '.github/workflows/*.yaml'
-    } | sort -u
+      git ls-files -z '.github/workflows/*.yml' '.github/workflows/*.yaml'
+      git ls-files -z --others --exclude-standard -- '.github/workflows/*.yml' '.github/workflows/*.yaml'
+    } | LC_ALL=C sort -zu
   )
 fi
 
