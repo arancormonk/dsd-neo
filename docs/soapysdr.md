@@ -247,9 +247,9 @@ Optional Soapy-specific keys:
   filter above), driver automatic/no explicit request for `0`, or validates and applies an explicit hardware bandwidth
   in Hz (with a warning when it is narrower than the offset channel needs).
 - `digital_resample = "auto|on|off"` controls whether the digital FSK stream is resampled to the resampler target
-  (48000 Hz by default). The stream runs at the DSP bandwidth (see Device rates above), so `auto` engages only when
-  the device picked its own rate and the DSP bandwidth yields a non-integer samples-per-symbol (12 kHz for
-  4800 sym/s); `off` always keeps the raw demod rate; `on` resamples whenever it would help, that is
+  (48000 Hz by default). The stream runs at the DSP bandwidth (see Device rates above). `auto` resamples it at every
+  bandwidth below 48 kHz, and above that only when the device picked its own rate and the bandwidth yields a
+  non-integer samples-per-symbol (72 kHz for 9600 sym/s); `off` always keeps the raw demod rate; `on` resamples whenever it would help, that is
   whenever the target rate differs from the demod rate and is a multiple of the symbol rate (a target that cannot
   produce an integer samples-per-symbol is bypassed even in `on` mode). CQPSK symbol output is never resampled: its
   symbol timing runs on the complex stream before any output resampling, and needs a whole number of samples per

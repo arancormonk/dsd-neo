@@ -14149,8 +14149,11 @@ Key public headers:
     plan and warn about nothing. CQPSK cannot time a complex rate with no whole number of samples per symbol (at least
     2) for the active profile: the Gardner period is clamped around the rounded SPS and slips symbols, so the warning
     says it cannot, with the DSP bandwidths that give that symbol rate a whole number (P25 Phase 2 at 12 kHz has 2 and
-    is not warned; TETRA's rate has its own warnings). The FSK decoder is judged at the rate digital_resample hands it
-    (`rtl_demod_digital_resample_target_for()`). The CQPSK stream gets no low-DSP-bandwidth warnings. The rate-chain
+    is not warned; TETRA's rate has its own warnings). The FSK decoder is judged at the rate the output resampler
+    hands it, when it runs. `rtl_demod_digital_resample_target_for()` holds the `digital_resample` policy: `auto`
+    resamples every rate below 48 kHz to the default 48 kHz target, whatever the symbol rate, so the frame-sync hunt
+    never moves the output rate there, and otherwise only a device-forced rate that gives the symbol rate no whole
+    number of samples (`DECODE_NARROW_BANDWIDTH` decodes DMR, EDACS and P25 C4FM through it). The CQPSK stream gets no low-DSP-bandwidth warnings. The rate-chain
     log's derived-SPS line (`stream_open_log_sps_line()`) is information only: its old "Output rate ... implies
     atypical SPS" warning, fixed 48 kHz-era windows that fired for every FSK session at 72 kHz, is gone, since the
     symbol timing scales to any whole number of samples per symbol and this warning covers a fractional one. Test:

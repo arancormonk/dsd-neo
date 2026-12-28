@@ -119,14 +119,14 @@ open_ted_sps(int rate_hz, int symbol_rate_hz) {
 }
 
 /* The output rate the FSK discriminator runs at for @p rate_hz and @p symbol_rate_hz under @p mode: off never
-   resamples, on always resamples to the 48 kHz target, auto only a rate the device forced whose samples per symbol are
-   not whole. */
+   resamples, on always resamples to the 48 kHz target, auto every rate below it, and above it only one the device
+   forced whose samples per symbol are not whole. */
 int
 fsk_output_rate(int rate_hz, int symbol_rate_hz, int mode, int forced) {
     if (mode == DSD_DIGITAL_RESAMPLE_OFF || rate_hz == 48000) {
         return rate_hz;
     }
-    if (mode == DSD_DIGITAL_RESAMPLE_AUTO && ((rate_hz % symbol_rate_hz) == 0 || !forced)) {
+    if (mode == DSD_DIGITAL_RESAMPLE_AUTO && rate_hz > 48000 && ((rate_hz % symbol_rate_hz) == 0 || !forced)) {
         return rate_hz;
     }
     return 48000;
@@ -323,7 +323,7 @@ int
 test_resample_matrix(void) {
     static const matrix_profile kProfiles[] = {
         {"DMR", dmr, 4800}, {"NXDN48", nxdn48, 2400}, {"ProVoice", provoice, 9600}};
-    static const int kBandwidths[] = {12000, 24000, 48000};
+    static const int kBandwidths[] = {8000, 12000, 24000, 48000, 72000};
     static const int kModes[] = {DSD_DIGITAL_RESAMPLE_AUTO, DSD_DIGITAL_RESAMPLE_ON, DSD_DIGITAL_RESAMPLE_OFF};
     int rc = 0;
     for (const matrix_profile& p : kProfiles) {
@@ -334,9 +334,6 @@ test_resample_matrix(void) {
             }
         }
     }
-    /* The points above include the documented change: an Airspy at 24 kHz runs DMR at a whole 5 samples per symbol,
-       unresampled, as an RTL-SDR at 24 kHz does; at 12 kHz the device still forced the rate, so auto resamples 2.5
-       samples per symbol to 48 kHz where an RTL-SDR does not. */
     return rc;
 }
 
@@ -370,18 +367,17 @@ expect_step(const char* label, const rtl_stream_test_profile_step_result& r, con
     return rc;
 }
 
-/* An Airspy (forced) or RTL-SDR at a 24 kHz DSP bandwidth opened on DMR under @p mode. The decoder rotates its SPS hunt
+/* An Airspy (forced) or RTL-SDR at a @p complex_hz DSP bandwidth opened on DMR under @p mode. The decoder rotates its SPS hunt
    to ProVoice and back to DMR (live requests timed for the output rate it read), lands the same through retune
    profiles, and a P25 control channel republishes a CQPSK profile with a TED its decoder timed for 48 kHz. Each lands
-   the TED of the 24 kHz complex rate and, on the FSK discriminator, the output rate the digital_resample decision for
+   the TED of the complex rate and, on the FSK discriminator, the output rate the digital_resample decision for
    its symbol rate gives, which is the rate the decoder predicted before it asked. */
 int
-expect_profile_rotation(int airspy, int mode) {
+expect_profile_rotation(int airspy, int complex_hz, int mode) {
     static dsd_opts opts;
     DSD_MEMSET(&opts, 0, sizeof opts);
     dmr(&opts);
     opts.digital_resample_mode = mode;
-    const int complex_hz = 24000;
     const int pv_rate = fsk_output_rate(complex_hz, 9600, mode, airspy);
     const int dmr_rate = fsk_output_rate(complex_hz, 4800, mode, airspy);
     const rtl_stream_test_profile_step steps[] = {
@@ -411,7 +407,9 @@ expect_profile_rotation(int airspy, int mode) {
                                                                 steps, n, &open, r),
                        0);
     DSD_SNPRINTF(label, sizeof label, "%s mode %d: DMR open", airspy ? "Airspy" : "RTL-SDR", mode);
-    rc |= expect_eq(label, open.rc == 0 && (int)open.output_rate_hz == dmr_rate && open.ted_sps == 5, 1);
+    rc |= expect_eq(
+        label, open.rc == 0 && (int)open.output_rate_hz == dmr_rate && open.ted_sps == open_ted_sps(complex_hz, 4800),
+        1);
     unsigned int previous_rate_hz = open.output_rate_hz;
     for (size_t i = 0; i < n; i++) {
         profile_expect w = want[i];
@@ -421,6 +419,11 @@ expect_profile_rotation(int airspy, int mode) {
             DSD_SNPRINTF(label, sizeof label, "%s mode %d: %s moves the output generation with the rate",
                          airspy ? "Airspy" : "RTL-SDR", mode, kStepNames[i]);
             rc |= expect_eq(label, r[i].generation_moved, 1);
+        } else if (w.output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR && steps[i].via_retune == 0) {
+            /* A hunt step at an unchanged rate drops no samples. */
+            DSD_SNPRINTF(label, sizeof label, "%s mode %d: %s keeps the output generation",
+                         airspy ? "Airspy" : "RTL-SDR", mode, kStepNames[i]);
+            rc |= expect_eq(label, r[i].generation_moved, 0);
         }
         previous_rate_hz = r[i].output_rate_hz;
         if (w.output_rate_hz < 0) {
@@ -672,7 +675,7 @@ expect_ted_only_retune(void) {
                                                                 steps, 1U, &open, r),
                        0);
     rc |= expect_eq("TED-only retune: symbol rate kept", r[0].symbol_rate_hz, 4800);
-    rc |= expect_step("TED-only retune", r[0], {5, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 24000}, 24000);
+    rc |= expect_step("TED-only retune", r[0], {5, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 48000}, 24000);
     return rc;
 }
 
@@ -727,10 +730,13 @@ expect_y_scan_transitions(int mode) {
 int
 test_profile_timing(void) {
     int rc = 0;
+    static const int kRotationRatesHz[] = {24000, 72000};
     static const int kModes[] = {DSD_DIGITAL_RESAMPLE_AUTO, DSD_DIGITAL_RESAMPLE_ON, DSD_DIGITAL_RESAMPLE_OFF};
     for (const int mode : kModes) {
-        rc |= expect_profile_rotation(1, mode);
-        rc |= expect_profile_rotation(0, mode);
+        for (const int complex_hz : kRotationRatesHz) {
+            rc |= expect_profile_rotation(1, complex_hz, mode);
+            rc |= expect_profile_rotation(0, complex_hz, mode);
+        }
     }
     rc |= expect_p25_grants_at_every_rate();
     rc |= expect_p25_cqpsk_restores();

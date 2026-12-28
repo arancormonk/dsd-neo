@@ -380,7 +380,8 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   moves a WAV session to a symbol capture leaves the capture at the WAV's header rate when that differs from the
   configured one. On a radio input or an I/Q replay, changing the DSP bandwidth is followed by the decoder on its
   own, except under a manual modulation lock such as `-mc`: the lock keeps the frame-sync hunt from retiming, so
-  DMR under `-mc` after a change from 48 kHz to 24 kHz is read at 2400 symbols/s until the session is restarted.
+  DMR under `-mc` after a change from 48 kHz to 24 kHz with `digital_resample` off is read at 2400 symbols/s until the
+  session is restarted. (With `auto` the decoder reads 48 kHz at either bandwidth.)
 - The analog outputs always run at 48 kHz: the analog and source monitor (local audio, the UDP analog stream, and
   `-o -` in the analog monitor modes), the `-6` raw WAV and EDACS analog voice. Audio input at another rate is converted, so it plays at the input's speed.
   8, 9.6, 12, 16 and 24 kHz input reaches the decoder at 48 kHz already. Any other rate from 1 kHz to 768 kHz (44.1,
@@ -2371,7 +2372,7 @@ alone is `auto+10`), so one setting suits every receiver and every channel of a 
     [M17 Encoding](#m17-encoding)).
   - EDACS analog voice: the tracker runs on the 9600 bit/s FSK path EDACS reads. A call ends once the gate has stayed
     closed for the level squelch's hold, less the 85 ms the gate can take to close: about 155 ms. EDACS runs analog
-    voice at 48 kHz whatever rate it reads (the presets' 24 kHz, or an unresampled I/Q replay), and each converted
+    voice at 48 kHz whatever rate it reads (a 72 kHz DSP bandwidth, or 24 kHz with `digital_resample` off), and each converted
     sample keeps the gate's flag, so the hold is the same at every rate, and a carrier that drops ends no later than
     under a level squelch.
   - The hold is never under 80 ms, two of the squelch's windows, so neither the window a call's first decision takes
@@ -4225,9 +4226,13 @@ start "West" dsd-neo.exe -fa -i rtl:00000003:853.6625M:30:0:48:0:2 --frontend te
 - `soapy_gains = "NAME:dB[,NAME:dB...]"` uses named gain stages and takes precedence over aggregate `rtl_gain`.
 - These settings, and `digital_resample` below, reach the device when it opens: a config loaded into a running session
   that changes one restarts the receiver ([When changes apply](#when-changes-apply)).
-- `digital_resample = "auto|on|off"` controls resampling of the digital FSK stream to the resampler target rate.
-  `auto` engages only when the device picked its own rate, which is what devices with a coarse rate grid
-  (RX-888/SDDC, Airspy, SDRplay) do, and the rate yields a non-integer samples-per-symbol. `on` resamples whenever the
+- `digital_resample = "auto|on|off"` controls resampling of the digital FSK stream to the resampler target rate
+  (48 kHz, or `DSD_NEO_RESAMP`). `auto` resamples every rate below 48 kHz to it, on any radio: at a 24 kHz DSP bandwidth
+  or less a 4800 sym/s mode has 5 samples per symbol or fewer, and most modes then lose frames or decode nothing (DMR at
+  8 or 12 kHz, or EDACS and ProVoice at the 24 kHz `-fe`, `-fh` and `-fp` set). At 48 kHz and above, and toward a
+  `DSD_NEO_RESAMP` target other than 48000, `auto` engages only when the device picked its own rate, which is what
+  devices with a coarse rate grid (RX-888/SDDC, Airspy, SDRplay) do, and the rate yields a non-integer
+  samples-per-symbol. `on` resamples whenever the
   target rate can produce an integer samples-per-symbol; `off` always keeps the raw demod rate. So on an RTL-SDR or
   rtl_tcp at the 72 kHz DSP bandwidth (a TETRA Signal search runs every range at 72 kHz), `auto` and `off` both decode
   FSK at 72 kHz, while `on` resamples it to 48 kHz. Every FSK mode decodes at 72 kHz, with two measured costs. DMR
@@ -4238,12 +4243,11 @@ start "West" dsd-neo.exe -fa -i rtl:00000003:853.6625M:30:0:48:0:2 --frontend te
   gives, show the same: DMR 51 error lines (30 with `on`), dPMR 219 of 300. The key is not
   Soapy-specific: it governs the whole rtl-family demod chain (RTL USB, RTL-TCP, SoapySDR, native Airspy, and IQ
   replay). A device that forces its
-  own rate now runs at the DSP bandwidth, as an RTL-SDR does, so `auto` looks at that bandwidth: an Airspy at 24 kHz
-  gives 4800 sym/s a whole 5 samples per symbol and is no longer resampled to 48 kHz, while at 12 kHz (2.5 samples)
-  it still is. A mode change that moves the symbol rate (ProVoice's 9600 sym/s at 24 kHz) makes the same decision
-  again. The rate-chain log's `Derived SPS` line is information only. YSF is the mode that needs the most samples: on
-  a synthetic test signal it acquired in about half the runs at a 24 kHz bandwidth and not at 16 kHz, and in every run
-  with `on`. The one FSK timing warning is for a decoder that gets a fractional number of samples per symbol after
+  own rate runs at the DSP bandwidth, as an RTL-SDR does, so `auto` looks at that bandwidth. A mode change that moves
+  the symbol rate (ProVoice's 9600 sym/s on a device-forced 72 kHz) makes the same decision
+  again. The rate-chain log's `Derived SPS` line is information only. Resampling cannot bring back what a narrow
+  bandwidth has already cut off: YSF does not decode at 8 or 12 kHz either way, and other modes make more errors there
+  than at 24 or 48 kHz, so use one of those for a 12.5 kHz channel. The one FSK timing warning is for a decoder that gets a fractional number of samples per symbol after
   this decision (`WARNING: The decoder gets 72000 Hz, 7.500 samples per symbol for 9600 sym/s; ...`); a rate away from
   48 kHz with a whole number is no reason to warn, and the old `Output rate ... implies atypical SPS` warning is gone.
 - RX-888 family radios use the SDDC Soapy module and the `sddc` profile; see `docs/soapysdr.md` for the antenna,
@@ -4617,7 +4621,7 @@ Auto‑PPM (RTL‑SDR)
 
 Resampler
 
-- `DSD_NEO_RESAMP=48000` — target rate (default); `off` or `0` to disable
+- `DSD_NEO_RESAMP=48000` — target rate (default); `off` or `0` to disable, which also stops `digital_resample`
 
 CQPSK timing
 

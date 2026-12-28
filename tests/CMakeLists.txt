@@ -26175,6 +26175,18 @@ if(DSD_HAS_RADIO)
                     ${CMAKE_CURRENT_SOURCE_DIR}/start_timing_check.py
                     $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
             )
+            # FSK modes at a DSP bandwidth under 48 kHz, which auto resamples to 48 kHz ahead of the decoder.
+            add_test(
+                NAME DECODE_NARROW_BANDWIDTH
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/narrow_bandwidth_check.py
+                    $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
+            )
+            set_tests_properties(
+                DECODE_NARROW_BANDWIDTH
+                PROPERTIES LABELS "iq-decode" TIMEOUT 240
+            )
             set_tests_properties(
                 DECODE_START_TIMING
                 PROPERTIES LABELS "iq-decode" TIMEOUT 240

@@ -465,8 +465,8 @@ The chain:
   A sidecar that recorded `capture_rate_device_forced` is forced as it says. One from before that field is taken as
   forced when its sample rate is not within 100 ppm of what an RTL-SDR asks for its chain, the DSP bandwidth times
   `base_decimation` (or times `post_downsample` too, for a chain whose bandwidth names the rate after it). This is a
-  guess from the rates, not the device's decision: an RTL-SDR capture is never forced, so an RTL-SDR's 24 kHz EDACS
-  capture runs `digital_resample = "auto"` as the live RTL-SDR did, and does not resample its output to 48 kHz. A
+  guess from the rates, not the device's decision: an RTL-SDR capture is never forced, so an RTL-SDR's 72 kHz ProVoice
+  capture runs `digital_resample = "auto"` as a live RTL-SDR does, and does not resample its output to 48 kHz. A
   sidecar from before `nominal_rate_hz` of an RTL-SDR that read back 1,535,999 Hz plans from 1,536,000 Hz, so it is kept
   at 48 kHz exactly, as live runs it. A chain that does not step and is not forced is not kept at a rate that is not a
   whole number of Hz.
@@ -1004,9 +1004,10 @@ dsd-neo -fM --iq-replay tests/fixtures/iq/am_airband_real.iq.json --iq-replay-ra
 - `base_decimation` is capped at 1024 (10 half-band passes); metadata requesting more is rejected.
 - A replay's rate follows its rate plan (see [Rate Chain And Resampling](#rate-chain-and-resampling)). A sidecar that
   keeps its recorded chain keeps its complex rate (the DSP bandwidth, for a chain the live I/Q rate step ran), and its
-  forced flag decides `digital_resample = "auto"` as live: a forced capture whose rate yields a non-integer
-  samples-per-symbol (for example an Airspy's at a 12 kHz DSP bandwidth, 2.5 samples per symbol at 4800 sym/s) is
-  resampled after the demodulator to the resampler target (48,000 Hz by default), one that was not forced is not. A
+  rate and forced flag decide `digital_resample = "auto"` as live: a capture that runs below 48 kHz is resampled after
+  the demodulator to 48,000 Hz, forced or not. Above that a forced capture whose rate yields a non-integer
+  samples-per-symbol (for example an Airspy's at a 72 kHz DSP bandwidth, 7.5 samples per symbol at 9600 sym/s) is
+  resampled to the resampler target, one that was not forced is not. A
   replay the plan resamples or decimates runs as forced. Set `digital_resample = "off"` to never resample. See
   `docs/soapysdr.md` for the full policy.
 

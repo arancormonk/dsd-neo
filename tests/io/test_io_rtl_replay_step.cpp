@@ -14,8 +14,8 @@
  * - post_downsample 1 to 4, for a recorded step and for a chain that does not step: the audio monitor runs at the
  *   complex rate over post, FSK and CQPSK at the complex rate.
  * - TETRA through the step: a forced chain whose passes reach 72 kHz steps there and the TETRA chain runs.
- * - A-B4: an RTL-SDR's 24 kHz EDACS sidecar is not forced, so digital_resample=auto does not resample its FSK output
- *   to 48 kHz (every replay ran as forced before).
+ * - A-B4: an RTL-SDR's EDACS sidecar is not forced, so digital_resample=auto leaves its FSK output at 72 kHz, where a
+ *   device-forced one is resampled to 48 kHz for 9600 sym/s; below 48 kHz auto resamples either.
  * - The filter domain the planner takes: none for the analog monitor and for TETRA where its own filter runs at the
  *   recorded rate; the digital ceiling for every other digital mode, and for TETRA under an override its filter does
  *   not run with or with the channel filter off.
@@ -266,9 +266,9 @@ test_tetra_through_step(void) {
     return rc;
 }
 
-/* A-B4: an RTL-SDR's 24 kHz EDACS capture (1.536 MS/s, base 64, no forced flag recorded) is not forced, so auto leaves
-   the 9600 sym/s FSK output at 24 kHz, as the live RTL-SDR ran it; a capture the device forced to 24 kHz is resampled
-   to 48 kHz. */
+/* A-B4: an RTL-SDR's EDACS capture (no forced flag recorded) is not forced. At 72 kHz (1.152 MS/s, base 16) auto leaves
+   the 9600 sym/s FSK output there, as the live RTL-SDR ran it, where a capture the device forced to it is resampled to
+   48 kHz. At 24 kHz (1.536 MS/s, base 64) auto resamples both. */
 int
 test_derived_forced_edacs(void) {
     int rc = 0;
@@ -279,8 +279,14 @@ test_derived_forced_edacs(void) {
     rc |= expect_eq("EDACS RTL 24 kHz: not forced, derived",
                     r.forced == 0 && plan.forced_provenance == DSD_IQ_REPLAY_FORCED_DERIVED, 1);
     rc |= expect_eq("EDACS RTL 24 kHz: no step", r.step_enabled, 0);
-    rc |= expect_eq("EDACS RTL 24 kHz: no FSK resample", r.output_rate_hz, 24000);
-    rc |= expect_emitted("EDACS RTL 24 kHz: samples at 24 kHz", r.emitted, r.input_pairs, 24000, 1536000);
+    rc |= expect_eq("EDACS RTL 24 kHz: FSK resampled to 48 kHz", r.output_rate_hz, 48000);
+    rc |= expect_emitted("EDACS RTL 24 kHz: samples at 48 kHz", r.emitted, r.input_pairs, 48000, 1536000);
+    const dsd_iq_replay_config rtl72 = sidecar(1152000U, 16U, 1U, 72);
+    rc |= run("EDACS RTL 72 kHz", edacs, &rtl72, &plan, &r);
+    rc |= expect_eq("EDACS RTL 72 kHz: not forced, derived",
+                    r.forced == 0 && plan.forced_provenance == DSD_IQ_REPLAY_FORCED_DERIVED, 1);
+    rc |= expect_eq("EDACS RTL 72 kHz: no FSK resample", r.output_rate_hz, 72000);
+    rc |= expect_emitted("EDACS RTL 72 kHz: samples at 72 kHz", r.emitted, r.input_pairs, 72000, 1152000);
     /* An RTL-SDR that read back 1 Hz under its request (§2): planned from the request, kept, not forced, no step. */
     const dsd_iq_replay_config rtl_off = sidecar(1535999U, 32U, 1U, 48);
     rc |= run("DMR RTL read back 1535999", dmr, &rtl_off, &plan, &r);
@@ -293,6 +299,12 @@ test_derived_forced_edacs(void) {
     rc |= run("EDACS forced 24 kHz", edacs, &forced, &plan, &r);
     rc |= expect_eq("EDACS forced 24 kHz: recorded forced", r.forced, 1);
     rc |= expect_eq("EDACS forced 24 kHz: resampled to 48 kHz", r.output_rate_hz, 48000);
+    dsd_iq_replay_config forced72 = sidecar(1152000U, 16U, 1U, 72);
+    forced72.rate_chain.has_forced = 1;
+    forced72.rate_chain.device_forced = 1;
+    rc |= run("EDACS forced 72 kHz", edacs, &forced72, &plan, &r);
+    rc |= expect_eq("EDACS forced 72 kHz: recorded forced", r.forced, 1);
+    rc |= expect_eq("EDACS forced 72 kHz: resampled to 48 kHz", r.output_rate_hz, 48000);
     return rc;
 }
 
