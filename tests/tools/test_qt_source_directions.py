@@ -2,21 +2,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/qt_source_directions.py and the release steps that publish its text."""
 
+import importlib
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(os.environ.get("DSD_TEST_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
 TOOL = ROOT / "tools/qt_source_directions.py"
+sys.path.insert(0, str(TOOL.parent))
+DIRECTIONS = importlib.import_module("qt_source_directions")
 WORKFLOW = ROOT / ".github/workflows/android-ci.yaml"
 PSL_COMMIT = "e452c7058d6946bd76952b128c12f5ce87a5acb8"
 PSL_VERSION = "2026-05-14_08-35-31_UTC"
@@ -161,16 +166,19 @@ class SourceDirections(unittest.TestCase):
     def test_the_other_libraries_a_package_carries_are_listed(self):
         listed = self.work / "others.json"
         entry = {"name": "libxcb-cursor", "version": "0.1.1-4ubuntu1", "license": "MIT",
-                 "sources": ["https://example.org/a.orig.tar.xz", "https://example.org/a.debian.tar.xz"]}
+                 "sources": ["https://example.org/a.orig.tar.xz",
+                             ["https://example.org/a.debian.tar.xz", "https://example.com/a.debian.tar.xz"]]}
         listed.write_text(json.dumps([entry]), encoding="utf-8")
         result, output = self.directions("--other-sources", str(listed))
         self.assertEqual(result.returncode, 0, result.stderr)
         text = output.read_text(encoding="utf-8")
         self.assertIn("- libxcb-cursor 0.1.1-4ubuntu1 (MIT):\n  https://example.org/a.orig.tar.xz\n"
-                      "  https://example.org/a.debian.tar.xz\n", text)
+                      "  https://example.org/a.debian.tar.xz or\n  https://example.com/a.debian.tar.xz\n", text)
         for label, broken in {
             "no list": entry, "an empty list": [], "a missing licence": [{k: v for k, v in entry.items() if k != "license"}],
             "no source": [{**entry, "sources": []}], "a plain http source": [{**entry, "sources": ["http://example.org/a"]}],
+            "a file at no address": [{**entry, "sources": [[]]}],
+            "a second address over http": [{**entry, "sources": [["https://example.org/a", "http://example.org/a"]]}],
             "a text over two lines": [{**entry, "name": "a\nb"}],
         }.items():
             with self.subTest(label):
@@ -186,7 +194,7 @@ class SourceDirections(unittest.TestCase):
         class Server(BaseHTTPRequestHandler):
             def do_GET(self):
                 asked.append(self.path)
-                busy = "busy" in self.path and asked.count(self.path) == 1
+                busy = "down" in self.path or ("busy" in self.path and asked.count(self.path) == 1)
                 self.send_response(503 if busy else 404 if "gone" in self.path else 200)
                 self.end_headers()
                 self.wfile.write(b"x")
@@ -216,6 +224,42 @@ class SourceDirections(unittest.TestCase):
         self.assertRegex(result.stderr, re.escape(f"{base}/gone.tgz: ") + ".*404")
         self.assertNotIn(f"{base}/here", result.stderr)
         self.assertEqual(links("no address\n").returncode, 1)
+        # A second address stands in for a server that does not answer. Without "or" they are two files.
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))  # and never listens
+            silent = f"http://127.0.0.1:{unused.getsockname()[1]}/file"
+            result = links(f"- a:\n  {silent} or\n  {base}/here\n- b:\n  {base}/here or\n  {base}/gone.tgz\n")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line.split(": ")[0] for line in result.stderr.splitlines()[1:]], [f"{base}/gone.tgz"])
+
+    def test_a_second_address_stands_in_for_a_silent_server_alone(self):
+        # curl's exit code and the HTTP status it writes, for the first address and the second.
+        there, partial = (0, "200"), (0, "206")
+        silent = {"refused": (7, "000"), "timed out": (28, "000"), "TLS": (35, "000"), "empty reply": (52, "000"),
+                  "broken off": (56, "000"), "busy": (22, "503"), "too many requests": (22, "429"), "slow": (22, "408")}
+        wrong = {"gone": (22, "404"), "refused by the server": (22, "403"), "malformed": (3, "000"),
+                 "no such name": (6, "000"), "no content": (0, "204"), "a redirect to nowhere": (0, "302"),
+                 "no status": (0, "")}
+        urls = ("https://a.example/file", "https://b.example/file")
+
+        def named(*answers):
+            results = [subprocess.CompletedProcess([], code, stdout=status, stderr=f"curl: ({code}) why\n" if code else "")
+                       for code, status in answers]
+            with unittest.mock.patch.object(DIRECTIONS.subprocess, "run", side_effect=results):
+                return [line.split(": ")[0] for line in DIRECTIONS.dead_file(urls[:len(answers)], 1)]
+
+        self.assertEqual((named(there), named(partial), named(there, partial)), ([], [], []))
+        for label, answer in {**silent, **wrong}.items():
+            with self.subTest(label):
+                excused = label in silent
+                self.assertEqual(named(answer), [urls[0]])
+                self.assertEqual(named(answer, there), [] if excused else [urls[0]])
+                self.assertEqual(named(there, answer), [] if excused else [urls[1]])
+                self.assertEqual(named(answer, silent["timed out"]), list(urls))
+
+    def test_the_text_names_each_file_with_its_addresses(self):
+        text = "- a:\n  https://a.example/f or\n  https://b.example/f\n  https://a.example/g\n(https://a.example/g).\n"
+        self.assertEqual(DIRECTIONS.addresses(text), [("https://a.example/f", "https://b.example/f"), ("https://a.example/g",)])
 
     def test_another_version_is_refused(self):
         # The kit the build used must be the version the text names, and the text names only that version.

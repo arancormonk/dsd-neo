@@ -45,6 +45,8 @@
   "name": "GCC's runtime library in the AppImage runtime",
   "version": "14.2.0",
   "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
-  "sources": ["https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz"]
+  "sources": [
+   ["https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz", "https://gcc.gnu.org/pub/gcc/releases/gcc-14.2.0/gcc-14.2.0.tar.xz"]
+  ]
  }
 ]

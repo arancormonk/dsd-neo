@@ -12,7 +12,8 @@ used (GPL 3 section 6(d), as LGPL 3 section 4(d)(0) asks), not by a copy on dsd-
               List that Qt Network compiles in, as the kit's qtbase SBOM records it, the ICU a
               Linux kit brings, and the sources a file lists for the package's other libraries.
   notes       put the directions into a release's notes, replacing an earlier copy.
-  links       ask each address the directions name whether it is there.
+  links       ask each address the directions name whether it is there. Where a file has a second
+              address, that one may answer for a server that does not.
 """
 
 import argparse
@@ -46,6 +47,13 @@ PACKAGES = {
 }
 BEGIN = "<!-- qt-source-directions:begin -->"
 END = "<!-- qt-source-directions:end -->"
+# Between the addresses of one file that more than one server has.
+OR = " or\n  "
+# curl's exit codes for a server that does not answer: no connection, a timeout, a broken TLS start, an empty reply and a
+# connection that breaks. A name that does not resolve is not among them: it can be a wrong address.
+CURL_NO_ANSWER = (7, 28, 35, 52, 56)
+CURL_HTTP_ERROR = 22
+BUSY = re.compile(r"408|429|5\d\d")
 
 
 class DirectionsError(Exception):
@@ -103,6 +111,11 @@ def icu(kit):
     return found.pop() if found else None
 
 
+def places(source):
+    """Where one file of a library's source is: an address, or a list of them for a file more than one server has."""
+    return source if isinstance(source, list) else [source]
+
+
 def other_sources(path):
     """The entries of a file that lists a package's other libraries: a JSON list of {name, version, license, sources}."""
     try:
@@ -119,7 +132,8 @@ def other_sources(path):
             raise DirectionsError(f"{path}: an empty or broken text in {entry!r}")
         sources = entry["sources"]
         if not isinstance(sources, list) or not sources or not all(
-                isinstance(url, str) and re.fullmatch(r"https://\S+", url) for url in sources):
+                places(source) and all(isinstance(url, str) and re.fullmatch(r"https://\S+", url) for url in places(source))
+                for source in sources):
             raise DirectionsError(f"{path}: the sources of {entry['name']} are not https addresses")
     return entries
 
@@ -177,7 +191,7 @@ License). Their source code, and its SHA-512 checksum:
         text += f"\nThe source code of other libraries in this {kind}:\n\n"
         for entry in others:
             text += f"- {entry['name']} {entry['version']} ({entry['license']}):\n"
-            text += "".join(f"  {url}\n" for url in entry["sources"])
+            text += "".join(f"  {OR.join(places(source))}\n" for source in entry["sources"])
     return text + f"""
 These files are on {servers}, not dsd-neo's.
 dsd-neo's own source code and the build scripts that combine it with Qt are at
@@ -186,35 +200,49 @@ dsd-neo's own source code and the build scripts that combine it with Qt are at
 
 
 def addresses(text):
-    """Every address the directions name, and the checksum file beside each of Qt's archives."""
+    """Every file the directions name, as the addresses it is at, and the checksum file beside each of Qt's archives."""
     found = []
-    for url in re.findall(r"https?://\S+", text):
-        url = url.rstrip(":.,;)")
-        found += [url, url + ".sha256"] if url.endswith(".tar.xz") and "/archive/qt/" in url else [url]
+    for match in re.finditer(rf"https?://\S+(?:{re.escape(OR)}https?://\S+)*", text):
+        urls = tuple(url.rstrip(":.,;)") for url in match[0].split(OR))
+        found.append(urls)
+        if urls[0].endswith(".tar.xz") and "/archive/qt/" in urls[0]:
+            found.append((urls[0] + ".sha256",))
     return list(dict.fromkeys(found))
 
 
 def dead_link(url, delay):
-    """Why @p url does not answer, or None. A server that is busy or out of reach is asked again."""
+    """Why the file is not to be had at @p url, or None, and whether that is only because its server does not answer. One
+    that is busy or out of reach is asked again."""
     # The first byte is enough, and some servers refuse HEAD.
     result = subprocess.run(
         ["curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=http,https", "--range", "0-0",
          "--max-time", "60", "--retry", "4", "--retry-connrefused", "--retry-delay", str(delay), "--output", os.devnull,
-         url], capture_output=True, text=True, check=False)
-    return (result.stderr.strip().splitlines() or ["no answer"])[-1] if result.returncode else None
+         "--write-out", "%{http_code}", url], capture_output=True, text=True, check=False)
+    status = result.stdout.strip()
+    if not result.returncode:
+        return (None if status in ("200", "206") else f"no file, but status {status or 'none'}"), False
+    silent = BUSY.fullmatch(status) is not None if result.returncode == CURL_HTTP_ERROR else result.returncode in CURL_NO_ANSWER
+    return (result.stderr.strip().splitlines() or ["no answer"])[-1], silent
+
+
+def dead_file(urls, delay):
+    """What is wrong with a file's addresses, one line each. One server that has the file stands in for one that does not
+    answer, and for no other fault: the directions would send people to an address that is wrong."""
+    answers = [(url, *dead_link(url, delay)) for url in urls]
+    found = any(problem is None for _, problem, _ in answers)
+    return [f"{url}: {problem}" for url, problem, silent in answers if problem and not (silent and found)]
 
 
 def check_links(text, delay):
-    urls = addresses(text)
-    if not urls:
+    files = addresses(text)
+    if not files:
         raise DirectionsError("the directions name no address")
     # Side by side: an AppImage's text names hundreds.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        problems = pool.map(lambda url: dead_link(url, delay), urls)
-        dead = [f"{url}: {problem}" for url, problem in zip(urls, problems, strict=True) if problem]
+        dead = [line for lines in pool.map(lambda urls: dead_file(urls, delay), files) for line in lines]
     if dead:
         raise DirectionsError("these sources are not where the directions say:\n" + "\n".join(dead))
-    return len(urls)
+    return len(files)
 
 
 def merge_notes(body, section):
@@ -245,14 +273,14 @@ def main():
     notes.add_argument("--body", type=Path, required=True, help="the release notes as they are")
     notes.add_argument("--directions", type=Path, required=True, help="the file the directions command wrote")
     notes.add_argument("--output", type=Path, required=True)
-    links = commands.add_parser("links", help="check that each address in the directions answers")
+    links = commands.add_parser("links", help="check that each file the directions name is there")
     links.add_argument("--directions", type=Path, required=True, help="the file the directions command wrote")
     links.add_argument("--retry-delay", type=int, default=10, help="seconds before a server is asked again")
     args = parser.parse_args()
     try:
         if args.command == "links":
             count = check_links(args.directions.read_text(encoding="utf-8"), args.retry_delay)
-            print(f"All {count} addresses in {args.directions} answer.")
+            print(f"All {count} files {args.directions} names are there.")
             return 0
         if args.command == "directions":
             others = other_sources(args.other_sources) if args.other_sources else ()
