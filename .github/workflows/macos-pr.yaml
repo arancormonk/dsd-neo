@@ -21,18 +21,12 @@ permissions:
   contents: read
 
 jobs:
-  # A classifier error or missing output runs the affected checks in full.
-  changes:
-    if: github.event_name == 'pull_request'
-    # Keep the local workflow syntax understood by actionlint 1.7.12.
-    uses: ./.github/workflows/ci-changes.yml # zizmor: ignore[self-repository]
-
+  # The DMG of the release job (macos-ci), made and tested the same way: both call the scripts in tools/macos. On every
+  # pull request: what goes into the package and how it is checked is spread over the whole repository, and the job's
+  # check is required, so nothing may skip it.
   build-portable-dmg:
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     runs-on: macos-latest
     permissions:
-      actions: read
       contents: read
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -283,62 +277,36 @@ jobs:
             --x-install-root "$GITHUB_WORKSPACE/vcpkg_installed" || true
           pkg-config --modversion librtlsdr || true
 
+      - name: Read the pinned Qt build
+        shell: bash
+        run: |
+          set -euo pipefail
+          source tools/ci-dependency-pins.env
+          # The cache is of these pins together: another version or archive installs afresh, and is checked again.
+          pins=$(shasum -a 256 <<< "$ANDROID_QT_VERSION $QT_MACOS_BUILD $QT_MACOS_QTBASE_SHA256 $QT_MACOS_QTDECLARATIVE_SHA256 $QT_MACOS_QTSVG_SHA256")
+          {
+            echo "QT_MACOS_KEY=$QT_MACOS_BUILD-${pins:0:16}"
+            echo "QT_KIT=$RUNNER_TEMP/qt-macos"
+          } >> "$GITHUB_ENV"
+
+      # Restore only: macos-ci's DMG job saves the kit.
+      - name: Restore Qt
+        id: qt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.QT_KIT }}
+          key: qt-pinned-${{ env.QT_MACOS_KEY }}-macos
+
+      # Qt's own archives, by their SHA256: the kit the DMG's window is built with and gets its Qt from.
+      - name: Install Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: tools/ci_fetch_qt.sh macos "$QT_KIT"
+
+      # With the desktop window, and a check of what the build found.
       - name: Configure (macos-arm64-release preset)
         shell: bash
-        run: |
-          set -euo pipefail
-          # No curses overrides on purpose: this is the discovery path a user
-          # gets, and pinning it here is what kept issue #339 out of CI.
-          # VCPKG_MANIFEST_INSTALL=OFF: the step above installed the manifest
-          # with the plain compilers; installing again here, with ccache as CC,
-          # would give every port a new ABI hash and build them all again.
-          log="$RUNNER_TEMP/configure-macos.log"
-          cmake --preset macos-arm64-release -G Ninja \
-            -DVCPKG_MANIFEST_INSTALL=OFF \
-            -DDSD_ENABLE_LTO=OFF -DDSD_ENABLE_NATIVE=OFF 2>&1 | tee "$log"
-          # The preset requires these, so configure already failed if one was
-          # missing; assert the outcome a user hears and sees too.
-          grep -F "Audio backend: PortAudio" "$log"
-          grep -F "Codec2 available: ON (M17 voice)" "$log"
-          grep -F "libcurl available: ON (rdio API uploads)" "$log"
-          grep -F "expat available: ON (RadioReference import)" "$log"
-
-      - name: Verify dsd-neo links the patched libairspy and librtlsdr
-        shell: bash
-        run: |
-          set -euo pipefail
-          cache=build/macos-arm64-release/CMakeCache.txt
-          airspy=$(sed -n 's/^AIRSPY_LIBRARY:FILEPATH=//p' "$cache")
-          rtlsdr=$(sed -n 's/^RTLSDR_LIBRARY:FILEPATH=//p' "$cache")
-          for lib in "$airspy" "$rtlsdr"; do
-            case "$lib" in
-              "$DEPS_PREFIX"/*) ;;
-              *) echo "ERROR: dsd-neo links '$lib', not a patched build in $DEPS_PREFIX" >&2; exit 1 ;;
-            esac
-          done
-          tools/check_patched_usb_libs.sh --airspy "$airspy" --rtlsdr "$rtlsdr"
-
-      - name: Verify curses and codec2 selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Discovery is unpinned here on purpose, so assert the outcome: the
-          # portable DMG is built against vcpkg's wide ncurses and the pinned
-          # codec2, and a silent fall-back to the SDK's narrow curses or to any
-          # other copy must not pass unnoticed.
-          cache=build/macos-arm64-release/CMakeCache.txt
-          for var in CURSES_NCURSES_LIBRARY CODEC2_LIBRARY; do
-            lib=$(sed -n "s/^$var:[A-Z]*=//p" "$cache")
-            echo "$var=$lib"
-            case "$lib" in
-              "$VCPKG_TRIPLET_DIR"/*) ;;
-              *) echo "ERROR: $var is '$lib', not from $VCPKG_TRIPLET_DIR" >&2; exit 1 ;;
-            esac
-          done
-          case "$(sed -n 's/^CURSES_NCURSES_LIBRARY:[A-Z]*=//p' "$cache")" in
-            *ncursesw*) ;;
-            *) echo "ERROR: expected a wide ncurses" >&2; exit 1 ;;
-          esac
+        run: tools/macos/configure.sh "$QT_KIT"
 
       - name: Build
         shell: bash
@@ -349,7 +317,28 @@ jobs:
         shell: bash
         run: |
           ./build/macos-arm64-release/apps/dsd-cli/dsd-neo -h || true
-      - name: Verify release hardening
+
+      - name: Stage the package's folder
         shell: bash
-        run: |
-          tools/check_release_hardening.sh build/macos-arm64-release/apps/dsd-cli/dsd-neo build/macos-arm64-release
+        env:
+          DMG_PATH: dist/dsd-neo-macos-arm64-portable-pr.dmg
+        run: >-
+          tools/macos/stage_package.sh build/macos-arm64-release dist/dsd-neo-macos "$QT_KIT"
+          "$(basename "$DMG_PATH")"
+
+      - name: Sign the package's folder
+        shell: bash
+        run: tools/macos/sign_package.sh dist/dsd-neo-macos
+
+      - name: Create DMG
+        shell: bash
+        env:
+          DMG_PATH: dist/dsd-neo-macos-arm64-portable-pr.dmg
+        run: tools/macos/create_dmg.sh dist/dsd-neo-macos build/macos-arm64-release "$DMG_PATH"
+
+      # Mounted, copied and run on this runner's desktop as on a user's Mac.
+      - name: Test the DMG
+        shell: bash
+        env:
+          DMG_PATH: dist/dsd-neo-macos-arm64-portable-pr.dmg
+        run: tools/macos/test_dmg.sh "$DMG_PATH" build/macos-arm64-release "$QT_KIT"

@@ -14,7 +14,7 @@ Required license/notice files in every shipped asset:
 - `licenses/pffft-neo-README.md`, `licenses/pffft-neo-LICENSE.txt` and `licenses/pffft-LICENSE.txt` (from the configured build tree's `pffft-licenses/`: pffft-neo's copyright notice and grant, its GPL-2.0-or-later text and the inherited PFFFT/FFTPACK license), and `licenses/LicenseRef-PFFFT.txt` (pffft-neo's retained-notice record, from `LICENSES/`)
 - `licenses/tetra_crypto-LICENSE.txt` (the Apache-2.0 text of the pinned TETRA_crypto revision, from the configured build tree's `tetra_crypto-licenses/`)
 
-Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK and the Windows ZIP)
+Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK, the Windows ZIP and the DMG)
 additionally require `licenses/ibm-plex-OFL-1.1.txt` (from
 `src/ui/qt/fonts/IBMPlex-LICENSE.txt`): the fonts are compiled into the frontend's
 resource bundle, so they travel with the binary rather than as a separate file. Such an asset also carries Qt:
@@ -52,11 +52,18 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
         library vcpkg builds, `licenses/libusb-macos-NOTICES.txt`, `licenses/portaudio-macos-NOTICES.txt`,
         `licenses/curl-macos-NOTICES.txt`, `licenses/X11-distribute-modifications-variant.txt` and
         `licenses/LicenseRef-ncurses-terminfo.txt`. The DMG job stages them from those maps
-        (`cmake/stage_release_notices.cmake`) and refuses a staged tree or a mounted DMG without one, or with one
+        (`cmake/stage_release_notices.cmake`) and refuses a mounted DMG without one, or with one
         that differs from its source (`tools/check_release_notices.py`).
+  - [ ] Confirm `DSD-neo.app/Contents/Resources/doc/dsd-neo/` holds the same files, among them `notice-index.txt`,
+        `licenses/ibm-plex-OFL-1.1.txt`, `licenses/LGPL-3.0-only.txt`, `licenses/Qt-NOTICES.txt` and
+        `licenses/Qt-SOURCE.txt`: the app can be moved without the folder.
   - [ ] Confirm every dylib in `dsd-neo-macos/lib/` comes from vcpkg or is the patched librtlsdr or libairspy (no
         PulseAudio, libintl or other Homebrew library), and that `share/terminfo/` holds the bundled database. The DMG
-        job refuses a file in `bin/` or `lib/` that no record's `macos_release` `binaries` list names.
+        job refuses a file in `bin/`, `lib/` or `DSD-neo.app` that no record's `macos_release` `binaries` list names.
+  - [ ] On a Mac, if one is at hand: open a downloaded `DSD-neo.app` the way `README-macos.txt` describes (Open Anyway),
+        from the copied folder and again from Applications. CI starts it without a browser's quarantine mark.
+- [ ] Download `dsd-neo-macos-arm64-portable-*.dmg.qt-source.txt`, published beside the DMG. It names the same Qt
+      version and archives as the APK's, for this DMG.
 
 ### Windows (ZIP)
 

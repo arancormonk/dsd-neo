@@ -306,7 +306,12 @@ class AirspyPackaging(unittest.TestCase):
                 self.assertIn("build_patched librtlsdr librtlsdr rtlsdr", text)
                 self.assertIn("steps.dep-shas.outputs.airspy_patches }}", text)
                 self.assertIn("steps.dep-shas.outputs.rtlsdr_patches }}", text)
-                self.assertIn("tools/check_patched_usb_libs.sh", text)
+                # Both check what the build links and what the finished DMG holds.
+                self.assertIn("tools/macos/configure.sh", text)
+                self.assertIn("tools/macos/test_dmg.sh", text)
+        for script in ("configure.sh", "check_package.sh"):
+            self.assertIn("tools/check_patched_usb_libs.sh", (ROOT / "tools/macos" / script).read_text())
+        self.assertIn("check_package.sh", (ROOT / "tools/macos/test_dmg.sh").read_text())
 
     def test_t15_desktop_librtlsdr_notices(self):
         """The release packages bundle a librtlsdr built with dsd-neo's patches: its GPL text, a note naming them and
@@ -491,9 +496,10 @@ class AirspyPackaging(unittest.TestCase):
 
     def assert_macos_stages_the_maps(self):
         """The DMG job stages each component's notices from its record's macos_release map."""
-        macos = (ROOT / ".github/workflows/macos-ci.yaml").read_text()
+        self.assertIn("tools/macos/stage_package.sh", (ROOT / ".github/workflows/macos-ci.yaml").read_text())
+        macos = (ROOT / "tools/macos/stage_package.sh").read_text()
         self.assertIn("cmake -DPLATFORM=macos ", macos)
-        self.assertIn("-P cmake/stage_release_notices.cmake", macos)
+        self.assertIn('-P "$root/cmake/stage_release_notices.cmake"', macos)
 
     def assert_windows_release_scripts(self):
         """The Windows release job and the pull-request Release build stage and check the tree with the scripts."""
