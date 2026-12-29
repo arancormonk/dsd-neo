@@ -12,7 +12,8 @@ The [component inventory](components.json) record is `msvc-runtime`.
 
 The Windows ZIP carries in `bin\` the Visual C++ runtime DLLs its binaries
 import, next to `dsd-neo.exe`. The 2.12.1 ZIP carried `MSVCP140.dll`,
-`VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`. A release may carry only the files
+`VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`. The Qt of the desktop window also
+imports `msvcp140_1.dll` and `msvcp140_2.dll`. A release may carry only the files
 the `msvc-runtime` record lists under `windows_release`: `concrt140.dll`,
 `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`,
 `msvcp140_atomic_wait.dll`, `msvcp140_codecvt_ids.dll`, `vccorlib140.dll`,

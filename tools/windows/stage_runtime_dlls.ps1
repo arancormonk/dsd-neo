@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
 param(
+    # One binary, or several whose DLLs go to the same folder: each DLL is then read once.
     [Parameter(Mandatory = $true)]
-    [string]$TargetBinary,
+    [string[]]$TargetBinary,
 
     [Parameter(Mandatory = $true)]
     [string]$DestinationDir,
@@ -523,14 +524,15 @@ function Assert-RuntimeCopy {
     }
 }
 
-if (!(Test-Path -LiteralPath $TargetBinary)) {
-    throw "TargetBinary not found: $TargetBinary"
+foreach ($binary in $TargetBinary) {
+    if (!(Test-Path -LiteralPath $binary)) {
+        throw "TargetBinary not found: $binary"
+    }
 }
 
 New-Item -ItemType Directory -Force -Path $DestinationDir | Out-Null
 
 $destinationFull = (Resolve-Path -LiteralPath $DestinationDir).Path
-$targetFull = (Resolve-Path -LiteralPath $TargetBinary).Path
 
 $dumpbin = Get-DumpbinPath
 $readobj = Get-ReadobjPath
@@ -564,7 +566,9 @@ $queue = New-Object 'System.Collections.Generic.Queue[string]'
 $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $missing = New-Object 'System.Collections.Generic.List[string]'
 
-$queue.Enqueue($targetFull)
+foreach ($binary in $TargetBinary) {
+    $queue.Enqueue((Resolve-Path -LiteralPath $binary).Path)
+}
 
 while ($queue.Count -gt 0) {
     $current = $queue.Dequeue()

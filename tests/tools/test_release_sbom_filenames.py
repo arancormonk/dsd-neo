@@ -20,8 +20,8 @@ CASES = (
     ("linux-appimage.yaml", "publish-appimage", "dsd-neo-linux-aarch64-portable", ".AppImage"),
     ("android-ci.yaml", "publish-apk", "dsd-neo-android-arm64-app", ".apk"),
 )
-# Files a publisher uploads beside its package and SBOM: the APK's Qt source directions.
-EXTRAS = {"publish-apk": (".qt-source.txt",)}
+# Files a publisher uploads beside its package and SBOM: the directions to the source of the Qt inside.
+EXTRAS = {"publish-apk": (".qt-source.txt",), "publish-native-msvc": (".qt-source.txt",)}
 
 
 def steps(source):

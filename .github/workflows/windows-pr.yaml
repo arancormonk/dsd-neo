@@ -28,9 +28,9 @@ jobs:
     # Keep the local workflow syntax understood by actionlint 1.7.12.
     uses: ./.github/workflows/ci-changes.yml # zizmor: ignore[self-repository]
 
+  # The release's ZIP, built, packed and checked by the same scripts as windows-ci's, on
+  # every pull request: documents, notices and QML files go into it too. Nothing is uploaded.
   build-native-msvc:
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     runs-on: windows-latest
     permissions:
       actions: read
@@ -53,6 +53,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
 
@@ -98,48 +99,31 @@ jobs:
           --overlay-triplets "$env:GITHUB_WORKSPACE\\vcpkg-triplets"
           --x-manifest-root "$env:GITHUB_WORKSPACE"
 
-      - name: Configure (MSVC Release)
-        shell: pwsh
-        run: |
-          cmake --preset win-msvc-release `
-            -DDSD_ENABLE_NATIVE=OFF `
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
-            -DDSD_REQUIRE_RTLSDR=ON `
-            -DDSD_REQUIRE_AIRSPY=ON `
-            -DDSD_REQUIRE_SOAPYSDR=ON
+      - name: Install Qt for the window
+        shell: bash
+        run: tools/ci_fetch_qt.sh windows "$(cygpath -m "$RUNNER_TEMP")/qt-msvc"
 
-      - name: Build (MSVC Release)
+      - name: Build both programs (MSVC Release)
         shell: pwsh
-        run: cmake --build --preset win-msvc-release
-
-      - name: Verify release hardening (MSVC)
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem -Path 'build/win-msvc-release/apps/dsd-cli' -Recurse -Filter 'dsd-neo.exe' |
-            Select-Object -First 1
-          if ($null -eq $exe) { throw "dsd-neo.exe not found under build/win-msvc-release/apps/dsd-cli" }
-          ./tools/check_release_hardening.ps1 $exe.FullName
+        run: ./tools/windows/build_release.ps1 -QtKit "$env:RUNNER_TEMP/qt-msvc" -CompilerLauncher sccache
 
       - name: Show sccache stats
         shell: pwsh
         run: |
           & $env:SCCACHE_PATH --show-stats
 
-      # The release job's staging and checks, on the pull request: the DLL closure,
-      # notices, hardening and the bundled SoapySDR modules, loaded without hardware.
-      # Nothing is archived or uploaded here.
-      - name: Stage release tree (MSVC)
+      # The DLL closure, notices, hardening and the bundled SoapySDR modules, loaded without
+      # hardware, and the window, opened: on the staged tree and on the ZIP, unpacked.
+      - name: Stage, archive and verify native MSVC ZIP
         shell: pwsh
         run: >-
-          ./tools/windows/stage_release_tree.ps1
+          ./tools/windows/package_release.ps1
           -BuildDir build/win-msvc-release
-          -StageDir "$env:RUNNER_TEMP/dsd-neo-msvc"
           -InstalledDir "$env:GITHUB_WORKSPACE/vcpkg_installed/$env:VCPKG_TARGET_TRIPLET"
-
-      - name: Verify release tree (MSVC)
-        shell: pwsh
-        run: ./tools/windows/verify_release_tree.ps1 -Root "$env:RUNNER_TEMP/dsd-neo-msvc"
+          -QtKit "$env:RUNNER_TEMP/qt-msvc"
+          -StageDir "$env:RUNNER_TEMP/dsd-neo-msvc"
+          -Zip "$env:RUNNER_TEMP/dsd-neo-msvc-x86_64-native-pr.zip"
+          -DsdSource "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA"
 
   # Debug build plus the full ctest suite under MSVC and the debug CRT. The
   # release jobs build with tests off, so without this job no test ever ran on

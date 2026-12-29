@@ -34,7 +34,13 @@ For each release asset, preserve the following together:
    availability depends on Qt's and the Public Suffix List's servers; section
    6(d) leaves the obligation to keep it available with dsd-neo as the
    distributor of the APK, and if those archives went away dsd-neo would have
-   to provide the source itself. Windows uses the selected vcpkg baseline/ports.
+   to provide the source itself. Windows uses the selected vcpkg baseline/ports,
+   and for the desktop window The Qt Company's Qt 6.11.3 for win64_msvc2022_64
+   (the `qt-windows` record). Its source is provided in the APK's way: the same
+   tool writes directions to the same archives from the kit the build used, into
+   the ZIP (`licenses/Qt-SOURCE.txt`) and beside it (`<ZIP name>.qt-source.txt`,
+   published with every ZIP), and the release job checks that each address in
+   them answers. A tagged release's notes repeat only the APK's.
    The macOS DMG uses Homebrew for build tools only: its libraries come from
    vcpkg at the shared `builtin-baseline` in `vcpkg.json`, built with the
    `arm64-osx-dynamic-release` triplet (`vcpkg-triplets/`) and the overlay

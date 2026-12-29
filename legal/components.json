@@ -42,7 +42,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "LICENSE": "repo:LICENSE"
@@ -96,7 +97,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
@@ -149,7 +151,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/LicenseRef-BCH3-Noncommercial.txt": "repo:LICENSES/LicenseRef-BCH3-Noncommercial.txt",
@@ -206,7 +209,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/LicenseRef-Simon-Rockliff.txt": "repo:LICENSES/LicenseRef-Simon-Rockliff.txt",
@@ -256,7 +260,8 @@
       "notice_sha256": {},
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {}
       },
@@ -308,7 +313,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "LICENSE": "repo:LICENSE",
@@ -363,7 +369,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/Unlicense.txt": "repo:LICENSES/Unlicense.txt"
@@ -414,7 +421,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/pffft-neo-README.md": "build:pffft-licenses/pffft-neo-README.md",
@@ -472,7 +480,8 @@
       "notice_sha256": {},
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/tetra_crypto-LICENSE.txt": "build:tetra_crypto-licenses/tetra_crypto-LICENSE.txt"
@@ -784,20 +793,29 @@
         "binary"
       ],
       "platforms": [
-        "android"
+        "android",
+        "windows"
       ],
       "license_declared": "OFL-1.1",
       "license_concluded": "OFL-1.1",
       "notices": [
         "src/ui/qt/fonts/IBMPlex-LICENSE.txt"
       ],
-      "assessment": "Compiled into Qt resource bundle; all Qt builds must retain the notice. Official Qt artifact is Android.",
+      "assessment": "Compiled into Qt resource bundle; all Qt builds must retain the notice. Official Qt artifacts are the Android app and the Windows ZIP, whose dsd-neo-gui.exe holds the fonts.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
       "review_date": "2026-10-17",
       "notice_sha256": {
         "src/ui/qt/fonts/IBMPlex-LICENSE.txt": "37784b44044a4ffd9256702b7c0982c37e5c8887ba90c6dca0479aea93dc898d"
+      },
+      "windows_release": {
+        "binaries": [
+          "dsd-neo-gui.exe"
+        ],
+        "notices": {
+          "licenses/ibm-plex-OFL-1.1.txt": "repo:src/ui/qt/fonts/IBMPlex-LICENSE.txt"
+        }
       },
       "android_release": {
         "notices": {
@@ -860,7 +878,8 @@
       },
       "windows_release": {
         "binaries": [
-          "dsd-neo.exe"
+          "dsd-neo.exe",
+          "dsd-neo-gui.exe"
         ],
         "notices": {
           "licenses/ISC.txt": "repo:LICENSES/ISC.txt",
@@ -2095,7 +2114,7 @@
       "notices": [
         "packaging/windows/LicenseRef-Microsoft-Visual-CPP-Runtime.txt"
       ],
-      "assessment": "Microsoft's C and C++ runtime DLLs in bin\\ of the Windows ZIP, as many of the files windows_release lists as its binaries import (the 2.12.1 ZIP carried MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll). tools/windows/stage_runtime_dlls.ps1 copies them unmodified from the x64 runtime folder of the toolset that built the release, VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC<toolset>.CRT, and never from System32; it and verify_release_tree.ps1 refuse any other Visual C++ runtime DLL and the debug runtime. Terms: the Distributable Code section of the Microsoft Software License Terms for Visual Studio (https://visualstudio.microsoft.com/license-terms/) and its REDIST list, which lets a licensed Visual Studio user distribute the files of VC\\Redist except its debug_nonredist folders: \"Visual Studio Redistribution\" for Visual Studio 2026 and later (https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) and \"Visual Studio 2022 Redistribution\" (https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution), retrieved 2026-11-18. The release relies on the maintainer's Visual Studio Community licence, the hosted runner being a Build Device hosted on Microsoft Azure; the licensing of the runner's preinstalled Visual Studio is not verified. The ZIP carries an end-user notice of the terms for these files (LicenseRef-Microsoft-Visual-CPP-Runtime.txt) and legal/msvc-runtime.md whenever it carries one of them, and the release job refuses a tree that carries one without both. legal/msvc-runtime.md quotes the terms, records how the release meets each condition (the protective terms, no Microsoft trademark in the program's name, the indemnity the Visual Studio 2026 terms require), and keeps the FSF GPL FAQ's contrary reading of GPLv3's System Libraries definition as a known, accepted risk.",
+      "assessment": "Microsoft's C and C++ runtime DLLs in bin\\ of the Windows ZIP, as many of the files windows_release lists as its binaries import (the 2.12.1 ZIP carried MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll; the window's Qt also imports MSVCP140_1.dll and MSVCP140_2.dll). tools/windows/stage_runtime_dlls.ps1 copies them unmodified from the x64 runtime folder of the toolset that built the release, VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC<toolset>.CRT, and never from System32; it and verify_release_tree.ps1 refuse any other Visual C++ runtime DLL and the debug runtime. Terms: the Distributable Code section of the Microsoft Software License Terms for Visual Studio (https://visualstudio.microsoft.com/license-terms/) and its REDIST list, which lets a licensed Visual Studio user distribute the files of VC\\Redist except its debug_nonredist folders: \"Visual Studio Redistribution\" for Visual Studio 2026 and later (https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) and \"Visual Studio 2022 Redistribution\" (https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution), retrieved 2026-11-18. The release relies on the maintainer's Visual Studio Community licence, the hosted runner being a Build Device hosted on Microsoft Azure; the licensing of the runner's preinstalled Visual Studio is not verified. The ZIP carries an end-user notice of the terms for these files (LicenseRef-Microsoft-Visual-CPP-Runtime.txt) and legal/msvc-runtime.md whenever it carries one of them, and the release job refuses a tree that carries one without both. legal/msvc-runtime.md quotes the terms, records how the release meets each condition (the protective terms, no Microsoft trademark in the program's name, the indemnity the Visual Studio 2026 terms require), and keeps the FSF GPL FAQ's contrary reading of GPLv3's System Libraries definition as a known, accepted risk.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
@@ -2185,6 +2204,144 @@
           "licenses/Unicode-3.0.txt": "repo:LICENSES/Unicode-3.0.txt",
           "licenses/LicenseRef-SHA1-Public-Domain.txt": "repo:LICENSES/LicenseRef-SHA1-Public-Domain.txt",
           "licenses/LicenseRef-ICC-License.txt": "repo:LICENSES/LicenseRef-ICC-License.txt"
+        }
+      }
+    },
+    {
+      "id": "qt-windows",
+      "name": "Qt 6.11.3 for Windows",
+      "paths": [
+        ".github/workflows/windows-ci.yaml",
+        "tools/ci-dependency-pins.env",
+        "tools/ci_fetch_qt.sh",
+        "tools/check_window_package.py",
+        "tools/qt_source_directions.py",
+        "tools/windows/package_release.ps1",
+        "tools/windows/stage_release_tree.ps1",
+        "apps/dsd-gui/CMakeLists.txt",
+        "LICENSES/LGPL-3.0-only.txt",
+        "packaging/qt/Qt-NOTICES.txt",
+        "LICENSES/Apache-2.0.txt",
+        "LICENSES/MPL-2.0.txt",
+        "LICENSES/Unicode-3.0.txt",
+        "LICENSES/LicenseRef-SHA1-Public-Domain.txt",
+        "LICENSES/LicenseRef-ICC-License.txt",
+        "LICENSES/LicenseRef-Lcs-Telegraphics.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "license_declared": "(LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only) AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-2-Clause AND Unicode-3.0 AND (CC0-1.0 OR Apache-2.0) AND CC0-1.0 AND LicenseRef-SHA1-Public-Domain AND MIT AND Apache-2.0 AND OGL-UK-3.0 AND Libpng AND libpng-2.0 AND (FTL OR GPL-2.0-or-later) AND FTL AND MIT-open-group AND MIT-Modern-Variant AND LicenseRef-ICC-License AND Imlib2 AND X11 AND HPND AND MIT-Khronos-old AND (Apache-2.0 OR MIT) AND MPL-2.0 AND LicenseRef-Lcs-Telegraphics AND Zlib",
+      "license_concluded": "LGPL-3.0-only AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-2-Clause AND Unicode-3.0 AND CC0-1.0 AND LicenseRef-SHA1-Public-Domain AND MIT AND Apache-2.0 AND OGL-UK-3.0 AND Libpng AND libpng-2.0 AND FTL AND MIT-open-group AND MIT-Modern-Variant AND LicenseRef-ICC-License AND Imlib2 AND X11 AND HPND AND MIT-Khronos-old AND MPL-2.0 AND LicenseRef-Lcs-Telegraphics AND Zlib",
+      "notices": [
+        "LICENSE",
+        "LICENSES/LGPL-3.0-only.txt",
+        "packaging/qt/Qt-NOTICES.txt",
+        "LICENSES/Apache-2.0.txt",
+        "LICENSES/MPL-2.0.txt",
+        "LICENSES/Unicode-3.0.txt",
+        "LICENSES/LicenseRef-SHA1-Public-Domain.txt",
+        "LICENSES/LicenseRef-ICC-License.txt",
+        "LICENSES/LicenseRef-Lcs-Telegraphics.txt"
+      ],
+      "assessment": "Qt in the Windows ZIP: 31 libraries (Qt6*.dll) in bin\\, the platform plugin bin\\plugins\\platforms\\qwindows.dll and the QML modules in bin\\qml\\ with 29 plugins, from The Qt Company's Qt 6.11.3 for win64_msvc2022_64. tools/ci_fetch_qt.sh takes that kit from Qt's own archives, each checked against its SHA-256 in tools/ci-dependency-pins.env, and Qt's windeployqt copies the files (tools/windows/stage_release_tree.ps1); tools/check_window_package.py compares each program file in the ZIP with the kit's. Each of the 61 files, once its Authenticode signature is taken off, matches by SHA-1 the file of its name in the build SBOMs of that kit (qtbase and qtdeclarative; nothing of qtsvg ships), and the files of its source SBOMs are those of the qtbase, qtdeclarative and qtsvg 6.11.3 source archives the qt record names. Every shipped module is offered as LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (or commercially); dsd-neo uses LGPL-3.0-only. No GPL-only module or file ships. dsd-neo-gui.exe itself holds Qt's start-up code for Windows programs (Qt6EntryPoint, qtentrypoint_win.cpp) and Qt6CoreResourceInit.in.cpp, which are BSD-3-Clause. The binaries also contain the third-party code of the sections of packaging/qt/Qt-NOTICES.txt that name Windows or no system, except the sections on the JPEG and SVG plugins and libraries and on Qt D-Bus, which do not ship: on top of what every system's Qt holds (see the qt record for the parts and their versions) FreeType, the Vulkan Memory Allocator, the OpenGL headers and the Vulkan registry, and, on Windows alone, the D3D12 Memory Allocator and the mipmap generator for Direct3D 12 (MIT), the Wintab API's constants and types (LicenseRef-Lcs-Telegraphics) and zlib 1.3.2 (Zlib). The kit has no ICU: Qt6Core.dll uses icuuc.dll, which is part of Windows. windeployqt is told to leave out Microsoft's Direct3D compilers, the software OpenGL library and the Visual C++ runtime; the runtime comes from the toolset's own folder (the msvc-runtime record). The ZIP carries the LGPL-3.0 text, the GPL text (LICENSE) and packaging/qt/Qt-NOTICES.txt, which covers Qt on the other systems too, plus the Apache-2.0, MPL-2.0, Unicode-3.0, SHA-1, ICC and Wintab texts, and the window's Licenses screen shows them. Corresponding source: directions to the Qt archives and to the Public Suffix List's source form are inside the ZIP (licenses/Qt-SOURCE.txt) and beside every published ZIP (<ZIP name>.qt-source.txt), which tools/qt_source_directions.py writes from the build's Qt kit; the release job checks that every address in them answers (legal/source-delivery.md).",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "reviewed-terms",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-28",
+      "notice_sha256": {
+        "LICENSE": "f817886ee6bb65ed3098a7987b1e9781653d15c71f85589ce0d2af663c66d373",
+        "LICENSES/LGPL-3.0-only.txt": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+        "packaging/qt/Qt-NOTICES.txt": "dfafb965f390e8351be445427219f8a2e0ae7b1abb3017d8499a0360fd2acf43",
+        "LICENSES/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSES/MPL-2.0.txt": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+        "LICENSES/Unicode-3.0.txt": "80bb6294022d8764adb36a9d65ebb6bd94efb1865918a71e31e6c247607d7634",
+        "LICENSES/LicenseRef-SHA1-Public-Domain.txt": "65d86b8ec6b1cd8b8f6e64fd8710274ba00d6a3c520e00dfdcd1c3d2071f3305",
+        "LICENSES/LicenseRef-ICC-License.txt": "9e34ff47b3a44814e183342e7e198d127a6740e29d20e8381fba7688dafc79dd",
+        "LICENSES/LicenseRef-Lcs-Telegraphics.txt": "c10225ebbd5191bfdd761b0d7752c785f2453ab665d6c454473fb12d254668aa"
+      },
+      "windows_release": {
+        "binaries": [
+          "dsd-neo-gui.exe",
+          "effectsplugin.dll",
+          "modelsplugin.dll",
+          "qmlfolderlistmodelplugin.dll",
+          "qmlplugin.dll",
+          "qmlshapesplugin.dll",
+          "qquicklayoutsplugin.dll",
+          "qt6core.dll",
+          "qt6gui.dll",
+          "qt6labsfolderlistmodel.dll",
+          "qt6network.dll",
+          "qt6opengl.dll",
+          "qt6qml.dll",
+          "qt6qmlmeta.dll",
+          "qt6qmlmodels.dll",
+          "qt6qmlworkerscript.dll",
+          "qt6quick.dll",
+          "qt6quickcontrols2.dll",
+          "qt6quickcontrols2basic.dll",
+          "qt6quickcontrols2basicstyleimpl.dll",
+          "qt6quickcontrols2fluentwinui3styleimpl.dll",
+          "qt6quickcontrols2fusion.dll",
+          "qt6quickcontrols2fusionstyleimpl.dll",
+          "qt6quickcontrols2imagine.dll",
+          "qt6quickcontrols2imaginestyleimpl.dll",
+          "qt6quickcontrols2impl.dll",
+          "qt6quickcontrols2material.dll",
+          "qt6quickcontrols2materialstyleimpl.dll",
+          "qt6quickcontrols2universal.dll",
+          "qt6quickcontrols2universalstyleimpl.dll",
+          "qt6quickcontrols2windowsstyleimpl.dll",
+          "qt6quickdialogs2.dll",
+          "qt6quickdialogs2quickimpl.dll",
+          "qt6quickdialogs2utils.dll",
+          "qt6quickeffects.dll",
+          "qt6quicklayouts.dll",
+          "qt6quickshapes.dll",
+          "qt6quicktemplates2.dll",
+          "qtquick2plugin.dll",
+          "qtquickcontrols2basicstyleimplplugin.dll",
+          "qtquickcontrols2basicstyleplugin.dll",
+          "qtquickcontrols2fluentwinui3styleimplplugin.dll",
+          "qtquickcontrols2fluentwinui3styleplugin.dll",
+          "qtquickcontrols2fusionstyleimplplugin.dll",
+          "qtquickcontrols2fusionstyleplugin.dll",
+          "qtquickcontrols2imaginestyleimplplugin.dll",
+          "qtquickcontrols2imaginestyleplugin.dll",
+          "qtquickcontrols2implplugin.dll",
+          "qtquickcontrols2materialstyleimplplugin.dll",
+          "qtquickcontrols2materialstyleplugin.dll",
+          "qtquickcontrols2nativestyleplugin.dll",
+          "qtquickcontrols2plugin.dll",
+          "qtquickcontrols2universalstyleimplplugin.dll",
+          "qtquickcontrols2universalstyleplugin.dll",
+          "qtquickcontrols2windowsstyleimplplugin.dll",
+          "qtquickcontrols2windowsstyleplugin.dll",
+          "qtquickdialogs2quickimplplugin.dll",
+          "qtquickdialogsplugin.dll",
+          "qtquicktemplates2plugin.dll",
+          "quickwindowplugin.dll",
+          "qwindows.dll",
+          "workerscriptplugin.dll"
+        ],
+        "folders": [
+          "bin/qml"
+        ],
+        "notices": {
+          "LICENSE": "repo:LICENSE",
+          "licenses/LGPL-3.0-only.txt": "repo:LICENSES/LGPL-3.0-only.txt",
+          "licenses/Qt-NOTICES.txt": "repo:packaging/qt/Qt-NOTICES.txt",
+          "licenses/Qt-SOURCE.txt": "build:qt-source/qt-source.txt",
+          "licenses/Apache-2.0.txt": "repo:LICENSES/Apache-2.0.txt",
+          "licenses/MPL-2.0.txt": "repo:LICENSES/MPL-2.0.txt",
+          "licenses/Unicode-3.0.txt": "repo:LICENSES/Unicode-3.0.txt",
+          "licenses/LicenseRef-SHA1-Public-Domain.txt": "repo:LICENSES/LicenseRef-SHA1-Public-Domain.txt",
+          "licenses/LicenseRef-ICC-License.txt": "repo:LICENSES/LicenseRef-ICC-License.txt",
+          "licenses/LicenseRef-Lcs-Telegraphics.txt": "repo:LICENSES/LicenseRef-Lcs-Telegraphics.txt"
         }
       }
     },
