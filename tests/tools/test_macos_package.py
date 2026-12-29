@@ -365,7 +365,7 @@ class TestDmg(Workplace):
         (folder / "bin/dsd-neo-gui").chmod(0o755)
         write(folder / "bin/dsd-neo", "#!/bin/sh", '[ "$1" = -h ] && exit 0', '"${0%/*}/dsd-neo-gui" --launched=3 &',
               "child=$!", "trap 'kill -TERM $child' TERM", "wait $child", "code=$?",
-              "kill -0 $child 2> /dev/null && { wait $child; code=$?; }", '[ "$1" = --gui ] && exit 1', "exit $code",
+              "kill -0 $child 2> /dev/null && { wait $child; code=$?; }", '[ "$*" = "--frontend gui" ] && exit 1', "exit $code",
               executable=True)
         self.window(folder)
 

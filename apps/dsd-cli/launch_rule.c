@@ -6,6 +6,7 @@
 #include "launch_rule.h"
 
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -33,15 +34,28 @@ is_port(const char* value) {
     return is_set(value) && value[strspn(value, "0")] != '\0';
 }
 
+/* `--frontend gui` or `--frontend=gui` and nothing else. The value in any case, as the command line reads the others. */
+static int
+asks_for_window(const dsd_launch_facts* facts) {
+    static const char option[] = "--frontend";
+    const size_t length = sizeof option - 1U;
+    const char* first = facts->first_argument;
+    if (first == NULL || strncmp(first, option, length) != 0) {
+        return 0;
+    }
+    const char* value = NULL;
+    if (facts->argc == 2 && first[length] == '=') {
+        value = first + length + 1U;
+    } else if (facts->argc == 3 && first[length] == '\0') {
+        value = facts->second_argument;
+    }
+    return value != NULL && dsd_strcasecmp(value, "gui") == 0;
+}
+
 dsd_launch_choice
 dsd_launch_choose(const dsd_launch_facts* facts) {
-    if (facts->argc == 2 && facts->first_argument != NULL) {
-        if (strcmp(facts->first_argument, "--gui") == 0) {
-            return DSD_LAUNCH_WINDOW_ASKED;
-        }
-        if (strcmp(facts->first_argument, "--console") == 0) {
-            return DSD_LAUNCH_TERMINAL_ASKED;
-        }
+    if (asks_for_window(facts)) {
+        return DSD_LAUNCH_WINDOW_ASKED;
     }
     if (facts->argc > 1 || is_set(facts->config) || is_on(facts->no_bootstrap) || is_port(facts->api_port)) {
         return DSD_LAUNCH_TERMINAL;

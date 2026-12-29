@@ -19,11 +19,8 @@ dsd_cli_usage_section_intro(void) {
     printf("\n");
     printf("Usage: dsd-neo [options]            Decoder/Trunking Mode\n");
     printf("  or:  dsd-neo [options] -r <files> Read/Play saved mbe data from file(s)\n");
-    printf("  or:  dsd-neo                      Open the window, where it is installed and can be shown; else as\n");
-    printf("                                    --console\n");
-    printf("  or:  dsd-neo --gui                Open the window, or say why it cannot\n");
-    printf("  or:  dsd-neo --console            Start in the terminal without options: first-run questions, then "
-           "decode\n");
+    printf("  or:  dsd-neo                      Open the window, where it is installed and can be shown; else\n");
+    printf("                                    start in the terminal: first-run questions, then decode\n");
     printf("  or:  dsd-neo -h                   Show help\n");
     printf("  Refused: a long option where a value belongs (except as the value of --api-token, --profile and the\n");
     printf("  others that take any text), a word that is no option or value (except -r's files and one .ini), and\n");
@@ -44,7 +41,9 @@ dsd_cli_usage_section_intro(void) {
     printf("      --strict-config        Treat --validate-config warnings as errors\n");
     printf("\n");
     printf("Display Options:\n");
-    printf("      --frontend <none|terminal|native>  Select frontend implementation\n");
+    printf("      --frontend <none|terminal|gui|native>  Select frontend implementation\n");
+    printf("                 none decodes without a display; terminal is the full-screen terminal UI\n");
+    printf("                 gui opens the desktop window, or says why it cannot, and takes no other options\n");
     printf("                 native is accepted as a headless alias for the retired non-rendering scaffold\n");
     printf("                 dsd-neo --frontend terminal 2> console_log.txt\n");
     printf("  -N            Enable terminal frontend (alias for --frontend terminal)\n");

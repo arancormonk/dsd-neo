@@ -7,7 +7,8 @@ Use
   executable (chmod +x), and double-click it or start it in a terminal.
 - Without options it opens the window. Where none can open (no display, or a system too old for it) dsd-neo starts in
   the terminal. With options it is the terminal program: ./dsd-neo-linux-*.AppImage -h
-- --gui asks for the window and says why when it cannot open. --console starts in the terminal as if there were no window.
+- --frontend gui asks for the window and says why when it cannot open. These stay in the terminal: --interactive-setup
+  asks the first-run questions, --frontend terminal is the full-screen display, --frontend none decodes without one.
 - The terminal program needs glibc 2.31 (Ubuntu 20.04), the window 2.35 on x86_64 (Ubuntu 22.04) and 2.38 on aarch64
   (Ubuntu 24.04), and what every desktop has: OpenGL and EGL, fontconfig, FreeType, and libX11 with libX11-xcb, which
   some systems have in a package of its own.

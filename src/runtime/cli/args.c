@@ -1185,7 +1185,7 @@ cli_parse_frontend_option(const char* value, dsd_frontend_kind* out, int* out_ex
     if (cli_parse_frontend_kind(value, out)) {
         return 1;
     }
-    LOG_ERROR("Invalid --frontend value (expected none|terminal|native)\n"); /* never the value (issue #931) */
+    LOG_ERROR("Invalid --frontend value (expected none|terminal|gui|native)\n"); /* never the value (issue #931) */
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
 }
@@ -2895,7 +2895,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         }                                                                                                              \
         if (strcmp(argv[i], "--frontend") == 0) {                                                                      \
             if (i + 1 >= argc) {                                                                                       \
-                LOG_ERROR("--frontend requires a value (none|terminal|native)\n");                                     \
+                LOG_ERROR("--frontend requires a value (none|terminal|gui|native)\n");                                 \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \

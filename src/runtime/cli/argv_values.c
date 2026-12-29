@@ -484,6 +484,10 @@ values_check(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     if (strcmp(occ->option, "--profile") == 0) {
         return values_profile_name_holdable(occ->value) ? 0 : values_refuse(occ, out, DSD_CLI_ARGV_BAD_PROFILE_NAME, 0);
     }
+    /* Refused here, before a config is loaded or a receiver taken for a start that cannot be the window's. */
+    if (strcmp(occ->option, "--frontend") == 0 && dsd_strcasecmp(occ->value, "gui") == 0) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_WINDOW_NOT_ALONE, 0);
+    }
     for (size_t k = 0; k < sizeof k_path_options / sizeof k_path_options[0]; k++) {
         if (strcmp(occ->option, k_path_options[k].option) == 0) {
             return values_check_path(occ, k_path_options[k].capacity, k_path_options[k].too_long, out);

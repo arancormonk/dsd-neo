@@ -115,7 +115,7 @@ echo "dsd-neo without arguments opened the window and ended it."
 mv "$folder/DSD-neo.app" "$work/Other applications/"
 draws "$work/Other applications/DSD-neo.app"
 "${login[@]}" "$folder/bin/dsd-neo" -h > /dev/null
-if "${login[@]}" "$folder/bin/dsd-neo" --gui 2> "$work/start.log"; then
-  fail "dsd-neo --gui found a window in a folder without one"
+if "${login[@]}" "$folder/bin/dsd-neo" --frontend gui 2> "$work/start.log"; then
+  fail "dsd-neo --frontend gui found a window in a folder without one"
 fi
 grep -F "DSD-neo.app is not in $folder" "$work/start.log"

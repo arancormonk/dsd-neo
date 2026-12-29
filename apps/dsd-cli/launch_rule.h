@@ -18,26 +18,26 @@ extern "C" {
 /** What a start asks for. */
 typedef enum {
     DSD_LAUNCH_TERMINAL = 0,     /**< The command line, with the arguments as given. */
-    DSD_LAUNCH_TERMINAL_ASKED,   /**< `--console`: the command line, as if started without arguments. */
     DSD_LAUNCH_WINDOW_IF_IT_CAN, /**< The window, or the command line where it cannot open. */
-    DSD_LAUNCH_WINDOW_ASKED,     /**< `--gui`: the window, or an error. */
+    DSD_LAUNCH_WINDOW_ASKED,     /**< `--frontend gui`: the window, or an error. */
 } dsd_launch_choice;
 
 /** What the choice is made from. A variable that is not set is NULL. */
 typedef struct {
     int argc;
-    const char* first_argument; /**< NULL without one. */
-    const char* config;         /**< DSD_NEO_CONFIG */
-    const char* no_bootstrap;   /**< DSD_NEO_NO_BOOTSTRAP */
-    const char* api_port;       /**< DSD_NEO_API_PORT */
+    const char* first_argument;  /**< NULL without one. */
+    const char* second_argument; /**< NULL without one. */
+    const char* config;          /**< DSD_NEO_CONFIG */
+    const char* no_bootstrap;    /**< DSD_NEO_NO_BOOTSTRAP */
+    const char* api_port;        /**< DSD_NEO_API_PORT */
 } dsd_launch_facts;
 
 /**
  * @brief The choice for a start.
  *
- * `--gui` and `--console` count as the only argument; with others they are options like any the parser does not know. A
- * start without arguments opens the window, unless one of the three variables prepared a start in the terminal. Whether a
- * window can open here is for dsd_launch_window() to say.
+ * `--frontend gui` asks for the window when nothing else is on the command line; with more, the command line refuses it
+ * (dsd_cli_check_values()). A start without arguments opens the window, unless one of the three variables prepared a start
+ * in the terminal. Whether a window can open here is for dsd_launch_window() to say.
  */
 dsd_launch_choice dsd_launch_choose(const dsd_launch_facts* facts);
 

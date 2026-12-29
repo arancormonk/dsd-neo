@@ -620,7 +620,7 @@ without a restart. A key the config does not name keeps the setting that runs.
 | `backend` | ENUM | Audio output backend (`pulse|null`) | `pulse` |
 | `pulse_sink` | STRING | PulseAudio sink device, up to 511 bytes (a longer one refuses the whole config) | (empty) |
 | `pulse_output` | STRING | Deprecated read alias for `pulse_sink` | (empty) |
-| `frontend` | ENUM | Frontend implementation (`none|terminal`); deprecated `native` values load as `none` | `none` |
+| `frontend` | ENUM | Frontend implementation (`none|terminal`); deprecated `native` values load as `none`. The command line's `gui` is no value here: the desktop window is chosen before a config is read | `none` |
 | `terminal_mouse_wheel` | BOOL | Terminal mouse wheel steps channels while a `-Y` or `--trunk-scan` list runs (Menu -> Display -> Mouse wheel steps channels) | `false` |
 | `ncurses_ui` | BOOL | Deprecated read alias; `true` selects `terminal`, `false` selects `none` | `false` |
 
@@ -1371,7 +1371,8 @@ Config/CLI interaction:
    spec's tuning is read into the `rtl_*` keys as the engine reads it when the
    input opens. Explicit `soapy_settings` values are rendered under their
    normalized key.
-4. If no CLI args and no config is loaded, the interactive bootstrap wizard runs.
+4. If no CLI args and no config is loaded, the interactive bootstrap wizard runs, unless the start opens the desktop
+   window instead ([docs/cli.md](cli.md#the-window-or-the-terminal)).
 5. When a config is loaded: interactive bootstrap is skipped unless
    `--interactive-setup` is specified.
 

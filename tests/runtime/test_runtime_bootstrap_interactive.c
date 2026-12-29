@@ -67,10 +67,15 @@ static int g_chan_import_rc;
 static int g_setup_rc; /* what the last scripted run of the wizard returned */
 static int g_group_import_rc;
 
+/* Whether the setup said that the command line held no arguments; --interactive-setup is one. */
+static int g_said_no_arguments;
+
 void
 dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
+    if (strstr(format, "No CLI arguments") != NULL) {
+        g_said_no_arguments = 1;
+    }
     (void)level;
-    (void)format;
 }
 
 int
@@ -829,6 +834,7 @@ test_file_input_refuses_a_dash_name(void) {
             rc |= 1;
         }
     }
+    rc |= expect_int("setup-says-no-arguments", g_said_no_arguments, 0);
     free(opts);
     free(state);
     return rc;

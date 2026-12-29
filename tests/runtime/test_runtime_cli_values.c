@@ -818,6 +818,52 @@ test_key_profile_ref_value_pass(void) {
     return rc;
 }
 
+#define WINDOW_MSG "--frontend gui opens the desktop window and takes no other options"
+
+/* The desktop window's option is dsd-neo's before the parser when it is the whole command line; anywhere else it is
+   refused before a config is loaded or anything runs. As another option's value it is that value. */
+static int
+test_window_value_pass(void) {
+    static const struct {
+        const char* args[6];
+        const char* says;
+    } cases[] = {
+        {{"--frontend", "gui", "-fs", NULL}, WINDOW_MSG},
+        {{"-fs", "--frontend=gui", NULL}, WINDOW_MSG},
+        {{"--frontend=GUI", "--frontend", "terminal", NULL}, WINDOW_MSG},
+        {{"--frontend", "terminal", "--frontend", "Gui", NULL}, WINDOW_MSG},
+        {{"--frontend", "gui", "--config", "radio.ini", NULL}, WINDOW_MSG},
+        {{"--frontend", "gui", "--profile", "day", NULL}, WINDOW_MSG},
+        {{"-h", "--frontend", "gui", NULL}, WINDOW_MSG},
+        {{"--frontend", "terminal", "-fs", NULL}, ""},
+        {{"--frontend=none", NULL}, ""},
+        {{"--api-token", "--frontend=gui", NULL}, ""},
+        {{"--profile", "gui", "--config", NULL}, ""},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[8] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        dsd_cli_argv_status st = dsd_cli_check_argv(argc, argv, &chk);
+        if (st == DSD_CLI_ARGV_OK) {
+            st = dsd_cli_check_values(argc, argv, &chk);
+        }
+        char msg[256];
+        const int usage = dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        const dsd_cli_argv_status want = cases[i].says[0] == '\0' ? DSD_CLI_ARGV_OK : DSD_CLI_ARGV_WINDOW_NOT_ALONE;
+        if (st != want || usage != 0 || strcmp(msg, cases[i].says) != 0) {
+            DSD_FPRINTF(stderr, "window case %zu: status %d \"%s\", want \"%s\"\n", i, (int)st, msg, cases[i].says);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 #define PROFILE_NAME_MSG                                                                                               \
     "no config section can have this name: at most 55 bytes, no ']' or line feed, no white space at the end"
 #define PROFILE_55 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012"
@@ -3031,6 +3077,7 @@ main(void) {
     rc |= test_numbers_out_of_range_are_refused();
     rc |= test_vendor_keys_value_pass();
     rc |= test_key_profile_ref_value_pass();
+    rc |= test_window_value_pass();
     rc |= test_profile_name_value_pass();
     rc |= test_profile_source_check();
     rc |= test_numbers_reach_the_runtime_config();

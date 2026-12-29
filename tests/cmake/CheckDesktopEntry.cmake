@@ -11,7 +11,7 @@ function(check _prefix _bindir _want)
     set(DSD_NEO_BINDIR "${_bindir}")
     include("${DSD_NEO_SOURCE_DIR}/cmake/WriteDesktopEntry.cmake")
     file(READ "${DSD_NEO_ENTRY_OUT}" _entry)
-    string(FIND "${_entry}" "\nExec=\"${_want}\" --gui\n" _at)
+    string(FIND "${_entry}" "\nExec=\"${_want}\" --frontend gui\n" _at)
     if(_at EQUAL -1)
         message(
             SEND_ERROR
@@ -59,7 +59,7 @@ foreach(_case IN LISTS _cases)
     )
     file(READ "${DSD_NEO_ENTRY_OUT}" _entry)
     if(
-        NOT _entry MATCHES "\nExec=\"/[^\n]*${_where}/bin/dsd-neo\" --gui\n"
+        NOT _entry MATCHES "\nExec=\"/[^\n]*${_where}/bin/dsd-neo\" --frontend gui\n"
         OR _entry MATCHES "/\\.\\./"
     )
         message(SEND_ERROR "${_case}: not in\n${_entry}")

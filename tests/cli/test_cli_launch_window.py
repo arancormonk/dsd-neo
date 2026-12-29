@@ -18,6 +18,7 @@ WINDOWS = os.name == "nt"
 SUFFIX = ".exe" if WINDOWS else ""
 VARIABLES = ("DSD_NEO_CONFIG", "DSD_NEO_NO_BOOTSTRAP", "DSD_NEO_API_PORT", "DISPLAY", "WAYLAND_DISPLAY",
              "WAYLAND_SOCKET", "XDG_SESSION_TYPE")
+ASKED = ("--frontend", "gui")
 FELL_BACK = "starting in the terminal instead"
 failures = []
 
@@ -111,7 +112,7 @@ def mac_package(install):
     standard_streams_closed(install)
     signals(install)
     shutil.move(install.app, install.app + " elsewhere")
-    got, _, err = install.run("open:3", "--gui")
+    got, _, err = install.run("open:3", *ASKED)
     check("the app moved away", got == 1 and "DSD-neo.app is not in " in err and "could not open" in err, "rc {} {}".format(got, err))
 
 
@@ -119,13 +120,13 @@ def words(install):
     """What each word of the window's makes of the start."""
     opened = 0 if WINDOWS else 3  # Windows does not wait for a window that is open
     for plan, code in (("open:3", opened), ("open:0", 0), ("raised:0", 0), ("busy:1", 1)):
-        for arguments in ((), ("--gui",)):
+        for arguments in ((), ASKED, ("--frontend=gui",)):
             got, _, err = install.run(plan, *arguments)
             check("{} {}".format(plan, arguments), got == code and install.ran(), "rc {} {}".format(got, err))
             check("{} {} never decodes".format(plan, arguments), FELL_BACK not in err)
     for plan in ("-:0", "-:5", "-:0:crash"):
-        got, _, err = install.run(plan, "--gui")
-        check("--gui, {}".format(plan), got == 1 and "the window could not open" in err, "rc {} {}".format(got, err))
+        got, _, err = install.run(plan, *ASKED)
+        check("asked, {}".format(plan), got == 1 and "the window could not open" in err, "rc {} {}".format(got, err))
         process = install.start(plan)
         err = until(process, FELL_BACK)
         process.kill()
@@ -135,10 +136,15 @@ def words(install):
 
 def left_alone(install):
     """Starts that are the terminal's: the window's program is never started."""
-    for arguments, extra in ((("-h",), {}), (("--gui", "-h"), {}), (("--console", "-h"), {})):
-        _, _, err = install.run("open:3", *arguments, extra=extra)
+    for arguments in (("-h",), (*ASKED, "-h"), ("-h", *ASKED)):
+        got, _, err = install.run("open:3", *arguments)
         check("left alone {}".format(arguments), not install.ran(), err)
-    for arguments, extra in ((("--console",), {}), ((), {"DSD_NEO_NO_BOOTSTRAP": "1"}), ((), {"DSD_NEO_API_PORT": "x"}),
+        if len(arguments) > 1:
+            check("refused {}".format(arguments), got == 1 and "takes no other options" in err, "rc {} {}".format(got, err))
+    for word in ("--gui", "--console"):
+        got, _, err = install.run("open:3", word)
+        check("no option {}".format(word), got == 1 and not install.ran() and "Unrecognized option" in err, "rc {} {}".format(got, err))
+    for arguments, extra in ((("--frontend", "none"), {}), (("--interactive-setup",), {}), ((), {"DSD_NEO_NO_BOOTSTRAP": "1"}), ((), {"DSD_NEO_API_PORT": "x"}),
                              ((), {"DSD_NEO_CONFIG": os.path.join(install.folder, "none.ini")})):
         process = install.start("open:3", *arguments, extra=extra)
         time.sleep(1.0)
@@ -148,22 +154,22 @@ def left_alone(install):
 
 
 def no_window(bare, install):
-    """Without the program, or without a screen, --gui says so and a start without arguments goes on in the terminal."""
-    got, _, err = bare.run("open:3", "--gui")
+    """Without the program, or without a screen, --frontend gui says so and a start without arguments goes on in the terminal."""
+    got, _, err = bare.run("open:3", *ASKED)
     check("no program", got == 1 and "has no window" in err, "rc {} {}".format(got, err))
     if not WINDOWS and sys.platform != "darwin":
-        got, _, err = install.run("open:3", "--gui", screen=False)
+        got, _, err = install.run("open:3", *ASKED, screen=False)
         check("no screen", got == 1 and "shows no windows" in err, "rc {} {}".format(got, err))
-        got, _, err = install.run("open:4", "--gui", screen=False, extra={"XDG_SESSION_TYPE": "wayland"})
+        got, _, err = install.run("open:4", *ASKED, screen=False, extra={"XDG_SESSION_TYPE": "wayland"})
         check("a Wayland session on its usual socket", got == 4, "rc {} {}".format(got, err))
 
 
 def standard_streams_closed(install):
     """A caller without standard input and output: the pipe takes neither one's place."""
-    got = subprocess.run(["/bin/sh", "-c", 'exec "$0" --gui <&- >&-', install.program],
+    got = subprocess.run(["/bin/sh", "-c", 'exec "$0" --frontend gui <&- >&-', install.program],
                          cwd=install.start_folder, env=install.environment("open:6"), stderr=subprocess.DEVNULL, timeout=60, check=False)
     check("standard streams closed", got.returncode == 6, "rc {}".format(got.returncode))
-    got = subprocess.run([install.program, "--gui"], cwd=install.start_folder, env=install.environment("open:6"), stdin=subprocess.DEVNULL,
+    got = subprocess.run([install.program, *ASKED], cwd=install.start_folder, env=install.environment("open:6"), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
                          preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
     check("SIGCHLD ignored by the caller", got.returncode == 6, "rc {}".format(got.returncode))
@@ -191,10 +197,10 @@ def signals(install):
     check("the window's program ended by the user", process.returncode == 128 + signal.SIGHUP and FELL_BACK not in err,
           "rc {} {}".format(process.returncode, err))
     begun = time.monotonic()
-    got, _, err = install.run("-:0:leave", "--gui")
+    got, _, err = install.run("-:0:leave", *ASKED)
     check("a process left behind with the pipe", got == 1 and time.monotonic() - begun < 15, "rc {} {}".format(got, err))
     # Stopped for a while before its word: that is no end of it.
-    process = install.start("open:6:stop", "--gui")
+    process = install.start("open:6:stop", *ASKED)
     child = int(until(process, "stand-in: stops").split()[-1])
     time.sleep(0.5)  # long enough to be looked at a few times
     os.kill(child, signal.SIGCONT)
@@ -209,7 +215,7 @@ def signals(install):
           "rc {} {}".format(process.returncode, err))
     linked = os.path.join(install.folder, "elsewhere")
     os.symlink(install.program, linked)
-    ended = subprocess.run([linked, "--gui"], cwd=install.start_folder, env=install.environment("open:5"), stdin=subprocess.DEVNULL,
+    ended = subprocess.run([linked, *ASKED], cwd=install.start_folder, env=install.environment("open:5"), stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
     check("through a link", ended.returncode == 5, "rc {}".format(ended.returncode))
 
@@ -220,7 +226,7 @@ def main():
         signal.signal(signal.SIGHUP, signal.SIG_DFL)  # ignored under nohup, and inherited
     with tempfile.TemporaryDirectory() as folder:
         install = Install(os.path.join(folder, "a folder \u00fc \u65e5"), dsd_neo, stand_in)
-        got, _, err = install.run("open:0", "--gui")
+        got, _, err = install.run("open:0", *ASKED)
         if got == 1 and "shows no windows" in err and (WINDOWS or sys.platform == "darwin"):
             print("this session shows no windows: only the starts without one are checked")
             check("not started without a screen", not install.ran())

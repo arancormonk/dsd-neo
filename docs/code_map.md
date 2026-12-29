@@ -48,7 +48,8 @@ Generated (do not edit/commit):
     starting it, before the decoder runs: the API feed's first look, from which every event row reaches subscribers.
     With the terminal frontend it blocks SIGTSTP on the session thread before the run, so only the terminal UI thread
     takes Ctrl+Z (see UI, Ctrl+Z / `fg`).
-  - `launch_rule.*` decides, first thing in `main()`, whether a start is the window's; `launch_window_posix.c` and
+  - `launch_rule.*` decides, first thing in `main()`, whether a start is the window's (no arguments, or `--frontend gui`
+    alone); `launch_window_posix.c` and
     `launch_window_win32.c` find `dsd-neo-gui` beside the program's own file, start it once and hear one word from it over
     a pipe (`launch_window.h` has the contract; `apps/dsd-gui/launch_word.*` is the other end). After "open" the start is
     the window's for good; a program that ends without a word has touched no data, so the terminal may take over. On
@@ -7175,7 +7176,10 @@ suite runs under this compiler.
     `dsd_key_profile_ref_valid()` from `<dsd-neo/runtime/key_profile_ref.h>`, the one rule every boundary that takes
     a reference applies (scan rows, the API, the live decryption request, the Qt profiles); `dsd_cli_format_bad_reference()`
     says `<opt> (argument N): must be ` `DSD_KEY_PROFILE_REF_PHRASE`. `args.c` keeps its own check, in the same words,
-    for a caller that skipped the pass. A `--profile` name no `[profile.NAME]` section can have (over 55 bytes, ending
+    for a caller that skipped the pass. `--frontend gui` is `DSD_CLI_ARGV_WINDOW_NOT_ALONE`: `apps/dsd-cli/launch_rule.c`
+    takes it when it is the whole command line, before any of this, so here it stands beside other options or in an app's
+    extra arguments, and is refused before a config is loaded or a receiver taken. It is no `dsd_frontend_kind` and no
+    config value. A `--profile` name no `[profile.NAME]` section can have (over 55 bytes, ending
     in ASCII white space, holding `]` or a line feed, every occurrence) is `DSD_CLI_ARGV_BAD_PROFILE_NAME` (issue
     #1043). Where the profile is read from is a third check, after both: `dsd_cli_check_profile_source()` (pure but for
     the `DSD_NEO_CONFIG` value it is handed) walks the same walk, which hands a bare optional value (`--config` alone)
