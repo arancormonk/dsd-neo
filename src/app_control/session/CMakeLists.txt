@@ -9,6 +9,7 @@ target_sources(
         extra_gates.cpp
         option_walk.cpp
         receiver_fields.cpp
+        scan_args.cpp
         session_message.cpp
         start_args.cpp
         start_checks.cpp

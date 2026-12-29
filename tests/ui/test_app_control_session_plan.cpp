@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief The session plan's field rules, option gates, sentences and starts, by fixed examples and without Qt.
+ * @brief The session plan's field rules, option gates, sentences, starts and scans, by fixed examples and without Qt.
  */
 
 #include <cstdio>
@@ -16,6 +16,7 @@
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
 #include <string>
@@ -358,6 +359,8 @@ test_starts() {
     prefs.app_receiver.kind = u"airspy";
     prefs.app_receiver.airspy.settings[1] = given(u"Auto");
     prefs.app_receiver.airspy.settings[2] = given(u"Linearity");
+    /* One that is not given is none, whatever text it holds. */
+    prefs.app_receiver.airspy.settings[0].text = u"0123456789abcdef";
     check(starts_as(system, prefs,
                     {u"--frontend",
                      u"none",
@@ -465,6 +468,254 @@ test_refusals() {
           == u"This source has settings the decoder refuses: -G is empty.");
 }
 
+dsd_session::ScanListInput
+sound_list() {
+    dsd_session::ScanListInput list;
+    list.tuner.source = u"usb";
+    list.tuner.source_is_text = true;
+    list.gain_text = u"-1";
+    list.bandwidth_text = u"-1";
+    list.bias_text = u"-1";
+    return list;
+}
+
+void
+test_scans() {
+    dsd_session::ScanListInput list = sound_list();
+    list.tuner.bandwidth_khz = {true, 24};
+    list.group_csv = u"-group.csv";
+    list.source_csv = u"names.csv";
+    list.dwell_ms = {true, 2500};
+    list.dwell_text = u"+2500";
+    list.hold_ms = {true, 0};
+    list.hold_text = u"0";
+    list.voice_only = true;
+    dsd_session::ScanTargets targets;
+    targets.csv_paths = {u"/lists/a b.csv", u"-b.csv"};
+    targets.first_freq_mhz = u"155.5";
+    dsd_session::StartPrefs prefs;
+    prefs.auto_ppm = true;
+    prefs.relaxed_crc = true;
+    prefs.recording_folder = u"/calls";
+    prefs.extra_args = u" --frame-log \t a.log ";
+    dsd_session::ScanArgs scan = dsd_session::build_scan(list, targets, prefs);
+    check(scan.refusal.id == MessageId::None);
+    check((scan.args
+           == Args{u"--frontend",
+                   u"none",
+                   u"-i",
+                   u"rtl:0:155.5M:30:0:24:0:2",
+                   u"--squelch-analog-default",
+                   u"noise+10",
+                   u"-o",
+                   u"pulse",
+                   u"--tg-lockout-persist",
+                   u"-t",
+                   u"2.0",
+                   u"-7",
+                   u"/calls",
+                   u"--wav-journal",
+                   u"/calls/recordings.jsonl",
+                   u"--trunk-scan",
+                   u"/lists/a b.csv",
+                   u"--trunk-scan",
+                   u"./-b.csv",
+                   u"-G",
+                   u"./-group.csv",
+                   u"--src-csv",
+                   u"names.csv",
+                   u"--trunk-scan-dwell-ms",
+                   u"+2500",
+                   u"--scan-voice-only",
+                   u"--no-scan-skip-silent",
+                   u"--enc-lockout",
+                   u"--auto-ppm",
+                   u"-F",
+                   u"--frame-log",
+                   u"a.log"}));
+
+    /* The app receiver comes last. It brings its bias tee, and an own bandwidth of none is 72 for a TETRA target. */
+    list = sound_list();
+    list.bias_text = u"5";
+    targets.csv_paths = {u"/a.csv"};
+    targets.tetra = true;
+    prefs = dsd_session::StartPrefs();
+    prefs.squelch_default = u"off";
+    prefs.extra_args = u"--strict-crc";
+    prefs.relaxed_crc = true;
+    prefs.app_receiver.kind = u"rtltcp";
+    prefs.app_receiver.host = u"192.0.2.2";
+    check((dsd_session::build_scan(list, targets, prefs).args
+           == Args{u"--frontend", u"none", u"-o", u"pulse", u"--tg-lockout-persist", u"-t", u"2.0", u"--trunk-scan",
+                   u"/a.csv", u"--no-scan-voice-only", u"--no-scan-skip-silent", u"--enc-lockout", u"--strict-crc",
+                   u"-i", u"rtltcp:192.0.2.2:1234:155.5M:30:0:72:0:2"}));
+    check(dsd_session::scan_bandwidth_khz(list.tuner, true, 48) == 72);
+    check(dsd_session::scan_bandwidth_khz(list.tuner, false, 36) == 48);
+}
+
+void
+test_scan_refusals() {
+    dsd_session::ScanListInput list = sound_list();
+    dsd_session::ScanTargets targets;
+    targets.first_freq_mhz = u"10";
+    dsd_session::StartPrefs prefs;
+    prefs.app_receiver.damaged = true;
+    prefs.extra_args = u"-T";
+    const auto refusal = [&list, &targets, &prefs]() {
+        const dsd_session::ScanArgs scan = dsd_session::build_scan(list, targets, prefs);
+        check(scan.args.empty() == (scan.refusal.id != MessageId::None));
+        return scan.refusal.id;
+    };
+    /* One is mended after the other. */
+    list.tuner.source = u"rtltcp";
+    list.bandwidth_text = u"-2";
+    targets.tetra = true;
+    list.tuner.bandwidth_khz = {true, 48};
+    list.tuner.ppm = u"x";
+    check(refusal() == MessageId::ReceiverDamaged);
+    prefs.app_receiver.damaged = false;
+    check(refusal() == MessageId::UnsafeOption);
+    prefs.extra_args = u"-c";
+    check(refusal() == MessageId::ExtraIncomplete);
+    prefs.extra_args = u"--bogus";
+    check(refusal() == MessageId::ScanListCount);
+    targets.csv_paths.assign(9, u"/a.csv");
+    check(refusal() == MessageId::ScanListCount);
+    targets.csv_paths.pop_back();
+    check(refusal() == MessageId::ScanEndpoint);
+    list.tuner.source_is_text = false;
+    check(refusal() == MessageId::ScanTuner);
+    list.bandwidth_text = u"48";
+    check(refusal() == MessageId::ScanTetraRate);
+    targets.tetra = false;
+    check(refusal() == MessageId::Endpoint);
+    /* Its own sentence, which names no system. */
+    list.tuner.source = u"airspy";
+    check(refusal() == MessageId::AirspyFrequency);
+    list.tuner.source = u"usb";
+    check(refusal() == MessageId::Ppm);
+    list.tuner.ppm.clear();
+    const dsd_session::ScanArgs scan = dsd_session::build_scan(list, targets, prefs);
+    check(scan.refusal.id == MessageId::AppExtrasRefused);
+    check(scan.fault.field == dsd_session::SessionArgsField::AppExtras && !scan.fault.detail.empty());
+    check(scan.refusal.args == Args{u": " + scan.fault.detail});
+    prefs.check_structure = false;
+    check(refusal() == MessageId::None);
+
+    /* The decoder's refusal of a stored path, with its reason and without one for a text it cannot read. */
+    prefs = dsd_session::StartPrefs();
+    list = sound_list();
+    targets.csv_paths = {u"/a.csv"};
+    const auto settings_refused = [&list, &targets, &prefs](bool reason) {
+        const dsd_session::ScanArgs refused = dsd_session::build_scan(list, targets, prefs);
+        check(refused.args.empty() && refused.refusal.id == MessageId::SettingsRefused);
+        check(refused.fault.field == dsd_session::SessionArgsField::Item && refused.fault.detail.empty() != reason);
+        check((refused.refusal.args == Args{u"This source", reason ? u": " + refused.fault.detail : Text()}));
+    };
+    list.group_csv = u"a\nb";
+    settings_refused(true);
+    list.group_csv = Text(1, u'\0');
+    settings_refused(false);
+    list.group_csv.clear();
+    targets.csv_paths = {u"/a.csv", u""};
+    settings_refused(true);
+    targets.csv_paths = {u"/a.csv", Text(1, u'\0')};
+    settings_refused(false);
+    targets.csv_paths = {u"/a.csv"};
+
+    /* The app receiver replaces an old store's yes or no and its text, once. */
+    list.tuner.bias_tee.is_bool = true;
+    list.bias_text = u"true";
+    prefs.app_receiver.kind = u"usb";
+    check(dsd_session::apply_app_receiver(&list, prefs.app_receiver) && list.bias_text == u"-1");
+    check(refusal() == MessageId::None);
+    list.bias_text = u"5";
+    check(!dsd_session::apply_app_receiver(&list, prefs.app_receiver) && list.bias_text == u"5");
+    check(refusal() == MessageId::ScanTuner);
+    list = sound_list();
+
+    /* A word that a system's options would be trimmed of. */
+    prefs.app_receiver.kind = u"usb";
+    prefs.extra_args = u"-F \u00A0";
+    check(dsd_session::scan_receiver_error(list.tuner, prefs) == SessionArgsError::ReceiverArgsAppExtras);
+    check(dsd_session::app_receiver_options_error({}, prefs.extra_args) == SessionArgsError::None);
+    list.tuner.source = u"udp";
+    check(dsd_session::scan_receiver_error(list.tuner, prefs) == SessionArgsError::None);
+}
+
+void
+test_joined_lists() {
+    static_assert(dsd_session::kDefaultScanDwellMs == DSD_TRUNK_SCAN_IDLE_DWELL_DEFAULT_MS, "the engine's dwell");
+    static_assert(dsd_session::kDefaultScanHoldMs == DSD_TRUNK_SCAN_ACTIVITY_HOLD_DEFAULT_MS, "the engine's hold");
+    const dsd_session::ScanListInput list = sound_list();
+    dsd_session::ScanListInput second = list;
+    dsd_session::StartPrefs prefs;
+    const auto conflict = [&list, &second, &prefs](bool tetra) {
+        const MessageId id = dsd_session::scan_join_conflict(list, second, tetra, prefs);
+        check(dsd_session::scan_join_conflict(second, list, tetra, prefs) == id);
+        return id;
+    };
+    /* The defaults written out are the defaults. */
+    second.tuner.gain_db = {true, 30};
+    second.tuner.ppm = u"+0";
+    second.tuner.bandwidth_khz = {true, 47};
+    second.tuner.bias_tee.is_bool = true;
+    second.dwell_ms = {true, 3000};
+    second.hold_ms = {true, -1};
+    check(conflict(false) == MessageId::None && conflict(true) == MessageId::DifferentBandwidth);
+    /* Each setting is named before the ones that differ already. */
+    second.source_csv = u"/names.csv";
+    check(conflict(false) == MessageId::DifferentAliases);
+    second.group_csv = u"/groups.csv";
+    check(conflict(false) == MessageId::DifferentTalkgroups);
+    second.hold_ms.value = 1;
+    check(conflict(false) == MessageId::DifferentHold);
+    second.dwell_ms.value = 1;
+    check(conflict(false) == MessageId::DifferentDwell);
+    second.skip_silent = true;
+    check(conflict(false) == MessageId::DifferentSkipSilent);
+    second.voice_only = true;
+    check(conflict(false) == MessageId::DifferentVoiceOnly);
+    second.tuner.bias_tee.on = true;
+    check(conflict(false) == MessageId::DifferentBiasTee);
+    second.tuner.bandwidth_khz.value = 24;
+    check(conflict(false) == MessageId::DifferentBandwidth);
+    second.tuner.ppm = u"x";
+    check(conflict(false) == MessageId::DifferentPpm);
+    second.tuner.gain_db.value = 0;
+    check(conflict(false) == MessageId::DifferentGain);
+    second.tuner.rtl_serial = u"A1";
+    check(conflict(false) == MessageId::DifferentReceiver);
+
+    /* An Airspy has no use for an RTL-SDR's settings, and one left out runs at its default. */
+    dsd_session::ScanListInput airspy = list;
+    airspy.tuner.source = u"airspy";
+    second = airspy;
+    second.tuner.gain_db = {true, 0};
+    second.tuner.ppm = u"x";
+    second.tuner.airspy.settings[2] = given(u" Sensitivity");
+    check(dsd_session::scan_join_conflict(airspy, second, false, prefs) == MessageId::None);
+    second.tuner.airspy.settings[2].text = u"manual";
+    second.voice_only = true;
+    check(dsd_session::scan_join_conflict(airspy, second, false, prefs) == MessageId::DifferentAirspy);
+    second.tuner.airspy.settings[0] = given(u"0123456789abcdef");
+    airspy.tuner.airspy.settings[0].text = second.tuner.airspy.settings[0].text;
+    check(dsd_session::scan_join_conflict(airspy, second, false, prefs) == MessageId::DifferentReceiver);
+}
+
+void
+test_scan_holds() {
+    using dsd_session::scan_hold_id_valid;
+    using dsd_session::with_scan_hold;
+    check(scan_hold_id_valid(Text(63, u'a')) && !scan_hold_id_valid(Text(64, u'a')) && !scan_hold_id_valid(u""));
+    check(!scan_hold_id_valid(u"a\u0085") && scan_hold_id_valid(u"\u00A0") && !scan_hold_id_valid(Text(1, u'\xD800')));
+    /* After the last list. */
+    check((with_scan_hold({u"--trunk-scan", u"/a.csv", u"--trunk-scan", u"/b.csv", u"-F"}, u"desk")
+           == Args{u"--trunk-scan", u"/a.csv", u"--trunk-scan", u"/b.csv", u"--trunk-scan-hold", u"desk", u"-F"}));
+    check(with_scan_hold({u"-F"}, u"desk").empty() && with_scan_hold({u"--trunk-scan"}, u"desk").empty());
+    check(with_scan_hold({u"--trunk-scan", u"/a.csv"}, u"").empty());
+}
+
 void
 test_opened_receivers() {
     dsd_session::SystemInput system;
@@ -485,6 +736,13 @@ test_opened_receivers() {
     check(!dsd_session::apply_app_receiver(&system.tuner, receiver));
     opened = dsd_session::opened_receiver(system);
     check(opened.source == u"rtltcp" && opened.host == u"192.0.2.2" && opened.port == 1234 && opened.serial.empty());
+
+    system.tuner = dsd_session::TunerInput();
+    system.tuner.source = u"airspy";
+    system.tuner.airspy.settings[0].text = u"0123456789abcdef";
+    check(dsd_session::opened_receiver(system).serial.empty());
+    system.tuner.airspy.settings[0].present = true;
+    check(dsd_session::opened_receiver(system).serial == u"0123456789abcdef");
 
     check(dsd_session::dmr_channels_csv({}).empty());
     check(dsd_session::dmr_channels_csv({{3, 0}, {40, 4294967295}}) == "lpcn,frequency_hz\n3,0\n40,4294967295\n");
@@ -530,6 +788,10 @@ main() {
     test_decode_flag_bandwidth();
     test_starts();
     test_refusals();
+    test_scans();
+    test_scan_refusals();
+    test_joined_lists();
+    test_scan_holds();
     test_opened_receivers();
     test_messages();
     (void)std::printf("session plan rules hold\n");

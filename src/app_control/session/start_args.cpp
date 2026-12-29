@@ -31,43 +31,7 @@ static_assert(kDefaultPrerollMs == DSD_ANALOG_RECORD_PREROLL_DEFAULT_MS, "the de
 
 using Args = std::vector<Text>;
 
-void
-append(Args* args, const Args& more) {
-    args->insert(args->end(), more.begin(), more.end());
-}
-
-void
-append_run(Args* args, const Args& more, ArgRun* run) {
-    run->begin = args->size();
-    append(args, more);
-    run->end = args->size();
-}
-
-/* A stored path as an option's value. "./" names the same file as one that begins like an option. */
-Text
-path_value(const Text& path) {
-    return !path.empty() && path[0] == u'-' ? u"./" + path : path;
-}
-
-/* @p option with the file @p path, when there is one. A path is one argument, whatever spaces it has. */
-void
-append_file(Args* args, const char16_t* option, const Text& path) {
-    if (!path.empty()) {
-        append(args, {option, path_value(path)});
-    }
-}
-
 /* ---- The numbers of a start ---- */
-
-/* The PPM correction as the input spec has it: the system's, else the app's. A '+' is dropped. */
-Text
-ppm_text(const SystemInput& system, const StartPrefs& prefs) {
-    const Text ppm = trim(system.tuner.ppm);
-    if (ppm.empty()) {
-        return number(prefs.ppm);
-    }
-    return ppm[0] == u'+' ? ppm.substr(1) : ppm;
-}
 
 bool
 ppm_valid(const Text& ppm) {
@@ -84,7 +48,7 @@ read_hangtime(const SystemInput& system, const StartPrefs& prefs, double* second
 
 SessionArgsError
 value_error(const SystemInput& system, const StartPrefs& prefs, double* hangtime) {
-    if (is_radio(system.tuner.source) && !ppm_valid(ppm_text(system, prefs))) {
+    if (is_radio(system.tuner.source) && !ppm_valid(ppm_text(system.tuner, prefs))) {
         return SessionArgsError::Ppm;
     }
     if (!read_hangtime(system, prefs, hangtime)) {
@@ -94,15 +58,6 @@ value_error(const SystemInput& system, const StartPrefs& prefs, double* hangtime
 }
 
 /* ---- The receiver ---- */
-
-/* An older store's yes means on, and its no follows the app, as it always did. */
-bool
-bias_tee_on(const BiasTeeInput& bias, bool app) {
-    if (bias.is_bool) {
-        return bias.on || app;
-    }
-    return bias.number.valid && (bias.number.value == 0 || bias.number.value == 1) ? bias.number.value == 1 : app;
-}
 
 /* The options of an Airspy's own settings. After an app receiver every one is written, so that no typed option and no
    settings file has a say, and an empty value is attached: as an argument of its own it is easily lost. */
@@ -115,11 +70,7 @@ append_airspy_settings(Args* args, const TunerInput& tuner) {
         if (!own.present && !tuner.app_receiver) {
             continue;
         }
-        Text value = own.present ? own.text : defaults.settings[i].text;
-        if (own.present && tuner.app_receiver && key != u"serial") {
-            const Text& mode = tuner.airspy.gain_mode;
-            value = key == u"gain_mode" && !mode.empty() ? mode : airspy_value(key, own.text);
-        }
+        const Text value = tuner.app_receiver ? airspy_setting(tuner.airspy, defaults, i) : own.text;
         Text option = u"--airspy-" + key;
         std::replace(option.begin(), option.end(), u'_', u'-');
         if (value.empty() && tuner.app_receiver) {
@@ -149,8 +100,8 @@ receiver_args(const SystemInput& system, const StartPrefs& prefs, const Text& ud
         const Text device = tuner.source == u"rtltcp"  ? u"rtltcp:" + endpoint
                             : tuner.rtl_serial.empty() ? Text(u"rtl:0")
                                                        : u"rtl:serial=" + tuner.rtl_serial;
-        return {u"-i", device + frequency + number(gain) + u':' + ppm_text(system, prefs) + u':' + number(khz) + u":0:2"
-                           + (bias_tee_on(tuner.bias_tee, prefs.bias_tee) ? u":bias" : u"")};
+        return {u"-i", device + frequency + number(gain) + u':' + ppm_text(system.tuner, prefs) + u':' + number(khz)
+                           + u":0:2" + (bias_tee_on(tuner.bias_tee, prefs.bias_tee) ? u":bias" : u"")};
     }
     if (tuner.source == u"udp") {
         return {u"-i", u"udp:" + udp_address + u':' + number(tuner.port.number)};
@@ -283,13 +234,6 @@ append_recording(Args* args, const StartPrefs& prefs) {
     }
 }
 
-/* Whether one of the words @p given names the CRC policy. It is not asked whether the word is an option. */
-bool
-sets_crc(const Args& given) {
-    return std::any_of(given.begin(), given.end(),
-                       [](const Text& word) { return word == u"-F" || word == u"--strict-crc"; });
-}
-
 void
 append_options(Args* args, const SystemInput& system, const StartPrefs& prefs, double hangtime, ArgRuns* runs) {
     append_run(args, words(system.decode_flag.text), &runs->decode_flag);
@@ -344,6 +288,18 @@ insert_dmr_channels(Args* args, const Text& path, ArgRuns* runs) {
 } // namespace
 
 void
+append(Args* args, const Args& more) {
+    args->insert(args->end(), more.begin(), more.end());
+}
+
+void
+append_run(Args* args, const Args& more, ArgRun* run) {
+    run->begin = args->size();
+    append(args, more);
+    run->end = args->size();
+}
+
+void
 erase_args(std::vector<Text>* args) {
     for (Text& arg : *args) {
         if (!arg.empty()) {
@@ -353,26 +309,80 @@ erase_args(std::vector<Text>* args) {
     args->clear();
 }
 
+Text
+path_value(const Text& path) {
+    return !path.empty() && path[0] == u'-' ? u"./" + path : path;
+}
+
+void
+append_file(Args* args, const char16_t* option, const Text& path) {
+    if (!path.empty()) {
+        append(args, {option, path_value(path)});
+    }
+}
+
+Text
+airspy_setting(const AirspyInput& airspy, const AirspyInput& defaults, std::size_t i) {
+    const OptionalText& own = airspy.settings[i];
+    if (!own.present) {
+        return defaults.settings[i].text;
+    }
+    const Text key = from_c_text(kAirspyKeys[i]);
+    if (key == u"serial") {
+        return own.text;
+    }
+    return key == u"gain_mode" && !airspy.gain_mode.empty() ? airspy.gain_mode : airspy_value(key, own.text);
+}
+
+Text
+ppm_text(const TunerInput& tuner, const StartPrefs& prefs) {
+    const Text ppm = trim(tuner.ppm);
+    if (ppm.empty()) {
+        return number(prefs.ppm);
+    }
+    return ppm[0] == u'+' ? ppm.substr(1) : ppm;
+}
+
+bool
+bias_tee_on(const BiasTeeInput& bias, bool app) {
+    if (bias.is_bool) {
+        return bias.on || app;
+    }
+    return bias.number.valid && (bias.number.value == 0 || bias.number.value == 1) ? bias.number.value == 1 : app;
+}
+
+bool
+sets_crc(const Args& given) {
+    return std::any_of(given.begin(), given.end(),
+                       [](const Text& word) { return word == u"-F" || word == u"--strict-crc"; });
+}
+
 StartArgs
-build_start(const SystemInput& system, const StartPrefs& prefs) {
-    TypedStart start = typed_start(system, prefs);
-    (void)apply_app_receiver(&start.system.tuner, prefs.app_receiver);
+unchecked_start(const TypedStart& start, Args* app_receiver, ArgRuns* runs) {
     double hangtime = 0.0;
     StartArgs built;
     built.refusal = build_refusal(start.system, start.prefs);
     if (built.refusal.error == SessionArgsError::None) {
         built.refusal.error = value_error(start.system, start.prefs, &hangtime);
     }
-    if (built.refusal.error != SessionArgsError::None) {
-        return built;
+    if (built.refusal.error == SessionArgsError::None) {
+        *app_receiver = append_host_args(&built.args, start.system, start.prefs);
+        append_files_and_keys(&built.args, start.system, runs);
+        append_options(&built.args, start.system, start.prefs, hangtime, runs);
+        insert_dmr_channels(&built.args, start.system.dmr_overrides_path, runs);
     }
+    return built;
+}
+
+StartArgs
+build_start(const SystemInput& system, const StartPrefs& prefs) {
+    TypedStart start = typed_start(system, prefs);
+    (void)apply_app_receiver(&start.system.tuner, prefs.app_receiver);
     ArgRuns runs;
-    const Args app_receiver = append_host_args(&built.args, start.system, start.prefs);
-    append_files_and_keys(&built.args, start.system, &runs);
-    append_options(&built.args, start.system, start.prefs, hangtime, &runs);
-    insert_dmr_channels(&built.args, start.system.dmr_overrides_path, &runs);
+    Args app_receiver;
+    StartArgs built = unchecked_start(start, &app_receiver, &runs);
     append(&built.args, app_receiver);
-    if (prefs.check_structure) {
+    if (built.refusal.error == SessionArgsError::None && prefs.check_structure) {
         built.refusal.error =
             argv_error(built.args, start.system.decode_flag.text, runs, prefs.config_path, &built.fault);
         if (built.refusal.error != SessionArgsError::None) {

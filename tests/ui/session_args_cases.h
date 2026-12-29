@@ -5,8 +5,8 @@
 
 /**
  * @file
- * @brief What UI_QT_SESSION_ARGS_DIFFERENTIAL gives the window's start rules and the session plan's: values, options and
- * whole starts, known ones and random ones. The random ones are the same on every run and every platform.
+ * @brief What UI_QT_SESSION_ARGS_DIFFERENTIAL gives the window's start rules and the session plan's: values, options,
+ * whole starts and scans, known ones and random ones. The random ones are the same on every run and every platform.
  */
 
 #ifndef DSD_NEO_TESTS_UI_SESSION_ARGS_CASES_H_
@@ -71,5 +71,33 @@ StartCase with_fault(StartCase first, const StartCase& second);
 /* Starts that turn on one rule each, whatever becomes of them. */
 QList<StartCase> special_starts();
 StartCase random_start();
+
+struct ScanCase {
+    /* The list and the app's settings; the refusal of a start is not used. */
+    StartCase start;
+    QString first_freq = QStringLiteral("155.5");
+    QStringList paths{QStringLiteral("/lists/a.csv")};
+    bool tetra = false;
+    /* Whose sentence the window's build gives for a known scan with one fault. */
+    dsd_session::MessageId refusal = dsd_session::MessageId::None;
+};
+
+/* A list that nothing is wrong with. */
+QVariantMap sound_list(const QString& source);
+/* One for each refusal of a scan, in the order a scan asks for them, and for each way to one that has several. */
+const QList<ScanCase>& faulty_scans();
+/* with_fault() for a scan: what is wrong with @p second added to @p first. */
+ScanCase with_fault(ScanCase first, const ScanCase& second);
+/* Scans that turn on one rule each, whatever becomes of them. */
+QList<ScanCase> special_scans();
+ScanCase random_scan();
+
+/* The settings that keep two lists apart, in the order they are looked at: each the change of one that sound_list("usb")
+   does not have. */
+const QList<QVariantMap>& list_changes();
+/* @p list with @p changes in place of its own fields. */
+QVariantMap changed(QVariantMap list, const QVariantMap& changes);
+/* Two lists for one receiver that differ in up to two settings, or in how one is written. */
+QPair<QVariantMap, QVariantMap> random_lists();
 
 #endif /* DSD_NEO_TESTS_UI_SESSION_ARGS_CASES_H_ */

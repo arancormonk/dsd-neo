@@ -130,7 +130,8 @@ Text
 receiver_identity(const TunerInput& tuner, const Text& file_path) {
     const Text& source = tuner.source;
     if (source == u"airspy") {
-        return source + u'|' + upper_ascii(tuner.airspy.settings[0].text);
+        const OptionalText& serial = tuner.airspy.settings[0];
+        return source + u'|' + (serial.present ? upper_ascii(serial.text) : Text());
     }
     /* An RTL-SDR's serial counts as it is written. Without one the source stands alone. */
     if (source == u"usb" && !tuner.rtl_serial.empty()) {

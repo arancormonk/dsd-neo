@@ -252,6 +252,24 @@ receiver_option_conflict(const SystemInput& system, const Text& kind, const Text
 }
 
 SessionArgsError
+app_owned_error(const Text& options, const StartPrefs& prefs) {
+    SessionArgsError error = capture_extra_error(options);
+    if (error == SessionArgsError::None) {
+        error = recording_extra_error(options, prefs.record_calls, prefs.recording_unavailable);
+    }
+    return error == SessionArgsError::None && prefs.desktop_window ? window_extra_error(options) : error;
+}
+
+SessionArgsError
+receiver_words_error(const std::vector<Text>& given, SessionArgsError input, SessionArgsError hides) {
+    /* The input first: the file of "-r calls.mbe" is no stray word to report. */
+    if (chooses_other_input(read_options(given))) {
+        return input;
+    }
+    return hides_what_follows(given) ? hides : SessionArgsError::None;
+}
+
+SessionArgsError
 app_receiver_options_error(const SystemInput& system, const Text& app_extra_args) {
     const TypedFields fields = typed_fields(system, app_extra_args);
 
@@ -266,12 +284,9 @@ app_receiver_options_error(const SystemInput& system, const Text& app_extra_args
     };
 
     for (const auto& row : rows) {
-        /* The input first: the file of "-r calls.mbe" is no stray word to report. */
-        if (chooses_other_input(read_options(row.words))) {
-            return row.input;
-        }
-        if (hides_what_follows(row.words)) {
-            return row.hides;
+        const SessionArgsError error = receiver_words_error(row.words, row.input, row.hides);
+        if (error != SessionArgsError::None) {
+            return error;
         }
     }
     return SessionArgsError::None;

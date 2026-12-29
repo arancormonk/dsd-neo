@@ -71,7 +71,8 @@ struct AirspyInput {
     OptionalText settings[kAirspyKeyCount];
     /** Whether the serial was stored as text. One that was not names no Airspy, whatever its text reads. */
     bool serial_is_text = false;
-    /** The gain mode as an app receiver's is written, where the reader maps letters itself; empty for airspy_value(). */
+    /** The gain mode as an app receiver's is written and as two lists' are compared, where the reader maps letters itself;
+        empty for airspy_value(). */
     Text gain_mode;
 };
 

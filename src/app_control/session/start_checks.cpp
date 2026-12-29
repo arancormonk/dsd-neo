@@ -257,13 +257,7 @@ extra_refusal(const SystemInput& system, const StartPrefs& prefs) {
     }
     Refusal refusal = stream_option_refusal(options);
     if (refusal.error == SessionArgsError::None) {
-        refusal.error = capture_extra_error(options);
-    }
-    if (refusal.error == SessionArgsError::None) {
-        refusal.error = recording_extra_error(options, prefs.record_calls, prefs.recording_unavailable);
-    }
-    if (refusal.error == SessionArgsError::None && prefs.desktop_window) {
-        refusal.error = window_extra_error(options);
+        refusal.error = app_owned_error(options, prefs);
     }
     return refusal;
 }
@@ -412,15 +406,26 @@ apply_app_receiver(TunerInput* tuner, const AppReceiver& receiver) {
     return true;
 }
 
+bool
+apply_app_receiver(ScanListInput* list, const AppReceiver& receiver) {
+    const bool applied = apply_app_receiver(&list->tuner, receiver);
+    if (applied) {
+        list->bias_text = number(list->tuner.bias_tee.number.value);
+    }
+    return applied;
+}
+
 OpenedReceiver
 opened_receiver(const SystemInput& system) {
     const TunerInput& tuner = system.tuner;
     const bool endpoint = tuner.source == u"rtltcp" || tuner.source == u"tcp";
     OpenedReceiver opened;
     opened.source = tuner.source;
-    opened.serial = tuner.source == u"usb"      ? tuner.rtl_serial
-                    : tuner.source == u"airspy" ? tuner.airspy.settings[0].text
-                                                : Text();
+    if (tuner.source == u"usb") {
+        opened.serial = tuner.rtl_serial;
+    } else if (tuner.source == u"airspy" && tuner.airspy.settings[0].present) {
+        opened.serial = tuner.airspy.settings[0].text;
+    }
     opened.host = endpoint ? trim(tuner.host) : Text();
     opened.port = endpoint || tuner.source == u"udp" ? tuner.port.number : 0;
     if (tuner.source == u"file") {

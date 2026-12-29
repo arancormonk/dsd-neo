@@ -153,6 +153,26 @@ constexpr MessageRow kMessages[] = {
     {MessageId::ClickRetry, "Edit them, then click Retry."},
     {MessageId::EditSource, "Edit the source to correct them."},
     {MessageId::ChooseDecodeMode, "Choose its decode mode again in the source's editor."},
+    /* %1: the most lists one session takes. */
+    {MessageId::ScanListCount, "Scan from 1 to %1 lists at once."},
+    {MessageId::ScanEndpoint, "Enter an RTL-TCP host and port from 1 to 65535."},
+    {MessageId::ScanTuner,
+     "Enter whole-number tuner settings: gain -1..49, bandwidth -1 or nonnegative, bias tee -1..1."},
+    {MessageId::ScanTetraRate,
+     "This scan has TETRA DMO targets, which decode only at a bandwidth of 72 kHz. Set this list's bandwidth to 72 kHz "
+     "or App default, or remove the TETRA DMO targets."},
+    {MessageId::DifferentReceiver, "Different radio source"},
+    {MessageId::DifferentGain, "Different gain"},
+    {MessageId::DifferentPpm, "Different PPM correction"},
+    {MessageId::DifferentBandwidth, "Different bandwidth"},
+    {MessageId::DifferentBiasTee, "Different bias tee"},
+    {MessageId::DifferentAirspy, "Different Airspy settings"},
+    {MessageId::DifferentVoiceOnly, "Different voice-only setting"},
+    {MessageId::DifferentSkipSilent, "Different skip-silent setting"},
+    {MessageId::DifferentDwell, "Different default dwell"},
+    {MessageId::DifferentHold, "Different default hold"},
+    {MessageId::DifferentTalkgroups, "Different fallback talkgroups"},
+    {MessageId::DifferentAliases, "Different source aliases"},
 };
 
 struct ErrorRow {
