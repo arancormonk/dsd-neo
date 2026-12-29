@@ -10747,7 +10747,27 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   lead, hangtime publications, the copy's elapsed time, the evidenced key ID beside the algorithm its message named, else the algorithm in use, and expiry
   under concurrent readers), and `ANDROID_DECODER_STATUS_JVM`, which parses the same
   golden v4 record, rejects v3, and pins the headline rules.
-- Build files: `src/app_control/CMakeLists.txt`
+- Session plan: `src/app_control/session`, target `dsd-neo_session_plan`, namespace `dsd_session`. A library of its own
+  under app-control, which links it publicly: what a start is made from and the rules for it, without Qt, the engine or a
+  receiver, so that the terminal can start a saved system as the window does. It holds the inputs and the text rules so
+  far, and no program calls it yet: the window's starts are still built by `src/ui/qt/session_args.cpp`.
+  - `include/dsd-neo/app_control/session_input.h` (C++ only, standard library only): `SystemInput` and `ScanListInput`,
+    one member per field of a saved system or a scan list as a start has resolved it. Each field is already read the way
+    its rule reads it, and what the rules tell apart stays apart: left out and empty (`OptionalText`), a number and one
+    that could not be read (`OptionalInt`), a port the rule takes and the number it is written with (`PortInput`), a
+    modulation's text and its number. Text is UTF-16 (`std::u16string`), so half of a surrogate pair survives until the
+    rule that decides on it.
+  - `text_rules.{h,cpp}`: trimming, splitting, numbers and UTF-8 as Qt does them. Two traps: `words()` splits on ASCII
+    white space only while `trim()` knows Unicode's, and `c_text()` leaves half of a surrogate pair out, as
+    `QString::toUtf8()` does, while `typed_text()` makes it U+FFFD. `tenths()` rounds the exact value, which `printf()`
+    does not on every platform. The target keeps IEEE semantics under fast-math.
+  - `src/ui/qt/session_input_qt.{h,cpp}` fills the structs from the window's `QVariantMap`, each field by the expression
+    `session_args.cpp` uses, so every Qt version keeps its own answers. Only its test compiles it.
+  - A change to how `session_args.cpp` reads a field needs the same change there and in its test.
+  - Tests: `APP_CONTROL_SESSION_TEXT` (no Qt), `UI_QT_SESSION_INPUT` (every rule for every code unit and for random
+    texts, every field for each type of value, against Qt's own answers),
+    `HEADERS_PUBLIC_APP_CONTROL_SESSION_INPUT_CXX`.
+- Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`
 
 ## API
 
