@@ -170,6 +170,7 @@ class SourceDirections(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertFalse(output.exists())
 
+    @unittest.skipUnless(shutil.which("curl"), "the addresses are asked with curl")
     def test_each_address_is_asked(self):
         asked = []
 
@@ -194,7 +195,7 @@ class SourceDirections(unittest.TestCase):
         def links(content):
             asked.clear()
             text.write_text(content, encoding="utf-8")
-            return self.run_tool("links", "--directions", str(text), "--retry-delay", "0")
+            return self.run_tool("links", "--directions", str(text), "--retry-delay", "1")
 
         # One of Qt's archives stands for its checksum file too, and a busy server is asked again.
         result = links(f"- qtbase: {base}/archive/qt/a.tar.xz\nat {base}/list:\n- {base}/busy.tgz\n")
@@ -203,7 +204,7 @@ class SourceDirections(unittest.TestCase):
                                  "/busy.tgz"])
         result = links(f"{base}/here\n{base}/gone.tgz\n")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn(f"{base}/gone.tgz: HTTP 404", result.stderr)
+        self.assertRegex(result.stderr, re.escape(f"{base}/gone.tgz: ") + ".*404")
         self.assertNotIn(f"{base}/here", result.stderr)
         self.assertEqual(links("no address\n").returncode, 1)
 

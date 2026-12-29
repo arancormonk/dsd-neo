@@ -17,11 +17,10 @@ used (GPL 3 section 6(d), as LGPL 3 section 4(d)(0) asks), not by a copy on dsd-
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 # The Qt repositories whose libraries, plugins and QML modules the packages ship.
@@ -180,33 +179,21 @@ def addresses(text):
     return list(dict.fromkeys(found))
 
 
-def dead_link(url, attempts=4, delay=5.0):
+def dead_link(url, delay):
     """Why @p url does not answer, or None. A server that is busy or out of reach is asked again."""
-    problem = None
-    for attempt in range(attempts):
-        if attempt:
-            time.sleep(delay * 2 ** (attempt - 1))
-        # The first byte is enough, and some servers refuse HEAD.
-        request = urllib.request.Request(url, headers={"Range": "bytes=0-0", "User-Agent": "source-link-check"})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as answer:
-                answer.read(1)
-            return None
-        except urllib.error.HTTPError as error:
-            problem = f"HTTP {error.code}"
-            error.close()
-            if error.code in (404, 410):
-                return problem
-        except (OSError, ValueError) as error:
-            problem = str(error)
-    return problem
+    # The first byte is enough, and some servers refuse HEAD.
+    result = subprocess.run(
+        ["curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=http,https", "--range", "0-0",
+         "--max-time", "60", "--retry", "4", "--retry-connrefused", "--retry-delay", str(delay), "--output", os.devnull,
+         url], capture_output=True, text=True, check=False)
+    return (result.stderr.strip().splitlines() or ["no answer"])[-1] if result.returncode else None
 
 
-def check_links(text, delay=5.0):
+def check_links(text, delay):
     urls = addresses(text)
     if not urls:
         raise DirectionsError("the directions name no address")
-    dead = [f"{url}: {problem}" for url in urls if (problem := dead_link(url, delay=delay))]
+    dead = [f"{url}: {problem}" for url in urls if (problem := dead_link(url, delay))]
     if dead:
         raise DirectionsError("these sources are not where the directions say:\n" + "\n".join(dead))
     return len(urls)
@@ -242,7 +229,7 @@ def main():
     notes.add_argument("--output", type=Path, required=True)
     links = commands.add_parser("links", help="check that each address in the directions answers")
     links.add_argument("--directions", type=Path, required=True, help="the file the directions command wrote")
-    links.add_argument("--retry-delay", type=float, default=5.0, help="seconds before the first retry, then doubled")
+    links.add_argument("--retry-delay", type=int, default=10, help="seconds before a server is asked again")
     args = parser.parse_args()
     try:
         if args.command == "links":

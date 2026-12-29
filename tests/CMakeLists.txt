@@ -35238,7 +35238,10 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_WINDOW_PLACE COMMAND dsd-neo_test_gui_window_place)
-    add_executable(dsd-neo_test_gui_notice_folder gui/test_gui_notice_folder.cpp)
+    add_executable(
+        dsd-neo_test_gui_notice_folder
+        gui/test_gui_notice_folder.cpp
+    )
     target_link_libraries(
         dsd-neo_test_gui_notice_folder
         PRIVATE dsd-neo_gui dsd-neo_test_support
