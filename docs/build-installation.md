@@ -192,7 +192,8 @@ Frontends and behavior:
   when Qt is missing or older; OFF never looks for it. With tests on, AUTO also wants Qt's Test module. The presets
   start a new build directory with OFF, except `dev-release` (AUTO) and `android-app` (ON). An existing build directory
   keeps the value it has: pass `-DDSD_ENABLE_QT_UI=AUTO` once to change it. A cross build gets the window only with ON.
-  On Windows, Qt's `bin` folder has to be on `PATH` when the window starts. If AUTO picks a Qt that then does not build
+  On Windows, Qt's `bin` folder has to be on `PATH` when the window starts; `tools\windows\package_release.ps1` lays Qt
+  out beside the program instead, as the release ZIP has it. If AUTO picks a Qt that then does not build
   (one made without parts such as the clipboard or accessibility, or a build directory that still points at libraries you
   removed), pass OFF, or start with a new build directory. Give Qt's folder in `CMAKE_PREFIX_PATH` as a full path.
 - `-DDSD_ENABLE_API=ON|OFF` — Build the TCP JSON control and telemetry API (`--api`, [docs/api.md](api.md); default
