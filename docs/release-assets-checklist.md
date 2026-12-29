@@ -98,7 +98,8 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
         `pthreadVC3.dll`.
   - [ ] Confirm the only Visual C++ runtime DLLs in `bin/` (`vcruntime140*.dll`, `msvcp140*.dll` and the like) are
         ones the `msvc-runtime` record in `legal/components.json` lists, and that none is a debug build (`*d.dll`,
-        `ucrtbased.dll`); `tools/windows/verify_release_tree.ps1` refuses any other.
+        `ucrtbased.dll`), and that no other folder of the ZIP holds one; `tools/windows/verify_release_tree.ps1` refuses
+        any other.
   - [ ] When `bin/` holds any of those runtime DLLs, confirm `share/doc/dsd-neo/` holds
         `licenses/LicenseRef-Microsoft-Visual-CPP-Runtime.txt`, the end-user notice of Microsoft's terms for them, and
         `legal/msvc-runtime.md` (the release job refuses a tree without either). Before tagging, check that the Distributable Code section and the REDIST list it

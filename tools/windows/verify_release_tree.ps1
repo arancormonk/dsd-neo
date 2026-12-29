@@ -10,7 +10,8 @@
 #      a file in bin\ unless it is an API set or one of the Windows DLLs
 #      release_tree_checks.psm1 lists, no debug Visual C++ runtime, no Visual C++
 #      runtime DLL that the msvc-runtime record the tree ships
-#      (share\doc\dsd-neo\legal\components.json) does not list; the binaries are every
+#      (share\doc\dsd-neo\legal\components.json) does not list, and none of either
+#      runtime outside bin\; the binaries are every
 #      .exe and .dll in bin\ with its folders and the module folder and every file they
 #      import, directly or not, and each is an x64 image that passes
 #      check_release_hardening.ps1;
@@ -538,6 +539,7 @@ try {
     $recordedRuntime = Get-RecordedRuntimeFiles -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Test-PatchedRtlsdr -Bin (Join-Path $treeRoot 'bin')
     Test-PatchedAirspy -Bin (Join-Path $treeRoot 'bin')
+    Assert-RuntimePlacement -TreeRoot $treeRoot
     $images = Test-LoadPath -TreeRoot $treeRoot -RecordedRuntime $recordedRuntime
     Assert-ReleaseBinaryRecords -TreeRoot $treeRoot -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Write-Host 'OK: every file in bin\ and lib\ has a component record, and the tree carries its notices'

@@ -970,12 +970,24 @@ RELEASE_DEPENDENTS = dict(DEPENDENCIES, **{
     "MSVCP140.dll": ["VCRUNTIME140.dll", "KERNEL32.dll"], "VCRUNTIME140.dll": ["KERNEL32.dll"],
 })
 
-# What Qt's windeployqt puts beside the window, in small, and what each file imports.
+# Runs a script and prints a failure's message whole: pwsh breaks one it reports itself at the console's width.
+WHOLE_ERROR = r"""param({params})
+try {{
+    {call}
+}} catch {{
+    [Console]::Error.WriteLine('FAILED: ' + $_.Exception.Message)
+    exit 1
+}}
+exit $LASTEXITCODE
+"""
+
+# What Qt's windeployqt puts beside the window, in small, and what each file imports. Only the QML plugin asks for
+# MSVCP140_2.dll, so that DLL is staged only when the plugins are read too.
 WINDOW_FILES = {
     "Qt6Core.dll": ["icuuc.dll", "VCRUNTIME140.dll", "KERNEL32.dll"],
     "Qt6Quick.dll": ["Qt6Core.dll", "MSVCP140.dll", "KERNEL32.dll"],
     "plugins/platforms/qwindows.dll": ["Qt6Core.dll", "d3d9.dll", "dwmapi.dll", "KERNEL32.dll"],
-    "qml/QtQuick/qtquick2plugin.dll": ["Qt6Quick.dll", "KERNEL32.dll"],
+    "qml/QtQuick/qtquick2plugin.dll": ["Qt6Quick.dll", "MSVCP140_2.dll", "KERNEL32.dll"],
     "qml/QtQuick/qmldir": None,
     "qml/QtQuick/plugins.qmltypes": None,
     "qml/QtQuick/Controls/Basic/Button.qml": None,
@@ -1335,6 +1347,7 @@ class SoapyReleaseScripts(unittest.TestCase):
         (build / "qt-source/qt-source.txt").write_text("where Qt's source is\n")
         self.write_dumpbin(tools, dict(DEPENDENCIES, **WINDOW_DEPENDENCIES))
         (tools / "python3").symlink_to(sys.executable)
+        (self.crt / "MSVCP140_2.dll").write_bytes(pe_image(b"MSVCP140_2.dll"))
         kit = self.work / "qt kit"
         for name, imports in WINDOW_FILES.items():
             path = kit / "deploy" / name
@@ -1354,7 +1367,7 @@ class SoapyReleaseScripts(unittest.TestCase):
         self.assertEqual((stage / "bin/dsd-neo-gui.exe").read_bytes(), pe_image(b"dsd-neo-gui", dll=False))
         self.assertEqual((stage / "README-windows.txt").read_bytes(), read_bytes("packaging/windows/README-windows.txt"))
         # The runtime DLLs only a plugin of Qt's asks for come from the toolset too.
-        self.assertEqual((stage / "bin/MSVCP140.dll").read_bytes(), (self.crt / "MSVCP140.dll").read_bytes())
+        self.assertEqual((stage / "bin/MSVCP140_2.dll").read_bytes(), (self.crt / "MSVCP140_2.dll").read_bytes())
         # Qt's tool sees the kit and Windows alone, and is told what a release leaves out.
         called = json.loads((kit / "bin/called.json").read_text())
         self.assertEqual(called["path"], f"{kit}/bin;{windows}/System32;{windows}")
@@ -1389,6 +1402,10 @@ class SoapyReleaseScripts(unittest.TestCase):
             ("Qt's tool leaves out a DLL", hold(deploy / "Qt6Core.dll"), ("Missing DLL dependencies", "Qt6Core.dll (imported by")),
             ("no window was built", hold(build / "apps/dsd-gui/dsd-neo-gui.exe"), ("dsd-neo-gui.exe not found under",)),
             ("no directions to Qt's source", hold(build / "qt-source/qt-source.txt"), ("licenses/Qt-SOURCE.txt of qt-windows",)),
+            ("a runtime DLL beside a QML plugin", put("qml/QtQuick/MSVCP140.dll", pe_image(b"another toolset's")),
+             ("Visual C++ runtime DLLs outside", str(bin_dir / "qml/QtQuick/MSVCP140.dll"))),
+            ("a debug runtime DLL beside a plugin", put("plugins/platforms/VCRUNTIME140D.dll", pe_image(b"debug")),
+             ("Visual C++ runtime DLLs outside", str(bin_dir / "plugins/platforms/VCRUNTIME140D.dll"))),
             ("a plugin no record names", put("plugins/platforms/qextra.dll", pe_image(b"extra")),
              ("No component record", str(bin_dir / "plugins/platforms/qextra.dll"))),
         )
@@ -1428,9 +1445,9 @@ class SoapyReleaseScripts(unittest.TestCase):
         for name in ("build", "kit", "temp"):
             (self.work / name).mkdir()
         archive = self.work / "dist/dsd-neo-1.zip"
-        run = ("param($Script, $Work)\n"
-               "& $Script -BuildDir $Work/build -InstalledDir installed -QtKit $Work/kit -StageDir $Work/stage "
-               "-Zip $Work/dist/dsd-neo-1.zip -DsdSource https://example.org/tree/1\nexit $LASTEXITCODE\n")
+        run = WHOLE_ERROR.format(params="$Script, $Work", call=(
+            "& $Script -BuildDir $Work/build -InstalledDir installed -QtKit $Work/kit -StageDir $Work/stage "
+            "-Zip $Work/dist/dsd-neo-1.zip -DsdSource https://example.org/tree/1"))
         env = dict(os.environ, PATH=str(tools), RUNNER_TEMP=str(self.work / "temp"))
         rc, out, err = self.pwsh(run, repo / "tools/windows/package_release.ps1", self.work, env=env)
         self.assertEqual(rc, 0, out + err)
@@ -1461,8 +1478,21 @@ class SoapyReleaseScripts(unittest.TestCase):
         (repo / "tools/check_release_hardening.ps1").write_text('param($Artifact)\nWrite-Host "hardening $Artifact"\n')
         self.write_program(tools / "cmake", "#!{python} -IS\nimport os, sys\nprint('cmake', os.getcwd(), *sys.argv[1:], sep='|')\n"
                            "sys.exit(3 if os.environ.get('DSD_TEST_FAIL') == sys.argv[1] else 0)\n")
-        (self.work / "kit").mkdir()
-        run = "param($Script, $Kit)\n& $Script -QtKit $Kit -CompilerLauncher sccache\nexit $LASTEXITCODE\n"
+        for kit in ("kit", "kit-old"):
+            for package in ("Qt6", "Qt6Core", "Qt6Quick"):
+                (self.work / kit / "lib/cmake" / package).mkdir(parents=True)
+        cache = repo / "build/win-msvc-release/CMakeCache.txt"
+        cache.parent.mkdir(parents=True)
+
+        def write_cache(**folders):
+            # As CMake writes it: a line without a value, or for a package not found, says nothing of the kit used.
+            found = dict({"Qt6": "kit", "Qt6Core": "kit", "Qt6Quick": "kit"}, **folders)
+            lines = [f"{name}_DIR:PATH={self.work}/{kit}/lib/cmake/{name}" for name, kit in found.items() if kit]
+            lines += ["Qt6QmlTools_DIR:PATH=Qt6QmlTools_DIR-NOTFOUND", "Qt6Empty_DIR:PATH=", "CURL_DIR:PATH=/usr/lib/CURL"]
+            cache.write_text("".join(line + "\n" for line in lines))
+
+        write_cache()
+        run = WHOLE_ERROR.format(params="$Script, $Kit", call="& $Script -QtKit $Kit -CompilerLauncher sccache")
         env = dict(os.environ, PATH=str(tools))
         rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit", env=env)
         self.assertEqual(rc, 0, out + err)
@@ -1483,6 +1513,25 @@ class SoapyReleaseScripts(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn(words, out + err)
             self.assertNotIn("hardening", out)
+        # CMake keeps the Qt a build folder already knows, whatever kit it is given now. A folder whose name only
+        # starts like the kit's is another one.
+        for label, folders, words in (
+                ("another kit", {"Qt6": "kit-old", "Qt6Core": "kit-old"}, ("Qt6_DIR = ", "Qt6Core_DIR = ")),
+                ("one module of another kit", {"Qt6Quick": "kit-old"}, ("Qt6Quick_DIR = ",)),
+                ("a kit that is gone", {"Qt6Core": "gone"}, ("Qt6Core_DIR = ",)),
+                ("no Qt", {"Qt6": None}, ("names no Qt6_DIR",))):
+            with self.subTest(case=label):
+                write_cache(**folders)
+                rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit", env=env)
+                self.assertNotEqual(rc, 0, out + err)
+                self.assertNotIn("|--build|", out)
+                for word in words:
+                    self.assertIn(word, out + err)
+        # Another spelling of the same folder is the same kit.
+        write_cache()
+        cache.write_text(cache.read_text().replace(f"{self.work}/kit/lib", f"{self.work}/kit-old/..\\kit\\lib"))
+        rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit", env=env)
+        self.assertEqual(rc, 0, out + err)
 
     def test_stage_release_tree_in_a_folder_with_brackets(self):
         # PowerShell reads [ ] in a -Path as a wildcard: staging into a folder such as "Radio [new]" must take the
@@ -1972,6 +2021,7 @@ class SoapyReleaseScripts(unittest.TestCase):
             path = root / "bin" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"MZ from platform windows" if imports else b"a file of Qt's\n")
+        (root / "bin/MSVCP140_2.dll").write_bytes(b"MZ MSVCP140_2.dll")
         self.write_program(root / "bin/dsd-neo-gui.exe", FAKE_SOAPY_PROGRAM)
         self.report["dependents"].update(json.loads(json.dumps(WINDOW_DEPENDENCIES)))
         self.write_report(tools)
@@ -2032,6 +2082,15 @@ class SoapyReleaseScripts(unittest.TestCase):
                     self.assert_verify_refuses(tools, root, windows, "No component record", str(bin_dir / name), kit=kit)
                 finally:
                     (bin_dir / name).unlink()
+        # A runtime DLL has its name in a record, but its place is bin\ alone.
+        for name in ("bin/qml/QtQuick/MSVCP140.dll", "bin/plugins/vcruntime140d.dll", "lib/ucrtbased.dll",
+                     "share/MSVCP140_1.dll", "VCRUNTIME140.dll"):
+            with self.subTest(runtime=name):
+                (root / name).write_bytes(b"MZ runtime")
+                try:
+                    self.assert_verify_refuses(tools, root, windows, "Visual C++ runtime DLLs outside", str(root / name), kit=kit)
+                finally:
+                    (root / name).unlink()
         # A DLL only a plugin of Qt's asks for has to be in bin\ too.
         self.report["dependents"]["qwindows.dll"].append("d3dcompiler_99.dll")
         self.assert_verify_refuses(tools, root, windows, "qwindows.dll -> d3dcompiler_99.dll", kit=kit)

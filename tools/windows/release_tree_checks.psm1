@@ -191,6 +191,24 @@ function Get-DllKind {
     return 'Other'
 }
 
+# Throws when a Visual C++ runtime DLL, debug or not, is anywhere in the tree but directly in
+# bin\. A record lists these by name alone, so a copy that Qt's kit or tool left beside a
+# plugin would pass for the toolset's own, which only bin\ is checked to hold.
+function Assert-RuntimePlacement {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TreeRoot
+    )
+
+    $bin = (Get-Item -Force -LiteralPath (Join-Path $TreeRoot 'bin')).FullName
+    $stray = @(Get-ChildItem -LiteralPath $TreeRoot -File -Recurse -Force |
+            Where-Object { $_.DirectoryName -ine $bin -and (Get-DllKind -Name $_.Name) -in @('Redistributable', 'DebugRuntime') } |
+            ForEach-Object { $_.FullName } | Sort-Object)
+    if ($stray.Count -gt 0) {
+        throw "Visual C++ runtime DLLs outside ${bin}, the one folder a release carries the toolset's runtime in:`n$($stray -join "`n")"
+    }
+}
+
 # The Visual C++ runtime DLLs a release may carry: the windows_release binaries of the
 # msvc-runtime record in legal/components.json, which also names Microsoft's terms for
 # them. Staging reads the repository's record, the release check the one the tree
@@ -912,6 +930,53 @@ function Get-CMakeCacheValue {
     return $entries[0].Substring($entries[0].IndexOf('=') + 1).Trim()
 }
 
+# Throws unless the build took all of its Qt from the kit: Qt6_DIR and every other Qt6*_DIR
+# the build's CMakeCache.txt has a value for is a folder inside it. CMake keeps what a build
+# folder found before, whatever CMAKE_PREFIX_PATH says now, and a program built with one kit
+# would then ship with another's DLLs.
+function Assert-BuildQtKit {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Build,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Kit
+    )
+
+    $cache = Join-Path $Build 'CMakeCache.txt'
+    if (!(Test-Path -LiteralPath $cache -PathType Leaf)) {
+        throw "No CMakeCache.txt in $Build, so the Qt it is built with is unknown"
+    }
+    $folder = Resolve-CanonicalPath $Kit
+    $named = $false
+    $wrong = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($line in @(Get-Content -LiteralPath $cache)) {
+        if ($line -cnotmatch '^(Qt6[A-Za-z0-9_]*_DIR):[A-Z]+=(.*)$') {
+            continue
+        }
+        $name = $Matches[1]
+        $value = $Matches[2].Trim()
+        if ($value -eq '' -or $value.EndsWith('-NOTFOUND')) {
+            continue
+        }
+        $named = $named -or $name -ceq 'Qt6_DIR'
+        try {
+            $inside = Test-PathInside -Path (Resolve-CanonicalPath $value) -Folder $folder
+        } catch {
+            $inside = $false
+        }
+        if (-not $inside) {
+            $wrong.Add("$name = $value")
+        }
+    }
+    if ($wrong.Count -gt 0) {
+        throw "$Build uses a Qt outside the kit $Kit; delete that build folder and configure again:`n$($wrong -join "`n")"
+    }
+    if (-not $named) {
+        throw "$cache names no Qt6_DIR, so the Qt $Build uses is unknown"
+    }
+}
+
 # The x64 Visual C++ runtime a developer shell names (VCToolsRedistDir), checked against
 # the toolset it names (VCToolsInstallDir): both folders of one Visual Studio installation,
 # <VC>\Tools\MSVC\<tools version> and <VC>\Redist\MSVC\<runtime version>, and a pair of
@@ -1079,6 +1144,6 @@ Export-ModuleMember -Function ConvertTo-CheckText, ConvertTo-CheckLines, Convert
     Get-ReleaseFileRecords, Assert-ReleaseBinaryRecords, Get-SoapyProbeMessages, Get-SoapyNoMatchMessage, Get-DllKind, Get-RecordedRuntimeFiles,
     Get-PeImageMachine, Test-PeImage, Assert-ReleaseMachine, Find-DumpbinDiagnostic, Get-DumpbinMachine,
     Test-DumpbinImageReport, Test-ImportName, Get-DumpbinDependents, Resolve-CanonicalPath, Test-SamePath,
-    Test-PathInside, Get-CMakeCacheValue, Assert-ToolsetRedistributable, Get-NoticeManifestName, Get-NoticeHash,
+    Test-PathInside, Get-CMakeCacheValue, Assert-BuildQtKit, Assert-RuntimePlacement, Assert-ToolsetRedistributable, Get-NoticeManifestName, Get-NoticeHash,
     Get-ReleaseNoticeHashes, Write-NoticeManifest, Assert-ReleaseNoticeContents, Invoke-IsolatedProcess, Get-PinnedQtVersion,
     Invoke-PythonTool

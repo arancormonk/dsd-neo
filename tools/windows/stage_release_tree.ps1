@@ -239,6 +239,8 @@ try {
     Pop-Location
 }
 
+Assert-RuntimePlacement -TreeRoot $stage
+
 # The notices of the components of every file staged in bin\ and lib\, from where
 # their records say: the repository (repo:), the build tree (build:, the downloaded
 # PFFFT's and TETRA_crypto's), the copyright file a vcpkg port installs (vcpkg:<port>,

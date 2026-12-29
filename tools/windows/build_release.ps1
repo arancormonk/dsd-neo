@@ -18,6 +18,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'release_tree_checks.psm1') -Force
 
 # CMake takes a backslash in a list of paths for an escape.
 $kit = (Resolve-Path -LiteralPath $QtKit).ProviderPath.Replace('\', '/')
@@ -34,6 +35,7 @@ try {
         -DDSD_REQUIRE_AIRSPY=ON `
         -DDSD_REQUIRE_SOAPYSDR=ON
     if ($LASTEXITCODE -ne 0) { throw "CMake could not configure the release (exit $LASTEXITCODE)" }
+    Assert-BuildQtKit -Build 'build/win-msvc-release' -Kit $kit
     cmake --build --preset win-msvc-release
     if ($LASTEXITCODE -ne 0) { throw "The release did not build (exit $LASTEXITCODE)" }
     foreach ($program in @('dsd-cli/dsd-neo.exe', 'dsd-gui/dsd-neo-gui.exe')) {
