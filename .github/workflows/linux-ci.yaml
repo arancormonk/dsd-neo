@@ -40,7 +40,7 @@ jobs:
   #
   # The arm64 leg reruns the `both` variant on a native arm64 runner: it is the
   # only leg where `char` is unsigned and the only one that executes the NEON
-  # SIMD paths, and it backs the aarch64 AppImage, which is built under QEMU
+  # SIMD paths, and it backs the aarch64 AppImage, which is built
   # with tests off. An entry without `runner`/`name_suffix` reads them as empty,
   # so the x86_64 check names stay exactly as branch protection lists them.
   backend-matrix:

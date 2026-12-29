@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The Qt repositories whose libraries, plugins and QML modules the packages ship.
@@ -173,7 +174,7 @@ License). Their source code, and its SHA-512 checksum:
 """
     if others:
         servers = "their projects' servers"
-        text += f"\nThe source code of the other libraries this {kind} carries for the window:\n\n"
+        text += f"\nThe source code of other libraries in this {kind}:\n\n"
         for entry in others:
             text += f"- {entry['name']} {entry['version']} ({entry['license']}):\n"
             text += "".join(f"  {url}\n" for url in entry["sources"])
@@ -207,7 +208,10 @@ def check_links(text, delay):
     urls = addresses(text)
     if not urls:
         raise DirectionsError("the directions name no address")
-    dead = [f"{url}: {problem}" for url in urls if (problem := dead_link(url, delay))]
+    # Side by side: an AppImage's text names hundreds.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        problems = pool.map(lambda url: dead_link(url, delay), urls)
+        dead = [f"{url}: {problem}" for url, problem in zip(urls, problems, strict=True) if problem]
     if dead:
         raise DirectionsError("these sources are not where the directions say:\n" + "\n".join(dead))
     return len(urls)

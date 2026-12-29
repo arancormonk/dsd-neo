@@ -5994,8 +5994,8 @@ in `tools/ci-dependency-pins.env`) on the arm64 legs.
 
 A job skipped by an `if:` still reports its check, as a success. A required job
 that only runs on pull requests therefore lives in a workflow that only pull
-requests start (`windows-pr`, `macos-pr`, `guardrails-pr`), with no event
-condition. In a workflow that a push or a dispatch can also start, a skipped run
+requests start (`windows-pr`, `macos-pr`, `linux-appimage-pr`, `guardrails-pr`),
+with no event condition. In a workflow that a push or a dispatch can also start, a skipped run
 on a pull request's head commit could stand in for the real one.
 
 The Windows Debug job's vcpkg dependencies come from a binary cache that pull

@@ -32855,6 +32855,22 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_window_package.py
     )
+    # The AppImage's packaging tools, its workflows and the scripts inside it. They
+    # run on Linux alone.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DSD_NEO_BASH_EXECUTABLE)
+        add_test(
+            NAME TOOLS_APPIMAGE_PACKAGING
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_appimage_packaging.py
+        )
+        add_test(
+            NAME TOOLS_APPIMAGE_SCRIPTS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_appimage_scripts.sh
+        )
+    endif()
     # The APK's Qt kit, NDK runtime, Gradle release runtime classpath and native
     # libraries against legal/android-runtime-lock.json, with fake builds.
     add_test(

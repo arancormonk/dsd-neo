@@ -14,7 +14,7 @@ Required license/notice files in every shipped asset:
 - `licenses/pffft-neo-README.md`, `licenses/pffft-neo-LICENSE.txt` and `licenses/pffft-LICENSE.txt` (from the configured build tree's `pffft-licenses/`: pffft-neo's copyright notice and grant, its GPL-2.0-or-later text and the inherited PFFFT/FFTPACK license), and `licenses/LicenseRef-PFFFT.txt` (pffft-neo's retained-notice record, from `LICENSES/`)
 - `licenses/tetra_crypto-LICENSE.txt` (the Apache-2.0 text of the pinned TETRA_crypto revision, from the configured build tree's `tetra_crypto-licenses/`)
 
-Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK, the Windows ZIP and the DMG)
+Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`: the APK, the Windows ZIP, the DMG and the AppImages)
 additionally require `licenses/ibm-plex-OFL-1.1.txt` (from
 `src/ui/qt/fonts/IBMPlex-LICENSE.txt`): the fonts are compiled into the frontend's
 resource bundle, so they travel with the binary rather than as a separate file. Such an asset also carries Qt:
@@ -35,12 +35,23 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
         the codec2 library the AppImage bundles, and `licenses/librtlsdr-GPL-2.0-or-later.txt`,
         `licenses/librtlsdr-PATCHES.txt` and `licenses/librtlsdr-NOTICES.txt` for its librtlsdr, and
         `licenses/OpenSSL-3.5-NOTICES.txt`, `licenses/Apache-2.0.txt`, `licenses/OpenSSL-AUTHORS.md` and
-        `licenses/LicenseRef-OpenSSL-KISA-SEED.txt` for its OpenSSL 3.5 libcrypto (the AppImage job fails the build if
-        any is missing).
+        `licenses/LicenseRef-OpenSSL-KISA-SEED.txt` for its OpenSSL 3.5 libcrypto and libssl; for the window,
+        `licenses/ibm-plex-OFL-1.1.txt`, Qt's files as listed above and `licenses/ICU-73.2-LICENSE.txt`; and
+        for the libraries from Ubuntu `licenses/Ubuntu-libraries.txt`, `licenses/LicenseRef-liblzma-Public-Domain.txt`
+        and one file for each source package in `licenses/ubuntu/`. `python3 tools/legal_inventory.py
+        --release-notices linux` lists what the records name. The build stages them from those maps and unpacks the
+        finished AppImage to check them, the copy of Qt and that a record names every program and library in it
+        (`packaging/appimage/check_package.sh`), then starts it on clean systems
+        (`packaging/appimage/try_appimage.sh`).
+  - [ ] On a desktop, double-click it: the window opens, a file dialog is the desktop's own, and its Licenses screen
+        lists the files. `./dsd-neo-linux-x86_64-portable-*.AppImage --console` starts in the terminal.
+- [ ] Download `dsd-neo-linux-x86_64-portable-*.AppImage.qt-source.txt`, published beside the AppImage. It names the
+      source archives of Qt, ICU and the Public Suffix List, and the Launchpad addresses of the source packages of the
+      libraries from Ubuntu; the job has asked each address (`tools/qt_source_directions.py links`).
 - [ ] Download `dsd-neo-linux-aarch64-portable-*.AppImage`.
   - [ ] Extract with `--appimage-extract` on aarch64 or in a container.
-  - [ ] Confirm `squashfs-root/usr/share/doc/dsd-neo/` contains all required files, the codec2 notices and the
-        OpenSSL 3.5 notices.
+  - [ ] Confirm `squashfs-root/usr/share/doc/dsd-neo/` contains the same files.
+- [ ] Download `dsd-neo-linux-aarch64-portable-*.AppImage.qt-source.txt` and check it the same way.
 
 ### macOS (DMG)
 
@@ -192,7 +203,7 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
 - [ ] Release tags use `vX.Y.Z`, match `project(dsd-neo VERSION X.Y.Z ...)` in `CMakeLists.txt`, and verify with `git tag -v` against one of the trusted keys in `release-keys/` (`arancormonk-desktop-2026.pgp` or `arancormonk-laptop-2026.pgp`).
 - [ ] For each workflow run, verify the staging steps did not emit “missing required license file” errors.
 - [ ] Spot-check nightly and tag builds across all OSes after any packaging changes.
-- [ ] Assets with the Qt Quick frontend (the APK, the Windows ZIP): open the Map screen with tiles on and confirm the attribution
+- [ ] Assets with the Qt Quick frontend (the APK, the Windows ZIP, the DMG, the AppImages): open the Map screen with tiles on and confirm the attribution
       "© OpenStreetMap contributors" shows at the bottom of the map, stays visible above an open detail sheet, and
       opens <https://www.openstreetmap.org/copyright> (the ODbL notice; `THIRD_PARTY.md`, "Online Map Data"). Tiles
       are fetched at run time and never bundled, so no license file ships for them; a release that changes the tile

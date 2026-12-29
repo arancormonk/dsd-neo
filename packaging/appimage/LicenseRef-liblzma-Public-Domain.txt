@@ -1,0 +1,12 @@
+liblzma, of XZ Utils (Lasse Collin and others, https://tukaani.org/xz/), as in the versions 5.2.4, 5.2.5 and 5.4.5 that
+Ubuntu 20.04, 22.04 and 24.04 have. From the file COPYING of XZ Utils:
+
+  - liblzma is in the public domain.
+
+  You can do whatever you want with the files that have been put into
+  the public domain. If you find public domain legally problematic,
+  take the previous sentence as a license grant. If you still find
+  the lack of copyright legally problematic, you have too many
+  lawyers.
+
+  As usual, this software is provided "as is", without any warranty.

@@ -20,7 +20,7 @@ permissions:
 jobs:
   build-appimage:
     name: build-appimage (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       actions: read
       attestations: write
@@ -32,10 +32,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
+            runner: ubuntu-latest
           - arch: aarch64
-    env:
-      APPIMAGE_DEPS_DIR: ${{ github.workspace }}/.deps/appimage-${{ matrix.arch }}
-      APPIMAGE_CCACHE_DIR: ${{ github.workspace }}/.ccache/appimage-${{ matrix.arch }}
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,7 +63,7 @@ jobs:
           fi
 
       - name: Login to Docker Hub (optional)
-        # The QEMU and Ubuntu images below are pulled inside steps.
+        # The Ubuntu images are pulled inside a step.
         if: steps.dockerhub.outputs.available == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         continue-on-error: true
@@ -74,23 +73,6 @@ jobs:
         with:
           username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ env.DOCKERHUB_TOKEN }}
-      - name: Read pinned QEMU image
-        shell: bash
-        run: |
-          set -euo pipefail
-          source tools/ci-dependency-pins.env
-          echo "TONISTIIGI_BINFMT_IMAGE=$TONISTIIGI_BINFMT_IMAGE" >> "$GITHUB_ENV"
-      - name: Enable QEMU for cross-arch containers
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          image: ${{ env.TONISTIIGI_BINFMT_IMAGE }}
-          platforms: all
-      - name: Ensure binfmt for aarch64 is registered
-        shell: bash
-        run: |
-          set -euo pipefail
-          source tools/ci-dependency-pins.env
-          docker run --privileged --rm "$TONISTIIGI_BINFMT_IMAGE" --install aarch64 || true
       - name: Prepare artifact naming
         id: names
         shell: bash
@@ -116,462 +98,57 @@ jobs:
             echo "VER=$ver"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Compute dependency SHAs (for cache key)
-        id: dep-shas
+      - name: Name what the caches hold
+        id: keys
         shell: bash
         run: |
           set -euo pipefail
-          arch='${{ matrix.arch }}'
-          source tools/ci-dependency-pins.env
-          case "$arch" in
-            x86_64)
-              image_ref="$APPIMAGE_UBUNTU_2004_AMD64_IMAGE"
-              cmake_sha="$CMAKE_LINUX_X86_64_SHA256"
-              ;;
-            aarch64)
-              image_ref="$APPIMAGE_UBUNTU_2004_ARM64_IMAGE"
-              cmake_sha="$CMAKE_LINUX_AARCH64_SHA256"
-              ;;
-            *) echo "Unsupported arch: $arch" >&2; exit 1 ;;
-          esac
-          image_pin="${image_ref##*@}"
-          image_pin="${image_pin#sha256:}"
-          # dsd-neo's libairspy and librtlsdr patches (tools/usb_dependency_patches.sh).
-          # The cache key takes one digest of both, since GitHub caps a key at 512
-          # characters; the validation step compares each in full.
-          airspy_patches=$(tools/usb_dependency_patches.sh digest libairspy)
-          rtlsdr_patches=$(tools/usb_dependency_patches.sh digest librtlsdr)
-          usb_patches_key=$(printf '%s %s\n' "$airspy_patches" "$rtlsdr_patches" | sha256sum | cut -d' ' -f1)
+          deps=$(packaging/appimage/dependency_manifest.sh '${{ matrix.arch }}' | sha256sum)
           {
-            echo "mbe_sha=$MBELIB_NEO_SHA"
-            echo "codec2_sha=$CODEC2_SHA"
-            echo "rtlsdr_sha=$RTL_SDR_SHA"
-            echo "airspy_sha=$AIRSPY_SHA"
-            echo "soapy_sdr_sha=$SOAPY_SDR_SHA"
-            echo "soapy_sdr_root=/usr"
-            echo "soapy_sdr_root_key=usr"
-            echo "openssl_sha=$OPENSSL_SHA"
-            echo "image_ref=$image_ref"
-            echo "image_pin=$image_pin"
-            echo "cmake_sha=$cmake_sha"
-            echo "airspy_patches=$airspy_patches"
-            echo "rtlsdr_patches=$rtlsdr_patches"
-            echo "usb_patches_key=$usb_patches_key"
+            echo "deps=${deps:0:32}"
+            echo "qt=$(packaging/appimage/qt_kit.sh '${{ matrix.arch }}')"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Prepare cache directories
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "${APPIMAGE_DEPS_DIR}" "${APPIMAGE_CCACHE_DIR}"
-
       - name: Restore AppImage dependency cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.APPIMAGE_DEPS_DIR }}
-          key: deps-appimage-${{ runner.os }}-${{ matrix.arch }}-${{ steps.dep-shas.outputs.image_pin }}-${{ steps.dep-shas.outputs.cmake_sha }}-${{ steps.dep-shas.outputs.openssl_sha }}-${{ steps.dep-shas.outputs.mbe_sha }}-${{ steps.dep-shas.outputs.codec2_sha }}-${{ steps.dep-shas.outputs.rtlsdr_sha }}-${{ steps.dep-shas.outputs.soapy_sdr_sha }}-${{ steps.dep-shas.outputs.soapy_sdr_root_key }}-${{ steps.dep-shas.outputs.airspy_sha }}-${{ steps.dep-shas.outputs.usb_patches_key }}
-          restore-keys: |
-            deps-appimage-${{ runner.os }}-${{ matrix.arch }}-
-
-      - name: Validate AppImage dependency cache
-        shell: bash
-        run: |
-          set -euxo pipefail
-          mf="${APPIMAGE_DEPS_DIR}/.manifest"
-          if [ -d "${APPIMAGE_DEPS_DIR}" ]; then
-            if [ -f "$mf" ] &&
-               grep -Fxq "mbe_sha=${{ steps.dep-shas.outputs.mbe_sha }}" "$mf" &&
-               grep -Fxq "codec2_sha=${{ steps.dep-shas.outputs.codec2_sha }}" "$mf" &&
-               grep -Fxq "rtlsdr_sha=${{ steps.dep-shas.outputs.rtlsdr_sha }}" "$mf" &&
-               grep -Fxq "airspy_sha=${{ steps.dep-shas.outputs.airspy_sha }}" "$mf" &&
-               grep -Fxq "airspy_patches=${{ steps.dep-shas.outputs.airspy_patches }}" "$mf" &&
-               grep -Fxq "rtlsdr_patches=${{ steps.dep-shas.outputs.rtlsdr_patches }}" "$mf" &&
-               grep -Fxq "soapy_sdr_sha=${{ steps.dep-shas.outputs.soapy_sdr_sha }}" "$mf" &&
-               grep -Fxq "soapy_sdr_root=${{ steps.dep-shas.outputs.soapy_sdr_root }}" "$mf" &&
-               grep -Fxq "openssl_sha=${{ steps.dep-shas.outputs.openssl_sha }}" "$mf" &&
-               grep -Fxq "image_ref=${{ steps.dep-shas.outputs.image_ref }}" "$mf" &&
-               grep -Fxq "cmake_sha=${{ steps.dep-shas.outputs.cmake_sha }}" "$mf"; then
-              echo "AppImage dependency cache manifest matches requested SHAs"
-            else
-              echo "AppImage dependency cache manifest is missing or stale; clearing ${APPIMAGE_DEPS_DIR}"
-              rm -rf "${APPIMAGE_DEPS_DIR}"
-            fi
-          fi
-          mkdir -p "${APPIMAGE_DEPS_DIR}"
-
+          path: .deps/appimage-${{ matrix.arch }}
+          key: deps-appimage-${{ matrix.arch }}-${{ steps.keys.outputs.deps }}
+      - name: Restore Qt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps/${{ steps.keys.outputs.qt }}
+          key: ${{ steps.keys.outputs.qt }}
       - name: Restore AppImage ccache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.APPIMAGE_CCACHE_DIR }}
-          key: ccache-${{ runner.os }}-appimage-${{ matrix.arch }}-${{ github.sha }}
+          path: .ccache/appimage-${{ matrix.arch }}
+          key: ccache-appimage-${{ matrix.arch }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-appimage-${{ matrix.arch }}-
-      - name: Build in container and create AppImage
+            ccache-appimage-${{ matrix.arch }}-
+      # linux-appimage-pr builds pull requests with the same script.
+      - name: Build, check and try the AppImage
         shell: bash
+        env:
+          APPIMAGE_FILE: ${{ steps.names.outputs.OUT }}
+          APPIMAGE_VERSION: ${{ steps.names.outputs.VER }}
+          APPIMAGE_SOURCE: https://github.com/${{ github.repository }}/tree/${{ github.sha }}
+        run: packaging/appimage/build_appimage.sh "$APPIMAGE_VERSION" "$APPIMAGE_FILE"
+      - name: Check that the source code is where the directions say
+        shell: bash
+        env:
+          APPIMAGE_FILE: ${{ steps.names.outputs.OUT }}
         run: |
           set -euo pipefail
-          arch='${{ matrix.arch }}'
-          source tools/ci-dependency-pins.env
-          if [ "$arch" = 'x86_64' ]; then
-            platform='linux/amd64'
-            image="$APPIMAGE_UBUNTU_2004_AMD64_IMAGE"
-          else
-            platform='linux/arm64/v8'
-            image="$APPIMAGE_UBUNTU_2004_ARM64_IMAGE"
-          fi
-
-          # Proactively pull the digest-pinned base image with retries.
-          tries=0
-          until docker pull --platform "$platform" "$image"; do
-            tries=$((tries+1))
-            echo "docker pull failed (attempt $tries)." >&2
-            if [ $tries -ge 2 ]; then
-              exit 1
-            fi
-            sleep 2
-          done
-
-          docker run --rm --platform "$platform" \
-            -e DEBIAN_FRONTEND=noninteractive \
-            -e VERSION='${{ steps.names.outputs.VER }}' \
-            -e MBE_SHA='${{ steps.dep-shas.outputs.mbe_sha }}' \
-            -e CODEC2_SHA='${{ steps.dep-shas.outputs.codec2_sha }}' \
-            -e RTLSDR_SHA='${{ steps.dep-shas.outputs.rtlsdr_sha }}' \
-            -e AIRSPY_SHA='${{ steps.dep-shas.outputs.airspy_sha }}' \
-            -e SOAPY_SDR_SHA='${{ steps.dep-shas.outputs.soapy_sdr_sha }}' \
-            -e SOAPY_SDR_RUNTIME_ROOT='${{ steps.dep-shas.outputs.soapy_sdr_root }}' \
-            -e OPENSSL_SHA='${{ steps.dep-shas.outputs.openssl_sha }}' \
-            -e DEPS_DIR="/work/.deps/appimage-${{ matrix.arch }}" \
-            -e CCACHE_DIR="/work/.ccache/appimage-${{ matrix.arch }}" \
-            -v "$GITHUB_WORKSPACE":/work -w /work "$image" \
-            bash -lc '
-              set -euo pipefail
-              source /work/tools/ci-dependency-pins.env
-              /work/tools/ci_apt_update.sh
-              apt-get install -y --no-install-recommends \
-                ca-certificates wget git build-essential cmake ninja-build pkg-config ccache perl \
-                libsndfile1-dev libpulse-dev libusb-1.0-0-dev libfftw3-dev libblas-dev liblapack-dev gfortran \
-                libncurses-dev patchelf file squashfs-tools desktop-file-utils doxygen graphviz imagemagick \
-                libboost-all-dev libarchive-dev libcurl4-openssl-dev libexpat1-dev zsync libglib2.0-dev \
-                libzstd-dev liblzma-dev libgpgme-dev libgcrypt20-dev gnupg \
-                libpng-dev libjpeg-dev cimg-dev
-
-              # Install a newer CMake (>=3.20) than Ubuntu 20.04 provides
-              arch=$(uname -m)
-              case "$arch" in
-                x86_64)
-                  cmUrl=https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-linux-x86_64.sh
-                  cmSha="$CMAKE_LINUX_X86_64_SHA256"
-                  ;;
-                aarch64)
-                  cmUrl=https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-linux-aarch64.sh
-                  cmSha="$CMAKE_LINUX_AARCH64_SHA256"
-                  ;;
-                *) echo "Unsupported arch: $arch" >&2; exit 1 ;;
-              esac
-              wget -qO /tmp/cmake.sh "$cmUrl"
-              printf "%s  /tmp/cmake.sh\n" "$cmSha" | sha256sum -c -
-              chmod +x /tmp/cmake.sh
-              /tmp/cmake.sh --skip-license --prefix=/usr/local
-              cmake --version
-
-              # The runtime the AppImage starts with. linuxdeploy gets it below as LDAI_RUNTIME_FILE;
-              # without that, appimagetool downloads the current one unchecked.
-              runtimePin="APPIMAGE_RUNTIME_${arch^^}_SHA256"
-              /work/tools/fetch-pinned-file.sh "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$arch" "${!runtimePin}" /tmp/appimage-runtime
-
-              : "${MBE_SHA:?MBE_SHA not set}"
-              : "${CODEC2_SHA:?CODEC2_SHA not set}"
-              : "${RTLSDR_SHA:?RTLSDR_SHA not set}"
-              : "${SOAPY_SDR_SHA:?SOAPY_SDR_SHA not set}"
-              : "${SOAPY_SDR_RUNTIME_ROOT:?SOAPY_SDR_RUNTIME_ROOT not set}"
-              : "${OPENSSL_SHA:?OPENSSL_SHA not set}"
-              mbe_sha="$MBE_SHA"
-              codec2_sha="$CODEC2_SHA"
-              rtlsdr_sha="$RTLSDR_SHA"
-              airspy_sha="$AIRSPY_SHA"
-              soapy_sdr_sha="$SOAPY_SDR_SHA"
-              soapy_sdr_root="$SOAPY_SDR_RUNTIME_ROOT"
-              openssl_sha="$OPENSSL_SHA"
-
-              mkdir -p "$CCACHE_DIR"
-              export CCACHE_BASEDIR=/work
-              export CCACHE_NOHASHDIR=true
-              export CCACHE_SLOPPINESS=time_macros
-              export CC="ccache gcc"
-              export CXX="ccache g++"
-              ccache --version || ccache -V
-              ccache --zero-stats || ccache -z || true
-              ccache --set-config=max_size=1G || ccache -M 1G || true
-              ccache --set-config=compression=true || ccache -o compression=true || true
-
-              DEPS="${DEPS_DIR:-/opt/deps}"
-              mkdir -p "$DEPS"
-              export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$DEPS/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
-              export CMAKE_PREFIX_PATH="$DEPS:${CMAKE_PREFIX_PATH:-}"
-              export LD_LIBRARY_PATH="$DEPS/lib:$DEPS/lib64:${LD_LIBRARY_PATH:-}"
-
-              build_openssl() {
-                sha="$1"
-                mf="$DEPS/.manifest"
-                if { [ -f "$DEPS/lib/pkgconfig/libcrypto.pc" ] || [ -f "$DEPS/lib64/pkgconfig/libcrypto.pc" ]; } &&
-                   [ -f "$mf" ] && grep -q "^openssl_sha=${sha}$" "$mf"; then
-                  echo "Using cached OpenSSL in $DEPS"
-                  return
-                fi
-
-                /work/tools/fetch-pinned-git.sh https://github.com/openssl/openssl.git "$sha" /tmp/openssl
-                build_arch=$(uname -m)
-                case "$build_arch" in
-                  x86_64) openssl_target=linux-x86_64 ;;
-                  aarch64) openssl_target=linux-aarch64 ;;
-                  *) echo "Unsupported OpenSSL arch: $build_arch" >&2; exit 1 ;;
-                esac
-                (
-                  cd /tmp/openssl
-                  if ! ./Configure "$openssl_target" shared no-tests --prefix="$DEPS" --openssldir="$DEPS/ssl" \
-                    > /tmp/openssl-configure.log 2>&1; then
-                    tail -200 /tmp/openssl-configure.log >&2 || true
-                    exit 1
-                  fi
-                  if ! make -s -j"$(nproc)" > /tmp/openssl-build.log 2>&1; then
-                    tail -200 /tmp/openssl-build.log >&2 || true
-                    exit 1
-                  fi
-                  if ! make -s install_sw > /tmp/openssl-install.log 2>&1; then
-                    tail -200 /tmp/openssl-install.log >&2 || true
-                    exit 1
-                  fi
-                )
-              }
-
-              # An optional sixth argument names the dsd-neo patch series for the
-              # library (tools/usb_dependency_patches.sh). It is applied between the
-              # fetch and the configure, and its digest is recorded in the manifest
-              # next to the SHA as <name>_patches, so a cached build made from other
-              # patches is rebuilt.
-              build_dep() {
-                repo="$1" sha="$2" name="$3" mf_key="$4" cmake_opts="$5" patches="${6:-}"
-                dst="$DEPS/lib/pkgconfig/${name}.pc"
-                dst64="$DEPS/lib64/pkgconfig/${name}.pc"
-                mf="$DEPS/.manifest"
-                patch_line=""
-                if [ -n "$patches" ]; then
-                  patch_line="${mf_key%_sha}_patches=$(/work/tools/usb_dependency_patches.sh digest "$patches")"
-                fi
-                if [ -f "$dst" ] || [ -f "$dst64" ]; then
-                  if [ -f "$mf" ] && grep -q "^${mf_key}=${sha}$" "$mf" &&
-                     { [ -z "$patch_line" ] || grep -Fxq "$patch_line" "$mf"; }; then
-                    echo "Using cached ${name} in $DEPS"
-                    return
-                  fi
-                  echo "Cached ${name} does not match desired SHA or patches; rebuilding"
-                fi
-                /work/tools/fetch-pinned-git.sh "$repo" "$sha" "/tmp/${name}"
-                if [ -n "$patches" ]; then
-                  /work/tools/usb_dependency_patches.sh apply "$patches" "/tmp/${name}"
-                fi
-                cmake -S "/tmp/${name}" -B "/tmp/${name}/build" -G Ninja \
-                  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX="$DEPS" $cmake_opts
-                cmake --build "/tmp/${name}/build" -j
-                cmake --install "/tmp/${name}/build"
-              }
-
-              build_openssl "$openssl_sha"
-              build_dep https://github.com/arancormonk/mbelib-neo "$mbe_sha" libmbe-neo mbe_sha "-DMBELIB_ENABLE_NATIVE=OFF"
-              build_dep https://github.com/arancormonk/codec2 "$codec2_sha" codec2 codec2_sha ""
-              build_dep https://github.com/arancormonk/rtl-sdr "$rtlsdr_sha" librtlsdr rtlsdr_sha "-DDETACH_KERNEL_DRIVER=ON" librtlsdr
-              build_dep https://github.com/airspy/airspyone_host "$airspy_sha" libairspy airspy_sha "-DINSTALL_UDEV_RULES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5" libairspy
-              build_dep https://github.com/pothosware/SoapySDR "$soapy_sdr_sha" SoapySDR soapy_sdr_sha \
-                "-DENABLE_APPS=OFF -DENABLE_TESTS=OFF -DENABLE_DOCS=OFF -DENABLE_PYTHON=OFF -DENABLE_PYTHON3=OFF -DSOAPY_SDR_ROOT=$soapy_sdr_root -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-
-              mf="$DEPS/.manifest"
-              {
-                echo "mbe_sha=$mbe_sha"
-                echo "codec2_sha=$codec2_sha"
-                echo "rtlsdr_sha=$rtlsdr_sha"
-                echo "airspy_sha=$airspy_sha"
-                echo "airspy_patches=$(/work/tools/usb_dependency_patches.sh digest libairspy)"
-                echo "rtlsdr_patches=$(/work/tools/usb_dependency_patches.sh digest librtlsdr)"
-                echo "soapy_sdr_sha=$soapy_sdr_sha"
-                echo "soapy_sdr_root=$soapy_sdr_root"
-                echo "openssl_sha=$openssl_sha"
-                echo "image_ref=${{ steps.dep-shas.outputs.image_ref }}"
-                echo "cmake_sha=${{ steps.dep-shas.outputs.cmake_sha }}"
-                echo "updated=$(date -u +%FT%TZ)"
-              } > "$mf"
-
-              pkg-config --modversion SoapySDR || true
-              soapy_modules_cpp="/tmp/SoapySDR/build/lib/Modules.cpp"
-              if [ -f "$soapy_modules_cpp" ]; then
-                if ! grep -Fq "return \"$soapy_sdr_root\";" "$soapy_modules_cpp"; then
-                  echo "ERROR: SoapySDR generated module loader does not use root $soapy_sdr_root" >&2
-                  exit 1
-                fi
-              fi
-
-              # Shipped binaries target the baseline CPU; aarch64 runs under QEMU user
-              # emulation, which CMake does not see as cross-compiling.
-              cmake -S . -B build/appimage -G Ninja -DCMAKE_BUILD_TYPE=Release -DDSD_ENABLE_LTO=OFF \
-                -DDSD_ENABLE_NATIVE=OFF -DDSD_ENABLE_QT_UI=OFF \
-                -DDSD_REQUIRE_RTLSDR=ON -DDSD_REQUIRE_SOAPYSDR=ON -DDSD_REQUIRE_AIRSPY=ON \
-                -DOPENSSL_ROOT_DIR="$DEPS" \
-                -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF
-              cmake --build build/appimage -j
-              ./build/appimage/apps/dsd-cli/dsd-neo -h || true
-
-              # The libairspy and librtlsdr dsd-neo loads are the patched builds in $DEPS.
-              linked_lib() {
-                path=$(ldd build/appimage/apps/dsd-cli/dsd-neo | while read -r soname _ resolved _; do
-                  case "$soname" in "$1".so*) echo "$resolved"; break ;; esac
-                done)
-                case "$path" in
-                  "$DEPS"/*) echo "$path" ;;
-                  *) echo "ERROR: dsd-neo loads $1 from \"$path\", not from $DEPS" >&2; return 1 ;;
-                esac
-              }
-              airspy_lib=$(linked_lib libairspy)
-              rtlsdr_lib=$(linked_lib librtlsdr)
-              /work/tools/check_patched_usb_libs.sh --airspy "$airspy_lib" --rtlsdr "$rtlsdr_lib"
-              /work/tools/check_release_hardening.sh /work/build/appimage/apps/dsd-cli/dsd-neo /work/build/appimage
-
-              rm -rf AppDir
-              cmake --install build/appimage --prefix AppDir/usr
-
-              docdir="AppDir/usr/share/doc/dsd-neo"
-              # The bundled librtlsdr is GPL-2.0-or-later and built here with the dsd-neo patches.
-              cp -f android/third_party/librtlsdr/COPYING "$docdir/licenses/librtlsdr-GPL-2.0-or-later.txt"
-              cp -f packaging/librtlsdr-PATCHES.txt "$docdir/licenses/librtlsdr-PATCHES.txt"
-              # The bundled libcrypto is OpenSSL 3.5 from OPENSSL_SHA, not the vcpkg 3.6.5 the
-              # licenses/OpenSSL-NOTICES.txt holders describe (legal/components.json: appimage-openssl).
-              cp -f packaging/appimage/OpenSSL-3.5-NOTICES.txt "$docdir/licenses/OpenSSL-3.5-NOTICES.txt"
-              required=(LICENSE COPYRIGHT THIRD_PARTY.md licenses/pffft-neo-README.md licenses/pffft-neo-LICENSE.txt licenses/pffft-LICENSE.txt licenses/LicenseRef-PFFFT.txt licenses/tetra_crypto-LICENSE.txt licenses/libairspy-LICENSE.txt licenses/librtlsdr-GPL-2.0-or-later.txt licenses/librtlsdr-PATCHES.txt licenses/librtlsdr-NOTICES.txt licenses/codec2-LGPL-2.1.txt licenses/codec2-NOTICES.txt licenses/LicenseRef-codec2-varicode.txt legal/status.md legal/components.json licenses/ISC.txt licenses/Unlicense.txt licenses/gqrx-scanner-MIT.txt licenses/BSL-1.0.txt licenses/SoapySDR-COPYRIGHT.txt licenses/OpenSSL-3.5-NOTICES.txt licenses/Apache-2.0.txt licenses/OpenSSL-AUTHORS.md licenses/LicenseRef-OpenSSL-KISA-SEED.txt licenses/LicenseRef-BCH3-Noncommercial.txt licenses/LicenseRef-Simon-Rockliff.txt licenses/mbelib-neo/ISC.txt licenses/mbelib-neo/LicenseRef-ETSI-EN-300-395-2-data.txt licenses/mbelib-neo/legal/status.md licenses/mbelib-neo/legal/patents.md)
-              for f in "${required[@]}"; do
-                if [ ! -f "$docdir/$f" ]; then
-                  echo "ERROR: missing required license file: $docdir/$f" >&2
-                  exit 1
-                fi
-              done
-
-              mkdir -p AppDir/usr/share/applications
-              cp -f packaging/appimage/dsd-neo.desktop AppDir/usr/share/applications/
-              mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
-              src_icon="images/dsd-neo.png"; [ -f "$src_icon" ] || src_icon="images/dsd-neo_const_view.png"
-              # Normalize to a valid square icon size
-              convert "$src_icon" -resize 256x256^ -gravity center -extent 256x256 PNG32:/work/AppDir/usr/share/icons/hicolor/256x256/apps/dsd-neo.png
-
-              host_multiarch="$(gcc -dumpmachine)"
-              soapy_abi="$(sed -n "s/^#define SOAPY_SDR_ABI_VERSION \"\\([^\"]*\\)\"/\\1/p" "$DEPS/include/SoapySDR/Version.h" | head -n1)"
-              if [ -z "$soapy_abi" ]; then
-                echo "ERROR: could not read SoapySDR ABI version" >&2
-                exit 1
-              fi
-              mkdir -p AppDir/apprun-hooks
-              cat > AppDir/apprun-hooks/10-soapy-module-path.sh <<EOF
-              soapy_module_paths="/usr/lib/${host_multiarch}/SoapySDR/modules${soapy_abi}:/usr/local/lib/${host_multiarch}/SoapySDR/modules${soapy_abi}:/usr/lib64/SoapySDR/modules${soapy_abi}:/usr/local/lib64/SoapySDR/modules${soapy_abi}:/usr/lib/SoapySDR/modules${soapy_abi}:/usr/local/lib/SoapySDR/modules${soapy_abi}"
-              if [ -n "\${SOAPY_SDR_PLUGIN_PATH:-}" ]; then
-                export SOAPY_SDR_PLUGIN_PATH="\${SOAPY_SDR_PLUGIN_PATH}:\${soapy_module_paths}"
-              else
-                export SOAPY_SDR_PLUGIN_PATH="\${soapy_module_paths}"
-              fi
-              unset soapy_module_paths
-          EOF
-
-              export OUTPUT="/work/${{ steps.names.outputs.OUT }}"
-              mkdir -p "$(dirname "$OUTPUT")"
-              export PATH="/usr/local/bin:$PATH"
-
-              # Helper projects have nested CMake logic; use plain compilers here to avoid recursive ccache wrappers.
-              export CC=gcc
-              export CXX=g++
-              cmake_common_opts=(
-                -G Ninja
-                -DCMAKE_BUILD_TYPE=Release
-                -DCMAKE_C_COMPILER=gcc
-                -DCMAKE_CXX_COMPILER=g++
-                # linuxdeploy and its AppImage plugin declare CMake minimums that CMake 4 rejects.
-                -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-              )
-
-              echo "Building native appimagetool from pinned source..."
-              /work/tools/fetch-pinned-git.sh https://github.com/AppImage/appimagetool.git "$APPIMAGETOOL_SHA" /tmp/appimagetool
-              cmake -S /tmp/appimagetool -B /tmp/appimagetool/build "${cmake_common_opts[@]}"
-              cmake --build /tmp/appimagetool/build --target appimagetool -j
-              install -m0755 /tmp/appimagetool/build/src/appimagetool /usr/local/bin/appimagetool
-
-              echo "Building native linuxdeploy from pinned source..."
-              /work/tools/fetch-pinned-git.sh https://github.com/linuxdeploy/linuxdeploy.git "$LINUXDEPLOY_SHA" /tmp/linuxdeploy
-              git -C /tmp/linuxdeploy submodule update --init --recursive
-              git -C /tmp/linuxdeploy submodule status --recursive
-              /work/tools/ci_pin_linuxdeploy_excludelist.sh /tmp/linuxdeploy
-              cmake -S /tmp/linuxdeploy -B /tmp/linuxdeploy/build "${cmake_common_opts[@]}" \
-                -DBUILD_TESTING=OFF -DBUILD_TESTS=OFF -DENABLE_UNIT_TESTS=OFF -DENABLE_TESTS=OFF \
-                -DLINUXDEPLOY_BUILD_TESTS=OFF
-              cmake --build /tmp/linuxdeploy/build -j
-              if [ -f /tmp/linuxdeploy/build/bin/linuxdeploy ]; then
-                install -m0755 /tmp/linuxdeploy/build/bin/linuxdeploy /usr/local/bin/linuxdeploy
-              elif [ -f /tmp/linuxdeploy/build/src/linuxdeploy ]; then
-                install -m0755 /tmp/linuxdeploy/build/src/linuxdeploy /usr/local/bin/linuxdeploy
-              else
-                echo "linuxdeploy binary not found after build" >&2
-                find /tmp/linuxdeploy/build -maxdepth 3 -type f -name linuxdeploy -print >&2
-                exit 1
-              fi
-
-              echo "Building native linuxdeploy-plugin-appimage from pinned source..."
-              /work/tools/fetch-pinned-git.sh https://github.com/linuxdeploy/linuxdeploy-plugin-appimage.git "$LINUXDEPLOY_PLUGIN_APPIMAGE_SHA" /tmp/linuxdeploy-plugin-appimage
-              git -C /tmp/linuxdeploy-plugin-appimage submodule update --init --recursive
-              git -C /tmp/linuxdeploy-plugin-appimage submodule status --recursive || true
-              cmake -S /tmp/linuxdeploy-plugin-appimage -B /tmp/linuxdeploy-plugin-appimage/build "${cmake_common_opts[@]}" \
-                -DBUILD_TESTING=OFF
-              cmake --build /tmp/linuxdeploy-plugin-appimage/build -j
-              if [ -f /tmp/linuxdeploy-plugin-appimage/build/bin/linuxdeploy-plugin-appimage ]; then
-                install -m0755 /tmp/linuxdeploy-plugin-appimage/build/bin/linuxdeploy-plugin-appimage /usr/local/bin/linuxdeploy-plugin-appimage
-              elif [ -f /tmp/linuxdeploy-plugin-appimage/build/src/linuxdeploy-plugin-appimage ]; then
-                install -m0755 /tmp/linuxdeploy-plugin-appimage/build/src/linuxdeploy-plugin-appimage /usr/local/bin/linuxdeploy-plugin-appimage
-              elif [ -f /tmp/linuxdeploy-plugin-appimage/build/linuxdeploy-plugin-appimage ]; then
-                install -m0755 /tmp/linuxdeploy-plugin-appimage/build/linuxdeploy-plugin-appimage /usr/local/bin/linuxdeploy-plugin-appimage
-              else
-                echo "linuxdeploy-plugin-appimage binary not found after build" >&2
-                find /tmp/linuxdeploy-plugin-appimage/build -maxdepth 3 -type f -name linuxdeploy-plugin-appimage -print >&2
-                exit 1
-              fi
-
-              echo "linuxdeploy version: $(/usr/local/bin/linuxdeploy --version || true)"
-              echo "appimagetool version: $(/usr/local/bin/appimagetool --version || true)"
-              LDAI_RUNTIME_FILE=/tmp/appimage-runtime /usr/local/bin/linuxdeploy \
-                --appdir /work/AppDir \
-                -e /work/AppDir/usr/bin/dsd-neo \
-                -d /work/packaging/appimage/dsd-neo.desktop \
-                -i /work/AppDir/usr/share/icons/hicolor/256x256/apps/dsd-neo.png \
-                --output appimage
-              # The libairspy and librtlsdr the AppImage bundles are the patched builds.
-              bundled_lib() {
-                found=$(find /work/AppDir/usr/lib -maxdepth 1 -type f -name "$1.so*")
-                if [ -z "$found" ] || [ "$(printf "%s\n" "$found" | wc -l)" -ne 1 ]; then
-                  echo "ERROR: the AppDir must bundle exactly one $1, not: $found" >&2
-                  return 1
-                fi
-                echo "$found"
-              }
-              /work/tools/check_patched_usb_libs.sh \
-                --airspy "$(bundled_lib libairspy)" --rtlsdr "$(bundled_lib librtlsdr)"
-              # Ensure the expected output file exists
-              if [ ! -s "/work/${{ steps.names.outputs.OUT }}" ]; then
-                echo "ERROR: AppImage output not produced at /work/${{ steps.names.outputs.OUT }}" >&2
-                echo "Contents of current dir:" >&2
-                ls -la >&2
-                exit 1
-              fi
-
-              echo "ccache stats:"
-              ccache -s || true
-            '
+          cat "$APPIMAGE_FILE.qt-source.txt"
+          python3 tools/qt_source_directions.py links --directions "$APPIMAGE_FILE.qt-source.txt"
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.names.outputs.ART }}
-          path: ${{ steps.names.outputs.OUT }}
+          path: |
+            ${{ steps.names.outputs.OUT }}
+            ${{ steps.names.outputs.OUT }}.qt-source.txt
+          if-no-files-found: error
           retention-days: 7
       - name: Generate artifact SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -690,6 +267,7 @@ jobs:
           set -euo pipefail
           test -f "${{ steps.names.outputs.OUT }}"
           test -f "${{ steps.names.outputs.OUT }}.spdx.json"
+          test -s "${{ steps.names.outputs.OUT }}.qt-source.txt"
       - name: Wait for release metadata
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -712,6 +290,7 @@ jobs:
           gh release upload "${RELEASE_TAG}" \
             "${APPIMAGE_PATH}" \
             "${SBOM_PATH}" \
+            "${APPIMAGE_PATH}.qt-source.txt" \
             --repo "${RELEASE_REPOSITORY}" \
             --clobber
       - name: Upload nightly assets (overwrite)
@@ -728,6 +307,7 @@ jobs:
           files: |
             ${{ steps.names.outputs.OUT }}
             ${{ steps.names.outputs.OUT }}.spdx.json
+            ${{ steps.names.outputs.OUT }}.qt-source.txt
           overwrite_files: true
           fail_on_unmatched_files: true
           token: ${{ github.token }}

@@ -24,7 +24,7 @@ report_violation() {
 # The AppImage runtime has no newer dated release, so its "continuous" build is allowed
 # where the same command checks it against a pinned SHA256.
 continuous_downloads=$(
-  rg -n 'releases/download/continuous' .github/workflows tools \
+  rg -n 'releases/download/continuous' .github/workflows tools packaging \
     --glob '!tools/check_workflow_download_pins.sh' |
     grep -Ev '^[^:]+:[0-9]+:[[:space:]]*/work/tools/fetch-pinned-file[.]sh "https://github[.]com/AppImage/type2-runtime/releases/download/continuous/runtime-[$]arch" "[$][{]!runtimePin[}]" /tmp/appimage-runtime$' ||
     true
@@ -32,7 +32,7 @@ continuous_downloads=$(
 report_violation "Mutable GitHub release download URL detected:" "$continuous_downloads"
 
 appimage_downloads=$(
-  rg -n 'wget[^\n]*(AppImage|linuxdeploy)' .github/workflows tools \
+  rg -n '(wget|curl)[^\n]*(AppImage|linuxdeploy)' .github/workflows tools packaging \
     --glob '!tools/check_workflow_download_pins.sh' ||
     true
 )
@@ -40,7 +40,7 @@ report_violation "Downloaded executable AppImage helper detected; build helper t
   "$appimage_downloads"
 
 floating_appimage_images=$(
-  rg -n '(ubuntu:20[.]04|public[.]ecr[.]aws/lts/ubuntu:20[.]04)' .github/workflows tools/ci-dependency-pins.env \
+  rg -n '(ubuntu:2[02][.]04|public[.]ecr[.]aws/lts/ubuntu:20[.]04)' .github/workflows tools/ci-dependency-pins.env packaging \
     --glob '!tools/check_workflow_download_pins.sh' |
     grep -v '@sha256:' ||
     true
@@ -49,7 +49,7 @@ report_violation "Digestless AppImage container image reference detected:" "$flo
 
 floating_ci_images=$(
   rg -n '(archlinux:base-devel|tonistiigi/binfmt|ghcr[.]io/(gitleaks/gitleaks|google/osv-scanner):)' \
-    .github/workflows tools \
+    .github/workflows tools packaging \
     --glob '!tools/check_workflow_download_pins.sh' |
     grep -v '@sha256:' ||
     true
@@ -58,7 +58,7 @@ report_violation "Digestless CI container image reference detected:" "$floating_
 
 floating_install_images=$(
   rg -n '(ubuntu:(24|26)[.]04|debian:(12|13)|fedora:45|rockylinux/rockylinux:10|almalinux:10|quay[.]io/centos/centos:stream10|opensuse/(leap:16[.]1|tumbleweed:latest)|alpine:3[.]24)' \
-    .github/workflows tools \
+    .github/workflows tools packaging \
     --glob '!tools/check_workflow_download_pins.sh' |
     grep -v '@sha256:' ||
     true
@@ -70,8 +70,8 @@ report_violation "Digestless Linux install-matrix container image reference dete
 # options before the subcommand and shell backslash continuations included, and so does
 # a step name or comment saying it. Limit: lines a YAML folded scalar (run: >) joins are
 # not joined here; no workflow refreshes apt in one.
-bare_apt_updates=$(rg -nU '\bapt(-get)?(?:[ \t]|\\\n)(?:[^\n]*\\\n)*[^\n]*\bupdate\b' .github/workflows || true)
-report_violation "Bare apt-get update in a workflow; run tools/ci_apt_update.sh, which retries a mirror sync race:" \
+bare_apt_updates=$(rg -nU '\bapt(-get)?(?:[ \t]|\\\n)(?:[^\n]*\\\n)*[^\n]*\bupdate\b' .github/workflows packaging || true)
+report_violation "Bare apt-get update in a workflow or a packaging script; run tools/ci_apt_update.sh, which retries a mirror sync race:" \
   "$bare_apt_updates"
 
 # dl.google.com sometimes ends an SDK package download early and sdkmanager fails on the
@@ -88,6 +88,8 @@ source tools/ci-dependency-pins.env
 for var in \
   APPIMAGE_UBUNTU_2004_AMD64_IMAGE \
   APPIMAGE_UBUNTU_2004_ARM64_IMAGE \
+  APPIMAGE_UBUNTU_2204_AMD64_IMAGE \
+  APPIMAGE_UBUNTU_2404_ARM64_IMAGE \
   ARCHLINUX_BASE_DEVEL_IMAGE \
   INSTALL_UBUNTU_2604_IMAGE \
   INSTALL_UBUNTU_2404_IMAGE \
@@ -100,7 +102,6 @@ for var in \
   INSTALL_OPENSUSE_LEAP_161_IMAGE \
   INSTALL_OPENSUSE_TUMBLEWEED_IMAGE \
   INSTALL_ALPINE_324_IMAGE \
-  TONISTIIGI_BINFMT_IMAGE \
   GITLEAKS_IMAGE \
   OSV_SCANNER_IMAGE; do
   value=${!var:-}
@@ -681,11 +682,13 @@ for var in CMAKE_LINUX_X86_64_SHA256 CMAKE_LINUX_AARCH64_SHA256 KOTLIN_COMPILER_
   fi
 done
 
-if rg -q 'cmake-[0-9][^[:space:]]+-linux-[^[:space:]]+[.]sh' .github/workflows/linux-appimage.yaml &&
-  ! rg -q 'sha256sum[[:space:]]+-c[[:space:]]+-' .github/workflows/linux-appimage.yaml; then
-  echo "CMake installer download in linux-appimage workflow must be verified with sha256sum -c - before execution." >&2
-  failed=1
-fi
+# The AppImage's containers install CMake with an executable installer.
+while IFS= read -r file; do
+  if ! rg -q 'sha256sum[[:space:]]+-c[[:space:]]+-' "$file"; then
+    echo "CMake installer download in $file must be verified with sha256sum -c - before execution." >&2
+    failed=1
+  fi
+done < <(rg -l 'cmake-[0-9][^[:space:]]+-linux-[^[:space:]]+[.]sh' .github/workflows packaging || true)
 
 if [[ ! "${APPIMAGE_EXCLUDELIST_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
   echo "APPIMAGE_EXCLUDELIST_SHA must be a full commit SHA; got '${APPIMAGE_EXCLUDELIST_SHA:-}'." >&2

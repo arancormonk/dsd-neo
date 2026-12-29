@@ -209,8 +209,8 @@ class SourceDirections(unittest.TestCase):
         # One of Qt's archives stands for its checksum file too, and a busy server is asked again.
         result = links(f"- qtbase: {base}/archive/qt/a.tar.xz\nat {base}/list:\n- {base}/busy.tgz\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(asked, ["/archive/qt/a.tar.xz", "/archive/qt/a.tar.xz.sha256", "/list", "/busy.tgz",
-                                 "/busy.tgz"])
+        self.assertEqual(sorted(asked), ["/archive/qt/a.tar.xz", "/archive/qt/a.tar.xz.sha256", "/busy.tgz",
+                                         "/busy.tgz", "/list"])
         result = links(f"{base}/here\n{base}/gone.tgz\n")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertRegex(result.stderr, re.escape(f"{base}/gone.tgz: ") + ".*404")

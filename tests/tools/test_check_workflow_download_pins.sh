@@ -32,7 +32,9 @@ mkdir -p "$REPO/tools" "$REPO/.github/workflows"
 git -C "$REPO" init -q
 cp "$ROOT_DIR/tools/check_workflow_download_pins.sh" "$REPO/tools/"
 cp "$ROOT_DIR/tools/ci-dependency-pins.env" "$REPO/tools/"
-: > "$REPO/.github/workflows/linux-appimage.yaml"
+# Where the packaging scripts are that download for the AppImage's containers.
+packaging="$REPO/packaging/appimage"
+mkdir -p "$packaging"
 
 # shellcheck source=tools/ci-dependency-pins.env
 # shellcheck disable=SC1091
@@ -123,16 +125,19 @@ if ! grep -qF "Kotlin compiler download in .github/workflows/ci.yaml must be ver
   cat "$WORK/kotlin_unverified.out" >&2
 fi
 
-# run_appimage_case NAME SED_SCRIPT MESSAGE: the real linux-appimage workflow edited by
-# SED_SCRIPT must fail with MESSAGE, or pass when MESSAGE is empty.
-appimage="$REPO/.github/workflows/linux-appimage.yaml"
+# run_appimage_case NAME FILE SED_SCRIPT MESSAGE: the AppImage's packaging scripts, FILE of them edited by SED_SCRIPT,
+# must fail with MESSAGE, or pass when MESSAGE is empty.
 run_appimage_case() {
-  local name="$1" edit="$2" message="$3"
-  sed "$edit" "$ROOT_DIR/.github/workflows/linux-appimage.yaml" > "$appimage"
+  local name="$1" file="$2" edit="$3" message="$4"
+  cp "$ROOT_DIR"/packaging/appimage/*.sh "$packaging/"
+  sed "$edit" "$ROOT_DIR/packaging/appimage/$file" > "$packaging/$file"
+  if [[ -n "$edit" ]] && cmp -s "$ROOT_DIR/packaging/appimage/$file" "$packaging/$file"; then
+    fail "$name: the edit changes nothing in $file"
+  fi
   run_case "$name" "$pinned"
   if [[ -z "$message" ]]; then
     if [[ $rc -ne 0 ]]; then
-      fail "$name: the linux-appimage workflow failed the check"
+      fail "$name: the packaging scripts failed the check"
       cat "$WORK/$name.out" >&2
     fi
   elif [[ $rc -eq 0 ]] || ! grep -qF "$message" "$WORK/$name.out"; then
@@ -140,18 +145,25 @@ run_appimage_case() {
     cat "$WORK/$name.out" >&2
   fi
 }
-run_appimage_case appimage_pinned '' ''
-run_appimage_case runtime_unchecked 's|/work/tools/fetch-pinned-file.sh \(.*\) "[$]{!runtimePin}" |wget \1 -O |' \
+run_appimage_case appimage_pinned build_window.sh '' ''
+run_appimage_case runtime_unchecked build_window.sh \
+  's|/work/tools/fetch-pinned-file.sh \(.*\) "[$]{!runtimePin}" |wget \1 -O |' \
   "Mutable GitHub release download URL detected"
+run_appimage_case cmake_unchecked container_lib.sh '/sha256sum -c -/d' \
+  "CMake installer download in packaging/appimage/container_lib.sh must be verified"
+run_appimage_case bare_apt_update container_lib.sh 's|/work/tools/ci_apt_update.sh|apt-get update|' \
+  "Bare apt-get update in a workflow or a packaging script"
+run_appimage_case digestless_image build_appimage.sh 's|window_image=[$]APPIMAGE_UBUNTU_2204_AMD64_IMAGE|window_image=ubuntu:22.04|' \
+  "Digestless AppImage container image reference detected"
 
 # The exclude list's revision is a commit, never a branch.
 for revision in "" master; do
   sed "s/^APPIMAGE_EXCLUDELIST_SHA=.*/APPIMAGE_EXCLUDELIST_SHA=$revision/" \
     "$ROOT_DIR/tools/ci-dependency-pins.env" > "$REPO/tools/ci-dependency-pins.env"
-  run_appimage_case "excludelist_revision_$revision" '' "APPIMAGE_EXCLUDELIST_SHA must be a full commit SHA"
+  run_appimage_case "excludelist_revision_$revision" build_window.sh '' "APPIMAGE_EXCLUDELIST_SHA must be a full commit SHA"
 done
 cp "$ROOT_DIR/tools/ci-dependency-pins.env" "$REPO/tools/"
-: > "$appimage"
+rm -f "$packaging"/*.sh
 
 # run_credentials_case NAME: the workflow on stdin replaces ci.yaml; the verdict is
 # left in rc and the output in $WORK/NAME.out.

@@ -1,9 +1,10 @@
-OpenSSL (https://www.openssl.org) copyright notices for the libcrypto the Linux AppImage carries
-(usr/lib/libcrypto.so.3): release 3.5.9 (tag openssl-3.5.9, commit
+OpenSSL (https://www.openssl.org) copyright notices for the libraries the Linux AppImage carries,
+libcrypto (usr/lib/libcrypto.so.3 for the terminal program, usr/gui/lib/libcrypto.so.3 for the
+window) and libssl (usr/gui/lib/libssl.so.3): release 3.5.9 (tag openssl-3.5.9, commit
 45e844fa2a14ec92d146bd8f5778ac130b6625fb, the OPENSSL_SHA pin in tools/ci-dependency-pins.env),
 built by the AppImage job for linux-x86_64 and linux-aarch64 with OpenSSL's default options plus
-shared and no-tests. The AppImage carries libcrypto only: no libssl, and neither the engines nor the
-legacy provider, which this build makes as separate modules. The holder list below is the union of
+shared and no-tests. The AppImage carries neither the engines nor the legacy provider, which this
+build makes as separate modules. The holder list below is the union of
 the sources the two architectures can compile; a file one of them does not compile (the x86_64
 assembly on aarch64 and the reverse) stays listed. OpenSSL is under the Apache License 2.0,
 Apache-2.0.txt; OpenSSL-AUTHORS.md (the same AUTHORS.md as release 3.5.9) lists The OpenSSL Project
@@ -49,6 +50,14 @@ Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved
     include/openssl/thread.h
     include/openssl/tls1.h
     include/openssl/x509.h.in
+    ssl/s3_lib.c
+    ssl/ssl_cert.c
+    ssl/ssl_ciph.c
+    ssl/ssl_lib.c
+    ssl/ssl_local.h
+    ssl/statem/statem_clnt.c
+    ssl/statem/statem_lib.c
+    ssl/statem/statem_srvr.c
 Copyright (c) 2004 Kungliga Tekniska Högskolan (Royal Institute of Technology, Stockholm, Sweden).
     crypto/x509/v3_pci.c
     crypto/x509/v3_pcia.c
@@ -58,10 +67,12 @@ Copyright (c) 2004, EdelKey Project. All Rights Reserved.
     crypto/srp/srp_lib.c
     crypto/srp/srp_vfy.c
     include/openssl/srp.h.in
+    ssl/tls_srp.c
 Copyright (c) 2004, Richard Levitte <richard@levitte.org>
     include/internal/o_dir.h
 Copyright (C) 2006, Network Resonance, Inc. Copyright (C) 2011, RTFM, Inc.
     include/openssl/srtp.h
+    ssl/d1_srtp.c
 Copyright (c) 2007 KISA(Korea Information Security Agency). All rights reserved.
     crypto/seed/seed.c
     crypto/seed/seed_local.h
@@ -138,6 +149,18 @@ Copyright 2004-2014, Akamai Technologies. All Rights Reserved.
 Copyright 2005 Nokia. All rights reserved.
     include/openssl/ssl.h.in
     include/openssl/tls1.h
+    ssl/s3_enc.c
+    ssl/s3_lib.c
+    ssl/ssl_asn1.c
+    ssl/ssl_ciph.c
+    ssl/ssl_lib.c
+    ssl/ssl_local.h
+    ssl/ssl_sess.c
+    ssl/ssl_stat.c
+    ssl/ssl_txt.c
+    ssl/statem/statem_clnt.c
+    ssl/statem/statem_srvr.c
+    ssl/t1_enc.c
 Copyright 2006 NTT (Nippon Telegraph and Telephone Corporation) .
     crypto/camellia/camellia.c
     crypto/camellia/cmll_local.h
