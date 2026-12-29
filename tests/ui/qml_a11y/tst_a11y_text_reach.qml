@@ -498,11 +498,23 @@ Item {
                 item.open();
             item.visible = true;
         }
-        // Until no name has changed for a while. One look follows: what is unread then is reported, not tried again.
+        // Until no name has changed for ten ticks of the clock the names follow: SpeechPacer needs a few of its timers'
+        // ticks, one after the other, and a stalled machine lets 100 ms pass without them. One look follows: what is
+        // unread then is reported, not tried again.
+        Timer {
+            id: quietTicks
+            property int left: 0
+            interval: 10
+            repeat: true
+            onTriggered: --left
+        }
         function waitForQuietNames() {
             for (var i = 0; i < 50; ++i) {
                 testContext.startAccessibilityCount();
-                wait(100);
+                quietTicks.left = 10;
+                quietTicks.restart();
+                tryVerify(function () { return quietTicks.left <= 0; }, 20000, "the timers run");
+                quietTicks.stop();
                 var said = testContext.accessibilityCount().types["NameChanged"] || 0;
                 testContext.stopAccessibilityCount();
                 if (!said)
