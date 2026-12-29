@@ -1,3 +1,5 @@
+add_subdirectory(session)
+
 add_library(dsd-neo_app_control STATIC)
 
 target_sources(
@@ -81,6 +83,7 @@ target_include_directories(
 target_link_libraries(
     dsd-neo_app_control
     PUBLIC
+        dsd-neo_session_plan
         dsd-neo_core
         dsd-neo_runtime
         dsd-neo_feature_radio

@@ -1819,6 +1819,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/position_view.h
   CXX
 )
+# What a saved system or a scan list gives a start. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_session_input_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SESSION_INPUT_CXX
+  dsd-neo/app_control/session_input.h
+  CXX
+)
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_core_wav_journal
   HEADERS_PUBLIC_CORE_WAV_JOURNAL
@@ -4921,6 +4928,30 @@ add_test(
     COMMAND dsd-neo_test_app_control_notification_status
 )
 
+# The session plan's text rules without Qt; links that library alone, so nothing it needs can hide in app-control.
+# Compiles c_numeric.cpp itself, with the test hooks, for a "C" locale that cannot be had.
+add_executable(
+    dsd-neo_test_app_control_session_text
+    ui/test_app_control_session_text.cpp
+    ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_session_text
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_app_control_session_text
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/session
+)
+target_link_libraries(
+    dsd-neo_test_app_control_session_text
+    PRIVATE dsd-neo_session_plan
+)
+add_test(
+    NAME APP_CONTROL_SESSION_TEXT
+    COMMAND dsd-neo_test_app_control_session_text
+)
+
 if(DSD_ENABLE_TERMINAL_UI)
     add_executable(
         dsd-neo_test_ui_ncurses_trunk_display_helpers
@@ -6713,6 +6744,26 @@ if(DSD_ENABLE_QT_UI)
     )
     set_target_properties(dsd-neo_test_ui_qt_session_args PROPERTIES AUTOMOC ON)
     add_test(NAME UI_QT_SESSION_ARGS COMMAND dsd-neo_test_ui_qt_session_args)
+
+    # The session plan's text rules and field readings against Qt's own answers.
+    add_executable(
+        dsd-neo_test_ui_qt_session_input
+        ui/test_ui_qt_session_input.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_session_input
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+            ${PROJECT_SOURCE_DIR}/src/app_control/session
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_session_input
+        PRIVATE Qt6::Core dsd-neo_session_plan
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_input)
+    add_test(NAME UI_QT_SESSION_INPUT COMMAND dsd-neo_test_ui_qt_session_input)
 
     # WP-S1: pure scan-list preservation and token screening.
     add_executable(
