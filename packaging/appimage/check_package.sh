@@ -7,13 +7,14 @@
 # programs on systems without any of these.
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "usage: $0 <AppImage> <Qt kit> <terminal program's build tree>" >&2
+if [[ $# -ne 4 ]]; then
+  echo "usage: $0 <AppImage> <Qt kit> <terminal program's build tree> <AppImage runtime>" >&2
   exit 2
 fi
 appimage=$(realpath "$1")
 kit=$2
 build=$3
+runtime=$4
 repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=tools/ci-dependency-pins.env
 source "$repo/tools/ci-dependency-pins.env"
@@ -27,10 +28,23 @@ gui="$root/usr/gui"
 
 python3 "$repo/tools/check_window_package.py" --system linux --root "$root" --plugins "$gui/plugins" \
   --qml "$gui/qml" --core "$gui/lib/libQt6Core.so.6" --kit "$kit" --qt-version "$ANDROID_QT_VERSION"
+# The runtime is the file's own start, not one of the files in it.
+mkdir "$work/runtime"
+python3 "$repo/tools/appimage_libraries.py" runtime --appimage "$appimage" --pinned "$runtime" \
+  --output "$work/runtime/appimage-runtime"
 python3 "$repo/tools/check_release_notices.py" --platform linux --doc-dir "$doc" --build-dir "$build" \
-  --index notice-index.txt --binary-tree "$root" \
+  --index notice-index.txt --binary-tree "$root" --binary-dir "$work/runtime" \
   --require LICENSE COPYRIGHT THIRD_PARTY.md legal/status.md legal/components.json
 cmp "$doc/licenses/Qt-SOURCE.txt" "$appimage.qt-source.txt"
+
+# Another Qt in LD_LIBRARY_PATH must not go before the window's own (DT_RUNPATH would let it).
+while IFS= read -r file; do
+  dynamic=$(readelf --dynamic --wide "$file")
+  if grep -qF '(RUNPATH)' <<< "$dynamic" || ! grep -qF '(RPATH)' <<< "$dynamic"; then
+    echo "ERROR: ${file#"$root/"} finds its libraries by a RUNPATH or not at all, not by an RPATH." >&2
+    exit 1
+  fi
+done < <(find "$gui" -type f \( -name '*.so*' -o -name dsd-neo-gui \))
 
 # Nothing of the window's reaches the terminal program: no Qt, and nothing that asks for a newer glibc than 2.31.
 newest=$(find "$root/usr/bin/dsd-neo" "$root/usr/lib" -type f -exec objdump -T {} + | grep -oE 'GLIBC_[0-9.]+' |

@@ -14,7 +14,7 @@ apt-get install -y --no-install-recommends \
   ca-certificates wget git build-essential ninja-build pkg-config ccache perl python3 \
   libsndfile1-dev libpulse-dev libusb-1.0-0-dev libncurses-dev \
   libcurl4-openssl-dev libexpat1-dev patchelf file \
-  libpng-dev libjpeg-dev
+  libpng-dev libjpeg-dev publicsuffix
 install_cmake
 use_ccache terminal
 /work/packaging/appimage/build_dependencies.sh

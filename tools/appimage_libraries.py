@@ -7,13 +7,16 @@
   collect  run in the container that deployed them: find the Ubuntu package of each library in a folder, see that it is
            that package's file (stripping it and setting its library path leave its code alone), and take the package's
            source, version and copyright text and the addresses of its source files on Launchpad, which keeps every
-           version that Ubuntu published.
+           version that Ubuntu published. libpsl has the Public Suffix List compiled in: that list's package is described
+           too, once the library names the SHA-1 of the installed list.
   notices  put what the containers collected into the package's documentation folder: licenses/Ubuntu-libraries.txt
            names each library with its package and licence, licenses/ubuntu/ has each package's copyright text and the
            common licence texts those point to. Also write the list of sources that tools/qt_source_directions.py takes.
+  runtime  take the runtime off the start of a finished AppImage, where no unpacking shows it, and see that it is the
+           pinned one, so that a record can be asked for it.
 
 A library is only taken as reviewed in packaging/appimage/ubuntu-packages.json: its source package has to be there, with
-the licence of the libraries taken from it, their names for that program, and the SHA-256 of the copyright text that was
+the licence of the libraries taken from it (by Ubuntu release where it differs), their names for that program, and the SHA-256 of the copyright text that was
 read for it. So a new library, or changed terms, stop the build until somebody has looked.
 
 collect runs with the Python 3.8 of Ubuntu 20.04.
@@ -38,6 +41,8 @@ DOC = Path("/usr/share/doc")
 COMMON = Path("/usr/share/common-licenses")
 COMMON_NAME = re.compile(r"/usr/share/common-licenses/([A-Za-z][A-Za-z0-9]*(?:-[0-9]+(?:\.[0-9]+)*)?)")
 SUFFIX = re.compile(r"\.so(\.[0-9]+)*$")
+# Data that a library has compiled in from another package: the package and its file.
+COMPILED_IN = {"libpsl": ("publicsuffix", Path("/usr/share/publicsuffix/public_suffix_list.dat"))}
 LAUNCHPAD = "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles"
 
 
@@ -96,6 +101,29 @@ def source_files(source, version):
     return [f"{LAUNCHPAD}/{source}/{quote(version, safe=':+~')}/{quote(name, safe='+~')}" for name in names]
 
 
+def add_package(packages, package, library, compiled_in=False):
+    """Describe an installed package, unless it is there already, and add a library that is or holds something of it."""
+    source, version = output_of("dpkg-query", "--show", "--showformat=${source:Package} ${source:Version}",
+                                package).split()
+    text = (DOC / package.partition(":")[0] / "copyright").read_text(encoding="utf-8")
+    entry = packages.setdefault(source, {"version": version, "libraries": [], "copyright": [], "compiled_in": compiled_in,
+                                         "sources": source_files(source, version)})
+    if entry["version"] != version:
+        raise LibraryError(f"libraries of {source} are from {entry['version']} and from {version}")
+    entry["libraries"].append(library)
+    if text not in entry["copyright"]:
+        entry["copyright"].append(text)
+
+
+def add_compiled_in(packages, library):
+    """Describe the package whose data a library has compiled in, which names the data by its SHA-1."""
+    package, data = COMPILED_IN[SUFFIX.sub("", library.name)]
+    digest = output_of("sha1sum", str(data)).split()[0]
+    if digest.encode("ascii") not in library.read_bytes():
+        raise LibraryError(f"{library.name} was not built with the {data.name} of the installed {package}")
+    add_package(packages, package, library.name, compiled_in=True)
+
+
 def collect(program, libraries, own, output):
     """Describe the Ubuntu libraries in a folder. One that a folder of @p own has the same build of is not Ubuntu's."""
     ours = {}
@@ -111,17 +139,9 @@ def collect(program, libraries, own, output):
             if not any(same_code(library, path) for path in ours[library.name]):
                 raise LibraryError(f"{library.name} is not the one built from pinned source")
             continue
-        package = owner(library)
-        source, version = output_of("dpkg-query", "--show", "--showformat=${source:Package} ${source:Version}",
-                                    package).split()
-        text = (DOC / package.partition(":")[0] / "copyright").read_text(encoding="utf-8")
-        entry = packages.setdefault(source, {"version": version, "libraries": [], "copyright": [],
-                                             "sources": source_files(source, version)})
-        if entry["version"] != version:
-            raise LibraryError(f"libraries of {source} are from {entry['version']} and from {version}")
-        entry["libraries"].append(library.name)
-        if text not in entry["copyright"]:
-            entry["copyright"].append(text)
+        add_package(packages, owner(library), library.name)
+        if SUFFIX.sub("", library.name) in COMPILED_IN:
+            add_compiled_in(packages, library)
     if not packages:
         raise LibraryError(f"no Ubuntu library in {libraries}")
     named = sorted({name for entry in packages.values() for text in entry["copyright"]
@@ -130,12 +150,18 @@ def collect(program, libraries, own, output):
     record = {"program": program, "release": ubuntu_release(), "packages": packages,
               "common_licenses": {name: (COMMON / name).read_text(encoding="utf-8") for name in named}}
     output.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"The {program} program takes {sum(len(e['libraries']) for e in packages.values())} libraries from "
-          f"{len(packages)} packages of Ubuntu {record['release']}.")
+    taken = [entry["libraries"] for entry in packages.values() if not entry["compiled_in"]]
+    print(f"The {program} program takes {sum(map(len, taken))} libraries from {len(taken)} packages of Ubuntu "
+          f"{record['release']}.")
 
 
 def digest(texts):
     return hashlib.sha256("\0".join(texts).encode("utf-8")).hexdigest()
+
+
+def terms(entry, release):
+    """The licence of the libraries from a package, which can differ between the releases of Ubuntu."""
+    return entry["license"][release] if isinstance(entry["license"], dict) else entry["license"]
 
 
 def unreviewed(records, reviewed):
@@ -165,8 +191,10 @@ def overview(records, reviewed):
     for record in records:
         text += f"\n{PROGRAMS[record['program']]}, from Ubuntu {record['release']}, for the {record['program']} program:\n"
         for source, entry in sorted(record["packages"].items()):
-            text += f"\n{source} {entry['version']}\n  {reviewed[source]['license']}\n"
-            text += "".join(f"  {name}\n" for name in sorted(entry["libraries"]))
+            text += f"\n{source} {entry['version']}\n  {terms(reviewed[source], record['release'])}\n"
+            text += f"  ({reviewed[source]['basis']})\n" if "basis" in reviewed[source] else ""
+            inside = "compiled into " if entry["compiled_in"] else ""
+            text += "".join(f"  {inside}{name}\n" for name in sorted(entry["libraries"]))
     return text
 
 
@@ -180,7 +208,7 @@ def package_text(source, records):
     return "".join(f"{', '.join(names)}\n{'=' * 78}\n\n{text.rstrip()}\n\n\n" for text, names in versions.items())
 
 
-def notices(records, reviewed, doc, sources):
+def notices(records, reviewed, doc, sources, further=()):
     if problems := unreviewed(records, reviewed):
         raise LibraryError(f"{REVIEWED.relative_to(ROOT)} does not cover these libraries:\n  " + "\n  ".join(problems))
     folder = doc / "licenses/ubuntu"
@@ -191,13 +219,24 @@ def notices(records, reviewed, doc, sources):
     for record in records:
         for name, text in record["common_licenses"].items():
             (folder / "common-licenses" / f"{name}.txt").write_text(text, encoding="utf-8")
-    listed = [{"name": source, "version": entry["version"], "license": reviewed[source]["license"],
+    listed = [{"name": source, "version": entry["version"], "license": terms(reviewed[source], record["release"]),
                "sources": entry["sources"]}
               for source in names for record in records if (entry := record["packages"].get(source))]
     # The same version from both containers would be one package's files twice.
     listed = [entry for at, entry in enumerate(listed) if entry not in listed[:at]]
-    sources.write_text(json.dumps(listed, indent=1) + "\n", encoding="utf-8")
+    sources.write_text(json.dumps([*listed, *further], indent=1) + "\n", encoding="utf-8")
     return overview(records, reviewed)
+
+
+def take_runtime(appimage, pinned, output):
+    """Write the runtime of an AppImage to a file: what is before the file system. Refuse another than @p pinned."""
+    size = int(output_of(str(appimage), "--appimage-offset"))
+    with appimage.open("rb") as stream:
+        output.write_bytes(stream.read(size))
+    # appimagetool writes a digest of the whole into the runtime's data, so only its code is still the same.
+    if size != pinned.stat().st_size or not same_code(output, pinned):
+        raise LibraryError(f"{appimage.name} does not start with the pinned runtime")
+    print(f"{appimage.name} starts with the pinned runtime.")
 
 
 def main():
@@ -216,17 +255,25 @@ def main():
     write.add_argument("--doc-dir", type=Path, required=True, help="the package's share/doc/dsd-neo")
     write.add_argument("--overview", type=Path, required=True, help="where the list of libraries goes")
     write.add_argument("--sources", type=Path, required=True, help="where the list of sources goes")
+    write.add_argument("--further-sources", type=Path, help="a list of sources to add, which no container collected")
     write.add_argument("--reviewed", type=Path, default=REVIEWED)
+    runtime = commands.add_parser("runtime", help="take the runtime off a finished AppImage")
+    runtime.add_argument("--appimage", type=Path, required=True)
+    runtime.add_argument("--pinned", type=Path, required=True, help="the runtime it was made with")
+    runtime.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "prune":
             print(f"Removed what nothing asks for: {', '.join(prune(args.root, args.libraries)) or 'nothing'}.")
         elif args.command == "collect":
             collect(args.program, args.libraries, args.own, args.output)
+        elif args.command == "runtime":
+            take_runtime(args.appimage, args.pinned, args.output)
         else:
             records = [json.loads(path.read_text(encoding="utf-8")) for path in args.collected]
             reviewed = json.loads(args.reviewed.read_text(encoding="utf-8"))["packages"]
-            args.overview.write_text(notices(records, reviewed, args.doc_dir, args.sources), encoding="utf-8")
+            further = json.loads(args.further_sources.read_text(encoding="utf-8")) if args.further_sources else []
+            args.overview.write_text(notices(records, reviewed, args.doc_dir, args.sources, further), encoding="utf-8")
     except LibraryError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

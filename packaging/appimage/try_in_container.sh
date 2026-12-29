@@ -11,17 +11,25 @@ mode=$1
 # server of each kind, and what draws without a graphics card.
 install_system() {
   local packages
+  # libX11-xcb is a part of libX11, in a package of its own on some systems.
   if command -v dnf > /dev/null; then
     packages=(libusb1 expat libgpg-error gmp libxcb libX11 util-linux shadow-utils)
     if [[ "$mode" == window ]]; then
-      packages+=(fontconfig freetype libSM libICE libX11-xcb libwayland-client libglvnd-egl libglvnd-glx libglvnd-opengl
+      packages+=(fontconfig freetype libX11-xcb libwayland-client libglvnd-egl libglvnd-glx libglvnd-opengl
         mesa-dri-drivers mesa-libGL mesa-libEGL xorg-x11-server-Xvfb weston xwininfo procps-ng dejavu-sans-fonts)
     fi
     dnf install -y --setopt=install_weak_deps=False "${packages[@]}"
+  elif command -v zypper > /dev/null; then
+    packages=(libusb-1_0-0 libexpat1 libgpg-error0 libgmp10 libcom_err2 libxcb1 libX11-6 util-linux shadow gawk)
+    if [[ "$mode" == window ]]; then
+      packages+=(fontconfig libfreetype6 libX11-xcb1 libwayland-client0 libglvnd Mesa-dri Mesa-libGL1 Mesa-libEGL1
+        xorg-x11-server-Xvfb weston xwininfo procps dejavu-fonts)
+    fi
+    zypper --non-interactive install --no-recommends "${packages[@]}"
   else
     packages=(libusb-1.0-0 libexpat1 libgpg-error0 libgmp10 libxcb1 libx11-6)
     if [[ "$mode" == window ]]; then
-      packages+=(libfontconfig1 libfreetype6 libsm6 libice6 libx11-xcb1 libwayland-client0 libegl1 libgl1 libopengl0
+      packages+=(libfontconfig1 libfreetype6 libx11-xcb1 libwayland-client0 libegl1 libgl1 libopengl0
         libgl1-mesa-dri xvfb weston x11-utils procps fonts-dejavu-core)
     fi
     bash /apt_update.sh
@@ -69,13 +77,15 @@ says_not() {
 
 # The file itself, by its own runtime. A container has no FUSE, so the runtime unpacks it for each start.
 appimage=(env APPIMAGE_EXTRACT_AND_RUN=1 /dsd-neo.AppImage)
-# A start that decodes ends at once: this system has no sound server to listen to.
+# A start that decodes gets as far as the sound server, which this system has not, and ends there.
 decodes=1
+decoding="Failed to open audio input"
 fallback="starting in the terminal instead"
 
 run 0 "the terminal program's help" "${appimage[@]}" -h
 says "Usage: dsd-neo"
 run "$decodes" "no arguments, no display" "${appimage[@]}"
+says "$decoding"
 says_not "window"
 run 1 "--gui, no display" "${appimage[@]}" --gui
 says "this session shows no windows"
@@ -85,10 +95,12 @@ if [[ "$mode" == terminal ]]; then
   run "$decodes" "no arguments, a display" "${appimage[@]}"
   says "the window of this AppImage needs glibc"
   says "$fallback"
+  says "$decoding"
   run 1 "--gui" "${appimage[@]}" --gui
   says "the window of this AppImage needs glibc"
   says_not "$fallback"
   run "$decodes" "--console" "${appimage[@]}" --console
+  says "$decoding"
   says_not "window"
   exit 0
 fi
@@ -130,7 +142,8 @@ open_window() {
     fail "$name: the window loaded these files of another Qt"
   fi
   grep -qF libqxdgdesktopportal.so "/proc/$window/maps" || fail "$name: the desktop's file dialogs are not asked for"
-  if tr '\0' '\n' < "/proc/$window/environ" | grep -E '^(LD_LIBRARY_PATH|QT_[A-Z_]*|QML[A-Z0-9_]*)='; then
+  if tr '\0' '\n' < "/proc/$window/environ" | grep -vxF "LD_LIBRARY_PATH=$HOME/other-qt" |
+    grep -E '^(LD_LIBRARY_PATH|QT_[A-Z_]*|QML[A-Z0-9_]*)='; then
     fail "$name: the window hands these on to the programs it opens"
   fi
   says_not "$fallback"
@@ -147,7 +160,12 @@ says "drawn on platform 'xcb'"
 # A Qt of this system's is not to be looked at, whatever the variables of its desktop say.
 open_window "no arguments" env QT_PLUGIN_PATH=/usr/lib/qt6/plugins QML2_IMPORT_PATH=/usr/lib/qt6/qml "${appimage[@]}"
 open_window "--gui" "${appimage[@]}" --gui
+# Nor is one in the user's library path. The loader ends a program for which it finds this file.
+mkdir other-qt
+echo "not a library" > other-qt/libQt6Core.so.6
+open_window "another Qt in LD_LIBRARY_PATH" env LD_LIBRARY_PATH="$HOME/other-qt" "${appimage[@]}" --gui
 run "$decodes" "--console" "${appimage[@]}" --console
+says "$decoding"
 says_not "window"
 unset DISPLAY
 

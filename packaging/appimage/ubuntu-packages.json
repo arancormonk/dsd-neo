@@ -88,7 +88,11 @@
    }
   },
   "glib2.0": {
-   "license": "LGPL-2.1-or-later",
+   "license": {
+    "22.04": "LGPL-2.0-or-later",
+    "24.04": "LGPL-2.1-or-later"
+   },
+   "basis": "Ubuntu 22.04's copyright file gives LGPL 2 or later; the headers of that version's source files give LGPL 2.1 or later",
    "window": [
     "libglib-2.0",
     "libgthread-2.0"
@@ -242,6 +246,16 @@
     "24.04": "40162167dff80843a4b24aa8d0a4ffc50be5338d004ebe38f86ae3397ba9de3e"
    }
   },
+  "libice": {
+   "license": "MIT-open-group",
+   "window": [
+    "libICE"
+   ],
+   "copyright_sha256": {
+    "22.04": "fc16500a74acc2d0a7bb2fa1005956a52551abdce2afe0642a9a8dc2b6af53c6",
+    "24.04": "fc16500a74acc2d0a7bb2fa1005956a52551abdce2afe0642a9a8dc2b6af53c6"
+   }
+  },
   "libidn2": {
    "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
    "terminal": [
@@ -282,6 +296,16 @@
     "20.04": "a530da63c89b707cb51a9c84667aecd0f2a138b0503734cbc8e73ea7cc6fbae0",
     "22.04": "a530da63c89b707cb51a9c84667aecd0f2a138b0503734cbc8e73ea7cc6fbae0",
     "24.04": "bbafb0cf52d34465fc69f5ffd22d724224f6a2f28402c88b045c69d88af06aaf"
+   }
+  },
+  "libsm": {
+   "license": "MIT-open-group",
+   "window": [
+    "libSM"
+   ],
+   "copyright_sha256": {
+    "22.04": "333d829128c80619625f7e43a0ff0e79f36812b2b7ba12696eec9b4b42ce729b",
+    "24.04": "333d829128c80619625f7e43a0ff0e79f36812b2b7ba12696eec9b4b42ce729b"
    }
   },
   "libsndfile": {
@@ -413,6 +437,7 @@
   },
   "libzstd": {
    "license": "BSD-3-Clause OR GPL-2.0-only",
+   "basis": "Ubuntu 22.04's copyright file joins the two with an \"and\"; the headers of that version's source files leave the choice",
    "window": [
     "libzstd"
    ],
@@ -455,7 +480,12 @@
    }
   },
   "nettle": {
-   "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+   "license": {
+    "20.04": "LGPL-2.1-or-later",
+    "22.04": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+    "24.04": "LGPL-3.0-or-later OR GPL-2.0-or-later"
+   },
+   "basis": "Ubuntu 20.04's copyright file gives LGPL 2.1 or later; the headers of that version's source files give LGPL 3 or later, or GPL 2 or later",
    "terminal": [
     "libhogweed",
     "libnettle"
@@ -554,6 +584,20 @@
     "22.04": "ac9276490d2fa167442ae1aae33926514ad10c8886baa40046c5e367fccc5938"
    }
   },
+  "publicsuffix": {
+   "license": "MPL-2.0",
+   "terminal": [
+    "libpsl"
+   ],
+   "window": [
+    "libpsl"
+   ],
+   "copyright_sha256": {
+    "20.04": "ecfe853835ffb20ee2fab0a748c501b6bb46387ad2523606f62da82e6df0b9da",
+    "22.04": "ecfe853835ffb20ee2fab0a748c501b6bb46387ad2523606f62da82e6df0b9da",
+    "24.04": "aa1b2430e9ee5a1b53930a9c7ed72ab11e5e0d36049b081acaa0392612348bba"
+   }
+  },
   "pulseaudio": {
    "license": "LGPL-2.1-or-later",
    "terminal": [
@@ -587,6 +631,7 @@
   },
   "sqlite3": {
    "license": "blessing",
+   "basis": "the copyright file says public domain; SQLite's source files have a blessing in place of a licence",
    "terminal": [
     "libsqlite3"
    ],

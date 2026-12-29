@@ -22,7 +22,8 @@ REQUIRED = {"project", "legacy-isc", "bch3", "rockliff-rs", "wallace-golay",
             "pthreads4w", "msvc-runtime", "vcpkg-ports", "soapysdr-util", "codec2", "portaudio", "pdcurses", "ncurses",
             "openssl", "appimage-openssl", "curl", "expat", "zlib", "libsndfile", "libflac", "libogg", "libvorbis",
             "opus", "mp3lame", "mpg123", "qt", "qt-windows", "qt-macos", "qt-linux", "icu", "ndk-runtime", "androidx",
-            "kotlin", "appimage-ubuntu-terminal", "appimage-ubuntu-window"}
+            "kotlin", "appimage-ubuntu-terminal", "appimage-ubuntu-window",
+            "appimage-runtime"}
 # The notices each package carries for a component, under its documentation folder, and where its staging takes
 # each one from: the record's <platform>_release map. A source is the repository or the configured build tree (each
 # a relative path under it), the copyright file a vcpkg port installs (share/<port>/copyright) or the package's

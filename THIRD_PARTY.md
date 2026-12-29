@@ -392,8 +392,19 @@ libsndfile, libpulse, libcurl, OpenSSL 1.1, GnuTLS, Kerberos and ncurses; for th
 22.04 on x86_64 and 24.04 on aarch64, among them the XCB libraries, libxkbcommon, GLib, libsndfile, libpulse and
 libcurl. `packaging/appimage/ubuntu-packages.json` lists each source package with the terms of these libraries. The
 AppImage carries `licenses/Ubuntu-libraries.txt`, which names every library with its package, version and terms, and in
-`licenses/ubuntu/` each package's copyright file and the common licence texts they point to. The records are
+`licenses/ubuntu/` each package's copyright file and the common licence texts they point to. libpsl has the Public
+Suffix List (MPL-2.0) of the `publicsuffix` package compiled in, which is listed too. The records are
 `appimage-ubuntu-terminal` and `appimage-ubuntu-window` in `legal/components.json`.
+
+## AppImage Runtime
+
+- **AppImage type2-runtime** (Simon Peter and others; https://github.com/AppImage/type2-runtime) - MIT. The program at the
+  start of the AppImage, which mounts or unpacks the rest and starts it: the AppImage project's own build, pinned by
+  SHA-256 in `tools/ci-dependency-pins.env`. It holds, linked statically, libfuse 3.15.0 (LGPL-2.1-only), squashfuse
+  0.5.2 (BSD-2-Clause), musl 1.2.5 (MIT), Zstandard 1.5.6 (BSD-3-Clause OR GPL-2.0-only), zlib 1.3.2 (Zlib), mimalloc
+  (MIT) and parts of GCC's runtime library (GPL-3.0-or-later WITH GCC-exception-3.1). Notices in
+  `licenses/AppImage-runtime-NOTICES.txt` (`packaging/appimage/AppImage-runtime-NOTICES.txt`); the directions to the
+  sources beside the AppImage name each. The record is `appimage-runtime` in `legal/components.json`.
 
 ## Windows Visual C++ Runtime
 

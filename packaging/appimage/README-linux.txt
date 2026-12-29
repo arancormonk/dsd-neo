@@ -9,7 +9,9 @@ Use
   the terminal. With options it is the terminal program: ./dsd-neo-linux-*.AppImage -h
 - --gui asks for the window and says why when it cannot open. --console starts in the terminal as if there were no window.
 - The terminal program needs glibc 2.31 (Ubuntu 20.04), the window 2.35 on x86_64 (Ubuntu 22.04) and 2.38 on aarch64
-  (Ubuntu 24.04), and what every desktop has: OpenGL and EGL, fontconfig, FreeType and libX11.
+  (Ubuntu 24.04), and what every desktop has: OpenGL and EGL, fontconfig, FreeType, and libX11 with libX11-xcb, which
+  some systems have in a package of its own.
+- Both programs take these from the system too: libusb-1.0, libexpat, libgmp, libgpg-error, libcom_err, libxcb and zlib.
 - An RTL-SDR dongle needs the usual USB permissions (udev rules). SoapySDR's device modules are the system's: AppRun adds
   their usual folders to SOAPY_SDR_PLUGIN_PATH, after the ones named there already.
 - No FUSE on the system: APPIMAGE_EXTRACT_AND_RUN=1 ./dsd-neo-linux-*.AppImage
@@ -19,7 +21,8 @@ Layout
 - usr/bin/dsd-neo-gui         the script dsd-neo starts for the window (dsd-neo-gui.sh.in).
 - usr/gui                     the window with its Qt and its other libraries, built on Ubuntu 22.04 (x86_64) or 24.04
                               (aarch64), the oldest that Qt's own builds run on. They are newer than the terminal
-                              program's, which must not get them. Nothing outside usr/gui loads them.
+                              program's, which must not get them. Nothing outside usr/gui loads them, and by their
+                              DT_RPATH they go before a Qt in the user's LD_LIBRARY_PATH.
 - usr/share/doc/dsd-neo       the licences and notices, with the directions to Qt's source code (licenses/Qt-SOURCE.txt).
 
 Build

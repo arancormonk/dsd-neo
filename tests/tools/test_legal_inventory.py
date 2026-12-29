@@ -240,6 +240,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertLessEqual({"license", "copyright_sha256"}, set(entry))
                 self.assertTrue({"terminal", "window"} & set(entry))
                 self.assertEqual("20.04" in entry["copyright_sha256"], "terminal" in entry)
+                if isinstance(entry["license"], dict):
+                    self.assertEqual(set(entry["license"]), set(entry["copyright_sha256"]))
                 self.assertEqual(bool({"22.04", "24.04"} & set(entry["copyright_sha256"])), "window" in entry)
                 for digest in entry["copyright_sha256"].values():
                     self.assertRegex(digest, r"\A[0-9a-f]{64}\Z")
@@ -251,14 +253,39 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(record["linux_release"]["binaries"],
                                  sorted({name for entry in taken for name in entry[program]}))
                 terms = set()
+                releases = ("20.04",) if program == "terminal" else ("22.04", "24.04")
                 for entry in taken:
-                    joined = entry["license"]
-                    terms |= {f"({joined})"} if " OR " in joined else set(joined.split(" AND "))
+                    given = entry["license"]
+                    for joined in {given} if isinstance(given, str) else {given[r] for r in releases if r in given}:
+                        terms |= {f"({joined})"} if " OR " in joined else set(joined.split(" AND "))
                 self.assertEqual(record["license_declared"], " AND ".join(sorted(terms, key=str.lower)))
                 self.assertEqual(record["linux_release"]["notices"]["licenses/Ubuntu-libraries.txt"],
                                  "build:appimage-notices/Ubuntu-libraries.txt")
         self.assertIn("39 source packages of Ubuntu 20.04", components["appimage-ubuntu-terminal"]["assessment"])
-        self.assertEqual(sum("terminal" in entry for entry in packages.values()), 39)
+        # But for the package whose list libpsl has compiled in, which has no library of its own.
+        self.assertEqual(sum("terminal" in entry for entry in packages.values()) - 1, 39)
+        self.assertEqual((packages["publicsuffix"]["license"], packages["publicsuffix"]["terminal"]), ("MPL-2.0", ["libpsl"]))
+        # Ubuntu 20.04's Nettle has other terms in its copyright file than the later ones.
+        self.assertEqual(packages["nettle"]["license"]["20.04"], "LGPL-2.1-or-later")
+        self.assertIn("LGPL-3.0-or-later OR GPL-2.0-or-later", packages["nettle"]["license"]["22.04"])
+
+    def test_the_appimage_runtime_is_recorded_as_pinned(self):
+        # The program before the file system is in no unpacked tree. A new pin has to fail here until the record, the
+        # notices and the sources are of the new build.
+        record = next(c for c in self.inventory["components"] if c["id"] == "appimage-runtime")
+        for pin in ("APPIMAGE_RUNTIME_X86_64_SHA256", "APPIMAGE_RUNTIME_AARCH64_SHA256"):
+            self.assertIn(self.pins[pin], record["assessment"])
+        self.assertEqual((record["platforms"], record["license_concluded"]), (["linux"], "NOASSERTION"))
+        self.assertEqual(record["linux_release"]["binaries"], ["appimage-runtime"])
+        notices = (ROOT / "packaging/appimage/AppImage-runtime-NOTICES.txt").read_text(encoding="utf-8")
+        sources = json.loads((ROOT / "packaging/appimage/runtime-sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(re.findall(r"(?m)^={78}\n\d+\. ", notices)), len(sources))
+        for source in sources:
+            with self.subTest(part=source["name"]):
+                self.assertIn(source["version"], record["assessment"])
+                self.assertIn(source["version"], notices)
+                self.assertIn(source["license"], record["assessment"])
+        self.assertIn("LGPL-2.1-only", record["license_declared"])
 
     def test_the_appimages_qt_is_recorded_apart_from_the_apks(self):
         components = {c["id"]: c for c in self.inventory["components"]}

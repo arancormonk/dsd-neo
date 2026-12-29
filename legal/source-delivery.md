@@ -63,7 +63,10 @@ For each release asset, preserve the following together:
    Qt kit and from the packages it took libraries from. Besides Qt's archives and
    the Public Suffix List it names ICU's source archive and, for each source
    package of Ubuntu in `usr/lib` and `usr/gui/lib`, its exact version and the
-   Launchpad addresses of its files. The job asks every address before it
+   Launchpad addresses of its files, the package of the Public Suffix List that
+   libpsl has compiled in among them, and the sources of the AppImage runtime and
+   of what is linked into it (`packaging/appimage/runtime-sources.json`), libfuse
+   under the LGPL 2.1 among them. The job asks every address before it
    publishes the text. The release notes do not repeat it. No copy is kept on
    dsd-neo's servers either, so what is said above of Qt's servers holds for
    ICU's and Launchpad too. The text does not name the libraries built from

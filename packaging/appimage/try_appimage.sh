@@ -4,7 +4,7 @@
 #
 # Start an AppImage the way its users do, in clean containers that hold nothing of the build: the first image has too
 # old a glibc for the window, so only the terminal program can run there; on every further one the window has to open,
-# under X11 and under Wayland. Any Debian, Ubuntu or Fedora image will do (packaging/appimage/try_in_container.sh).
+# under X11 and under Wayland. Any Debian, Ubuntu, Fedora or openSUSE image will do (packaging/appimage/try_in_container.sh).
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then

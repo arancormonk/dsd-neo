@@ -1,0 +1,50 @@
+[
+ {
+  "name": "AppImage runtime (the start of this file), with the scripts that build it and its patch to libfuse",
+  "version": "fedfad51acc2860b2916a1eef32ba4a500ff31ef",
+  "license": "MIT",
+  "sources": ["https://github.com/AppImage/type2-runtime/archive/fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar.gz"]
+ },
+ {
+  "name": "libfuse in the AppImage runtime",
+  "version": "3.15.0",
+  "license": "LGPL-2.1-only",
+  "sources": ["https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz"]
+ },
+ {
+  "name": "squashfuse in the AppImage runtime",
+  "version": "0.5.2",
+  "license": "BSD-2-Clause",
+  "sources": ["https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz"]
+ },
+ {
+  "name": "musl in the AppImage runtime",
+  "version": "1.2.5",
+  "license": "MIT",
+  "sources": ["https://musl.libc.org/releases/musl-1.2.5.tar.gz"]
+ },
+ {
+  "name": "Zstandard in the AppImage runtime",
+  "version": "1.5.6",
+  "license": "BSD-3-Clause OR GPL-2.0-only",
+  "sources": ["https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz"]
+ },
+ {
+  "name": "zlib in the AppImage runtime",
+  "version": "1.3.2",
+  "license": "Zlib",
+  "sources": ["https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz"]
+ },
+ {
+  "name": "mimalloc in the AppImage runtime",
+  "version": "2.1.7",
+  "license": "MIT",
+  "sources": ["https://github.com/microsoft/mimalloc/archive/v2.1.7.tar.gz"]
+ },
+ {
+  "name": "GCC's runtime library in the AppImage runtime",
+  "version": "14.2.0",
+  "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+  "sources": ["https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz"]
+ }
+]

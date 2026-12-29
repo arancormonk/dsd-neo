@@ -25,8 +25,13 @@ case "${1:-}" in
     ;;
 esac
 
+# macOS, where the tests run this too, has shasum.
 digest_of() {
-  sha256sum "$1" | cut -d' ' -f1
+  if command -v sha256sum > /dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
 }
 airspy_patches=$("$root/tools/usb_dependency_patches.sh" digest libairspy)
 rtlsdr_patches=$("$root/tools/usb_dependency_patches.sh" digest librtlsdr)

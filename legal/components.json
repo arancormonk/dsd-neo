@@ -1716,12 +1716,12 @@
       "platforms": [
         "linux"
       ],
-      "license_declared": "(AFL-2.1 OR GPL-2.0-or-later) AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND blessing AND BSD-2-Clause AND BSD-3-Clause AND BSD-Attribution-HPND-disclaimer AND curl AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LicenseRef-liblzma-Public-Domain AND MIT AND MIT-open-group AND OLDAP-2.8 AND OpenSSL AND TCP-wrappers AND X11-distribute-modifications-variant",
+      "license_declared": "(AFL-2.1 OR GPL-2.0-or-later) AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND blessing AND BSD-2-Clause AND BSD-3-Clause AND BSD-Attribution-HPND-disclaimer AND curl AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LicenseRef-liblzma-Public-Domain AND MIT AND MIT-open-group AND MPL-2.0 AND OLDAP-2.8 AND OpenSSL AND TCP-wrappers AND X11-distribute-modifications-variant",
       "license_concluded": "NOASSERTION",
       "notices": [
         "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
       ],
-      "assessment": "The 58 libraries in usr/lib of the Linux AppImage that dsd-neo loads and that are neither built from pinned source nor left to the system: linuxdeploy copies them from 39 source packages of Ubuntu 20.04, where the terminal program is built, strips them and sets their library path. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
+      "assessment": "The 58 libraries in usr/lib of the Linux AppImage that dsd-neo loads and that are neither built from pinned source nor left to the system: linuxdeploy copies them from 39 source packages of Ubuntu 20.04, where the terminal program is built, strips them and sets their library path. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. libpsl has the Public Suffix List compiled in (MPL-2.0), from Ubuntu's package publicsuffix 20200303.0012-1: the library names the SHA-1 of that package's list, 058e4a8bfa961331ac088bc4f66b675ca616ca8f. The build checks that and lists the package with the others. Where the terms differ between the releases of Ubuntu the list gives them for each, and where a copyright file and the source files differ it says so (Nettle, GLib, Zstandard, SQLite). The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "not-reviewed",
       "patent_status": "not-cleared",
@@ -1809,12 +1809,12 @@
       "platforms": [
         "linux"
       ],
-      "license_declared": "(AFL-2.1 OR GPL-2.0-or-later) AND (BSD-3-Clause OR GPL-2.0-only) AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND BSD-2-Clause AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-Attribution-HPND-disclaimer AND curl AND HPND AND LGPL-2.0-or-later AND LGPL-2.1-only AND LGPL-2.1-or-later AND LicenseRef-liblzma-Public-Domain AND MIT AND MIT-open-group AND OLDAP-2.8 AND X11",
+      "license_declared": "(AFL-2.1 OR GPL-2.0-or-later) AND (BSD-3-Clause OR GPL-2.0-only) AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND BSD-2-Clause AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-Attribution-HPND-disclaimer AND curl AND HPND AND LGPL-2.0-or-later AND LGPL-2.1-only AND LGPL-2.1-or-later AND LicenseRef-liblzma-Public-Domain AND MIT AND MIT-open-group AND MPL-2.0 AND OLDAP-2.8 AND X11",
       "license_concluded": "NOASSERTION",
       "notices": [
         "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
       ],
-      "assessment": "The libraries in usr/gui/lib of the Linux AppImage that dsd-neo-gui and its Qt load and that are neither Qt's, nor built from pinned source, nor left to the system: linuxdeploy copies them from the source packages of Ubuntu 22.04 for x86_64 (61 libraries of 43 packages) and of Ubuntu 24.04 for aarch64 (which has PCRE2 in place of PCRE, and LAME and mpg123, which its libsndfile loads), strips them and sets their library path. The record lists those of both. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
+      "assessment": "The libraries in usr/gui/lib of the Linux AppImage that dsd-neo-gui and its Qt load and that are neither Qt's, nor built from pinned source, nor left to the system: linuxdeploy copies them from the source packages of Ubuntu 22.04 for x86_64 (61 libraries of 43 packages) and of Ubuntu 24.04 for aarch64 (which has PCRE2 in place of PCRE, LAME and mpg123, which its libsndfile loads, and libSM and libICE, which the aarch64 build of Qt's XCB library loads), strips them and sets their library path. The record lists those of both. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. libpsl has the Public Suffix List compiled in (MPL-2.0), from Ubuntu's package publicsuffix, 20211207.1025-1 in 22.04 and 20231001.0357-0.1 in 24.04: the library names the SHA-1 of that package's list, 80b551fe3a0b850cb78954fc4e2898feb0c57b16 and 4fbf845143fc9b0c7bb11d3956a13ab0d8ff3bd3. The build checks that and lists the package with the others. Where the terms differ between the releases of Ubuntu the list gives them for each, and where a copyright file and the source files differ it says so (Nettle, GLib, Zstandard, SQLite). The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "not-reviewed",
       "patent_status": "not-cleared",
@@ -1825,6 +1825,8 @@
       "linux_release": {
         "binaries": [
           "libFLAC",
+          "libICE",
+          "libSM",
           "libapparmor",
           "libasyncns",
           "libbrotlicommon",
@@ -1895,6 +1897,49 @@
         "notices": {
           "licenses/Ubuntu-libraries.txt": "build:appimage-notices/Ubuntu-libraries.txt",
           "licenses/LicenseRef-liblzma-Public-Domain.txt": "repo:packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+        }
+      }
+    },
+    {
+      "id": "appimage-runtime",
+      "name": "AppImage runtime (type2-runtime fedfad51a)",
+      "paths": [
+        "tools/ci-dependency-pins.env",
+        "packaging/appimage/build_window.sh",
+        "packaging/appimage/runtime-sources.json",
+        "packaging/appimage/AppImage-runtime-NOTICES.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "license_declared": "MIT AND LGPL-2.1-only AND BSD-2-Clause AND (BSD-3-Clause OR GPL-2.0-only) AND Zlib AND GPL-3.0-or-later WITH GCC-exception-3.1",
+      "license_concluded": "NOASSERTION",
+      "notices": [
+        "packaging/appimage/AppImage-runtime-NOTICES.txt",
+        "LICENSES/codec2-LGPL-2.1.txt",
+        "LICENSE"
+      ],
+      "assessment": "The program at the start of the AppImage, before the file system, which mounts or unpacks the rest and starts it: the AppImage project's own build of https://github.com/AppImage/type2-runtime at commit fedfad51acc2860b2916a1eef32ba4a500ff31ef, from the release \"continuous\" as published on 2026-10-19 (SHA-256 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 for x86_64 and 9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900 for aarch64, the APPIMAGE_RUNTIME pins). appimagetool changes the 16 bytes of its digest and nothing else. The program is linked statically on Alpine Linux 3.21. What it holds was read from its build scripts at that commit, its strings, and the symbols and compile units of the debug files published with it: the runtime itself (MIT, with public-domain MD5 code), libfuse 3.15.0 with the project's patch to lib/mount.c (LGPL-2.1-only), squashfuse 0.5.2 (BSD-2-Clause), musl 1.2.5 (MIT and other permissive terms), Zstandard 1.5.6 (BSD-3-Clause OR GPL-2.0-only), zlib 1.3.2 (Zlib), mimalloc (MIT) and start-up code of GCC 14.2.0's runtime library, on aarch64 with its arithmetic and atomic helpers (GPL-3.0-or-later WITH GCC-exception-3.1). The program does not name its mimalloc; 2.1.7 is the version of Alpine 3.21's package. Which revisions of Alpine's packages, and so which of Alpine's patches to them, went in is not recorded anywhere that was found. packaging/appimage/AppImage-runtime-NOTICES.txt holds the notices of the parts; the terms are from their licence files and headers, not from a review of the sources, so no conclusion is recorded. The directions beside the AppImage name the source of each part, for libfuse the release's archive and the runtime's archive, which has the patch and the build scripts. The package check takes the program off the finished AppImage and compares its code with the pinned file (packaging/appimage/check_package.sh). A new pin needs this record, the notices and packaging/appimage/runtime-sources.json reviewed.",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "not-reviewed",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-29",
+      "notice_sha256": {
+        "packaging/appimage/AppImage-runtime-NOTICES.txt": "cea5db8a551a25209e691c8730d09cec8bdaea65082a74070da71f365bb6be5d",
+        "LICENSES/codec2-LGPL-2.1.txt": "9ebb6f82b7380a62ac74c5f0322c88e6744dedf2ebe1f54d6f088282b39844bf",
+        "LICENSE": "f817886ee6bb65ed3098a7987b1e9781653d15c71f85589ce0d2af663c66d373"
+      },
+      "linux_release": {
+        "binaries": [
+          "appimage-runtime"
+        ],
+        "notices": {
+          "licenses/AppImage-runtime-NOTICES.txt": "repo:packaging/appimage/AppImage-runtime-NOTICES.txt",
+          "licenses/codec2-LGPL-2.1.txt": "repo:LICENSES/codec2-LGPL-2.1.txt",
+          "LICENSE": "repo:LICENSE"
         }
       }
     },

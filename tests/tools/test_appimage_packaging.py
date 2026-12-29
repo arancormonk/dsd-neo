@@ -6,6 +6,7 @@ tools/appimage_libraries.py runs against stand-ins for dpkg, apt-get and readelf
 kit with a few modules. TOOLS_APPIMAGE_SCRIPTS covers the scripts inside the AppImage.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -98,6 +99,8 @@ class Collect(Case):
             return "Reading package lists...\n" + "".join(
                 f"'http://archive.ubuntu.com/ubuntu/pool/main/d/{source}/{name}' {name} 1234 SHA512:00\n"
                 for name in (f"{source}_{plain}.dsc", f"{source}_{plain.split('-')[0]}.orig.tar.xz"))
+        if command[0] == "sha1sum":
+            return hashlib.new("sha1", Path(command[1]).read_bytes(), usedforsecurity=False).hexdigest() + "  file\n"
         self.assertEqual(command[:2], ("readelf", "--dynamic"))
         return "".join(f" 0x01 (NEEDED)             Shared library: [{name}]\n"
                        for name in self.needs.get(Path(command[2]).name, ()))
@@ -114,7 +117,7 @@ class Collect(Case):
         record = self.collect()
         self.assertEqual((record["program"], record["release"]), ("window", "22.04"))
         self.assertEqual(record["packages"]["demo"], {
-            "version": "1:2.0~rc1+dfsg-1ubuntu2", "libraries": ["libdemo-extra-2.0.so.1", "libdemo.so.1"],
+            "version": "1:2.0~rc1+dfsg-1ubuntu2", "compiled_in": False, "libraries": ["libdemo-extra-2.0.so.1", "libdemo.so.1"],
             "copyright": ["demo's terms\nSee /usr/share/common-licenses/LGPL-2.1.\n"],
             "sources": [f"{LAUNCHPAD}/demo/1:2.0~rc1+dfsg-1ubuntu2/demo_2.0~rc1+dfsg-1ubuntu2.dsc",
                         f"{LAUNCHPAD}/demo/1:2.0~rc1+dfsg-1ubuntu2/demo_2.0~rc1+dfsg.orig.tar.xz"]})
@@ -143,6 +146,23 @@ class Collect(Case):
         (self.deployed / "liblink.so").symlink_to("libdemo.so.1")
         with self.assertRaisesRegex(libraries.LibraryError, "is not a file"):
             self.collect()
+
+    def test_a_list_compiled_into_a_library_is_traced_to_its_package(self):
+        data = self.write("installed/list.dat", "// the list\n")
+        digest = self.output_of("sha1sum", str(data)).split()[0].encode()
+        self.add("libpsl5:amd64", "libpsl", "0.21-1", "libpsl.so.5", "MIT terms", b"code " + digest)
+        self.installed["libpsl5:amd64"][2].write_bytes(elf(b"code " + digest))
+        self.installed["publicsuffix"] = ("publicsuffix", "20211207.1025-1", data)
+        self.write("doc/publicsuffix/copyright", "MPL terms")
+        with mock.patch.object(libraries, "COMPILED_IN", {"libpsl": ("publicsuffix", data)}):
+            packages = self.collect()["packages"]
+            self.assertEqual((packages["publicsuffix"]["version"], packages["publicsuffix"]["libraries"],
+                              packages["publicsuffix"]["compiled_in"]), ("20211207.1025-1", ["libpsl.so.5"], True))
+            self.assertFalse(packages["libpsl"]["compiled_in"])
+            self.assertTrue(packages["publicsuffix"]["sources"][0].endswith("/publicsuffix_20211207.1025-1.dsc"))
+            data.write_text("// a newer list\n", encoding="utf-8")
+            with self.assertRaisesRegex(libraries.LibraryError, "libpsl.so.5 was not built with the list.dat of the inst"):
+                self.collect()
 
     def test_libraries_nothing_asks_for_are_removed(self):
         for name in ("libused.so.1", "libunused.so.1", "libonly-for-unused.so.1"):
@@ -174,11 +194,11 @@ class Notices(Case):
     @staticmethod
     def record(program, release, **packages):
         return {"program": program, "release": release, "common_licenses": {"GPL-2": "the GPL 2\n"}, "packages": {
-            source: {"version": version, "libraries": names, "copyright": [text],
+            source: {"version": version, "libraries": names, "copyright": [text], "compiled_in": source == "data",
                      "sources": [f"https://example.org/{source}_{version}.dsc"]}
             for source, (version, names, text) in packages.items()}}
 
-    def run_tool(self):
+    def run_tool(self, *more):
         shutil.rmtree(self.work / "doc", ignore_errors=True)
         (self.work / "doc").mkdir()
         arguments = []
@@ -188,7 +208,7 @@ class Notices(Case):
         return subprocess.run(
             [sys.executable, str(ROOT / "tools/appimage_libraries.py"), "notices", *arguments, "--doc-dir",
              str(self.work / "doc"), "--overview", str(self.work / "overview.txt"), "--sources",
-             str(self.work / "sources.json"), "--reviewed", str(reviewed)], capture_output=True, text=True, check=False)
+             str(self.work / "sources.json"), "--reviewed", str(reviewed), *more], capture_output=True, text=True, check=False)
 
     def test_the_package_gets_each_text_and_the_directions_each_source(self):
         result = self.run_tool()
@@ -210,6 +230,25 @@ class Notices(Case):
         self.assertEqual(json.loads((self.work / "sources.json").read_text(encoding="utf-8"))[:2], [
             {"name": "demo", "version": "1.0-1", "license": "MIT", "sources": ["https://example.org/demo_1.0-1.dsc"]},
             {"name": "demo", "version": "2.0-1", "license": "MIT", "sources": ["https://example.org/demo_2.0-1.dsc"]}])
+
+    def test_terms_can_differ_by_release_and_say_what_they_rest_on(self):
+        self.reviewed["demo"]["license"] = {"20.04": "LGPL-2.1-or-later", "22.04": "LGPL-3.0-or-later"}
+        self.reviewed["demo"]["basis"] = "the sources say so"
+        self.window["packages"]["data"] = {**self.window["packages"]["shared"], "compiled_in": True}
+        self.reviewed["data"] = {**self.reviewed["shared"], "license": "MPL-2.0"}
+        further = {"name": "the runtime", "version": "1", "license": "MIT", "sources": ["https://example.org/r.tar.gz"]}
+        more = self.write("further.json", json.dumps([further]))
+        result = self.run_tool("--further-sources", str(more))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        overview = (self.work / "overview.txt").read_text(encoding="utf-8")
+        self.assertIn("demo 1.0-1\n  LGPL-2.1-or-later\n  (the sources say so)\n  libdemo-1.0.so.1\n", overview)
+        self.assertIn("demo 2.0-1\n  LGPL-3.0-or-later\n", overview)
+        self.assertIn("data 6-1\n  MPL-2.0\n  compiled into libshared.so.6\n", overview)
+        listed = json.loads((self.work / "sources.json").read_text(encoding="utf-8"))
+        self.assertEqual({(entry["name"], entry["version"]): entry["license"] for entry in listed}, {
+            ("data", "6-1"): "MPL-2.0", ("demo", "1.0-1"): "LGPL-2.1-or-later", ("demo", "2.0-1"): "LGPL-3.0-or-later",
+            ("shared", "5-1"): "curl", ("shared", "6-1"): "curl", ("the runtime", "1"): "MIT"})
+        self.assertEqual(listed[-1], further)
 
     def test_what_nobody_has_reviewed_stops_the_build(self):
         def without(source):
@@ -239,6 +278,22 @@ class Notices(Case):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(words, result.stderr)
                 self.assertFalse((self.work / "overview.txt").exists())
+
+
+class Runtime(Case):
+    def take(self, start, pinned, size):
+        appimage = self.write("dsd.AppImage", start + b"hsqs and the file system")
+        with mock.patch.object(libraries, "output_of", lambda *command: f"{size}\n"):
+            libraries.take_runtime(appimage, self.write("pinned", pinned), self.work / "runtime")
+
+    def test_the_runtime_is_taken_off_the_finished_file_and_compared(self):
+        pinned, start = elf(b"the runtime", b"no digest"), elf(b"the runtime", b"a digest ")
+        self.take(start, pinned, len(start))
+        self.assertEqual((self.work / "runtime").read_bytes(), start)
+        for label, other in (("another program", elf(b"some runtime", b"a digest")), ("a longer one", start + b"more"),
+                             ("none at all", b"x" * len(start))):
+            with self.subTest(label), self.assertRaisesRegex(libraries.LibraryError, "not start with the pinned runtime"):
+                self.take(other, pinned, len(other))
 
 
 class QtParts(Case):
@@ -360,7 +415,8 @@ class Contents(unittest.TestCase):
         self.assertLess(window.index("appimagetool --runtime-file /tmp/appimage-runtime"), window.index("/check_package.sh "))
         check = (PACKAGING / "check_package.sh").read_text(encoding="utf-8")
         self.assertIn("--appimage-extract", check)
-        self.assertIn("--index notice-index.txt --binary-tree \"$root\"", check)
+        self.assertIn("--index notice-index.txt --binary-tree \"$root\" --binary-dir \"$work/runtime\"", check)
+        self.assertIn("(RUNPATH)", check)
         self.assertRegex((PACKAGING / "build_appimage.sh").read_text(encoding="utf-8"),
                          r'try_appimage\.sh" "\$repo/\$file" "\$terminal_image" "\$window_image"\n\Z')
 

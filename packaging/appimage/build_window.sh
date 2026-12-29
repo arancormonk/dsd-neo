@@ -19,7 +19,7 @@ prepare_apt
 apt-get install -y --no-install-recommends \
   ca-certificates wget git build-essential ninja-build pkg-config ccache python3 patchelf file libgl-dev libegl-dev \
   libsndfile1-dev libpulse-dev libusb-1.0-0-dev libncurses-dev libcurl4-openssl-dev libexpat1-dev \
-  libpng-dev libjpeg-dev \
+  libpng-dev libjpeg-dev publicsuffix \
   libglib2.0-dev libgpgme-dev libgcrypt20-dev squashfs-tools desktop-file-utils zsync \
   libx11-xcb1 libfontconfig1 libfreetype6 libsm6 libice6 libdbus-1-3 libgssapi-krb5-2 libxkbcommon-x11-0 \
   libxcb-cursor0 libxcb-glx0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
@@ -48,23 +48,26 @@ check_linked_usb_libs "$program"
 # moves on. The plugins and QML modules are the ones the package check asks for.
 stage="$OUT/window"
 rm -rf "$stage" "$APPIMAGE_TREE/usr/gui" "$OUT/window.json"
-mkdir -p "$stage/usr/bin" "$stage/usr/lib"
+mkdir -p "$stage/usr/bin"
 cp "$program" "$stage/usr/bin/"
-# The libraries from pinned source as the terminal program has them already, stripped and with their path set. The same
-# file in both folders is packed once.
-for library in "$APPIMAGE_TREE"/usr/lib/*; do
-  name=$(basename "$library")
-  if [[ -e "$DEPS/lib/$name" || -e "$DEPS/lib64/$name" ]]; then
-    cp "$library" "$stage/usr/lib/"
-  fi
-done
 python3 tools/appimage_qt_parts.py --kit "$kit" --to "$stage/usr"
 printf '[Paths]\nPrefix = ..\nPlugins = plugins\nQmlImports = qml\n' > "$stage/usr/bin/qt.conf"
 build_linuxdeploy
 mapfile -t parts < <(find "$stage/usr/plugins" "$stage/usr/qml" -type f -name '*.so' -printf '--deploy-deps-only=%p\n')
-# In this mode it leaves out the AppDir's root files, which are there already.
-LINUXDEPLOY_PLUGIN_MODE=1 deploy "$kit/lib" --appdir "$stage" -e "$stage/usr/bin/dsd-neo-gui" "${parts[@]}"
+# In this mode it leaves out the AppDir's root files, which are there already. Not every desktop has the libraries of the
+# X session protocol, which the exclude list leaves to the system and Qt's XCB library loads on aarch64: named here, they
+# are bundled, and removed again below where nothing asks for them.
+system_libraries="/usr/lib/$(gcc -dumpmachine)"
+LINUXDEPLOY_PLUGIN_MODE=1 deploy "$kit/lib" --appdir "$stage" -e "$stage/usr/bin/dsd-neo-gui" \
+  --library="$system_libraries/libSM.so.6" --library="$system_libraries/libICE.so.6" "${parts[@]}"
 python3 tools/appimage_libraries.py prune --root "$stage/usr" --libraries "$stage/usr/lib"
+# linuxdeploy and Qt write DT_RUNPATH, which the loader reads after LD_LIBRARY_PATH: another Qt in that would be loaded
+# instead. DT_RPATH goes before it.
+while IFS= read -r file; do
+  path=$(patchelf --print-rpath "$file")
+  [[ -n "$path" ]] || die "$file has no library path"
+  patchelf --force-rpath --set-rpath "$path" "$file"
+done < <(find "$stage/usr" -type f \( -name '*.so*' -o -name dsd-neo-gui \))
 check_bundled_usb_libs "$stage/usr/lib"
 python3 tools/appimage_libraries.py collect --program window --libraries "$stage/usr/lib" --own "$DEPS" \
   --own "$kit/lib" --output "$OUT/window.json"
@@ -75,7 +78,7 @@ mv "$stage/usr/bin" "$stage/usr/lib" "$stage/usr/plugins" "$stage/usr/qml" "$APP
 glibc=$(find "$APPIMAGE_TREE/usr/gui" -type f \( -name '*.so*' -o -name dsd-neo-gui \) -exec objdump -T {} + |
   grep -oE 'GLIBC_[0-9.]+' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)
 [[ "$glibc" =~ ^2\.[0-9]+$ ]] || die "could not tell which glibc the window needs"
-sed "s/@GLIBC@/$glibc/" packaging/appimage/dsd-neo-gui.sh.in > "$APPIMAGE_TREE/usr/bin/dsd-neo-gui"
+sed "s/@GLIBC_MINOR@/${glibc#2.}/" packaging/appimage/dsd-neo-gui.sh.in > "$APPIMAGE_TREE/usr/bin/dsd-neo-gui"
 chmod 0755 "$APPIMAGE_TREE/usr/bin/dsd-neo-gui"
 
 # The notices: those each component's record names, and each Ubuntu package's own text.
@@ -85,7 +88,8 @@ written="$terminal_build/appimage-notices"
 rm -rf "$written" "$doc/licenses/ubuntu" "$doc/notice-index.txt"
 mkdir -p "$written"
 python3 tools/appimage_libraries.py notices --collected "$OUT/terminal.json" --collected "$OUT/window.json" \
-  --doc-dir "$doc" --overview "$written/Ubuntu-libraries.txt" --sources "$OUT/sources.json"
+  --doc-dir "$doc" --overview "$written/Ubuntu-libraries.txt" --sources "$OUT/sources.json" \
+  --further-sources packaging/appimage/runtime-sources.json
 python3 tools/qt_source_directions.py directions --qt-version "$ANDROID_QT_VERSION" --qt-kit "$kit" --system linux \
   --package "$(basename "$APPIMAGE_FILE")" --dsd-source "$APPIMAGE_SOURCE" --other-sources "$OUT/sources.json" \
   --output "$written/Qt-SOURCE.txt"
@@ -104,5 +108,5 @@ ARCH="$arch" VERSION="$APPIMAGE_VERSION" \
   appimagetool --runtime-file /tmp/appimage-runtime "$APPIMAGE_TREE" "$file"
 cp "$written/Qt-SOURCE.txt" "$file.qt-source.txt"
 
-/work/packaging/appimage/check_package.sh "$file" "$kit" "$terminal_build"
+/work/packaging/appimage/check_package.sh "$file" "$kit" "$terminal_build" /tmp/appimage-runtime
 ccache -s
