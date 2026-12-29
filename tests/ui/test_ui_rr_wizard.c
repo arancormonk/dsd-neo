@@ -15,6 +15,7 @@
 #include "test_support.h"
 
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/opts.h>
@@ -2772,16 +2773,19 @@ test_no_file_import_needs_no_name(void) {
     nofile_case_close(&nc);
 }
 
-/* Write 1 is the group sidecar, so the group CSV has already landed when the
- * fault fires: the unwind has real work to do. */
+/* The last step moves the channel map's sidecar in, so every other file has
+ * already landed when the fault fires: the unwind has real work to do. */
+#define RR_LAST_INSTALL_STEP 11
+
 static void
 test_import_now_unwinds_a_failed_write(void) {
     static imp_case ic;
     if (!imp_case_open(&ic)) {
         return;
     }
-    rr_wizard_core_fail_write_after_for_test(ic.c.core, 1);
+    dsd_app_import_fail_step_for_test(RR_LAST_INSTALL_STEP);
     expect("unwind: import failed", rr_wizard_core_import_now(ic.c.core) == -1);
+    dsd_app_import_fail_step_for_test(-1);
     expect("unwind: error step", rr_wizard_core_step(ic.c.core) == RR_STEP_ERROR);
     expect("unwind: write message",
            strcmp(rr_wizard_core_error_text(ic.c.core), "The import files could not be written.") == 0);
@@ -2791,7 +2795,7 @@ test_import_now_unwinds_a_failed_write(void) {
     char side[DSD_TEST_PATH_MAX + 8];
     (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", ic.group_path);
     expect("unwind: group sidecar removed", dsd_stat_path(side, &st) != 0);
-    expect("unwind: chan csv never written", dsd_stat_path(ic.chan_path, &st) != 0);
+    expect("unwind: chan csv removed", dsd_stat_path(ic.chan_path, &st) != 0);
     expect_ll("unwind: apply never called", g_hook_apply_count, 0);
     imp_case_close(&ic);
 }
@@ -3018,7 +3022,7 @@ ref_case_open(ref_case* rc, const char* leaf, const char* seed, size_t seed_len,
 /** @brief Start a refresh and pump until the machine leaves RR_STEP_REFRESHING. */
 static int
 ref_drive(ref_case* rc) {
-    if (rr_wizard_core_begin_refresh(rc->c.core, rc->csv_path) != 0) {
+    if (rr_wizard_core_begin_refresh(rc->c.core, rc->csv_path, NULL) != 0) {
         return 0;
     }
     if (rr_wizard_core_step(rc->c.core) != RR_STEP_REFRESHING) {
@@ -3034,7 +3038,7 @@ test_refresh_needs_a_sidecar(void) {
     if (!ref_case_open(&rc, "orphan chan.csv", k_chan_header, strlen(k_chan_header), NULL)) {
         return;
     }
-    expect_ll("refresh: no sidecar refuses", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path), -1);
+    expect_ll("refresh: no sidecar refuses", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL), -1);
     expect("refresh: no-sidecar message", strcmp(rr_wizard_core_error_text(rc.c.core), k_msg_no_provenance) == 0);
     expect("refresh: no-sidecar lands on the error step", rr_wizard_core_step(rc.c.core) == RR_STEP_ERROR);
     expect("refresh: no-sidecar starts no fetch", rr_wizard_core_fetch_in_flight(rc.c.core) == 0);
@@ -3049,7 +3053,8 @@ test_refresh_needs_a_parsable_site_id(void) {
     if (!ref_case_open(&rc, "empty-ids chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
         return;
     }
-    expect_ll("refresh: empty site_ids refuses", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path), -1);
+    expect_ll("refresh: empty site_ids refuses", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL),
+              -1);
     expect("refresh: empty site_ids message", strcmp(rr_wizard_core_error_text(rc.c.core), k_msg_no_provenance) == 0);
     ref_case_close(&rc);
 }
@@ -3069,8 +3074,8 @@ test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
         if (!ref_case_open(&rc, "id-less chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
             return;
         }
-        expect_ll("id-less: the refresh is refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path),
-                  -1);
+        expect_ll("id-less: the refresh is refused",
+                  (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL), -1);
         expect("id-less: and says why", strcmp(rr_wizard_core_error_text(rc.c.core), k_msg) == 0);
         expect_ll("id-less: no request went out", (long long)rc.c.fake.calls, 0);
         ref_case_close(&rc);
@@ -3121,7 +3126,8 @@ test_refresh_refuses_a_channel_map_past_the_matcher(void) {
     if (!ref_case_open(&rc, "long chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
         return;
     }
-    expect_ll("long: the refresh is refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path), -1);
+    expect_ll("long: the refresh is refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL),
+              -1);
     expect("long: and says why",
            strcmp(rr_wizard_core_error_text(rc.c.core),
                   "This channel map records more sites than a refresh can match, so it cannot be refreshed.")
@@ -3140,7 +3146,8 @@ test_refresh_needs_credentials(void) {
     /* Wipe the password the harness seeded; the username stays so the message
      * is chosen by the app-key rule rather than by which field is empty. */
     rr_wizard_core_set_password(rc.c.core, "");
-    expect_ll("refresh: missing password refuses", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path), -1);
+    expect_ll("refresh: missing password refuses",
+              (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL), -1);
     expect("refresh: credential message names only what can be supplied",
            strcmp(rr_wizard_core_error_text(rc.c.core),
                   build_is_keyed() ? "Enter your RadioReference username and password first."
@@ -3260,6 +3267,114 @@ test_refresh_keeps_the_file_when_no_site_matches(void) {
     expect_ll("B3: sidecar timestamp untouched", after.imported_at, 1700000000LL);
     expect_ll("B3: no temp left behind", (long long)count_temp_files(rc.scratch), 0);
     sentinel_free();
+    ref_case_close(&rc);
+}
+
+/* Importing a site again overwrites its files. When that fails, the talkgroup
+ * list the user had, edits included, is still there with its sidecar. */
+static void
+test_failed_reimport_keeps_the_stored_import(void) {
+    static const char k_edited[] = "id,mode,name\n100,B,Edited by hand\n";
+    static imp_case first;
+    static imp_case again;
+    if (!imp_case_open(&first)) {
+        return;
+    }
+    expect("reimport: first import", rr_wizard_core_import_now(first.c.core) == 0);
+    imp_case_close_keep_files(&first);
+    expect("reimport: list edited", write_text_file(first.group_path, k_edited, strlen(k_edited)) == 0);
+    sentinel_take(first.chan_path);
+
+    if (!imp_case_open_in(&again, first.scratch)) {
+        expect("reimport: second session", 0);
+        sentinel_free();
+        imp_case_close(&first);
+        return;
+    }
+    dsd_app_import_fail_step_for_test(RR_LAST_INSTALL_STEP);
+    expect("reimport: failed", rr_wizard_core_import_now(again.c.core) == -1);
+    dsd_app_import_fail_step_for_test(-1);
+    expect_file_matches("reimport: the edited list stays", again.group_path, k_edited, strlen(k_edited));
+    expect_file_matches("reimport: the channel map stays", again.chan_path, g_sentinel_csv, g_sentinel_len);
+    dsd_rr_provenance prov;
+    DSD_MEMSET(&prov, 0, sizeof(prov));
+    expect_ll("reimport: list sidecar stays", (long long)dsd_rr_provenance_read(again.group_path, &prov), 0);
+    expect_ll("reimport: map sidecar stays", (long long)dsd_rr_provenance_read(again.chan_path, &prov), 0);
+    expect_ll("reimport: no temp left behind", (long long)count_temp_files(again.scratch), 0);
+    sentinel_free();
+    imp_case_close(&again);
+}
+
+/* A file edited while its refresh fetches (by hand, or by the running session's
+ * talkgroup lockout) keeps the edit: the refresh says so and changes nothing. */
+static void
+test_refresh_keeps_a_file_edited_while_it_fetched(void) {
+    static const char k_edit[] = "channel(dec), freq(Hz)\n7,851012500\n";
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "chan", 9340, "36087,36085", 1);
+    if (!ref_case_open(&rc, "iowa chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
+        return;
+    }
+    expect("edited: refresh begun", rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL) == 0);
+    expect("edited: file edited", write_text_file(rc.csv_path, k_edit, strlen(k_edit)) == 0);
+    expect("edited: refresh finished", pump_until_step_leaves(rc.c.core, RR_STEP_REFRESHING, 8000U));
+    expect("edited: lands on the error step", rr_wizard_core_step(rc.c.core) == RR_STEP_ERROR);
+    expect("edited: says why", strcmp(rr_wizard_core_error_text(rc.c.core),
+                                      "The file changed while it was refreshing, so it was left as it is.")
+                                   == 0);
+    expect_file_matches("edited: the edit stays", rc.csv_path, k_edit, strlen(k_edit));
+    dsd_rr_provenance after;
+    DSD_MEMSET(&after, 0, sizeof(after));
+    expect_ll("edited: sidecar still readable", (long long)dsd_rr_provenance_read(rc.csv_path, &after), 0);
+    expect_ll("edited: sidecar timestamp untouched", after.imported_at, 1700000000LL);
+    expect_ll("edited: no temp left behind", (long long)count_temp_files(rc.scratch), 0);
+    ref_case_close(&rc);
+}
+
+/* What the caller saw earlier stands for the file: one edited before its own fetch even began keeps the edit. */
+static void
+test_refresh_keeps_a_file_edited_while_it_was_queued(void) {
+    static const char k_edit[] = "channel(dec), freq(Hz)\n7,851012500\n";
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "chan", 9340, "36087,36085", 1);
+    if (!ref_case_open(&rc, "iowa chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
+        return;
+    }
+    dsd_app_import_identity seen;
+    DSD_MEMSET(&seen, 0, sizeof(seen));
+    expect_ll("queued: identity read", (long long)dsd_app_import_identity_read(rc.csv_path, &seen), 0);
+    expect("queued: file edited", write_text_file(rc.csv_path, k_edit, strlen(k_edit)) == 0);
+    expect("queued: refresh begun", rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, &seen) == 0);
+    expect("queued: refresh finished", pump_until_step_leaves(rc.c.core, RR_STEP_REFRESHING, 8000U));
+    expect("queued: lands on the error step", rr_wizard_core_step(rc.c.core) == RR_STEP_ERROR);
+    expect_file_matches("queued: the edit stays", rc.csv_path, k_edit, strlen(k_edit));
+    ref_case_close(&rc);
+}
+
+/* A file that is gone, with its sidecar left, is not refreshed and nothing is fetched. */
+static void
+test_refresh_needs_the_file(void) {
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "chan", 9340, "36087,36085", 1);
+    if (!ref_case_open(&rc, "iowa chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
+        return;
+    }
+    expect("gone: file removed", remove(rc.csv_path) == 0);
+    expect_ll("gone: refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL), -1);
+    expect("gone: says why", strcmp(rr_wizard_core_error_text(rc.c.core),
+                                    "This file could not be read, so it was not refreshed. Check that it is still "
+                                    "there and try again.")
+                                 == 0);
+    expect("gone: starts no fetch", rr_wizard_core_fetch_in_flight(rc.c.core) == 0);
+    /* Back since, but not read when the user asked: still refused. */
+    dsd_app_import_identity unread;
+    DSD_MEMSET(&unread, 0, sizeof(unread));
+    expect("gone: back", write_text_file(rc.csv_path, k_chan_header, strlen(k_chan_header)) == 0);
+    expect_ll("gone: still refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, &unread), -1);
+    expect("gone: still starts no fetch", rr_wizard_core_fetch_in_flight(rc.c.core) == 0);
     ref_case_close(&rc);
 }
 
@@ -3534,7 +3649,7 @@ test_refresh_is_abandoned_by_the_next_batch(void) {
         return;
     }
     sentinel_take(rc.csv_path);
-    if (rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path) != 0) {
+    if (rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path, NULL) != 0) {
         expect("abandon: refresh started", 0);
         sentinel_free();
         ref_case_close(&rc);
@@ -3739,6 +3854,7 @@ main(void) {
     test_no_file_import_rejected_says_nothing_was_saved();
     test_no_file_import_needs_no_name();
     test_import_now_unwinds_a_failed_write();
+    test_failed_reimport_keeps_the_stored_import();
     test_import_now_keeps_files_when_apply_is_rejected();
     test_refresh_needs_a_sidecar();
     test_refresh_needs_a_parsable_site_id();
@@ -3749,6 +3865,9 @@ main(void) {
     test_refresh_fills_in_a_missing_site_label();
     test_refresh_skips_a_vanished_site();
     test_refresh_keeps_the_file_when_no_site_matches();
+    test_refresh_keeps_a_file_edited_while_it_fetched();
+    test_refresh_keeps_a_file_edited_while_it_was_queued();
+    test_refresh_needs_the_file();
     test_refresh_keeps_the_file_when_one_site_survives();
     test_refresh_keeps_the_file_when_no_talkgroup_is_usable();
     test_refresh_honours_the_stored_partial_encryption_answer();

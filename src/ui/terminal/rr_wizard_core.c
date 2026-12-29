@@ -228,8 +228,9 @@ typedef struct {
 /** What a pending refresh remembers between its sidecar read and its assembly. */
 typedef struct {
     int active;
-    char path[RR_WIZ_PATH_MAX]; /* absolute path of the stored CSV being refreshed */
-    char kind[8];               /* "group" | "chan", from the sidecar */
+    char path[RR_WIZ_PATH_MAX];       /* absolute path of the stored CSV being refreshed */
+    dsd_app_import_identity identity; /* what it held when the refresh began */
+    char kind[8];                     /* "group" | "chan", from the sidecar */
     int sid;
     int partial_enc_as_de;
     int site_ids[RR_REFRESH_MAX_SITE_IDS];
@@ -328,19 +329,14 @@ struct RrWizardCore {
      * planner's: a change of session can lift it without a rebuild by the user. */
     int session_blocked;
 
-    /* Stage 8: what the last import wrote. `written` is the unwind list - two
-     * entries because one import is at most one group CSV and one chan CSV. */
+    /* Stage 8: what the last import wrote. */
     char last_group_path[RR_WIZ_PATH_MAX];
     char last_chan_path[RR_WIZ_PATH_MAX];
-    char written[2][RR_WIZ_PATH_MAX];
-    size_t written_count;
 
     /* Stage 11: the refresh in flight, if any. */
     RrRefreshState refresh;
 #ifdef DSD_NEO_TEST_HOOKS
     char imports_dir_override[RR_WIZ_PATH_MAX];
-    int fail_write_after; /* -1 = never fail; rr_wizard_core_create() sets it */
-    int write_seq;
 #endif
 };
 
@@ -1547,8 +1543,9 @@ rr_refresh_complete(RrWizardCore* w) {
         return;
     }
 
-    /* Staged, validated, then swapped in: -1 not written, -2 written but not valid; the stored file is kept on both. */
-    const int stage_rc = dsd_app_import_replace_checked(w->refresh.path, text, len, is_chan);
+    /* Staged, validated, then swapped in: -1 not written, -2 written but not valid, -3 the stored file changed while
+     * this fetched (an edit by hand, or by the running session). It is kept on all three. */
+    const int stage_rc = dsd_app_import_replace_checked(w->refresh.path, text, len, is_chan, &w->refresh.identity);
     free(text);
     if (stage_rc == -1) {
         rr_refresh_fail(w, "The refreshed file could not be written.");
@@ -1556,6 +1553,10 @@ rr_refresh_complete(RrWizardCore* w) {
     }
     if (stage_rc == -2) {
         rr_refresh_fail(w, "The refreshed file could not be read back, so the stored copy was kept.");
+        return;
+    }
+    if (stage_rc == -3) {
+        rr_refresh_fail(w, "The file changed while it was refreshing, so it was left as it is.");
         return;
     }
 
@@ -2190,10 +2191,6 @@ rr_wizard_core_create(const RrWizardHooks* hooks, void* hook_user) {
     w->step = RR_STEP_IDLE;
     const char* builtin = dsd_rr_builtin_app_key();
     w->app_key_is_baked = (builtin != NULL && builtin[0] != '\0') ? 1 : 0;
-#ifdef DSD_NEO_TEST_HOOKS
-    /* The calloc'd zero would mean "fail the very first write". */
-    w->fail_write_after = -1;
-#endif
     return w;
 }
 
@@ -2540,67 +2537,32 @@ rr_import_fill_provenance(const RrWizardCore* w, const char* kind, dsd_rr_proven
     dsd_rr_recipe_from_plan(&w->plan, &p->recipe);
 }
 
-/** @brief Write one CSV and its sidecar, recording the CSV path for the unwind. */
+/** @brief Put whichever halves the plan produced in place, both or neither, over an earlier import of the same site. */
 static int
-rr_import_emit(RrWizardCore* w, const char* path, const char* text, size_t len, const char* kind) {
-#ifdef DSD_NEO_TEST_HOOKS
-    if (w->fail_write_after >= 0 && w->write_seq++ >= w->fail_write_after) {
-        return -1;
-    }
-#endif
-    if (dsd_app_import_write(path, text, len) != 0) {
-        return -1;
-    }
-    if (w->written_count < (sizeof(w->written) / sizeof(w->written[0]))) {
-        (void)DSD_SNPRINTF(w->written[w->written_count], sizeof(w->written[0]), "%s", path);
-        w->written_count++;
-    }
-#ifdef DSD_NEO_TEST_HOOKS
-    if (w->fail_write_after >= 0 && w->write_seq++ >= w->fail_write_after) {
-        return -1;
-    }
-#endif
-    dsd_rr_provenance prov;
-    rr_import_fill_provenance(w, kind, &prov);
-    return dsd_app_import_provenance_write(path, &prov);
-}
-
-/** @brief Emit whichever halves the plan produced, in group-then-chan order. */
-static int
-rr_import_emit_pair(RrWizardCore* w, const char* group_path, const char* chan_path) {
+rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan_path) {
+    dsd_rr_provenance prov[DSD_APP_IMPORT_INSTALL_MAX];
+    dsd_app_import_file files[DSD_APP_IMPORT_INSTALL_MAX];
+    size_t count = 0;
     if (w->plan.group_csv_text != NULL) {
-        if (rr_import_emit(w, group_path, w->plan.group_csv_text, w->plan.group_csv_len, "group") != 0) {
-            return -1;
-        }
+        rr_import_fill_provenance(w, "group", &prov[count]);
+        files[count] = (dsd_app_import_file){group_path, w->plan.group_csv_text, w->plan.group_csv_len, &prov[count]};
+        count++;
+    }
+    if (w->plan.chan_csv_text != NULL) {
+        rr_import_fill_provenance(w, "chan", &prov[count]);
+        files[count] = (dsd_app_import_file){chan_path, w->plan.chan_csv_text, w->plan.chan_csv_len, &prov[count]};
+        count++;
+    }
+    if (dsd_app_import_install(files, count) != 0) {
+        return -1;
+    }
+    if (w->plan.group_csv_text != NULL) {
         (void)DSD_SNPRINTF(w->last_group_path, sizeof(w->last_group_path), "%s", group_path);
     }
     if (w->plan.chan_csv_text != NULL) {
-        if (rr_import_emit(w, chan_path, w->plan.chan_csv_text, w->plan.chan_csv_len, "chan") != 0) {
-            return -1;
-        }
         (void)DSD_SNPRINTF(w->last_chan_path, sizeof(w->last_chan_path), "%s", chan_path);
     }
     return 0;
-}
-
-/**
- * @brief Remove whatever this import had already written.
- *
- * There is no Qt function to port: RadioReferenceModel::unwindImport removes
- * rows from the Android library model and deletes nothing.
- *
- * DESTRUCTIVE by design. dsd_replace_file_with_temp() has already overwritten
- * the destination, so if the group half replaced a previous import of the SAME
- * system and the chan half then failed, the previous bytes are gone rather than
- * restored. Staging both halves before committing either would double the disk
- * traffic to cover a case one retry already fixes.
- */
-static void
-rr_import_unwind(RrWizardCore* w) {
-    for (size_t i = 0; i < w->written_count; i++) {
-        (void)dsd_app_import_remove(w->written[i]);
-    }
-    w->written_count = 0;
 }
 
 /**
@@ -2801,12 +2763,8 @@ rr_import_check_ready(RrWizardCore* w) {
 
 static void
 rr_import_reset_write_state(RrWizardCore* w) {
-    w->written_count = 0;
     w->last_group_path[0] = '\0';
     w->last_chan_path[0] = '\0';
-#ifdef DSD_NEO_TEST_HOOKS
-    w->write_seq = 0;
-#endif
 }
 
 /**
@@ -2877,8 +2835,7 @@ rr_import_write_files(RrWizardCore* w) {
         return -1;
     }
 
-    if (rr_import_emit_pair(w, group_path, chan_path) != 0) {
-        rr_import_unwind(w);
+    if (rr_import_install_pair(w, group_path, chan_path) != 0) {
         rr_core_fail(w, k_rr_err_write);
         return -1;
     }
@@ -2942,10 +2899,11 @@ rr_refresh_creds_ready(const RrWizardCore* w) {
 
 /** @brief Record the sidecar's answers onto the refresh state. */
 static void
-rr_refresh_record(RrWizardCore* w, const char* csv_path, const dsd_rr_provenance* prov, const int* ids,
-                  size_t id_count) {
+rr_refresh_record(RrWizardCore* w, const char* csv_path, const dsd_app_import_identity* identity,
+                  const dsd_rr_provenance* prov, const int* ids, size_t id_count) {
     DSD_MEMSET(&w->refresh, 0, sizeof w->refresh);
     w->refresh.active = 1;
+    w->refresh.identity = *identity;
     DSD_STRNCPY(w->refresh.kind, prov->kind, sizeof w->refresh.kind - 1U);
     w->refresh.sid = prov->sid;
     w->refresh.partial_enc_as_de = prov->partial_enc_as_de;
@@ -2986,7 +2944,7 @@ rr_refresh_provenance_refusal(const dsd_rr_provenance* prov) {
 }
 
 int
-rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path) {
+rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_app_import_identity* seen) {
     dsd_rr_provenance prov;
     int ids[RR_REFRESH_MAX_SITE_IDS];
 
@@ -3017,6 +2975,19 @@ rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path) {
         return -1;
     }
 
+    /* Read before anything is fetched: what the file holds when the answers are in must still be this. */
+    dsd_app_import_identity identity;
+    if (seen != NULL) {
+        identity = *seen;
+    } else {
+        (void)dsd_app_import_identity_read(csv_path, &identity);
+    }
+    if (!identity.read) {
+        rr_core_fail(w, "This file could not be read, so it was not refreshed. Check that it is still there and try "
+                        "again.");
+        return -1;
+    }
+
     /* The batch starts FIRST: rr_core_start_batch(), which rr_load_system()
      * calls, retires any pending refresh, so recording before it would wipe what
      * was just set. Same ordering and same reason as refreshRow() recording
@@ -3026,7 +2997,7 @@ rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path) {
         /* Nothing was queued; rr_core_started() has already reported why. */
         return -1;
     }
-    rr_refresh_record(w, csv_path, &prov, ids, id_count);
+    rr_refresh_record(w, csv_path, &identity, &prov, ids, id_count);
     /* Assigned directly rather than through rr_core_enter_step(): no widget
      * belongs to this step, and the deferral machinery exists only for the ones
      * that open one. */
@@ -3063,14 +3034,6 @@ rr_wizard_core_set_imports_dir_for_test(RrWizardCore* w, const char* dir) {
     (void)DSD_SNPRINTF(w->imports_dir_override, sizeof(w->imports_dir_override), "%s", (dir != NULL) ? dir : "");
 }
 
-void
-rr_wizard_core_fail_write_after_for_test(RrWizardCore* w, int n) {
-    if (w == NULL) {
-        return;
-    }
-    w->fail_write_after = n;
-}
-
 int
 rr_wizard_core_stale_drops_for_test(const RrWizardCore* w) {
     if (w == NULL) {
@@ -3088,7 +3051,7 @@ rr_wizard_core_stale_drops_for_test(const RrWizardCore* w) {
 
 int
 rr_wizard_core_refresh_stage_replace_for_test(const char* path, const char* text, size_t len, int is_chan) {
-    return dsd_app_import_replace_checked(path, text, len, is_chan);
+    return dsd_app_import_replace_checked(path, text, len, is_chan, NULL);
 }
 
 size_t

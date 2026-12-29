@@ -594,7 +594,7 @@ with no imports.
 
 ### Where the files go
 
-Generated files land in an `imports` directory beside your config file:
+The terminal UI writes its files to an `imports` directory beside your config file:
 
 | Platform | Directory |
 |---|---|
@@ -604,6 +604,18 @@ Generated files land in an `imports` directory beside your config file:
 
 If none of those variables is set there is nowhere to write, and the import is blocked with a message
 naming the variable for your platform.
+
+The desktop window and the Android app keep their files apart from these, in the app's own data folder, and list
+them under **Settings -> Imported files**. For the desktop window that is:
+
+| Platform | Directory |
+|---|---|
+| Linux, `XDG_DATA_HOME` set | `$XDG_DATA_HOME/dsd-neo/DSD-neo/imports/` |
+| Linux, otherwise | `$HOME/.local/share/dsd-neo/DSD-neo/imports/` |
+| macOS | `$HOME/Library/Application Support/dsd-neo/DSD-neo/imports/` |
+| Windows | `%APPDATA%\dsd-neo\DSD-neo\imports\` |
+
+The rest of this section is about the terminal UI's files.
 
 The names are derived from the system name and the site, and are deterministic — `<system> - <site>
 group.csv` and `<system> - <site> chan.csv`. Re-importing the *same site of the same system* overwrites
@@ -619,6 +631,10 @@ out of the name. Anything else already holding a candidate name — another syst
 — pushes the import onto ` (2)`, ` (3)` and so on, up to nine tries before it refuses; both halves of one
 import always share a name. A file with no readable sidecar is treated as yours and is never
 overwritten.
+
+An import's files are put in place together. If one of them cannot be written, the others are put back as they were, so
+a re-import that fails leaves the files you had, your edits included. A symbolic link in place of a stored file is not
+replaced: the import says the files could not be written.
 
 A refresh rewrites a file **in place** and never renames it, so a site that RadioReference has since
 renamed shows its new name in the browser while its file keeps the old one.
@@ -877,13 +893,13 @@ browser reports that no imports were found there.
   from. A channel-map refresh is then refused before anything is replaced or reloaded: "RadioReference now lists
   more than one site with this file's id, so it was not refreshed." A talkgroup list still refreshes and reloads;
   in the terminal UI its sidecar keeps the site label it had rather than taking either site's name.
-- In the app (Qt and Android), a file that changes while its refresh is fetching (**Update from file**, a
+- A file that changes while its refresh is fetching (an edit by hand, **Update from file** in the app, a
   removal and a new file under the same name, or the running session saving a talkgroup change into it)
   is left as it is: "The file changed while it was refreshing, so it was left as it is." Refresh it again
-  to take RadioReference's copy. The terminal UI's refresh does not check this.
-- In the app, a file that is missing or cannot be read is not refreshed, and nothing is fetched: "This file could
-  not be read, so it was not refreshed. Check that it is still there and try again." The library row and what
-  references it stay as they are, since the problem may pass.
+  to take RadioReference's copy.
+- A file that is missing or cannot be read is not refreshed, and nothing is fetched: "This file could
+  not be read, so it was not refreshed. Check that it is still there and try again." In the app, the library row
+  and what references it stay as they are, since the problem may pass.
 - A refreshed file is pushed into a running session only when that session is actually using it.
   The terminal and the app send the session a reload naming the refreshed file, and the decoder
   decides when it applies it: it reloads the file only if it is the channel map or group list in use

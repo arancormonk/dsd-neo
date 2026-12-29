@@ -5466,8 +5466,8 @@ suite runs under this compiler.
     covers the whole row sequence.
   - Managed-file lock (`<dsd-neo/core/managed_file.h>`, `src/core/file/managed_file.c`, one lazily created
     process-wide mutex): taken by the decoder's check and replace (rewrite, export) and its append, by app-control's
-    `dsd_app_import_write()` and `dsd_app_import_replace_checked()` around the replace only (the terminal
-    RadioReference import and refresh), and by Qt's `ImportedFilesModel::replaceRowFile()` (see UI). It holds file
+    `dsd_app_import_install()` (the copies aside, the moves and any putting back) and
+    `dsd_app_import_replace_checked()` (the compare and the replace) (the terminal RadioReference import and refresh), and by Qt's `ImportedFilesModel::replaceRowFile()` (see UI). It holds file
     operations only and nothing under it waits for another thread. A guarded save of a 5,000-row list holds it about
     2 ms (the check) and the tick guard about 4 ms longer than an unguarded save (dev-release). Test seam:
     `dsd_managed_file_step_reached()` (`CHECKED`, `INSTALLED`) with `managed_file_test_support.h`.
@@ -10420,10 +10420,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   directory's reads and writes the terminal's CSV picker, Imported Systems browser and RadioReference wizard ask for:
   `dsd_app_imports_list()` walks a directory and hands a visitor each `.csv` with a readable provenance sidecar (0
   walked or stopped, 1 missing, the first-run state, -1 unreadable), `dsd_app_imports_dir_create()` makes the imports
-  directory, `dsd_app_import_remove()` deletes a CSV and its `.rr` sidecar, `dsd_app_import_write()` writes an
-  import's text through a synced private temp sibling and replaces the file, `dsd_app_import_replace_checked()` stages
-  a refresh, validates it (`dsd_csv_validate_*_file()`, at least one accepted row) and only then swaps it in (-1 not
-  written, -2 not valid; the stored file kept), `dsd_app_import_provenance_read()`/`_write()` read and write a sidecar,
+  directory, `dsd_app_import_remove()` deletes a CSV and its `.rr` sidecar, `dsd_app_import_install()` puts an
+  import's CSVs and sidecars in place, all or none: staged through synced private temp siblings, what each path held
+  kept aside (a hard link, or a copy where there are none), and every path put back when a step fails (a path another import or a hand-made file holds by then is refused under the
+  lock), `dsd_app_import_replace_checked()` stages
+  a refresh, validates it (`dsd_csv_validate_*_file()`, at least one accepted row) and only then swaps it in, if the
+  file is still the one `dsd_app_import_identity_read()` saw when the user asked for the refresh (`rr_panel.c` reads both
+  of a system's files then, since the second waits for the first's fetch) (-1 not written, -2 not valid, -3
+  changed since; the stored file kept), `dsd_app_import_provenance_read()`/`_write()` read and write a sidecar,
   and `dsd_app_import_path_conflicts()` says whether a path holds anything but this import (a hand-made file, another
   system, other sites). They run on the caller's (UI) thread and touch no decoder struct; the terminal keeps the
   grouping, sorting, prompts and every status message. `UI_TERMINAL_FILE_IO_AUDIT`

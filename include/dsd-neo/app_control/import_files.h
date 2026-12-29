@@ -19,6 +19,7 @@
 
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,22 +58,72 @@ int dsd_app_imports_dir_create(void);
  */
 int dsd_app_import_remove(const char* csv_path);
 
+/** @brief One file of an import: @p len bytes of @p text for the CSV @p path, and the sidecar to write beside it. */
+typedef struct {
+    const char* path;
+    const char* text;
+    size_t len;
+    const dsd_rr_provenance* prov;
+} dsd_app_import_file;
+
+/** @brief Most files one dsd_app_import_install() takes: an import's group list and its channel map. */
+#define DSD_APP_IMPORT_INSTALL_MAX 2U
+
 /**
- * @brief Write @p len bytes of @p text to @p final_path through a private temp sibling, synced, then replacing any file
- * there. Binary: the generator's '\n' stays '\n' on Windows. The replace runs under the managed-file lock
- * (<dsd-neo/core/managed_file.h>), so it never lands inside the decoder's check and rewrite of the same group list.
- * @return 0 when written; -1 when not, with the temp file removed and any file at @p final_path untouched.
+ * @brief Put an import's CSVs and their sidecars in place, all of them or none.
+ *
+ * Every file is first written through a private temp sibling, synced (binary: the generator's '\n' stays '\n' on
+ * Windows). Then, under the managed-file lock (<dsd-neo/core/managed_file.h>), so it never lands inside the decoder's
+ * check and rewrite of the same group list, what each path holds is kept aside and the new files are moved in. When
+ * any step fails, every path is put back as it was: a re-import that fails leaves the import it would have replaced. A path
+ * that holds anything but a regular file (a link, a folder), or that dsd_app_import_path_conflicts() with the file's
+ * sidecar, is such a failure. The paths name different files.
+ * @return 0 when all are in place; -1 when not, with nothing changed and no temp file left (also for a NULL @p files, a
+ * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, or two of one path). Should putting a file
+ * back fail too, the log names it and the copy that is kept.
  */
-int dsd_app_import_write(const char* final_path, const char* text, size_t len);
+int dsd_app_import_install(const dsd_app_import_file* files, size_t count);
+
+/** @brief A stored import's CSV as one read saw it: size, modification time and a digest of its bytes. */
+typedef struct {
+    int read; /**< 1 when the file was read, 0 when it could not be. */
+    int64_t size;
+    int64_t mtime_s;
+    int32_t mtime_ns;
+    uint64_t digest;
+} dsd_app_import_identity;
+
+/**
+ * @brief Read what the stored CSV @p path holds now, for a later dsd_app_import_replace_checked() to compare.
+ * Takes the managed-file lock for the read.
+ * @return 0 on success; -1 when it is missing, no regular file or not readable whole, with @p out saying so.
+ */
+int dsd_app_import_identity_read(const char* path, dsd_app_import_identity* out);
 
 /**
  * @brief Replace the stored import @p path with @p len bytes of @p text, but only when the new text validates as a
  * channel map (@p is_chan) or a group list with at least one accepted row: it is staged in a private temp sibling,
- * checked there, then swapped in under the managed-file lock, as dsd_app_import_write() does.
- * @return 0 when replaced; -1 when the staging file could not be written; -2 when it was written but did not validate.
- * The stored file is untouched in both failure cases.
+ * checked there, then swapped in under the managed-file lock, as dsd_app_import_install() does.
+ * @param expected What the file held when the refresh began (dsd_app_import_identity_read()), compared under the lock
+ *                 just before the swap; NULL replaces whatever is there.
+ * @return 0 when replaced; -1 when the staging file could not be written; -2 when it was written but did not validate;
+ * -3 when the file is no longer the @p expected one (edited, replaced or removed since). The stored file is untouched in
+ * every failure case.
  */
-int dsd_app_import_replace_checked(const char* path, const char* text, size_t len, int is_chan);
+int dsd_app_import_replace_checked(const char* path, const char* text, size_t len, int is_chan,
+                                   const dsd_app_import_identity* expected);
+
+#ifdef DSD_NEO_TEST_HOOKS
+/**
+ * @brief Make a step of the next dsd_app_import_install() calls fail: -1 (the default) none, n >= 0 the (n+1)-th. The
+ * steps of an install of N files, in order: CSV and sidecar staged for each (2N), what each path holds kept aside (2N),
+ * each moved in (2N).
+ */
+void dsd_app_import_fail_step_for_test(int n);
+
+/** @brief Install as on a file system with no hard links, by copies, while @p on is set. */
+void dsd_app_import_without_links_for_test(int on);
+#endif
 
 /**
  * @brief Read the sidecar of the generated CSV @p csv_path (dsd_rr_provenance_read()).

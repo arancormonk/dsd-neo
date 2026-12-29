@@ -610,9 +610,43 @@ expect_sidecar_without_site_label_reads_unlabelled(void) {
     return rc;
 }
 
+/* A staged sidecar is a file of its own beside the final name, which it leaves alone; a refusal leaves no name. */
+static int
+expect_staged_sidecar_waits_beside_its_name(void) {
+    int rc = 0;
+    char scratch[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    char rr[DSD_TEST_PATH_MAX + 8];
+    char tmp[DSD_TEST_PATH_MAX + 32] = "someone else's";
+    if (dsd_test_mkdtemp(scratch, sizeof scratch, "dsdneo_rr_stage") == NULL) {
+        return 1;
+    }
+    (void)dsd_test_path_join(csv, sizeof csv, scratch, "SARA group.csv");
+    (void)DSD_SNPRINTF(rr, sizeof rr, "%s.rr", csv);
+    dsd_rr_provenance p;
+    DSD_MEMSET(&p, 0, sizeof p);
+    p.sid = 6673;
+    rc |= dsd_rr_provenance_stage(csv, NULL, tmp, sizeof tmp) == -1 && tmp[0] == '\0' ? 0 : 1;
+    rc |= dsd_rr_provenance_stage(csv, &p, tmp, sizeof tmp) == 0 ? 0 : 1;
+    rc |= strncmp(tmp, rr, strlen(rr)) == 0 && strcmp(tmp, rr) != 0 ? 0 : 1;
+    dsd_stat_t st;
+    rc |= dsd_stat_path(tmp, &st) == 0 && dsd_stat_path(rr, &st) != 0 ? 0 : 1;
+    rc |= dsd_replace_file_with_temp(tmp, rr) == 0 ? 0 : 1;
+    dsd_rr_provenance got;
+    DSD_MEMSET(&got, 0, sizeof got);
+    rc |= dsd_rr_provenance_read(csv, &got) == 0 && got.sid == 6673 ? 0 : 1;
+    (void)remove(rr);
+    rc |= DSD_TEST_RMDIR(scratch) == 0 ? 0 : 1;
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "staged sidecar: a check failed\n");
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= expect_staged_sidecar_waits_beside_its_name();
     rc |= expect_round_trip();
     rc |= expect_full_width_site_ids_round_trip();
     rc |= expect_zero_timestamp_is_stamped();

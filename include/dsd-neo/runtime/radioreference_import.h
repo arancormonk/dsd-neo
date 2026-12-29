@@ -390,6 +390,16 @@ int dsd_rr_recipe_to_plan(const dsd_rr_recipe* recipe, int partial_enc_as_de, ds
 int dsd_rr_provenance_write(const char* csv_path, const dsd_rr_provenance* p);
 
 /**
+ * @brief Write the sidecar of @p csv_path as dsd_rr_provenance_write() does, but leave it in its private temp file
+ * beside "<csv_path>.rr", synced, for the caller to move there with dsd_replace_file_with_temp() or to remove.
+ *
+ * @param tmp      Receives the temp file's path; "" on failure, when nothing is left to remove.
+ * @param tmp_size Its size: the CSV path, ".rr" and 12 bytes more.
+ * @return 0 on success, -1 on error.
+ */
+int dsd_rr_provenance_stage(const char* csv_path, const dsd_rr_provenance* p, char* tmp, size_t tmp_size);
+
+/**
  * @brief Read "<csv_path>.rr".
  *
  * Unknown keys, blank lines and '#' comments are ignored so the format can grow.
