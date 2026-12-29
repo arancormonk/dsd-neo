@@ -17,7 +17,12 @@ Required license/notice files in every shipped asset:
 Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK)
 additionally require `licenses/ibm-plex-OFL-1.1.txt` (from
 `src/ui/qt/fonts/IBMPlex-LICENSE.txt`): the fonts are compiled into the frontend's
-resource bundle, so they travel with the binary rather than as a separate file.
+resource bundle, so they travel with the binary rather than as a separate file. Such an asset also carries Qt:
+`licenses/LGPL-3.0-only.txt`, `licenses/Qt-NOTICES.txt` (`packaging/qt/`, one file for every system) and the texts it
+points to, `licenses/Qt-SOURCE.txt` (`tools/qt_source_directions.py`, also published beside the asset as
+`<asset name>.qt-source.txt`), on Linux `licenses/ICU-73.2-LICENSE.txt`, and a `notice-index.txt` that names every file
+of the folder. For a desktop asset, `tools/check_window_package.py` checks its copy of Qt against the kit, and
+`tools/check_release_notices.py --binary-tree` that a record names each of its programs and libraries.
 
 ## TODOs per uploaded asset
 
@@ -138,7 +143,7 @@ resource bundle, so they travel with the binary rather than as a separate file.
 - [ ] Download `dsd-neo-android-arm64-app-*.apk.qt-source.txt`, published beside the APK, and check the
       release notes repeat it once. It names the Qt version `ANDROID_QT_VERSION` pins, links the qtbase,
       qtdeclarative and qtsvg source archives of that version on download.qt.io (open one link and its `.sha256`),
-      and the Public Suffix List's source (`tools/android_source_directions.py` writes it from the build's Qt kit;
+      and the Public Suffix List's source (`tools/qt_source_directions.py` writes it from the build's Qt kit;
       `legal/source-delivery.md`).
 
 ### Android (AAB — workflow artifact, not a release asset)

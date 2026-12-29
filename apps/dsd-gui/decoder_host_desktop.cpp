@@ -5,6 +5,7 @@
 
 #include "decoder_host_desktop.h"
 
+#include <QCoreApplication>
 #include <QList>
 #include <QPointer>
 #include <QString>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include "diagnostics_log.h"
+#include "notice_folder.h"
 #include "quit_coordinator.h"
 
 namespace dsd_gui {
@@ -73,6 +75,11 @@ DecoderHostDesktop::~DecoderHostDesktop() {
         m_session->session().requestStop(false);
         m_session->wait();
     }
+}
+
+QString
+DecoderHostDesktop::noticeDirectory() const {
+    return notice_folder(QCoreApplication::applicationDirPath());
 }
 
 QStringList

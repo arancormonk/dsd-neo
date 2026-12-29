@@ -26,7 +26,7 @@ For each release asset, preserve the following together:
    download.qt.io (dsd-neo applies no patches to Qt, so there is no patch set
    to add) and the source form of the Public Suffix List that Qt Network
    compiles in, at the upstream commit Qt's records name.
-   `tools/android_source_directions.py` writes it from the build's own Qt kit
+   `tools/qt_source_directions.py` writes it from the build's own Qt kit
    and fails when the kit is another version. The APK carries the same
    directions as `licenses/Qt-SOURCE.txt`, which the Android configure writes
    with that tool from the build's kit, and the app's licence screen lists

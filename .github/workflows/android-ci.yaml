@@ -1026,8 +1026,9 @@ jobs:
           ART_NAME: ${{ steps.names.outputs.ART_NAME }}
         run: |
           set -euo pipefail
-          python3 tools/android_source_directions.py directions \
-            --qt-version "$ANDROID_QT_VERSION" --qt-kit "$QT_ANDROID_ROOT" --apk "${ART_NAME}.apk" \
+          python3 tools/qt_source_directions.py directions \
+            --qt-version "$ANDROID_QT_VERSION" --qt-kit "$QT_ANDROID_ROOT" \
+            --system android --package "${ART_NAME}.apk" \
             --dsd-source "https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}" \
             --output "dist/${ART_NAME}.apk.qt-source.txt"
           cat "dist/${ART_NAME}.apk.qt-source.txt"
@@ -1541,7 +1542,7 @@ jobs:
           notes="$RUNNER_TEMP/release-notes"
           mkdir -p "$notes"
           gh release view "${RELEASE_TAG}" --repo "${RELEASE_REPOSITORY}" --json body --jq .body > "$notes/body.md"
-          python3 tools/android_source_directions.py notes --body "$notes/body.md" \
+          python3 tools/qt_source_directions.py notes --body "$notes/body.md" \
             --directions "${APK_PATH}.qt-source.txt" --output "$notes/notes.md"
           gh release edit "${RELEASE_TAG}" --repo "${RELEASE_REPOSITORY}" --notes-file "$notes/notes.md"
 

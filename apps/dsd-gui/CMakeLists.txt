@@ -17,6 +17,7 @@ target_sources(
         decoder_host_desktop.cpp
         engine_run.cpp
         launch_word.cpp
+        notice_folder.cpp
         quit_coordinator.cpp
         quit_signals.cpp
         self_test.cpp

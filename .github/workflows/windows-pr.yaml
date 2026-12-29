@@ -366,7 +366,7 @@ jobs:
       - name: Install Qt
         if: steps.qt-cache.outputs.cache-hit != 'true'
         shell: bash
-        run: tools/ci_fetch_qt_windows.sh "$QT_HOST_ROOT"
+        run: tools/ci_fetch_qt.sh windows "$QT_HOST_ROOT"
 
       # The tests load Qt's DLLs from PATH, as they do vcpkg's.
       - name: Put Qt on PATH

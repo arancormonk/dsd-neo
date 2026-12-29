@@ -63,6 +63,8 @@ The runtime every AppImage starts with is the one file still taken from a `conti
 gh api repos/AppImage/type2-runtime/releases/tags/continuous --jq '.target_commitish, (.assets[] | "\(.name) \(.digest)")'
 ```
 
+Qt for the desktop systems comes from Qt's own archives, each checked against its `QT_<system>_*_SHA256` pin by `tools/ci_fetch_qt.sh`. A new version changes `ANDROID_QT_VERSION`, each `QT_<system>_BUILD` and every one of those pins; take the digests from the `.sha256` file beside each archive on download.qt.io, not from a mirror. `packaging/qt/` holds the notices of that version.
+
 If a container base image or CMake installer changes, update the digest or SHA256 in `tools/ci-dependency-pins.env` in the same change as the workflow update.
 
 ## AUR SSH Host Keys

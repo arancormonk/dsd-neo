@@ -27,7 +27,8 @@ REQUIRED = {"project", "legacy-isc", "bch3", "rockliff-rs", "wallace-golay",
 # a relative path under it), the copyright file a vcpkg port installs (share/<port>/copyright) or the package's
 # general legal files (legal-component: the legal CMake component on the desktop, the copies of LICENSES/, legal/
 # and mbelib's notices the APK staging makes).
-RELEASE_MAPS = {"windows": "windows_release", "android": "android_release", "macos": "macos_release"}
+RELEASE_MAPS = {"windows": "windows_release", "android": "android_release", "macos": "macos_release",
+                "linux": "linux_release"}
 # The packages whose staging reads their maps, so every component they carry has one. A platform joins once its
 # staging and its package check read the map (cmake/stage_release_notices.cmake, --release-notices).
 COMPLETE_RELEASE_MAPS = {"windows", "android", "macos"}
@@ -41,6 +42,9 @@ RUNTIME_DLL = re.compile(r"(concrt|msvcp|vccorlib|vcruntime)140(_[a-z0-9_]+)?\.d
 # A file the DMG carries in bin/ or lib/, as its records list it: the executable's name, or a library's name without
 # its version and suffix (libssl for libssl.3.dylib), which tools/check_release_notices.py matches with any version.
 MACOS_RELEASE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+.-]*")
+# The same for the AppImage: libQt6Core for libQt6Core.so.6, libqxcb for the plugin libqxcb.so.
+LINUX_RELEASE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+.-]*")
+LINUX_LIBRARY_SUFFIX = re.compile(r"\.so(\.[0-9]+)*$")
 # Components the packages carry with no notice of their own: code compiled into dsd-neo whose grant is unresolved.
 NO_RELEASE_NOTICE = {"wallace-golay"}
 
@@ -113,6 +117,7 @@ def validate(inventory, root=ROOT):
             raise ValueError(f"Missing immutable source revision: {ident}")
         validate_windows_release(component, root)
         validate_macos_release(component)
+        validate_linux_release(component)
         for platform in RELEASE_MAPS:
             validate_release_notices(component, platform)
     if ids != REQUIRED:
@@ -149,6 +154,18 @@ def validate_macos_release(component):
         raise ValueError(f"macOS release files must be distinct names without a folder or .dylib: {component['id']}")
 
 
+def validate_linux_release(component):
+    """Every component of the AppImage lists the files it is in (its notices: validate_release_notices)."""
+    release = component.get("linux_release")
+    if not isinstance(release, dict) or not ships(component, "linux"):
+        return
+    files = release.get("binaries")
+    if (not isinstance(files, list) or not files or len(set(files)) != len(files)
+            or not all(isinstance(name, str) and LINUX_RELEASE_FILE.fullmatch(name)
+                       and not LINUX_LIBRARY_SUFFIX.search(name) for name in files)):
+        raise ValueError(f"Linux release files must be distinct names without a folder or .so: {component['id']}")
+
+
 def ships(component, platform):
     return platform in component["platforms"] and "binary" in component["distribution"]
 
@@ -163,7 +180,7 @@ def validate_release_notices(component, platform):
         return
     if not ships(component, platform):
         raise ValueError(f"Only a component the {platform} package carries has {key}: {ident}")
-    allowed = {"notices", "binaries"} if platform in ("windows", "macos") else {"notices"}
+    allowed = {"notices"} if platform == "android" else {"notices", "binaries"}
     if not isinstance(release, dict) or not set(release) <= allowed or "notices" not in release:
         raise ValueError(f"{key} must hold only its notices and, on the desktop, its binaries: {ident}")
     notices = release.get("notices")

@@ -97,6 +97,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     void abortDocumentTransfers() override;
 
   protected:
+    /** @brief The notices of the package this program is in, when it carries Qt (notice_folder.h). */
+    QString noticeDirectory() const override;
+
     /** One recording, on a thread of its own: the window goes on while a slow disk or a network folder takes it. */
     bool beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                 const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,

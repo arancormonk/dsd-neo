@@ -419,10 +419,10 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
-            NAME TOOLS_CI_FETCH_QT_WINDOWS
+            NAME TOOLS_CI_FETCH_QT
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ci_fetch_qt_windows.sh
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_ci_fetch_qt.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
@@ -32846,6 +32846,14 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_release_notices.py
     )
+    # A desktop package's copy of Qt: the plugins and QML modules the window needs,
+    # no debugging ones, one version.
+    add_test(
+        NAME TOOLS_CHECK_WINDOW_PACKAGE
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_window_package.py
+    )
     # The APK's Qt kit, NDK runtime, Gradle release runtime classpath and native
     # libraries against legal/android-runtime-lock.json, with fake builds.
     add_test(
@@ -32868,13 +32876,13 @@ if(Python3_Interpreter_FOUND)
             PROPERTIES ENVIRONMENT "DSD_TEST_BASH=${DSD_NEO_BASH_EXECUTABLE}"
         )
     endif()
-    # The directions to Qt's source that go beside every APK: generated from the
-    # Qt kit the build used, published with the APK and in a release's notes.
+    # The directions to Qt's source that go beside every package with Qt: generated
+    # from the Qt kit the build used, published with the APK and in a release's notes.
     add_test(
-        NAME TOOLS_ANDROID_SOURCE_DIRECTIONS
+        NAME TOOLS_QT_SOURCE_DIRECTIONS
         COMMAND
             ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_android_source_directions.py
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_qt_source_directions.py
     )
     # The macOS DMG's dependency check, with fake otool and codesign: every staged
     # file is built for the triplet's deployment target and loads only staged
@@ -35230,6 +35238,15 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_WINDOW_PLACE COMMAND dsd-neo_test_gui_window_place)
+    add_executable(
+        dsd-neo_test_gui_notice_folder
+        gui/test_gui_notice_folder.cpp
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_notice_folder
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_NOTICE_FOLDER COMMAND dsd-neo_test_gui_notice_folder)
     if(NOT WIN32) # there the word takes two inherited handles; CLI_LAUNCH_WINDOW has the pair
         add_executable(
             dsd-neo_test_gui_launch_word

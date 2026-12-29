@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("DSD_TEST_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
 CHECK = ROOT / "tools/check_release_notices.py"
+WRITE_INDEX = ROOT / "tools/write_notice_index.py"
 APK_DOC = "assets/doc/dsd-neo/"
 # The general legal files the APK carries besides the notices its records name.
 APK_GENERAL = ("LICENSE", "COPYRIGHT", "THIRD_PARTY.md", "legal/status.md", "legal/components.json",
@@ -253,6 +254,134 @@ class CheckReleaseNotices(unittest.TestCase):
         result = self.run_check("--binary-dir", str(self.package / "Frameworks"))
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"missing binary folder {self.package / 'Frameworks'}", result.stderr)
+
+    def test_every_program_and_library_of_a_tree_is_recorded(self):
+        # Qt's plugins, QML modules and frameworks lie in folders of their own, among files that are no libraries. A
+        # file counts by how it starts, whatever its name; a link counts as the file it leads to.
+        cases = {
+            "macos": (b"\xcf\xfa\xed\xfe", {"Frameworks/QtCore.framework/Versions/A/QtCore": "QtCore",
+                                             "PlugIns/platforms/libqcocoa.dylib": "libqcocoa"}),
+            "linux": (b"\x7fELF", {"lib/libQt6Core.so.6": "libQt6Core", "plugins/platforms/libqxcb.so": "libqxcb",
+                                   "bin/dsd-neo-gui": "dsd-neo-gui"}),
+            "windows": (b"MZ\x90\0", {"bin/Qt6Core.dll": "qt6core.dll", "bin/platforms/qwindows.dll": "qwindows.dll"}),
+        }
+        for platform, (magic, files) in cases.items():
+            tree = self.work / platform
+            for rel in files:
+                self.write(tree / rel, "")
+                (tree / rel).write_bytes(magic + b"rest")
+            self.write(tree / "qml/QtQuick/qmldir", "module QtQuick\n")
+            self.write(tree / "empty.txt", "")
+            self.records["components"] = [c for c in self.records["components"] if f"{platform}_release" not in c]
+            self.records["components"].append({"id": platform, f"{platform}_release": {
+                "binaries": sorted(files.values()), "notices": {"LICENSE": "repo:LICENSE"}}})
+
+            def check(platform=platform, tree=tree):
+                components = self.work / "components.json"
+                components.write_text(json.dumps(self.records), encoding="utf-8")
+                return subprocess.run(
+                    [sys.executable, str(CHECK), "--platform", platform, "--doc-dir", str(self.doc), "--components",
+                     str(components), "--repo", str(self.repo), "--build-dir", str(self.build), "--vcpkg-share",
+                     str(self.share), "--binary-tree", str(tree)], capture_output=True, text=True, check=False)
+
+            with self.subTest(platform=platform):
+                result = check()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"The {len(files)} binaries", result.stdout)
+                stray = tree / "plugins/imageformats/stray"
+                self.write(stray, "")
+                stray.write_bytes(magic + b"rest")
+                result = check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"plugins/imageformats/stray in {tree} is in no record's {platform}_release binaries",
+                              result.stderr)
+        # Each folder given counts, in one option or in several, and an option without any is no pass.
+        other = self.work / "other"
+        self.write(other / "x", "")
+        (other / "x").write_bytes(b"\x7fELF")
+        (self.work / "bare").mkdir()
+        for option in ("--binary-tree", "--binary-dir"):
+            with self.subTest(option=option):
+                result = self.run_check(option, str(other), option, str(self.package / "lib"))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"x in {other} is in no record's", result.stderr)
+                self.assertNotEqual(self.run_check(option).returncode, 0)
+        # A tree that was never filled is no pass.
+        result = self.run_check("--binary-tree", str(self.work / "bare"))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no program or library in", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "makes symbolic links")
+    def test_a_link_has_to_lead_to_a_file_of_the_tree(self):
+        tree = self.work / "tree"
+        self.write(tree / "lib/liba.2.dylib", "")
+        (tree / "lib/liba.2.dylib").write_bytes(b"\xcf\xfa\xed\xferest")
+        link = tree / "lib/liba.dylib"
+        link.symlink_to("liba.2.dylib")
+        result = self.run_check("--binary-tree", str(tree))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for target in (str(tree / "lib/liba.2.dylib"), "../../package/lib/liba.dylib", "../../tree/lib/liba.2.dylib",
+                       "gone.dylib"):
+            link.unlink()
+            link.symlink_to(target)
+            with self.subTest(target=target):
+                result = self.run_check("--binary-tree", str(tree))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"the link lib/liba.dylib in {tree} leads out of it", result.stderr)
+        # A notice is a file of the package, not a link to the repository's.
+        (self.doc / "licenses/a-NOTICES.txt").unlink()
+        (self.doc / "licenses/a-NOTICES.txt").symlink_to(self.repo / "LICENSES/a-NOTICES.txt")
+        result = subprocess.run([sys.executable, str(WRITE_INDEX), str(self.doc)], capture_output=True, text=True,
+                                check=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("licenses/a-NOTICES.txt is a link", result.stderr)
+        names = sorted(p.relative_to(self.doc).as_posix() for p in self.doc.rglob("*") if p.is_file())
+        self.write(self.doc / "notice-index.txt", "".join(name + "\n" for name in names))
+        result = self.run_check("--index", "notice-index.txt")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("licenses/a-NOTICES.txt is a link", result.stderr)
+
+    def test_a_linux_name_covers_its_library_with_any_version(self):
+        self.records["components"].append({"id": "l", "linux_release": {
+            "binaries": ["liba", "dsd-neo"], "notices": {"LICENSE": "repo:LICENSE"}}})
+        folder = self.work / "linux-lib"
+        for name, passes in (("liba.so", True), ("liba.so.6", True), ("liba.so.6.11.3", True), ("dsd-neo", True),
+                             ("libab.so.1", False), ("liba-1.so", False), ("liba.so.6.bak", False),
+                             ("liba.dylib", False)):
+            shutil.rmtree(folder, ignore_errors=True)
+            self.write(folder / name, "binary\n")
+            components = self.work / "components.json"
+            components.write_text(json.dumps(self.records), encoding="utf-8")
+            result = subprocess.run([sys.executable, str(CHECK), "--platform", "linux", "--doc-dir", str(self.doc),
+                                     "--components", str(components), "--repo", str(self.repo), "--binary-dir",
+                                     str(folder)], capture_output=True, text=True, check=False)
+            with self.subTest(name=name):
+                self.assertEqual(result.returncode, 0 if passes else 1, result.stderr)
+
+    def test_the_index_a_desktop_package_gets_passes_the_check(self):
+        def write():
+            return subprocess.run([sys.executable, str(WRITE_INDEX), str(self.doc)], capture_output=True, text=True,
+                                  check=False)
+
+        self.write(self.doc / "THIRD_PARTY.md", "third party\n")
+        for _ in range(2):  # a second run does not list the index itself
+            self.assertEqual(write().returncode, 0)
+            result = self.run_check("--index", "notice-index.txt")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        data = (self.doc / "notice-index.txt").read_bytes()
+        self.assertNotIn(b"\r", data)
+        names = data.decode("utf-8").splitlines()
+        self.assertEqual(names, ["LICENSE", "THIRD_PARTY.md"] + sorted(set(names) - {"LICENSE", "THIRD_PARTY.md"}))
+        self.assertIn("licenses/mbelib-neo/legal/status.md", names)
+        self.write(self.doc / "licenses/added.txt", "added\n")
+        self.assertEqual(self.run_check("--index", "notice-index.txt").returncode, 1)
+        if os.name == "posix":  # Windows has no such names
+            self.write(self.doc / "licenses/a:b.txt", "x\n")
+            self.assertEqual(write().returncode, 1)
+        shutil.rmtree(self.doc)
+        self.assertEqual(write().returncode, 1)
+        self.doc.mkdir()
+        self.assertEqual(write().returncode, 1)
 
     def test_dmg_job_checks_the_staged_tree_and_the_dmg(self):
         # The DMG job runs the check on the staged tree and again on the mounted DMG, with the general files.
