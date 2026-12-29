@@ -4843,6 +4843,10 @@ target_include_directories(
     dsd-neo_test_app_control_import_files
     PRIVATE ${PROJECT_SOURCE_DIR}/src/core/file
 )
+target_compile_definitions(
+    dsd-neo_test_app_control_import_files
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
 target_link_libraries(
     dsd-neo_test_app_control_import_files
     PRIVATE dsd-neo_runtime dsd-neo_core dsd-neo_proto_dmr dsd-neo_test_support

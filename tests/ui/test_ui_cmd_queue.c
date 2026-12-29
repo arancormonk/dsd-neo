@@ -32378,8 +32378,8 @@ test_group_replaced_file_waits_for_its_reload(void) {
     post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, path);
     rc |= expect_int("R4 replace seed drained", dsd_app_drain_cmds(&opts, &state), 1);
     const char* update = "id,mode,name\n100,A,Dispatch\n700,A,Seven\n";
-    rc |=
-        expect_int("R4 refresh replaces the file", dsd_app_import_replace_checked(path, update, strlen(update), 0), 0);
+    rc |= expect_int("R4 refresh replaces the file",
+                     dsd_app_import_replace_checked(path, update, strlen(update), 0, NULL), 0);
     dsd_app_tg_listen_payload edit = {.id_start = 100, .id_end = 100, .listen = 0, .table_index = -1};
     rc |= expect_true("R4 edit before reload queued", dsd_app_command_set_tg_listen(&edit) > 0);
     rc |= expect_int("R4 edit before reload drained", dsd_app_drain_cmds(&opts, &state), 1);

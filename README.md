@@ -108,8 +108,8 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   or analog FM/AM frequencies ([docs/trunk-scan.md](docs/trunk-scan.md)). Conventional scan (`-Y`) steps through a
   channel list. In the Android app, Signal search finds active frequencies across a range
   ([docs/signal-search.md](docs/signal-search.md)).
-- **Imports systems from RadioReference.com**, in the Android app and the terminal display, so you don't have to write
-  the channel and talkgroup files by hand. It needs your own RadioReference premium subscription, and on a computer
+- **Imports systems from RadioReference.com**, in the Android app, the desktop window and the terminal display, so you
+  don't have to write the channel and talkgroup files by hand. It needs your own RadioReference premium subscription, and on a computer
   also your own RadioReference application key ([docs/radioreference-import.md](docs/radioreference-import.md)).
 - **Records and logs.** It saves each call as a WAV file, keeps an event history and uploads calls to rdio-scanner. On a
   computer it can also record raw I/Q from the radio to replay later.

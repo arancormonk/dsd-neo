@@ -96,7 +96,11 @@ rr_provenance_emit(FILE* fp, const dsd_rr_provenance* p) {
 }
 
 int
-dsd_rr_provenance_write(const char* csv_path, const dsd_rr_provenance* p) {
+dsd_rr_provenance_stage(const char* csv_path, const dsd_rr_provenance* p, char* tmp, size_t tmp_size) {
+    if (!tmp || tmp_size == 0) {
+        return -1;
+    }
+    tmp[0] = '\0';
     if (!p) {
         return -1;
     }
@@ -108,14 +112,26 @@ dsd_rr_provenance_write(const char* csv_path, const dsd_rr_provenance* p) {
 
     /* The helper appends ".tmp.XXXXXX" (11 chars) to rr_path and picks the name
        itself - never construct a temp path here. */
-    char tmp[1088];
-    FILE* fp = dsd_fopen_private_temp_for_replace(rr_path, tmp, sizeof tmp, "w");
+    FILE* fp = dsd_fopen_private_temp_for_replace(rr_path, tmp, tmp_size, "w");
     if (!fp) {
+        tmp[0] = '\0'; /* a name it tried and did not get is another file's */
         return -1;
     }
 
     if (rr_provenance_emit(fp, p) != 0) {
         (void)dsd_remove_file(tmp);
+        tmp[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
+int
+dsd_rr_provenance_write(const char* csv_path, const dsd_rr_provenance* p) {
+    char rr_path[1024];
+    char tmp[1088];
+    if (rr_sidecar_path(csv_path, rr_path, sizeof rr_path) != 0
+        || dsd_rr_provenance_stage(csv_path, p, tmp, sizeof tmp) != 0) {
         return -1;
     }
 

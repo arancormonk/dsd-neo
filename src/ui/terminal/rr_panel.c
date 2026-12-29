@@ -76,6 +76,9 @@ typedef struct {
        queue is driving the wizard, which lets rr_panel_tick() tell a refresh that
        finished (advance to the next file) from a plain cancel (just deactivate). */
     char refresh_queue[RR_REFRESH_QUEUE_MAX][RR_REFRESH_PATH_MAX];
+    /* What each queued file held when the user asked for the refresh: the second starts only once the first's fetch is
+       done, and an edit made meanwhile must not pass for what it held. */
+    dsd_app_import_identity refresh_seen[RR_REFRESH_QUEUE_MAX];
     int refresh_queue_n;
     int refresh_queue_i;
     int refresh_active;
@@ -244,7 +247,7 @@ rr_panel_refresh_queue_clear(void) {
 static int
 rr_panel_refresh_queue_start_next(void) {
     while (g_rr_panel.refresh_queue_i < g_rr_panel.refresh_queue_n) {
-        const char* path = g_rr_panel.refresh_queue[g_rr_panel.refresh_queue_i++];
+        const int i = g_rr_panel.refresh_queue_i++;
         RrWizardCore* core = rr_panel_ensure_core();
         if (core == NULL) {
             ui_statusf("RadioReference wizard could not be started.");
@@ -255,7 +258,7 @@ rr_panel_refresh_queue_start_next(void) {
            synchronously, and the panel renders nothing while inactive. */
         g_rr_panel.active = 1;
         g_rr_panel.refresh_active = 1;
-        if (rr_wizard_core_begin_refresh(core, path) == 0) {
+        if (rr_wizard_core_begin_refresh(core, g_rr_panel.refresh_queue[i], &g_rr_panel.refresh_seen[i]) == 0) {
             return 1; /* fetch in flight */
         }
         /* Synchronous failure parked on the error step; it renders and the user
@@ -431,18 +434,25 @@ rr_browse_delete(const RrLibrarySystem* s) {
     }
 }
 
+/* Add @p path to the refresh queue with what it holds now. */
+static void
+rr_browse_refresh_queue(const char* path) {
+    const int i = g_rr_panel.refresh_queue_n++;
+    (void)DSD_SNPRINTF(g_rr_panel.refresh_queue[i], RR_REFRESH_PATH_MAX, "%s", path);
+    (void)dsd_app_import_identity_read(path,
+                                       &g_rr_panel.refresh_seen[i]); /* the wizard refuses one that did not read */
+}
+
 /* Queue this system's files for refresh and start the first, entering the
    wizard's fetch/render path. Both halves are refreshed in turn. */
 static void
 rr_browse_refresh(const RrLibrarySystem* s) {
     rr_panel_refresh_queue_clear();
     if (s->has_group) {
-        (void)DSD_SNPRINTF(g_rr_panel.refresh_queue[g_rr_panel.refresh_queue_n++], RR_REFRESH_PATH_MAX, "%s",
-                           s->group_path);
+        rr_browse_refresh_queue(s->group_path);
     }
     if (s->has_chan) {
-        (void)DSD_SNPRINTF(g_rr_panel.refresh_queue[g_rr_panel.refresh_queue_n++], RR_REFRESH_PATH_MAX, "%s",
-                           s->chan_path);
+        rr_browse_refresh_queue(s->chan_path);
     }
     if (g_rr_panel.refresh_queue_n == 0) {
         char named[RR_BROWSE_TITLE_MAX];

@@ -33,6 +33,7 @@
  * Stage 7 accessors below, so both are included outright - the "unused
  * include" note that stood here while the header only declared the lifecycle
  * no longer applies. */
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
@@ -245,11 +246,10 @@ int rr_wizard_core_session_blocked(const RrWizardCore* w);
  * fetch. The plan is rebuilt, and with it invalidated - see
  * rr_wizard_core_plan().
  *
- * A write that fails part-way unwinds the CSVs it had already written. That
- * unwind DELETES rather than restores: if the group half had overwritten a
- * previous import of the same system, the previous bytes are gone and the user
- * must retry. Staging both halves before committing either would double the
- * disk traffic to cover a case one retry already fixes.
+ * The files go in together (dsd_app_import_install()). When one cannot be
+ * written, a previous import of the same site is left as it was, and nothing
+ * is left where there was none. A rejected apply is not such a failure: the new
+ * files are good and stay.
  *
  * A plan with no file to write (a TETRA system with no usable talkgroups)
  * resolves no imports folder and no stem; it is only applied.
@@ -303,10 +303,17 @@ const char* rr_wizard_core_last_chan_path(const RrWizardCore* w);
  * @param w        Core; the fetch runs asynchronously and completes in a later
  *                 rr_wizard_core_pump().
  * @param csv_path Absolute path of the stored CSV to refresh.
+ * @param seen     What the file held when the user asked for the refresh
+ *                 (dsd_app_import_identity_read()), or NULL to read it now. One
+ *                 that could not be read then is refused, and a
+ *                 file that holds anything else once the fetch is done is left
+ *                 as it is. A caller that queues several files reads them all
+ *                 at the start: a later one can be edited during the first's
+ *                 fetch.
  * @return 0 when the fetch was started (the core is at RR_STEP_REFRESHING),
  *         -1 otherwise.
  */
-int rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path);
+int rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_app_import_identity* seen);
 
 /**
  * @brief Why this session refuses an RR apply of @p plan, if it does.
@@ -375,15 +382,6 @@ int rr_wizard_core_stale_drops_for_test(const RrWizardCore* w);
  * clear.
  */
 void rr_wizard_core_set_imports_dir_for_test(RrWizardCore* w, const char* dir);
-
-/**
- * @brief Fault injection for the unwind path.
- *
- * -1 (the default) never fails; n >= 0 makes the (n+1)-th file write of the
- * next import fail. Writes are counted in emission order: 0 = group.csv,
- * 1 = group.csv.rr, 2 = chan.csv, 3 = chan.csv.rr.
- */
-void rr_wizard_core_fail_write_after_for_test(RrWizardCore* w, int n);
 
 /**
  * @brief Stage @p text beside @p path, validate it, and replace on success.

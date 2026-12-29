@@ -30,6 +30,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -103,11 +104,28 @@ rr_wizard_core_begin_import(RrWizardCore* w) {
     g_step = RR_STEP_SYSTEM;
 }
 
+/* What each refresh was asked for, and whether it starts. */
+static int g_refresh_rc = -1;
+static int g_refresh_calls;
+static char g_refresh_paths[2][DSD_TEST_PATH_MAX];
+static int g_refresh_has_seen[2];
+static dsd_app_import_identity g_refresh_seen[2];
+
 int
-rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path) {
+rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_app_import_identity* seen) {
     (void)w;
-    (void)csv_path;
-    return -1;
+    if (g_refresh_calls < 2) {
+        DSD_SNPRINTF(g_refresh_paths[g_refresh_calls], sizeof g_refresh_paths[0], "%s", csv_path);
+        g_refresh_has_seen[g_refresh_calls] = seen != NULL;
+        if (seen != NULL) {
+            g_refresh_seen[g_refresh_calls] = *seen;
+        }
+    }
+    g_refresh_calls++;
+    if (g_refresh_rc == 0) {
+        g_step = RR_STEP_REFRESHING;
+    }
+    return g_refresh_rc;
 }
 
 void
@@ -668,6 +686,74 @@ test_browser_levels(void) {
     rr_panel_shutdown();
 }
 
+/* A system's second file is refreshed once the first is done. What it held is read when the user asks, so an edit made
+   during the first fetch is not taken for what the refresh began from. */
+static void
+test_refresh_reads_both_files_at_the_start(void) {
+    char chan[DSD_TEST_PATH_MAX];
+    char side[DSD_TEST_PATH_MAX + 8];
+    assert(dsd_test_path_join(chan, sizeof chan, g_imports, "Sys chan.csv") == 0);
+    FILE* fp = dsd_fopen_private(chan, "w");
+    assert(fp != NULL);
+    assert(fputs("1,851012500\n", fp) >= 0);
+    assert(fclose(fp) == 0);
+    dsd_rr_provenance p;
+    DSD_MEMSET(&p, 0, sizeof p);
+    DSD_STRNCPY(p.kind, "chan", sizeof p.kind - 1);
+    p.sid = 100;
+    DSD_STRNCPY(p.system_name, "Sys", sizeof p.system_name - 1);
+    assert(dsd_rr_provenance_write(chan, &p) == 0);
+    dsd_app_import_identity at_start;
+    assert(dsd_app_import_identity_read(chan, &at_start) == 0);
+
+    g_refresh_rc = 0;
+    g_refresh_calls = 0;
+    open_level(2);
+    assert(ui_chooser_handle_key(KEY_DOWN) == 1);
+    assert(ui_chooser_handle_key('\n') == 1);
+    assert(g_refresh_calls == 1);
+    assert(strstr(g_refresh_paths[0], "Sys group.csv") != NULL);
+    assert(g_refresh_has_seen[0] == 1);
+
+    fp = dsd_fopen_private(chan, "w");
+    assert(fp != NULL);
+    assert(fputs("1,851037500\n2,852012500\n", fp) >= 0); /* edited while the group list is fetched */
+    assert(fclose(fp) == 0);
+    g_step = RR_STEP_IDLE; /* the group list is done */
+    (void)rr_panel_tick(NULL, NULL);
+    assert(g_refresh_calls == 2);
+    assert(strcmp(g_refresh_paths[1], chan) == 0);
+    assert(g_refresh_has_seen[1] == 1);
+    assert(g_refresh_seen[1].size == at_start.size && g_refresh_seen[1].digest == at_start.digest);
+
+    /* A map that is not there when the user asks, and comes back during the fetch, was never read: the wizard is told. */
+    assert(remove(chan) == 0);
+    assert(dsd_rr_provenance_write(chan, &p) == 0);
+    rr_panel_shutdown();
+    g_step = RR_STEP_IDLE;
+    g_refresh_calls = 0;
+    fp = dsd_fopen_private(chan, "w");
+    assert(fp != NULL && fputs("1,851012500\n", fp) >= 0 && fclose(fp) == 0);
+    open_level(2);
+    assert(remove(chan) == 0);
+    assert(ui_chooser_handle_key(KEY_DOWN) == 1);
+    assert(ui_chooser_handle_key('\n') == 1);
+    assert(g_refresh_calls == 1);
+    fp = dsd_fopen_private(chan, "w");
+    assert(fp != NULL && fputs("9,851012500\n", fp) >= 0 && fclose(fp) == 0);
+    g_step = RR_STEP_IDLE;
+    (void)rr_panel_tick(NULL, NULL);
+    assert(g_refresh_calls == 2);
+    assert(g_refresh_has_seen[1] == 1 && g_refresh_seen[1].read == 0);
+
+    g_refresh_rc = -1;
+    g_step = RR_STEP_IDLE;
+    rr_panel_shutdown();
+    (void)DSD_SNPRINTF(side, sizeof side, "%s.rr", chan);
+    assert(remove(side) == 0);
+    assert(remove(chan) == 0);
+}
+
 /* ---- UI exit over real overlays (issue #672, B17): the menu core's real ui_overlays_shutdown() ---- */
 
 static void
@@ -830,6 +916,7 @@ test_exit_over_real_overlays(void) {
 static void
 test_browser_and_exit(void) {
     test_browser_levels();
+    test_refresh_reads_both_files_at_the_start();
     test_exit_over_real_overlays();
 }
 
