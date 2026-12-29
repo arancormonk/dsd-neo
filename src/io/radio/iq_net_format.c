@@ -96,8 +96,13 @@ iq_net_carry_restore(const iq_net_carry* carry, uint8_t* buf) {
 
 size_t
 iq_net_carry_keep(iq_net_carry* carry, const uint8_t* buf, size_t total, size_t sample_bytes) {
+    /* No format has a larger sample; without this check GCC 11 takes the copy below for an overflow. */
+    if (sample_bytes == 0U || sample_bytes > sizeof carry->bytes) {
+        carry->len = 0U;
+        return 0U;
+    }
     const size_t whole = total / sample_bytes;
-    const size_t rest = total - whole * sample_bytes;
+    const size_t rest = total % sample_bytes;
     for (size_t i = 0; i < rest; i++) {
         carry->bytes[i] = buf[whole * sample_bytes + i];
     }

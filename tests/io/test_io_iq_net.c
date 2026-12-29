@@ -506,6 +506,15 @@ test_carry_every_split(void) {
             }
         }
     }
+
+    /* A sample size no format has leaves nothing behind, and writes nothing past what the carry holds. */
+    const uint8_t stream[32] = {1U};
+    const size_t none[] = {0U, sizeof(((iq_net_carry*)0)->bytes) + 1U, 32U};
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
+        iq_net_carry carry = {{0}, 3U};
+        CHECK(iq_net_carry_keep(&carry, stream, 31U, none[i]) == 0U);
+        CHECK(carry.len == 0U);
+    }
 }
 
 /* ---- Rate telemetry -------------------------------------------------------------------------------------------- */
