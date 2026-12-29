@@ -225,8 +225,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual([int(number) for number, _, _ in sections], list(range(1, len(sections) + 1)))
         systems = {name: where for _, name, where in sections}
         for start, where in (("PCRE2 10", ""), ("Public Suffix List", ""), ("Qt Android Java", "Android"),
-                             ("Wayland protocols", "Linux"), ("KDE application menu", "Linux"), ("XCB-XInput", "Linux"),
-                             ("Cocoa platform plugin", "macOS"), ("Wintab", "Windows"), ("zlib", "Windows")):
+                             ("Wayland protocols under", "Linux"), ("KDE application menu", "Linux"), ("XCB-XInput", "Linux"),
+                             ("Cocoa platform plugin", "macOS"), ("Wintab", "Windows"), ("zlib", "Windows"),
+                             ("libdbus-1 headers", "macOS, Windows"), ("OpenGL", "Android, Linux, Windows"),
+                             ("XConvertCase", "Linux"), ("Material Design Color Generator", "")):
             with self.subTest(section=start):
                 self.assertEqual([w for name, w in systems.items() if name.startswith(start)], [where])
         # The Linux kits' ICU, whole: its own terms and those of the parts it contains.

@@ -23,11 +23,13 @@ the library <name>.so with any version, <name>.so[.<n>...]; a Windows name for t
 
 --binary-tree names folders that also hold other files, such as Qt's plugins and QML modules, the
 frameworks of a macOS app or a whole AppImage: each program and library in them and in their
-subfolders, told by how the file starts, must be one a record lists.
+subfolders, told by how the file starts, must be one a record lists. A link counts as the file it leads
+to, so it has to lead to one in the same tree, by a relative path.
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path, PurePosixPath
@@ -140,6 +142,8 @@ def check_index(doc, index):
     listed = {line.strip(QT_SPACE) for line in lines if line.strip(QT_SPACE)}
     present = {path.relative_to(doc).as_posix() for path in doc.rglob("*") if path.is_file()} - {index}
     problems = [f"{name} is in the folder but not in {index}" for name in sorted(present - listed)]
+    problems += [f"{path.relative_to(doc).as_posix()} is a link, not a file of the package"
+                 for path in sorted(doc.rglob("*")) if path.is_symlink()]
     problems += [f"{index} names {name}, which the folder lacks" for name in sorted(listed - present)]
     return problems
 
@@ -163,6 +167,16 @@ def native_files(folder):
                     yield entry
 
 
+def stray_links(folder):
+    """The links in a folder that do not lead to a file of it by a relative path: they break on another computer."""
+    whole = folder.resolve()
+    for entry in sorted(folder.rglob("*")):
+        if entry.is_symlink():
+            target = os.readlink(entry)
+            if os.path.isabs(target) or not entry.exists() or not entry.resolve().is_relative_to(whole):
+                yield entry, target
+
+
 def check_binaries(records, platform, folders, trees=()):
     """Return the problems found and the number of files checked in a package's binary folders and trees."""
     key = RELEASE_MAPS[platform]
@@ -174,8 +188,11 @@ def check_binaries(records, platform, folders, trees=()):
             problems.append(f"missing binary folder {folder}")
             continue
         entries = list(native_files(folder) if tree else sorted(folder.iterdir()))
-        if tree and not entries:
-            problems.append(f"no program or library in {folder}")
+        if tree:
+            problems += [f"the link {entry.relative_to(folder).as_posix()} in {folder} leads out of it, to {target}"
+                         for entry, target in stray_links(folder)]
+            if not entries:
+                problems.append(f"no program or library in {folder}")
         for entry in entries:
             count += 1
             if not recorded(entry.name, names, platform):
@@ -193,9 +210,9 @@ def main():
     parser.add_argument("--vcpkg-share", type=Path, help="the vcpkg tree's share folder (vcpkg: notices)")
     parser.add_argument("--require", nargs="*", default=[], help="further files the folder must hold")
     parser.add_argument("--index", help="the folder's index of its other files, which must name each of them")
-    parser.add_argument("--binary-dir", type=Path, nargs="*", default=[],
+    parser.add_argument("--binary-dir", type=Path, nargs="+", action="extend", default=[],
                         help="the package's binary folders, whose every file a record must list")
-    parser.add_argument("--binary-tree", type=Path, nargs="*", default=[],
+    parser.add_argument("--binary-tree", type=Path, nargs="+", action="extend", default=[],
                         help="folders whose every program and library, at any depth, a record must list")
     args = parser.parse_args()
     records = json.loads(args.components.read_text(encoding="utf-8"))

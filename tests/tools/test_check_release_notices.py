@@ -295,11 +295,50 @@ class CheckReleaseNotices(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f"plugins/imageformats/stray in {tree} is in no record's {platform}_release binaries",
                               result.stderr)
-        # A tree that was never filled is no pass.
+        # Each folder given counts, in one option or in several, and an option without any is no pass.
+        other = self.work / "other"
+        self.write(other / "x", "")
+        (other / "x").write_bytes(b"\x7fELF")
         (self.work / "bare").mkdir()
+        for option in ("--binary-tree", "--binary-dir"):
+            with self.subTest(option=option):
+                result = self.run_check(option, str(other), option, str(self.package / "lib"))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"x in {other} is in no record's", result.stderr)
+                self.assertNotEqual(self.run_check(option).returncode, 0)
+        # A tree that was never filled is no pass.
         result = self.run_check("--binary-tree", str(self.work / "bare"))
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no program or library in", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "makes symbolic links")
+    def test_a_link_has_to_lead_to_a_file_of_the_tree(self):
+        tree = self.work / "tree"
+        self.write(tree / "lib/liba.2.dylib", "")
+        (tree / "lib/liba.2.dylib").write_bytes(b"\xcf\xfa\xed\xferest")
+        link = tree / "lib/liba.dylib"
+        link.symlink_to("liba.2.dylib")
+        result = self.run_check("--binary-tree", str(tree))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for target in (str(tree / "lib/liba.2.dylib"), "../../package/lib/liba.dylib", "gone.dylib"):
+            link.unlink()
+            link.symlink_to(target)
+            with self.subTest(target=target):
+                result = self.run_check("--binary-tree", str(tree))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"the link lib/liba.dylib in {tree} leads out of it", result.stderr)
+        # A notice is a file of the package, not a link to the repository's.
+        (self.doc / "licenses/a-NOTICES.txt").unlink()
+        (self.doc / "licenses/a-NOTICES.txt").symlink_to(self.repo / "LICENSES/a-NOTICES.txt")
+        result = subprocess.run([sys.executable, str(WRITE_INDEX), str(self.doc)], capture_output=True, text=True,
+                                check=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("licenses/a-NOTICES.txt is a link", result.stderr)
+        names = sorted(p.relative_to(self.doc).as_posix() for p in self.doc.rglob("*") if p.is_file())
+        self.write(self.doc / "notice-index.txt", "".join(name + "\n" for name in names))
+        result = self.run_check("--index", "notice-index.txt")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("licenses/a-NOTICES.txt is a link", result.stderr)
 
     def test_a_linux_name_covers_its_library_with_any_version(self):
         self.records["components"].append({"id": "l", "linux_release": {

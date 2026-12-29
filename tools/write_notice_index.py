@@ -17,6 +17,8 @@ FIRST = ("LICENSE", "COPYRIGHT", "THIRD_PARTY.md")  # as in the APK's index
 
 def notice_index(folder):
     names = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()} - {INDEX}
+    if links := sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_symlink()):
+        raise ValueError(f"{links[0]} is a link: the package has to carry the file itself")
     if not names:
         raise ValueError(f"{folder} holds no notice")
     for name in sorted(names):

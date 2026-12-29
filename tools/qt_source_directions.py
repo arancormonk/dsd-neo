@@ -28,6 +28,8 @@ QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 PSL_PACKAGE = "Network_Attribution_psl-data"
 PSL_PURL = re.compile(r"pkg:generic/psl-data@([0-9a-f]{40})(?:\?|$)")
+# How the kit's qtbase SBOM names the system Qt was built for, in its documentNamespace.
+TARGETS = {"android": "android", "linux": "linux", "macos": "macos", "windows": "windows-msvc"}
 ICU_LIBRARY = re.compile(r"libicuuc\.so\.(\d+)\.(\d+)")
 # What each kind of package holds of Qt, and where in it the licence texts are.
 PACKAGES = {
@@ -62,13 +64,24 @@ def kit_version(kit):
     return found[0]
 
 
-def public_suffix_list(kit, version):
-    """The Public Suffix List version and upstream commit the kit's qtbase SBOM records."""
+def qtbase_sbom(kit, version):
     path = kit / "sbom" / f"qtbase-{version}.spdx.json"
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        return path, json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise DirectionsError(f"cannot read {path}: {error}") from error
+
+
+def check_target(kit, version, system):
+    """Refuse a kit of another system than the package's."""
+    path, document = qtbase_sbom(kit, version)
+    if f"-target-{TARGETS[system]}-" not in str(document.get("documentNamespace", "")):
+        raise DirectionsError(f"{path} is not of a Qt for {system}: {document.get('documentNamespace')}")
+
+
+def public_suffix_list(kit, version):
+    """The Public Suffix List version and upstream commit the kit's qtbase SBOM records."""
+    path, document = qtbase_sbom(kit, version)
     packages = [p for p in document.get("packages", []) if p.get("name") == PSL_PACKAGE]
     if len(packages) != 1:
         raise DirectionsError(f"{path} does not record the Public Suffix List ({PSL_PACKAGE}) once")
@@ -120,6 +133,7 @@ def directions(version, kit, system, package, dsd_source, others=()):
     for module in QT_MODULES:
         if not (kit / "sbom" / f"{module}-{version}.spdx.json").is_file():
             raise DirectionsError(f"the Qt kit {kit} has no {module} {version} SBOM")
+    check_target(kit, version, system)
     psl_version, psl_commit = public_suffix_list(kit, version)
     icu_version = icu(kit)
     if (icu_version is not None) != (system == "linux"):

@@ -55,8 +55,9 @@ class SourceDirections(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def make_kit(self, version, psl=True, modules=("qtbase", "qtdeclarative", "qtsvg"), qconfig=None):
-        kit = self.work / f"kit-{version}-{psl}-{len(modules)}-{qconfig}"
+    def make_kit(self, version, psl=True, modules=("qtbase", "qtdeclarative", "qtsvg"), qconfig=None,
+                 target="android-aarch64"):
+        kit = self.work / f"kit-{version}-{psl}-{len(modules)}-{qconfig}-{target}"
         (kit / "mkspecs").mkdir(parents=True)
         (kit / "mkspecs/qconfig.pri").write_text(
             f"QT_EDITION = OpenSource\nQT_VERSION = {qconfig or version}\nQT_MAJOR_VERSION = 6\n", encoding="utf-8")
@@ -75,7 +76,9 @@ class SourceDirections(unittest.TestCase):
                          "referenceLocator": "pkg:github/qt/qtbase@574695a7?library_name=Network_Attribution_psl-data"},
                     ]})
             (kit / f"sbom/{module}-{version}.spdx.json").write_text(
-                json.dumps({"spdxVersion": "SPDX-2.3", "packages": packages}), encoding="utf-8")
+                json.dumps({"spdxVersion": "SPDX-2.3", "packages": packages, "documentNamespace":
+                            f"https://qt.io/spdxdocs/{module}-0123abcd+HEAD-host-darwin-arm64-target-{target}-0a1b"}),
+                encoding="utf-8")
         return kit
 
     def run_tool(self, *args):
@@ -93,7 +96,7 @@ class SourceDirections(unittest.TestCase):
         return result, output
 
     def linux_kit(self, *versions):
-        kit = self.make_kit(self.version, qconfig=self.version)
+        kit = self.make_kit(self.version, target="linux-x86_64")
         (kit / "lib").mkdir()
         for version in versions:
             for name in (version, version.split(".")[0]):
@@ -122,7 +125,8 @@ class SourceDirections(unittest.TestCase):
     def test_desktop_directions_name_the_package_and_its_system(self):
         for system, words in (("macos", "This disk image contains Qt"), ("windows", "for Windows (MSVC 2022, x64)")):
             with self.subTest(system=system):
-                result, output = self.directions(system=system, package=f"dsd-neo-{system}.x")
+                kit = self.make_kit(self.version, target={"macos": "macos-arm64"}.get(system, "windows-msvc-amd64"))
+                result, output = self.directions(kit=kit, system=system, package=f"dsd-neo-{system}.x")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 text = output.read_text(encoding="utf-8")
                 self.assertIn(f"## Qt source code for dsd-neo-{system}.x\n", text)
@@ -141,8 +145,13 @@ class SourceDirections(unittest.TestCase):
         self.assertIn("https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz\n", text)
 
     def test_a_kit_of_another_system_is_refused(self):
-        cases = {"a Linux package from a kit without ICU": (self.kit, "linux"),
-                 "a Windows package from a Linux kit": (self.linux_kit("73.2"), "windows")}
+        linux = self.linux_kit("73.2")
+        cases = {"a Linux package from a kit without ICU": (self.make_kit(self.version, target="linux-arm64"), "linux"),
+                 "a Windows package from a Linux kit": (linux, "windows"),
+                 "a Linux package from the Android kit": (self.kit, "linux"),
+                 "a Windows package from the Android kit": (self.kit, "windows"),
+                 "a Windows package from a MinGW kit": (self.make_kit(self.version, target="windows-mingw-amd64"), "windows"),
+                 "an APK from a macOS kit": (self.make_kit(self.version, target="macos-arm64"), "android")}
         for label, (kit, system) in cases.items():
             with self.subTest(label):
                 result, output = self.directions(kit=kit, system=system)

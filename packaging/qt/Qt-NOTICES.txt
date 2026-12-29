@@ -1323,6 +1323,7 @@ SOFTWARE.
 
 ==============================================================================
 31. OpenGL and OpenGL ES 2 headers (constants and types only)
+Systems: Android, Linux, Windows.
 In: libQt6Gui. Licence: MIT-Khronos-old.
 Reproduces qtbase-everywhere-src-6.11.3/src/gui/opengl/LICENSE.KHRONOS.txt.
 ------------------------------------------------------------------------------
@@ -1872,8 +1873,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 42. Cocoa platform plugin
 Systems: macOS.
 In: the cocoa platform plugin. Licence: BSD-3-Clause.
-Reproduces qtbase-everywhere-src-6.11.3/src/plugins/platforms/cocoa/LICENSE.COCOA.txt.
+Copyright lines of the BSD-3-Clause files in qtbase-everywhere-src-6.11.3/src/plugins/platforms/cocoa, followed by
+LICENSE.COCOA.txt from there.
 ------------------------------------------------------------------------------
+
+Copyright (C) 2012 Klaralvdalens Datakonsult AB, a KDAB Group company, info@kdab.com, author Christoph Schleifenbaum <christoph.schleifenbaum@kdab.com>
+Copyright (C) 2016 The Qt Company Ltd.
+Copyright (C) 2018 The Qt Company Ltd.
+Copyright (c) 2007-2008, Apple, Inc.
 
 Copyright (c) 2007-2008, Apple, Inc.
 
@@ -1907,7 +1914,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 43. libdbus-1 headers 1.13.12 (dbus_minimal_p.h: constants and types only)
-Systems: Linux, macOS, Windows.
+Systems: macOS, Windows.
 In: libQt6DBus. Licence: GPL-2.0-or-later (elected, used under version 3, LICENSE; offered as AFL-2.1 OR GPL-2.0-or-later).
 Reproduces qtbase-everywhere-src-6.11.3/src/dbus/LICENSE.LIBDBUS-1.txt up to the text of the Academic Free License.
 ------------------------------------------------------------------------------
@@ -1936,8 +1943,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 Systems: Linux.
 In: libQt6WaylandClient, the wayland platform plugin and its shell plugins. Licence: MIT.
 Copyright lines of the protocol files in qtbase-everywhere-src-6.11.3/src/3rdparty/wayland (of a file without one, as in its
-qt_attribution.json), followed by
-qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/MIT_LICENSE.txt.
+qt_attribution.json), followed by qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/MIT_LICENSE.txt.
 ------------------------------------------------------------------------------
 
 color-management-v1.xml:
@@ -1972,20 +1978,12 @@ tablet-unstable-v2.xml:
   Copyright 2015-2016 © Red Hat, Inc.
 text-input-unstable-v1.xml:
   Copyright © 2012, 2013 Intel Corporation
-text-input-unstable-v3.xml:
-  Copyright © 2012, 2013 Intel Corporation
-  Copyright © 2015, 2016 Jan Arne Petersen
-  Copyright © 2017, 2018 Red Hat, Inc.
-  Copyright © 2018       Purism SPC
 viewporter.xml:
   Copyright © 2013-2016 Collabora, Ltd.
 wayland.xml:
   Copyright © 2008-2011 Kristian Høgsberg
   Copyright © 2010-2011 Intel Corporation
   Copyright © 2012-2013 Collabora, Ltd.
-wlr-data-control-unstable-v1.xml:
-  Copyright © 2018 Simon Ser
-  Copyright © 2019 Ivan Molodetskikh
 wp-primary-selection-unstable-v1.xml:
   Copyright © 2015, 2016 Red Hat
 xdg-activation-v1.xml:
@@ -2013,8 +2011,6 @@ xdg-toplevel-drag-v1.xml:
 xdg-toplevel-icon-v1.xml:
   Copyright © 2023-2024 Matthias Klumpp
   Copyright ©      2024 David Edmundson
-qt-text-input-method-unstable-v1.xml:
-  Copyright © 2020 The Qt Company Ltd.
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the "Software"),
@@ -2036,15 +2032,26 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-45. Wayland text input protocol, unstable v2
+45. Wayland protocols under the HPND terms
 Systems: Linux.
-In: libQt6WaylandClient. Licence: HPND-sell-variant (HPND in Qt's metadata).
-Copyright lines of the protocol file, followed by
-qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/text-input/v2/HPND_LICENSE.txt.
+In: libQt6WaylandClient. Licence: HPND-sell-variant.
+Copyright lines of the protocol files in qtbase-everywhere-src-6.11.3/src/3rdparty/wayland, whose text is the one in
+qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/text-input/v2/HPND_LICENSE.txt (Qt's metadata gives MIT for two of them).
 ------------------------------------------------------------------------------
 
-Copyright © 2012, 2013 Intel Corporation
-Copyright © 2015, 2016 Jan Arne Petersen
+qt-text-input-method-unstable-v1.xml:
+  Copyright © 2020 The Qt Company Ltd.
+text-input-unstable-v2.xml:
+  Copyright © 2012, 2013 Intel Corporation
+  Copyright © 2015, 2016 Jan Arne Petersen
+text-input-unstable-v3.xml:
+  Copyright © 2012, 2013 Intel Corporation
+  Copyright © 2015, 2016 Jan Arne Petersen
+  Copyright © 2017, 2018 Red Hat, Inc.
+  Copyright © 2018       Purism SPC
+wlr-data-control-unstable-v1.xml:
+  Copyright © 2018 Simon Ser
+  Copyright © 2019 Ivan Molodetskikh
 
 Permission to use, copy, modify, distribute, and sell this
 software and its documentation for any purpose is hereby granted
@@ -2068,7 +2075,42 @@ ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ==============================================================================
-46. KDE application menu protocol (appmenu.xml)
+46. Qt's own Wayland protocols
+Systems: Linux.
+In: libQt6WaylandClient and the wayland-graphics-integration-client plugins. Licence: BSD-3-Clause.
+Copyright lines of the protocol files in qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/extensions, followed by
+qtbase-everywhere-src-6.11.3/LICENSES/BSD-3-Clause.txt.
+------------------------------------------------------------------------------
+
+brcm.xml:
+  Copyright (C) 2015 The Qt Company Ltd.
+drm-egl-server-buffer.xml:
+  Copyright (C) 2015 The Qt Company Ltd.
+hardware-integration.xml:
+  Copyright (C) 2015 The Qt Company Ltd.
+libhybris-egl-server-buffer.xml:
+  Copyright (C) 2014 Jolla Ltd
+qt-dmabuf-server-buffer.xml:
+  Copyright (C) 2018 The Qt Company Ltd.
+qt-vulkan-server-buffer-unstable-v1.xml:
+  Copyright (C) 2019 The Qt Company Ltd.
+qt-windowmanager.xml:
+  Copyright (C) 2015 The Qt Company Ltd.
+server-buffer-extension.xml:
+  Copyright (C) 2015 The Qt Company Ltd.
+shm-emulation-server-buffer.xml:
+  Copyright (C) 2017 The Qt Company Ltd.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+47. KDE application menu protocol (appmenu.xml)
 Systems: Linux.
 In: libQt6WaylandClient. Licence: LGPL-2.1-or-later (used under version 3, licenses/LGPL-3.0-only.txt).
 Copyright and licence lines of qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/appmenu/appmenu.xml. Qt's metadata does not list it.
@@ -2078,11 +2120,15 @@ SPDX-FileCopyrightText: 2017 David Edmundson
 SPDX-License-Identifier: LGPL-2.1-or-later
 
 ==============================================================================
-47. XCB-XInput
+48. XCB-XInput
 Systems: Linux.
 In: libQt6XcbQpa. Licence: MIT.
-Reproduces qtbase-everywhere-src-6.11.3/src/3rdparty/xcb/LICENSE.
+Copyright as recorded in qtbase-everywhere-src-6.11.3/src/3rdparty/xcb/qt_attribution.json, followed by LICENSE from there.
 ------------------------------------------------------------------------------
+
+Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and Josh Triplett.
+Copyright (C) 2006 Peter Hutterer
+Copyright (C) 2013 Daniel Martin
 
 Permission is hereby granted, free of charge, to any person
 obtaining a copy of this software and associated documentation
@@ -2109,7 +2155,79 @@ promote the sale, use or other dealings in this Software without
 prior written authorization from the authors.
 
 ==============================================================================
-48. D3D12 Memory Allocator
+49. XConvertCase from libxkbcommon (qxkbcommon_3rdparty.cpp)
+Systems: Linux.
+In: libQt6Gui. Licence: MIT-open-group AND MIT.
+Reproduces the notices of qtbase-everywhere-src-6.11.3/src/gui/platform/unix/qxkbcommon_3rdparty.cpp. Qt's metadata does not list it.
+------------------------------------------------------------------------------
+
+Copyright 1985, 1987, 1990, 1998  The Open Group
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the names of the authors or their
+institutions shall not be used in advertising or otherwise to promote the
+sale, use or other dealings in this Software without prior written
+authorization from the authors.
+
+
+
+Copyright © 2009 Dan Nicholson
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+50. IBus interface descriptions
+Systems: Linux.
+In: the ibus input method plugin, whose D-Bus classes are generated from them. Licence: BSD-3-Clause.
+Copyright as recorded in qtbase-everywhere-src-6.11.3/src/plugins/platforminputcontexts/ibus/interfaces/REUSE.toml, followed by
+qtbase-everywhere-src-6.11.3/LICENSES/BSD-3-Clause.txt.
+------------------------------------------------------------------------------
+
+Copyright © 2011-2018 The KDE community
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+51. D3D12 Memory Allocator
 Systems: Windows.
 In: libQt6Gui. Licence: MIT.
 Reproduces qtbase-everywhere-src-6.11.3/src/3rdparty/D3D12MemoryAllocator/LICENSE.txt.
@@ -2136,7 +2254,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-49. Mipmap generator for Direct3D 12 (mipmap.hlsl)
+52. Mipmap generator for Direct3D 12 (mipmap.hlsl)
 Systems: Windows.
 In: libQt6Gui. Licence: MIT.
 Reproduces qtbase-everywhere-src-6.11.3/src/gui/rhi/LICENSE.MiniEngine.txt.
@@ -2165,7 +2283,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-50. Wintab API (constants and types only)
+53. Wintab API (constants and types only)
 Systems: Windows.
 In: the windows platform plugin. Licence: LicenseRef-Lcs-Telegraphics.
 Reproduces the notice of qtbase-everywhere-src-6.11.3/src/3rdparty/wintab/wintab.h and pktdef.h.
@@ -2177,11 +2295,13 @@ copied, or distributed without compensation or licensing restrictions.
 This file is copyright 1991-1998 by LCS/Telegraphics.
 
 ==============================================================================
-51. zlib 1.3.2
+54. zlib 1.3.2
 Systems: Windows.
 In: libQt6Core, libQt6Gui and libQt6Network. Licence: Zlib.
-Reproduces qtbase-everywhere-src-6.11.3/src/3rdparty/zlib/LICENSE.
+Copyright as recorded in qtbase-everywhere-src-6.11.3/src/3rdparty/zlib/qt_attribution.json, followed by LICENSE from there.
 ------------------------------------------------------------------------------
+
+(C) 1995-2026 Jean-loup Gailly and Mark Adler
 
   This software is provided 'as-is', without any express or implied
   warranty.  In no event will the authors be held liable for any damages
@@ -2210,3 +2330,32 @@ Gailly and Mark Adler; it does not include third-party code.
 If you redistribute modified sources, we would appreciate that you include in
 the file ChangeLog history information documenting your changes.  Please read
 the FAQ for more information on the distribution of modified source versions.
+
+==============================================================================
+55. Material Design Color Generator (lightness values in qquickmaterialstyle.cpp)
+In: libQt6QuickControls2Material. Licence: MIT.
+Reproduces the notice in qtdeclarative-everywhere-src-6.11.3/src/quickcontrols/material/qquickmaterialstyle.cpp.
+Qt's metadata does not list it.
+------------------------------------------------------------------------------
+
+The MIT License (MIT)
+
+Copyright (c) 2015 mbitson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

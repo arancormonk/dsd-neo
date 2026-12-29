@@ -21,7 +21,7 @@ resource bundle, so they travel with the binary rather than as a separate file. 
 `licenses/LGPL-3.0-only.txt`, `licenses/Qt-NOTICES.txt` (`packaging/qt/`, one file for every system) and the texts it
 points to, `licenses/Qt-SOURCE.txt` (`tools/qt_source_directions.py`, also published beside the asset as
 `<asset name>.qt-source.txt`), on Linux `licenses/ICU-73.2-LICENSE.txt`, and a `notice-index.txt` that names every file
-of the folder. For a desktop asset, `tools/check_window_package.py` checks its copy of Qt, and
+of the folder. For a desktop asset, `tools/check_window_package.py` checks its copy of Qt against the kit, and
 `tools/check_release_notices.py --binary-tree` that a record names each of its programs and libraries.
 
 ## TODOs per uploaded asset

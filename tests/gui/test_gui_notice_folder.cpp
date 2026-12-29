@@ -8,7 +8,7 @@
  * @brief Where the desktop window looks for its package's notices (apps/dsd-gui/notice_folder.h).
  */
 
-#include <QByteArray>
+#include <QChar>
 #include <QDir>
 #include <QFile>
 #include <QIODevice>
