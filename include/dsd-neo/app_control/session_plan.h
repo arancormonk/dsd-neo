@@ -5,10 +5,12 @@
 
 /**
  * @file
- * @brief What the typed options of a start may hold: the decode flag, a system's own extra options and the app's.
+ * @brief The start of a saved system: whether its receiver and its input can start, whether the decoder takes the built
+ * arguments, and what the typed options may hold: the decode flag, a system's own extra options and the app's.
  *
- * Options are read as the decoder reads its command line, so another option's value is never taken for an option
- * ("-c -7" does not name a folder), and nothing after a "--" that is no value counts.
+ * Nothing here opens, writes or reads a file or the environment. Options are read as the decoder reads its command line,
+ * so another option's value is never taken for an option ("-c -7" does not name a folder), and nothing after a "--" that
+ * is no value counts.
  *
  * C++ only, and nothing but the standard library.
  */
@@ -17,9 +19,75 @@
 
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <string>
 #include <vector>
 
 namespace dsd_session {
+
+/* ---- What a start takes from the app ---- */
+
+/** The app receiver: one that replaces the receiver of every radio start while it is set. */
+struct AppReceiver {
+    /** "usb", "airspy" or "rtltcp"; empty while each system runs on its own. */
+    Text kind;
+    Text rtl_serial;
+    Text host;
+    int port = 1234;
+    AirspyInput airspy;
+    /** The stored choice cannot be used: a radio start is refused rather than run on any receiver. */
+    bool damaged = false;
+};
+
+/** The app's own settings that a start is judged by. */
+struct StartPrefs {
+    int bandwidth_khz = 48;
+    Text extra_args;
+    AppReceiver app_receiver;
+};
+
+/* ---- A whole start ---- */
+
+/** Why a start is refused. */
+struct Refusal {
+    SessionArgsError error = SessionArgsError::None;
+    /** A closer sentence than the refusal's own (error_message()); None when there is none. */
+    Message message;
+};
+
+/** @brief Why @p system cannot start, as far as its receiver, its input and what they can decode tell: what is asked
+ * before a receiver is touched. */
+Refusal preflight(const SystemInput& system, const StartPrefs& prefs);
+
+/** @brief Whether the decoder takes @p args, built arguments that were changed since. @p config_path:
+ * DSD_NEO_CONFIG as the decoder will read it, for a --profile; empty for none. */
+bool argv_sound(const std::vector<Text>& args, const std::string& config_path);
+
+/** @brief AirspyRange for the first enabled range of @p ranges that an Airspy cannot tune, named in it; else None. */
+Message airspy_ranges_error(const std::vector<SearchRange>& ranges);
+
+/* ---- The receiver of a start ---- */
+
+/** @brief Whether @p receiver replaces the receiver of a start on @p source, or, damaged, refuses it. */
+bool app_receiver_applies(const Text& source, const AppReceiver& receiver);
+
+/** @brief Puts @p receiver in the place of @p tuner's own, unless it does not apply, is damaged or was put there before.
+ * It writes the source, the RTL serial, the host, the port, the Airspy settings, the PPM correction, the bias tee and
+ * app_receiver, and nothing else. @return Whether it did. */
+bool apply_app_receiver(TunerInput* tuner, const AppReceiver& receiver);
+
+/** The receiver a start opens. What its source does not have is empty. */
+struct OpenedReceiver {
+    Text source;
+    /** An RTL-SDR's or an Airspy's. */
+    Text serial;
+    Text host;
+    int port = 0;
+    /** Present for a file alone. */
+    OptionalText file_path;
+};
+
+/** @brief The receiver @p system opens. An input that its typed options choose is not looked for. */
+OpenedReceiver opened_receiver(const SystemInput& system);
 
 /* ---- One field of options ---- */
 

@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief The session plan's field rules, option gates and sentences, by fixed examples and without Qt.
+ * @brief The session plan's field rules, option gates, sentences and checks of a start, by fixed examples and without Qt.
  */
 
 #include <cstdio>
@@ -282,6 +282,61 @@ test_decode_flag_bandwidth() {
 }
 
 void
+test_checks() {
+    using dsd_session::argv_sound;
+    using dsd_session::preflight;
+    dsd_session::StartPrefs prefs;
+    dsd_session::SystemInput system = typed_system(u"-ft", u"-i iqtcp:192.0.2.1:5:240k:cs16");
+    system.name = u"Site %1";
+    system.tuner.source = u"airspy";
+    system.tuner.freq_mhz = u"10";
+    dsd_session::Refusal refusal = preflight(system, prefs);
+    check(refusal.error == SessionArgsError::FixedStreamInput && refusal.message.id == MessageId::IqStreamOption);
+    system.extra_args.clear();
+    refusal = preflight(system, prefs);
+    check(refusal.error == SessionArgsError::AirspyFrequency && refusal.message.id == MessageId::AirspyRange);
+    check(refusal.message.args == std::vector<Text>{u"\u201cSite %1\u201d at 10 MHz"});
+    system.tuner.freq_mhz = u"155.5";
+    check(preflight(system, prefs).error == SessionArgsError::None);
+    prefs.app_receiver.damaged = true;
+    check(preflight(system, prefs).error == SessionArgsError::ReceiverDamaged);
+
+    check(!argv_sound({u"--profile", u"night"}, "") && argv_sound({u"--profile", u"night"}, "a.ini"));
+    check(argv_sound({u"-F"}, "") && !argv_sound({u"-F", u"x"}, "") && !argv_sound({Text(u"-F\0", 3)}, ""));
+
+    dsd_session::ArgvFault fault;
+    fault.field = dsd_session::SessionArgsField::AppExtras;
+    check(dsd_session::structure_advice(fault, false) == MessageId::TapRetry);
+    check(dsd_session::structure_advice(fault, true) == MessageId::ClickRetry);
+    fault = {dsd_session::SessionArgsField::Item, u"-G is empty"};
+    const dsd_session::Message refused = dsd_session::structure_message(fault, u"");
+    check(dsd_session::message_text(dsd_session::message_source(refused.id), refused.args)
+          == u"This source has settings the decoder refuses: -G is empty.");
+}
+
+void
+test_opened_receivers() {
+    dsd_session::SystemInput system;
+    system.tuner.source = u"tcp";
+    system.tuner.host = u" 192.0.2.1 ";
+    system.tuner.port.number = 7355;
+    system.tuner.rtl_serial = u"A1";
+    system.file_path = u"a.wav";
+    dsd_session::OpenedReceiver opened = dsd_session::opened_receiver(system);
+    check(opened.host == u"192.0.2.1" && opened.port == 7355 && opened.serial.empty() && !opened.file_path.present);
+
+    dsd_session::AppReceiver receiver;
+    receiver.kind = u"rtltcp";
+    receiver.host = u"192.0.2.2";
+    check(!dsd_session::apply_app_receiver(&system.tuner, receiver));
+    system.tuner.source = u"usb";
+    check(dsd_session::apply_app_receiver(&system.tuner, receiver));
+    check(!dsd_session::apply_app_receiver(&system.tuner, receiver));
+    opened = dsd_session::opened_receiver(system);
+    check(opened.source == u"rtltcp" && opened.host == u"192.0.2.2" && opened.port == 1234 && opened.serial.empty());
+}
+
+void
 test_messages() {
     using dsd_session::error_code;
     using dsd_session::error_message;
@@ -319,6 +374,8 @@ main() {
     test_receiver_options();
     test_capture_route();
     test_decode_flag_bandwidth();
+    test_checks();
+    test_opened_receivers();
     test_messages();
     (void)std::printf("session plan rules hold\n");
     return 0;

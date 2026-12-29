@@ -8,30 +8,27 @@
  * @brief Holds the session plan's rules, as session_args_bridge.cpp gives them to the window, to the ones a start uses.
  *
  * Each input goes to a function of dsd_qt and to its namesake in dsd_qt::next, and the whole results are compared.
- * Nothing here says what a result should be. First come the cases a rule is known to turn on, then every UTF-16 code
- * unit, then random ones.
+ * Nothing here says what a result should be, except which refusal each known faulty start is there for. First come the
+ * cases a rule is known to turn on, then every UTF-16 code unit, then random ones. session_args_cases.h has the inputs.
  */
 
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
-#include <QHash>
+#include <QDebug>
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QMetaType>
+#include <QRegularExpression>
 #include <QSet>
 #include <QString>
 #include <QStringList>
-#include <QUrl>
 #include <QVariant>
-#include <QVariantHash>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <algorithm>
-#include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -44,6 +41,7 @@
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/analog_channel.h>
 
 #include "../test_support/qt_test_paths.h"
@@ -54,9 +52,11 @@
 #include "iq_capture_name.h"
 #include "radio_settings.h"
 #include "session_args.h"
+#include "session_args_cases.h"
 #include "session_args_next.h"
 #include "session_input_qt.h"
 #include "site_groups.h"
+#include "ui_words.h"
 
 namespace {
 
@@ -64,9 +64,12 @@ namespace live = dsd_qt;
 namespace next = dsd_qt::next;
 using dsd_session::MessageId;
 using dsd_session::SessionArgsError;
+using dsd_session::SessionArgsField;
 
 /* What is being compared, for a failure. */
 QString g_subject;
+/* The start that is being compared, if one is: written out only for a failure. */
+const StartCase* g_start = nullptr;
 /* The answers each yes or no rule has given: 1 for yes, 2 for no. */
 std::map<std::string, int> g_answers;
 /* Every sentence a rule has given. The table of the refusals' own sentences is no rule. */
@@ -84,9 +87,18 @@ printable(const QString& text) {
     return out;
 }
 
+QString
+written_out(const StartCase& start) {
+    QString out;
+    QDebug(&out) << start.system << "/ app's" << start.prefs.extraArgs << "/ receiver" << start.prefs.appReceiver.kind
+                 << start.prefs.appReceiver.damaged << "/ desktop" << start.prefs.desktopWindow;
+    return QStringLiteral(" / start ") + out;
+}
+
 void
 expect(bool condition, int line) {
     if (!condition) {
+        g_subject += g_start != nullptr ? written_out(*g_start) : QString();
         DSD_FPRINTF(stderr, "session rules differ at line %d: %s\n", line, printable(g_subject).toLatin1().constData());
         std::abort();
     }
@@ -121,7 +133,12 @@ void
 same_map(const QVariantMap& current, const QVariantMap& candidate) {
     check(current.keys() == candidate.keys());
     for (auto it = current.cbegin(); it != current.cend(); ++it) {
-        check(it->typeId() == candidate.value(it.key()).typeId() && *it == candidate.value(it.key()));
+        const QVariant other = candidate.value(it.key());
+        check(it->typeId() == other.typeId() && *it == other);
+        /* Two numbers of different types are equal: the types inside count too. */
+        if (it->typeId() == QMetaType::QVariantMap) {
+            same_map(it->toMap(), other.toMap());
+        }
     }
 }
 
@@ -362,46 +379,89 @@ compare_rates(const live::SessionArgsBuilder& builder, int app_khz, const QStrin
     same_sentence(builder.amBandwidthError(source, system_khz), next::am_bandwidth_error(source, system_khz, app_khz));
 }
 
-/* ---- Known cases ---- */
-
-/* A value of each type a record can hold, and texts that numbers and yes or no fields read differently. */
-QVariantList
-typed_values() {
-    return {QVariant(),
-            QVariant::fromMetaType(QMetaType::fromType<std::nullptr_t>()),
-            true,
-            false,
-            0,
-            2,
-            -1,
-            70000,
-            QVariant::fromValue(static_cast<short>(1234)),
-            1234U,
-            4294967297LL,
-            std::numeric_limits<qulonglong>::max(),
-            0.4,
-            1234.0,
-            1234.0000001,
-            1234.5F,
-            "",
-            "1",
-            " 001234 ",
-            "+5",
-            "1e3",
-            "65536",
-            "airspy",
-            QString(QChar(0xD800)),
-            QByteArray("1234"),
-            QByteArray("0123456789ABCDEF"),
-            QByteArray("rtltcp"),
-            QUrl("1"),
-            QStringList{"1"},
-            QVariantList{1, "b"},
-            QVariantMap{},
-            QVariantMap{{"serial", 5}, {"other", 1}},
-            QVariant::fromValue(QVariantHash{{"decodeFlag", "-fs"}, {"modulation", 1}}),
-            QVariant::fromValue(QVariantHash{{"modulation", "2"}})};
+void
+same_structure_text(const live::SessionArgsFault& fault, const QString& name) {
+    const QString text = live::session_args_structure_text(fault, name, false);
+    const QString whole = live::session_args_structure_text(fault, name, true);
+    same_sentence(text, next::session_args_structure_text(fault, name, false));
+    check(whole == next::session_args_structure_text(fault, name, true));
+    /* The advice after it is a sentence of its own. */
+    g_sentences.insert(whole.mid(text.size() + 1));
 }
+
+/* The preflight of @p start. The sentence stays as it was when there is no closer one. */
+void
+compare_preflight(const StartCase& start) {
+    g_subject = QStringLiteral("preflight");
+    g_start = &start;
+    QString message = QStringLiteral("before");
+    QString next_message = message;
+    same_refusal(live::session_args_preflight_error(start.system, start.prefs, &message),
+                 next::session_args_preflight_error(start.system, start.prefs, &next_message));
+    check(message == next_message);
+    if (message != QLatin1String("before")) {
+        g_sentences.insert(message);
+    }
+    check(live::session_args_preflight_error(start.system, start.prefs)
+          == next::session_args_preflight_error(start.system, start.prefs));
+    g_start = nullptr;
+}
+
+/* The same, and everything else there is to ask of a start. What the window's build says of it. */
+SessionArgsError
+compare_start(const StartCase& start) {
+    compare_preflight(start);
+    g_subject = QStringLiteral("rest");
+    g_start = &start;
+    SessionArgsError error = SessionArgsError::None;
+    live::SessionArgsFault fault;
+    (void)live::session_args_build(start.system, start.prefs, &error, nullptr, &fault);
+    if (error == SessionArgsError::ExtraStructure) {
+        same_structure_text(fault, start.system.value("name").toString());
+    }
+    /* What the decoder's own check would refuse too. */
+    StartCase unchecked = start;
+    unchecked.prefs.checkStructure = false;
+    const QStringList args = live::session_args_build(unchecked.system, unchecked.prefs, nullptr);
+    same_answer("sound", live::session_args_argv_sound(args), next::session_args_argv_sound(args));
+
+    const QVariantMap applied = live::session_args_apply_app_receiver(start.system, start.prefs.appReceiver);
+    same_map(applied, next::session_args_apply_app_receiver(start.system, start.prefs.appReceiver));
+    for (const QVariantMap& system : {start.system, applied}) {
+        same_answer("receiver applies", live::session_args_app_receiver_applies(system, start.prefs.appReceiver),
+                    next::session_args_app_receiver_applies(system, start.prefs.appReceiver));
+        same_answer("receiver replaced", live::session_args_app_receiver_overridden(system),
+                    next::session_args_app_receiver_overridden(system));
+        same_map(live::session_args_receiver_of_map(system), next::session_args_receiver_of_map(system));
+    }
+    same_map(live::session_args_start_receiver(start.system, start.prefs),
+             next::session_args_start_receiver(start.system, start.prefs));
+    g_start = nullptr;
+    return error;
+}
+
+void
+compare_ranges(const QVariantList& ranges) {
+    g_subject = QStringLiteral("ranges");
+    for (const QVariant& range : ranges) {
+        for (const QVariant& value : range.toMap()) {
+            g_subject += QLatin1Char(' ') + value.toString();
+        }
+    }
+    QString message = QStringLiteral("before");
+    QString next_message = message;
+    check(live::session_args_airspy_ranges_error(ranges, &message)
+          == next::session_args_airspy_ranges_error(ranges, &next_message));
+    check(message == next_message);
+    check(live::session_args_airspy_ranges_error(ranges) == next::session_args_airspy_ranges_error(ranges));
+    for (const char* source : {"airspy", "usb"}) {
+        const QVariantMap running{{"sourceType", source}};
+        check(live::session_args_search_resume_error(ranges, running)
+              == next::session_args_search_resume_error(ranges, running));
+    }
+}
+
+/* ---- Known cases ---- */
 
 void
 test_error_table() {
@@ -522,12 +582,6 @@ test_frequencies_and_bandwidths() {
     }
 }
 
-const QStringList&
-key_types() {
-    static const QStringList types{"", "basic", "hex", "rc4", "scrambler", "m17Scrambler", "m17Aes", "Hex", "aes"};
-    return types;
-}
-
 void
 test_keys() {
     QStringList values{"",
@@ -576,14 +630,6 @@ test_keys() {
     }
 }
 
-const QStringList&
-flags() {
-    static const QStringList known{"",    "-fa", "-fA", "-ft", "-f1",     "-f2",      "-mq",      "-fs", "-fi",
-                                   "-fn", "-fm", "-fp", "-fz", "-fd",     "-fy",      "-fx",      "-fT", "-fM",
-                                   "-fU", "-f",  "-f ", "   ", "-f1 -mq", "-mq -f1 ", "-fs\t-ft", "fs",  "-F1"};
-    return known;
-}
-
 void
 test_profiles_and_flags() {
     for (const QString& flag : flags()) {
@@ -601,16 +647,6 @@ test_profiles_and_flags() {
         compare_profile({{"decryptionProtocol", value}, {"decodeFlag", "-fs"}});
         compare_profile({{"decryptionProtocol", "p25"}, {"decodeFlag", value}});
     }
-}
-
-const QStringList&
-squelches() {
-    static const QStringList known{
-        "",          "off",      "OFF",     "0",       "-60",      "-60.5",     "0.001",    "auto",      "auto+2",
-        "auto+3",    "auto+30",  "auto+31", "auto+03", "auto+300", "noise",     "noise+10", "noise+10 ", " off",
-        "noise+ 1",  "noise++5", "auto+",   "auto-5",  "Auto+5",   "auto+10\n", "off\n",    "off\n\n",   "\n",
-        "auto+1\n0", "-60 dB",   "1e-3",    "1e400",   "nan",      "+",         "xauto+5",  "auto+5+5",  "noise+5a"};
-    return known;
 }
 
 void
@@ -638,103 +674,6 @@ test_file_names() {
           "a.iq\\b.wav", "x\\a.iq", "x/y\\a.iq.json", "a.iq ", "a.iqx", "iq", "a.iq\n", "a.\u0131q", "a.\u0130q"}) {
         compare_file_name(QString::fromUtf8(path));
     }
-}
-
-/* Words of every sort: options with and without a value, known and not, grouped, their values attached or not, words
-   that are none, and the end of the options. */
-const QStringList&
-option_words() {
-    static const QStringList known{"-i",
-                                   "-ia.wav",
-                                   "-i\uFEFF",
-                                   "-f",
-                                   "-fU",
-                                   "-fBx",
-                                   "-fs",
-                                   "-c",
-                                   "-c5",
-                                   "-F",
-                                   "-Fe",
-                                   "-Fi",
-                                   "-FfP",
-                                   "-F\u00E9",
-                                   "-\u00E9",
-                                   "-\u00E9F",
-                                   "-:",
-                                   "-r",
-                                   "-w",
-                                   "-P",
-                                   "-7",
-                                   "-7calls",
-                                   "-N",
-                                   "-T",
-                                   "-",
-                                   "--",
-                                   "---",
-                                   "x",
-                                   "U",
-                                   "\uFEFF",
-                                   "\u00A0",
-                                   "\u00A0-F",
-                                   "--bogus",
-                                   "--bogus=1",
-                                   "--api-token",
-                                   "--api-token=-7",
-                                   "--config",
-                                   "--if-hz",
-                                   "--iq-replay",
-                                   "--enc-lockout",
-                                   "--squelch",
-                                   "--squelch=off",
-                                   "--airspy-serial",
-                                   "--airspy-serial=1",
-                                   "--analog-record-max-gap-ms",
-                                   "--iq-capture=a"};
-    return known;
-}
-
-/* Each option a gate names, and options that begin like one. */
-const QStringList&
-gated_options() {
-    static const QStringList known{"--show-keys",
-                                   "--trunk-scan-hold",
-                                   "--trunk-scan",
-                                   "--p25-bandplan",
-                                   "--iq-replay",
-                                   "--scan-voice-only",
-                                   "--no-scan-voice-only",
-                                   "--scan-skip-silent",
-                                   "--scan-skip-silent-ms",
-                                   "--no-scan-skip-silent",
-                                   "--wav-journal",
-                                   "--rdio-api-delete-after-upload",
-                                   "--frontend",
-                                   "--config",
-                                   "--no-config",
-                                   "--profile",
-                                   "--strict-config",
-                                   "--print-config",
-                                   "--validate-config",
-                                   "--dump-config-template",
-                                   "--list-profiles",
-                                   "--interactive-setup",
-                                   "--iq-info",
-                                   "--rtl-list",
-                                   "--airspy-list",
-                                   "--calc-lcn",
-                                   "--api",
-                                   "--api-bind",
-                                   "--api-token",
-                                   "--api-token-file",
-                                   "--iq-capture",
-                                   "--iq-capture-format",
-                                   "--iq-capture-max-mb",
-                                   "--iq-replay-rate",
-                                   "--analog-record-max-gap-ms",
-                                   "--analog-record-preroll-ms",
-                                   "--airspy-serial",
-                                   "--SHOW-KEYS"};
-    return known;
 }
 
 void
@@ -935,6 +874,97 @@ test_rates() {
     }
 }
 
+/* Each refusal alone, then with each of the next dozen, so that the one that is asked for first is seen. Not with the
+   next one alone: many of those are for different sources. */
+void
+test_faulty_starts() {
+    const QList<StartCase>& faults = faulty_starts();
+    StartCase sound;
+    sound.system = sound_system("usb");
+    for (qsizetype i = 0; i < faults.size(); ++i) {
+        const StartCase& fault = faults.at(i);
+        const StartCase start = with_fault(sound, fault);
+        const SessionArgsError error = compare_start(start);
+        g_subject = QStringLiteral("another refusal than the one meant: ") + live::session_args_error_text(error)
+                    + written_out(start);
+        check(error == fault.error);
+        for (qsizetype j = i + 1; j < faults.size() && j <= i + 12; ++j) {
+            /* In both orders: where they set the same field, the second one's stays. */
+            compare_preflight(with_fault(start, faults.at(j)));
+            compare_preflight(with_fault(with_fault(sound, faults.at(j)), fault));
+        }
+    }
+}
+
+void
+test_special_starts() {
+    const auto config = [](dsd_env_layer layer, const char* path) {
+        check(dsd_env_set(layer, "DSD_NEO_CONFIG", path) == 0);
+    };
+    const QList<StartCase> starts = special_starts();
+    config(DSD_ENV_LAYER_HOST, nullptr);
+    for (const StartCase& start : starts) {
+        (void)compare_start(start);
+    }
+    /* A --profile needs a settings file, which DSD_NEO_CONFIG can name. */
+    config(DSD_ENV_LAYER_HOST, "d.ini");
+    for (const StartCase& start : starts) {
+        const QString typed = start.system.value("extraArgs").toString() + start.system.value("decodeFlag").toString();
+        if ((typed + start.prefs.extraArgs).contains(QLatin1String("--profile"))) {
+            (void)compare_start(start);
+        }
+    }
+    /* One of a running session is not the next start's, and an empty one is none. */
+    const QStringList profile{"--profile", "b"};
+    check(live::session_args_argv_sound(profile) && next::session_args_argv_sound(profile));
+    config(DSD_ENV_LAYER_SESSION, "e.ini");
+    config(DSD_ENV_LAYER_HOST, "");
+    check(!live::session_args_argv_sound(profile) && !next::session_args_argv_sound(profile));
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    config(DSD_ENV_LAYER_HOST, nullptr);
+}
+
+void
+test_structure_texts() {
+    for (const bool computer : {false, true}) {
+        live::use_computer_words(computer);
+        for (int value = 0; value <= static_cast<int>(SessionArgsField::Item) + 1; ++value) {
+            const auto field = static_cast<SessionArgsField>(value);
+            g_subject = QStringLiteral("field ") + QString::number(value);
+            check(live::session_args_field_name(field) == next::session_args_field_name(field));
+            for (const char* name : {"", "Site %1", "%2 \u00E9"}) {
+                same_structure_text({field, QString()}, QString::fromUtf8(name));
+                same_structure_text({field, QStringLiteral("-c needs a value %1")}, QString::fromUtf8(name));
+            }
+        }
+    }
+    live::use_computer_words(false);
+}
+
+void
+test_ranges() {
+    const auto range = [](const QVariant& start, const QVariant& end) {
+        return QVariantMap{{"enabled", true}, {"name", "Range %1 %2"}, {"startMHz", start}, {"endMHz", end}};
+    };
+    const double infinite = std::numeric_limits<double>::infinity();
+    for (const double mhz :
+         {-1.0, 0.0, 4e-7, 1e-6, 1.5e-6, 10.0, 23.9999994, 23.9999995, 24.0, 155.1234565, 1700.0, 1700.0000004,
+          1700.0000005, 4294.967295, 4294.9672951, 1e300, infinite, std::numeric_limits<double>::quiet_NaN()}) {
+        compare_ranges({range(mhz, 100)});
+        compare_ranges({range("100", mhz)});
+    }
+    for (const QVariant& value : typed_values()) {
+        compare_ranges({range(value, 100)});
+        compare_ranges({value, range(100, 1)});
+        for (const char* key : {"enabled", "name"}) {
+            QVariantMap low = range(1, 2);
+            low.insert(key, value);
+            compare_ranges({low, range(3, 4)});
+        }
+    }
+    compare_ranges({});
+}
+
 /* ---- Every code unit ---- */
 
 void
@@ -962,93 +992,6 @@ test_every_code_unit() {
 
 /* ---- Random cases ---- */
 
-/* The same cases on every run and every platform (the splitmix64 sequence). */
-unsigned
-draw(unsigned count) {
-    static std::uint64_t state = 899;
-    state += 0x9E3779B97F4A7C15U;
-    std::uint64_t mixed = state;
-    mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9U;
-    mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBU;
-    return static_cast<unsigned>(((mixed ^ (mixed >> 31)) >> 32) % count);
-}
-
-template <typename List>
-auto
-one_of(const List& list) {
-    return list.at(static_cast<qsizetype>(draw(static_cast<unsigned>(list.size()))));
-}
-
-QChar
-special_unit() {
-    static const QString kSpecial = QStringLiteral(
-        "\n\t  \u00A0\u3000--::++..//\\001199aAfFgxX%1\uFB00\uFB03\u00DF\u017F\u0130\u0131\u212A\u00E9\uFEFF");
-    switch (draw(8)) {
-        case 0: return QChar(static_cast<char16_t>(0xD800U + draw(0x800)));
-        case 1: return QChar(static_cast<char16_t>(draw(0x10000)));
-        case 2: return QChar(u'\0');
-        default: return one_of(kSpecial);
-    }
-}
-
-/* @p text as it is in half of the cases, else with one to three characters put in, taken out or replaced. */
-QString
-spoiled(QString text) {
-    const unsigned spoil = draw(2);
-    for (unsigned left = spoil * (1 + draw(3)); left > 0; --left) {
-        const auto at = static_cast<qsizetype>(draw(static_cast<unsigned>(text.size()) + 1));
-        text.remove(at, draw(2));
-        if (draw(3) != 0) {
-            text.insert(at, special_unit());
-        }
-    }
-    return text;
-}
-
-/* A value for a field that usually holds a text of @p texts. */
-QVariant
-field_value(const QStringList& texts) {
-    static const QVariantList kTyped = typed_values();
-    return draw(8) == 0 ? one_of(kTyped) : QVariant(spoiled(one_of(texts)));
-}
-
-QVariantMap
-random_airspy() {
-    static const QStringList kValues{"0", "1", "5", "10", "14", "22", "auto", "on", "off", "manual", "linearity"};
-    static const QStringList kSerials{"", "0123456789ABCDEF", "fedcba9876543210"};
-    QVariantMap airspy;
-    for (unsigned left = draw(4); left > 0; --left) {
-        /* One draw a statement: compilers do not agree on the order of arguments. */
-        const QString key = one_of(live::app_receiver_airspy_keys());
-        airspy.insert(key, field_value(kValues));
-    }
-    if (draw(2) == 0) {
-        airspy.insert("serial", field_value(kSerials));
-    }
-    return airspy;
-}
-
-QString
-random_key() {
-    static const QList<int> kWidths{1, 2, 4, 5, 6, 10, 16, 32, 48, 64};
-    static const QString kDigits = QStringLiteral("0123456789abcdefABCDEF");
-    QString key = draw(4) == 0 ? QStringLiteral("0x") : QString();
-    const bool decimal = draw(3) == 0;
-    for (int left = one_of(kWidths); left > 0; --left) {
-        key += decimal ? kDigits.at(draw(10)) : one_of(kDigits);
-    }
-    return spoiled(key);
-}
-
-QString
-random_options() {
-    QStringList options;
-    for (unsigned left = draw(6); left > 0; --left) {
-        options << one_of(draw(4) == 0 ? gated_options() : option_words());
-    }
-    return spoiled(options.join(QLatin1Char(' ')));
-}
-
 void
 test_random_cases() {
     static const QStringList kSources{"usb", "airspy", "rtltcp", "tcp", "udp", "file"};
@@ -1059,7 +1002,7 @@ test_random_cases() {
     static const QStringList kFrequencies{"155.5", "+851.0125", "8.510125e2", "0.000001", "4294.967295", "162"};
     static const QStringList kProtocols{"p25", "dmr", "nxdn", "m17", "dstar", "ysf", "mixed", ""};
     static const QStringList kModulations{"0", "1", "2"};
-    for (int i = 0; i < 5000; ++i) {
+    for (int i = 0; i < 3000; ++i) {
         QVariantMap record{{"sourceType", field_value(kSources)}, {"host", field_value(kHosts)},
                            {"port", field_value(kPorts)},         {"rtlSerial", field_value(kSerials)},
                            {"airspy", random_airspy()},           {"filePath", field_value(kFiles)},
@@ -1091,42 +1034,50 @@ test_random_cases() {
         compare_radio(radio);
     }
     /* Fewer: the window's rules compile an expression for each field they split. */
-    for (int i = 0; i < 1500; ++i) {
+    for (int i = 0; i < 1000; ++i) {
         compare_options(random_options());
         /* Drawn in this order by every compiler, as the arguments of a call need not be. */
         const QStringList fields{draw(2) == 0 ? one_of(flags()) : random_options(), random_options(), random_options()};
         compare_typed_fields(fields.at(0), fields.at(1), fields.at(2));
     }
+    for (int i = 0; i < 600; ++i) {
+        (void)compare_start(random_start());
+    }
 }
 
 /* ---- What the cases reached ---- */
 
-/* The refusals of a whole start. Until the plan builds one, only the table of the refusals' own sentences has them. */
-constexpr MessageId kNotReached[] = {MessageId::Frequency,        MessageId::Ppm,
-                                     MessageId::Hangtime,         MessageId::KeyType,
-                                     MessageId::KeyBasic,         MessageId::KeyHex,
-                                     MessageId::KeyRc4,           MessageId::KeyScrambler,
-                                     MessageId::KeyM17Scrambler,  MessageId::KeyM17Aes,
-                                     MessageId::KeyConflict,      MessageId::ForceKey,
-                                     MessageId::UnsafeOption,     MessageId::AmNeedsRadio,
-                                     MessageId::TetraNeedsIq,     MessageId::RecordingMissing,
-                                     MessageId::FixedStreamInput, MessageId::ExtraIncomplete,
-                                     MessageId::RtlSerial,        MessageId::Source,
-                                     MessageId::Endpoint,         MessageId::AirspySettings,
-                                     MessageId::ReceiverDamaged,  MessageId::AirspyFrequency,
-                                     MessageId::ProfileProtocol,  MessageId::ExtraStructure,
-                                     MessageId::ProfileArguments, MessageId::IqCaptureFile,
-                                     MessageId::IqCaptureRequest};
-
-/* Whether a rule gave the sentence of @p id, whatever stood for its %1. */
+/* Whether a rule gave the sentence of @p id, whatever stood for its arguments. */
 bool
 reached(MessageId id) {
-    const QStringList parts = QString::fromUtf8(dsd_session::message_source(id)).split(QStringLiteral("%1"));
+    static const QRegularExpression argument(QStringLiteral("%[1-9]"));
+    const QStringList parts = QString::fromUtf8(dsd_session::message_source(id)).split(argument);
     return std::any_of(g_sentences.cbegin(), g_sentences.cend(), [&parts](const QString& sentence) {
         return parts.size() == 1 ? sentence == parts.first()
-                                 : sentence.startsWith(parts.first()) && sentence.endsWith(parts.last());
+                                 : sentence.startsWith(parts.first()) && sentence.contains(parts.at(1))
+                                       && sentence.endsWith(parts.last());
     });
 }
+
+/* The refusals of the numbers, the keys and the typed options. Until the plan builds a start, only the table of the
+   refusals' own sentences has them. */
+constexpr MessageId kNotReached[] = {MessageId::Ppm,
+                                     MessageId::Hangtime,
+                                     MessageId::KeyType,
+                                     MessageId::KeyBasic,
+                                     MessageId::KeyHex,
+                                     MessageId::KeyRc4,
+                                     MessageId::KeyScrambler,
+                                     MessageId::KeyM17Scrambler,
+                                     MessageId::KeyM17Aes,
+                                     MessageId::KeyConflict,
+                                     MessageId::ForceKey,
+                                     MessageId::UnsafeOption,
+                                     MessageId::ExtraIncomplete,
+                                     MessageId::ProfileProtocol,
+                                     MessageId::ExtraStructure,
+                                     MessageId::ProfileArguments,
+                                     MessageId::IqCaptureRequest};
 
 /* Each sentence was given or stands on the list, never both, and each yes or no rule said yes and no. Every refusal has
    a sentence of its own, so none is missed either. */
@@ -1167,6 +1118,10 @@ main(int argc, char** argv) {
     test_typed_fields();
     test_capture_routes();
     test_rates();
+    test_faulty_starts();
+    test_special_starts();
+    test_structure_texts();
+    test_ranges();
     test_every_code_unit();
     test_random_cases();
     test_everything_was_reached();

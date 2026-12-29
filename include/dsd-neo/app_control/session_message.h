@@ -137,6 +137,13 @@ enum class SessionArgsField {
     Item,         /**< another of the source's settings (a stored value the app passes on) */
 };
 
+/** @brief Why the decoder refuses built arguments: the field the fault lies in, and the decoder's own sentence, which never
+ * holds an argument's text and counts the argument inside that field; empty when it has none for a fault there. */
+struct ArgvFault {
+    SessionArgsField field = SessionArgsField::None;
+    Text detail;
+};
+
 /** One for each sentence, which session_message.cpp holds. Those of the refusals come first, by the refusal's name. */
 enum class MessageId {
     None,
@@ -195,11 +202,26 @@ enum class MessageId {
     CaptureNeedsRadio,
     CaptureExtras,
     CaptureAppExtras,
-    CaptureDecodeMode
+    CaptureDecodeMode,
+    IqStreamOption,
+    IfAudioOption,
+    IqStreamFile,
+    IfAudioFile,
+    IqCaptureInAppExtras,
+    IqCaptureInExtras,
+    AppExtrasRefused,
+    ExtrasRefused,
+    DecodeFlagRefused,
+    DecodeFlagUnreadable,
+    SettingsRefused,
+    TapRetry,
+    ClickRetry,
+    EditSource,
+    ChooseDecodeMode
 };
 
 /* The last MessageId value, which holds the table of sentences to the enum as SessionArgsErrorLast does its own. */
-constexpr MessageId MessageIdLast = MessageId::CaptureDecodeMode;
+constexpr MessageId MessageIdLast = MessageId::ChooseDecodeMode;
 
 /** A sentence and what its %1, %2 and so on stand for. */
 struct Message {
@@ -219,6 +241,16 @@ Text message_text(const char* source, const std::vector<Text>& args);
 
 /** @brief The sentence @p error has unless a rule gives a closer one; None for None. */
 Message error_message(SessionArgsError error);
+
+/** @brief What the decoder refuses in a start of the source called @p name: the field of @p fault, and its reason. */
+Message structure_message(const ArgvFault& fault, const Text& name);
+
+/** @brief What to do about @p fault, the sentence after structure_message()'s. @p computer: on one a button is clicked,
+ * on a phone it is tapped. */
+MessageId structure_advice(const ArgvFault& fault, bool computer);
+
+/** @brief The name a start result gives @p field ("systemExtras", "appExtras", "decodeFlag", "item"); "" for None. */
+const char* field_name(SessionArgsField field);
 
 /** @brief The code a start result names @p error by ("frequency", "endpoint"); "" for None. The refusals of a key and of
  * a decryption profile share "encryption". */
