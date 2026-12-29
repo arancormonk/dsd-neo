@@ -424,6 +424,20 @@ The four records (`qt`, `ndk-runtime`, `androidx`, `kotlin`) are in `legal/compo
 maps name the files the APK carries. One Apache-2.0 text, `LICENSES/Apache-2.0.txt` (the apache.org file), serves
 these records and the OpenSSL record.
 
+## macOS Desktop Window
+
+- **Qt 6.11.3** (The Qt Company Ltd. and other contributors; https://www.qt.io, sources
+  https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/) - `DSD-neo.app` on the macOS DMG has Qt's
+  frameworks, its cocoa platform plugin and QML modules from The Qt Company's macOS kit (clang_64): the arm64 half of
+  each file, with local symbols removed, library search paths changed and signed anew. Used under the GNU LGPL version 3
+  (`licenses/LGPL-3.0-only.txt`; the GPL text is `LICENSE`). The third-party code in it and its notices are in
+  `licenses/Qt-NOTICES.txt` (`packaging/qt/Qt-NOTICES.txt`). Every published DMG has `<DMG name>.qt-source.txt` beside it,
+  which says where the source is, as does `licenses/Qt-SOURCE.txt` on it. Portions of this software are copyright © 2026
+  The FreeType Project (https://freetype.org). All rights reserved.
+
+The record is `qt-macos` in `legal/components.json`. The app's other libraries are copies of those in the DMG's `lib/`,
+and the IBM Plex fonts are compiled into its program (`licenses/ibm-plex-OFL-1.1.txt`).
+
 ## vcpkg Port Recipes
 
 - **vcpkg** (Copyright (c) Microsoft Corporation, https://github.com/microsoft/vcpkg) - MIT. The `soapysdr` and `rtlsdr`

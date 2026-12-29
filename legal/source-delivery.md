@@ -33,8 +33,8 @@ For each release asset, preserve the following together:
    that file and points to it. No copy is kept on dsd-neo's servers, so the source's
    availability depends on Qt's and the Public Suffix List's servers; section
    6(d) leaves the obligation to keep it available with dsd-neo as the
-   distributor of the APK, and if those archives went away dsd-neo would have
-   to provide the source itself. Windows uses the selected vcpkg baseline/ports,
+   distributor of the APK, the ZIP and the DMG, and if those archives went away
+   dsd-neo would have to provide the source itself. Windows uses the selected vcpkg baseline/ports,
    and for the desktop window The Qt Company's Qt 6.11.3 for win64_msvc2022_64
    (the `qt-windows` record). Its source is provided in the APK's way: the same
    tool writes directions to the same archives from the kit the build used, into
@@ -48,7 +48,12 @@ For each release asset, preserve the following together:
    built from pinned upstream commits (`RTL_SDR_SHA` and `AIRSPY_SHA` in
    `tools/ci-dependency-pins.env`) with dsd-neo's patch series applied
    (`tools/usb_dependency_patches.sh series librtlsdr|libairspy`, patch files
-   in `android/third_party/patches/`). AppImage copies its built runtime closure.
+   in `android/third_party/patches/`). The Qt in the DMG's `DSD-neo.app` is
+   The Qt Company's, from its archives for macOS (the `qt-macos` record), and
+   its source is provided the APK's way: `<DMG name>.qt-source.txt` beside
+   every published DMG, written by the same tool from that kit, and the same
+   text as `licenses/Qt-SOURCE.txt` in both notice folders of the DMG. The
+   release job asks each address in it whether it answers. AppImage copies its built runtime closure.
 4. The actual binary dependency/SBOM inventory, with any claimed system-library
    exclusions justified per platform. Do not assume every shared library is
    excluded merely because it was installed by a package manager.

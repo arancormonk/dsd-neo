@@ -294,8 +294,9 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn("recordings", packages)
             self.assertEqual("android-libusb" in packages, platform == "android")
             self.assertEqual("ncurses" in packages, platform == "macos")
+            self.assertEqual("qt-macos" in packages, platform == "macos")
             self.assertEqual("libusb" in packages, platform in ("macos", "windows"))
-            self.assertEqual("ibm-plex" in packages, platform in ("android", "windows"))
+            self.assertEqual("ibm-plex" in packages, platform in ("android", "macos", "windows"))
             self.assertEqual("qt-windows" in packages, platform == "windows")
             notices = {n["licenseId"]: n["extractedText"] for n in document["hasExtractedLicensingInfos"]}
             self.assertIn("free for non-commercial purposes", notices["LicenseRef-BCH3-Noncommercial"])
@@ -661,6 +662,40 @@ class InventoryTests(unittest.TestCase):
             binaries = component.get("windows_release", {}).get("binaries", [])
             if "dsd-neo.exe" in binaries:
                 self.assertIn("dsd-neo-gui.exe", binaries, component["id"])
+
+    def test_the_macos_qt_record_covers_what_is_in_the_app(self):
+        # DSD-neo.app's Qt, used under the LGPL 3, with every licence the notice's sections name for code in Qt on macOS.
+        # libjpeg-turbo is in a plugin the app does not have.
+        component = next(c for c in self.inventory["components"] if c["id"] == "qt-macos")
+        self.assertEqual((component["platforms"], component["distribution"]), (["macos"], ["binary"]))
+        concluded = component["license_concluded"].split(" AND ")
+        self.assertEqual(concluded[0], "LGPL-3.0-only")
+        self.assertNotIn("GPL-2.0-only", concluded)
+        text = (ROOT / "packaging/qt/Qt-NOTICES.txt").read_text(encoding="utf-8")
+        named = set()
+        for name, systems, licence in re.findall(
+                r"(?m)^={78}\n\d+\. ([^\n]+)\n(?:Systems: ([^\n]+)\.\n)?In: [^\n]*?Licence: ([^\n]+)\.$", text):
+            if (not systems or "macOS" in systems) and not name.startswith("libjpeg-turbo"):
+                named |= set(re.split(r" AND | and ", re.sub(r" \([^)]*\)", "", licence)))
+        self.assertGreater(len(named), 15)
+        self.assertLessEqual(named, set(concluded))
+        self.assertNotIn("IJG", concluded)
+        shipped = dict(component["macos_release"]["notices"])
+        self.assertEqual(shipped.pop("licenses/Qt-SOURCE.txt"), "build:qt-source/qt-source.txt")
+        self.assertEqual({source.removeprefix("repo:") for source in shipped.values()}, set(component["notices"]))
+        binaries = component["macos_release"]["binaries"]
+        self.assertLessEqual({"QtCore", "QtGui", "QtQuick", "QtQuickDialogs2", "libqcocoa"}, set(binaries))
+        self.assertFalse([name for name in binaries if "jpeg" in name or "qmldbg" in name or "Widgets" in name])
+        # What the notice says of Qt Core's use of Apple's header is in the record, without a conclusion about it.
+        self.assertIn("Apple Public Source License 2.0", component["assessment"])
+        # The window has the decoder in its own process, so its program holds what dsd-neo does.
+        for other in self.inventory["components"]:
+            files = other.get("macos_release", {}).get("binaries", [])
+            if "dsd-neo" in files:
+                self.assertIn("dsd-neo-gui", files, other["id"])
+        for path, words in (("legal/source-delivery.md", "`<DMG name>.qt-source.txt`"), ("THIRD_PARTY.md", "`qt-macos`"),
+                            ("legal/status.md", "`qt-macos`")):
+            self.assertIn(words, (ROOT / path).read_text(encoding="utf-8"), path)
 
     def test_sboms_name_only_the_soapysdr_programs_each_package_carries(self):
         # The AppImage builds SoapySDR without its programs (ENABLE_APPS=OFF) and the DMG without the overlay's tools
