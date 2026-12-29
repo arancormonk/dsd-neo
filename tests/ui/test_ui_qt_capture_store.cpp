@@ -186,6 +186,15 @@ struct Rig {
         expect("a listing lands", wait_until([&changes]() { return changes > 0; }));
         QObject::disconnect(connection);
     }
+
+    /* Take a folder away, as storage that goes. First a listing lands, so that none reads the folder meanwhile: Windows
+       deletes nothing that is open. */
+    void
+    takeAway(const QString& path) {
+        relist();
+        remove_tree_under(tmp, path);
+        expect("the folder went", !QFileInfo::exists(path));
+    }
 };
 
 void
@@ -313,7 +322,7 @@ test_reserve_space_and_storage() {
     rig.free = -1;
     expect("unknown free space: reserved all the same", rig.reserve(256).value(QStringLiteral("ok")).toBool());
     rig.free = 8LL * 1024 * 1024 * 1024;
-    remove_tree_under(rig.tmp, rig.tmp.filePath(QStringLiteral("ext")));
+    rig.takeAway(rig.tmp.filePath(QStringLiteral("ext")));
     rig.relist();
     expect("shared storage away is said", rig.store->storageAway());
     const QVariantMap fallback = rig.reserve();
@@ -992,7 +1001,7 @@ test_delete_names_its_root() {
     const QString other = rig.root(false) + QLatin1Char('/') + id;
     QDir().mkpath(other);
     write_file(other + QStringLiteral("/dsdneo_20261220_101500Z.iq"), "ab");
-    remove_tree_under(rig.tmp, capture.value(QStringLiteral("dir")).toString()); // the shared root's folder went
+    rig.takeAway(capture.value(QStringLiteral("dir")).toString()); // the shared root's folder went
     expect("the named root's folder is missing",
            rig.remove(id, rig.root()).value(QStringLiteral("error")).toString() == QStringLiteral("missing"));
     expect("the other root's stays", QFileInfo::exists(other));
@@ -1648,7 +1657,7 @@ test_relist_names_changed_rows() {
     rig.relist();
     expect("so is one whose state changed", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
     changed.clear();
-    QDir(QFileInfo(data).absolutePath()).removeRecursively();
+    rig.takeAway(QFileInfo(data).absolutePath());
     rig.relist();
     expect("and one no longer listed", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
 }
@@ -1661,7 +1670,7 @@ test_free_sample_of_a_left_root_is_dropped() {
     rig.store->setFreeSpace([shared](const QString& path) { return path.startsWith(shared) ? 111 : 222; });
     rig.relist();
     expect("the shared root's figure", rig.store->freeBytes() == 111);
-    QDir(QFileInfo(shared).absolutePath()).removeRecursively();
+    rig.takeAway(QFileInfo(shared).absolutePath());
     const quint64 landed = rig.store->listingsLanded();
     // A listing queued first moves to the app's own root; the sample, queued behind it, is of the shared root.
     rig.store->refresh();
