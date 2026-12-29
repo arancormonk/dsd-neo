@@ -67,7 +67,8 @@ For each release asset, preserve the following together:
    libpsl has compiled in among them, and the sources of the AppImage runtime and
    of what is linked into it (`packaging/appimage/runtime-sources.json`), libfuse
    under the LGPL 2.1 among them. The job asks every address before it
-   publishes the text. The release notes do not repeat it. No copy is kept on
+   publishes the text; for a file with two, one server that answers is enough
+   while the other does not, but neither may say that the file is not there. The release notes do not repeat it. No copy is kept on
    dsd-neo's servers either, so what is said above of Qt's servers holds for
    ICU's and Launchpad too. The text does not name the libraries built from
    pinned commits.
