@@ -1814,7 +1814,7 @@
       "notices": [
         "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
       ],
-      "assessment": "The libraries in usr/gui/lib of the Linux AppImage that dsd-neo-gui and its Qt load and that are neither Qt's, nor built from pinned source, nor left to the system: linuxdeploy copies them from the source packages of Ubuntu 22.04 for x86_64 (61 libraries of 43 packages) and of Ubuntu 24.04 for aarch64 (which has PCRE2 in place of PCRE, LAME and mpg123, which its libsndfile loads, and libSM and libICE, which the aarch64 build of Qt's XCB library loads), strips them and sets their library path. The record lists those of both. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. libpsl has the Public Suffix List compiled in (MPL-2.0), from Ubuntu's package publicsuffix, 20211207.1025-1 in 22.04 and 20231001.0357-0.1 in 24.04: the library names the SHA-1 of that package's list, 80b551fe3a0b850cb78954fc4e2898feb0c57b16 and 4fbf845143fc9b0c7bb11d3956a13ab0d8ff3bd3. The build checks that and lists the package with the others. Where the terms differ between the releases of Ubuntu the list gives them for each, and where a copyright file and the source files differ it says so (Nettle, GLib, Zstandard, SQLite). The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
+      "assessment": "The libraries in usr/gui/lib of the Linux AppImage that dsd-neo-gui and its Qt load and that are neither Qt's, nor built from pinned source, nor left to the system: linuxdeploy copies them from the source packages of Ubuntu 22.04 for x86_64 (61 libraries of 43 packages) and of Ubuntu 24.04 for aarch64 (which has PCRE2 in place of PCRE, LAME and mpg123, which its libsndfile loads, and libSM and libICE, which the aarch64 build of Qt's XCB library loads, with libbsd and libmd, which that libICE loads), strips them and sets their library path. The record lists those of both. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. libpsl has the Public Suffix List compiled in (MPL-2.0), from Ubuntu's package publicsuffix, 20211207.1025-1 in 22.04 and 20231001.0357-0.1 in 24.04: the library names the SHA-1 of that package's list, 80b551fe3a0b850cb78954fc4e2898feb0c57b16 and 4fbf845143fc9b0c7bb11d3956a13ab0d8ff3bd3. The build checks that and lists the package with the others. Where the terms differ between the releases of Ubuntu the list gives them for each, and where a copyright file and the source files differ it says so (Nettle, GLib, Zstandard, SQLite). The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "not-reviewed",
       "patent_status": "not-cleared",
@@ -1831,6 +1831,7 @@
           "libasyncns",
           "libbrotlicommon",
           "libbrotlidec",
+          "libbsd",
           "libcap",
           "libcurl",
           "libdbus-1",
@@ -1852,6 +1853,7 @@
           "libldap-2.5",
           "liblz4",
           "liblzma",
+          "libmd",
           "libmp3lame",
           "libmpg123",
           "libnettle",

@@ -239,8 +239,8 @@ def without_digest(runtime):
         for name, start, length in sections:
             if runtime[names + name:].startswith(b".digest_md5\0"):
                 return runtime[:start] + bytes(length) + runtime[start + length:]
-    except (struct.error, IndexError):
-        pass
+    except (struct.error, IndexError) as error:
+        raise LibraryError("the AppImage's runtime has no field for its digest: it is no whole program") from error
     raise LibraryError("the AppImage's runtime has no field for its digest")
 
 

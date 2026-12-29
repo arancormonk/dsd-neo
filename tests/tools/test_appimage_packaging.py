@@ -16,8 +16,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 from test_check_window_package import elf
 
@@ -67,11 +67,11 @@ class Collect(Case):
         self.write("common/LGPL-2.1", "the LGPL 2.1\n")
         self.write("common/CC0-1.0", "the CC0\n")
         for name, value in (("DOC", self.work / "doc"), ("COMMON", self.work / "common")):
-            patch = mock.patch.object(libraries, name, value)
+            patch = unittest.mock.patch.object(libraries, name, value)
             patch.start()
             self.addCleanup(patch.stop)
         for name, value in (("output_of", self.output_of), ("ubuntu_release", lambda: "22.04")):
-            patch = mock.patch.object(libraries, name, value)
+            patch = unittest.mock.patch.object(libraries, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -154,7 +154,7 @@ class Collect(Case):
         self.installed["libpsl5:amd64"][2].write_bytes(elf(b"code " + digest))
         self.installed["publicsuffix"] = ("publicsuffix", "20211207.1025-1", data)
         self.write("doc/publicsuffix/copyright", "MPL terms")
-        with mock.patch.object(libraries, "COMPILED_IN", {"libpsl": ("publicsuffix", data)}):
+        with unittest.mock.patch.object(libraries, "COMPILED_IN", {"libpsl": ("publicsuffix", data)}):
             packages = self.collect()["packages"]
             self.assertEqual((packages["publicsuffix"]["version"], packages["publicsuffix"]["libraries"],
                               packages["publicsuffix"]["compiled_in"]), ("20211207.1025-1", ["libpsl.so.5"], True))
@@ -283,7 +283,7 @@ class Notices(Case):
 class Runtime(Case):
     def take(self, start, pinned, size):
         appimage = self.write("dsd.AppImage", start + b"hsqs and the file system")
-        with mock.patch.object(libraries, "output_of", lambda *command: f"{size}\n"):
+        with unittest.mock.patch.object(libraries, "output_of", lambda *command: f"{size}\n"):
             libraries.take_runtime(appimage, self.write("pinned", pinned), self.work / "runtime")
 
     def test_the_runtime_is_taken_off_the_finished_file_and_compared(self):

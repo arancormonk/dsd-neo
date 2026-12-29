@@ -204,8 +204,12 @@
    "terminal": [
     "libbsd"
    ],
+   "window": [
+    "libbsd"
+   ],
    "copyright_sha256": {
-    "20.04": "f4e393b325705c269cf36c9e166dd410687fd2bc9411f0ae6d51c2fde0ac780c"
+    "20.04": "f4e393b325705c269cf36c9e166dd410687fd2bc9411f0ae6d51c2fde0ac780c",
+    "24.04": "978426553ab7b9cfb4503d98e578a77b8c3142c099100aa9791fd21be5a95f97"
    }
   },
   "libcap2": {
@@ -268,6 +272,15 @@
     "20.04": "41702469f28e8ff406345e3d1dd0c741f11bdfca319264f67036efd6aaa79e4b",
     "22.04": "41702469f28e8ff406345e3d1dd0c741f11bdfca319264f67036efd6aaa79e4b",
     "24.04": "41702469f28e8ff406345e3d1dd0c741f11bdfca319264f67036efd6aaa79e4b"
+   }
+  },
+  "libmd": {
+   "license": "BSD-3-Clause",
+   "window": [
+    "libmd"
+   ],
+   "copyright_sha256": {
+    "24.04": "4365ef6255ad553fce69dd4bc0e093472c5d0e41b8ea493a545cc926ce171aa6"
    }
   },
   "libogg": {
