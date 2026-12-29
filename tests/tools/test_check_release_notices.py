@@ -320,7 +320,8 @@ class CheckReleaseNotices(unittest.TestCase):
         link.symlink_to("liba.2.dylib")
         result = self.run_check("--binary-tree", str(tree))
         self.assertEqual(result.returncode, 0, result.stderr)
-        for target in (str(tree / "lib/liba.2.dylib"), "../../package/lib/liba.dylib", "gone.dylib"):
+        for target in (str(tree / "lib/liba.2.dylib"), "../../package/lib/liba.dylib", "../../tree/lib/liba.2.dylib",
+                       "gone.dylib"):
             link.unlink()
             link.symlink_to(target)
             with self.subTest(target=target):

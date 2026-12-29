@@ -167,14 +167,23 @@ def native_files(folder):
                     yield entry
 
 
+def stays_inside(folder, entry, target):
+    """Whether a link's path leads from its place to its file without leaving the folder on the way."""
+    if os.path.isabs(target):
+        return False
+    depth = len(entry.relative_to(folder).parent.parts)
+    for part in Path(target).parts:
+        depth += -1 if part == ".." else 1
+        if depth < 0:
+            return False
+    return entry.exists() and entry.resolve().is_relative_to(folder.resolve())
+
+
 def stray_links(folder):
-    """The links in a folder that do not lead to a file of it by a relative path: they break on another computer."""
-    whole = folder.resolve()
+    """The links in a folder that break when it is moved or renamed, or that lead to no file of it."""
     for entry in sorted(folder.rglob("*")):
-        if entry.is_symlink():
-            target = os.readlink(entry)
-            if os.path.isabs(target) or not entry.exists() or not entry.resolve().is_relative_to(whole):
-                yield entry, target
+        if entry.is_symlink() and not stays_inside(folder, entry, target := os.readlink(entry)):
+            yield entry, target
 
 
 def check_binaries(records, platform, folders, trees=()):

@@ -6,12 +6,14 @@ A window that starts on the build machine does not show what is missing or wrong
 another platform plugin, draws a file dialog of its own, or finds a file outside the package. This
 checks the packaged files against the kit they come from (tools/ci_fetch_qt.sh):
 
-  - each plugin the window uses on that system is there, a Qt plugin of the kit's version;
+  - each plugin the window uses on that system is there;
   - each QML module the screens import is there with its library, and so is each module those need,
-    and each says of itself what the kit's says;
-  - every file of Qt in the package is of the kit's version, and none of a debug build;
-  - none of Qt's debugging and design-time plugins is there, in any folder;
-  - every link leads to a file of the package, by a relative path.
+    and each says of itself what the kit's says; no other folder holds QML modules;
+  - every file of Qt in the package is the kit's file of that name, code for code. Deployment tools
+    strip, sign and re-link the files, which leaves their code alone. So a file of another version,
+    processor or build, another file under that name and a damaged one are all refused;
+  - none is of a debug build, or one of Qt's debugging and design-time plugins, in any folder;
+  - every link leads to a file of the package by a relative path that never leaves the package.
 
 --root is the whole package: the AppDir, the unpacked archive or the disk image's folder. --plugins
 and --qml are the folders the deployed Qt loads them from, --core its Qt Core library.
@@ -19,6 +21,7 @@ and --qml are the folders the deployed Qt loads them from, --core its Qt Core li
 
 import argparse
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -41,59 +44,99 @@ PLUGINS = {
     "macos": {"platforms": ("qcocoa",)},
     "windows": {"platforms": ("qwindows",)},
 }
-# Qt's remote debugging and design-time plugins: their folders, and their files wherever they are.
+# Qt's remote debugging and design-time plugins, by their folder in the kit.
 REFUSED = ("qmltooling", "qmllint", "qmlls", "designer")
-REFUSED_FILE = re.compile(r"(lib)?qmldbg_.*")
 # What the screens import (cmake/qt_ui_probe names the same), each with what it needs in its turn.
 MODULES = ("QtQml", "QtQuick", "QtQuick/Window", "QtQuick/Templates", "QtQuick/Controls", "QtQuick/Controls/impl",
            "QtQuick/Controls/Basic", "QtQuick/Controls/Basic/impl", "QtQuick/Dialogs", "QtQuick/Dialogs/quickimpl",
            "QtQuick/Layouts", "Qt/labs/folderlistmodel")
 LIBRARY = {"linux": "lib{}.so", "macos": "lib{}.dylib", "windows": "{}.dll"}
 CORE_VERSION = re.compile(rb"Qt (\d+\.\d+\.\d+) \(")
-# How a plugin says which Qt it is of (qplugin.h, QPluginMetaData): a mark, the format's version, then Qt's.
-PLUGIN_VERSION = re.compile(rb"(?:QTMETADATA !|qt-project!\0)\x01([\x05-\x0f])([\x00-\x63])", re.S)
-# The Qt Core symbols and file version a library of Qt carries, and a program that links Qt.
-ELF_VERSION = re.compile(rb"\0Qt_6\.(\d+)\0")
-MACHO_VERSION = re.compile(rb"qt_version_tag_6_(\d+)\0")
-PE_VERSION = re.compile("FileVersion".encode("utf-16-le") + rb"(?:\0\0){1,2}((?:[\d.]\0)+)")
+# A name only a library of Qt has: libQt6Gui.so.6, Qt6Gui.dll, QtGui, and Qt 5's.
+QT_NAME = re.compile(r"(lib)?Qt(\d|[A-Z]).*")
+# The parts of a file no deployment tool changes: its code, its constants, and what a plugin says of itself. windeployqt
+# writes into the constants of Qt6Core.dll, so a Windows file is compared by its code and its version resource.
+ELF_PARTS = (".text", ".rodata", ".note.qt.metadata", ".qtversion")
+MACHO_PARTS = ("__text", "__const", "__cstring", "qtmetadata", ".qtversion")
+PE_PARTS = (".text", ".rsrc")
 
 
-def minor_versions(path):
-    """The (major, minor) of each Qt a file says it is of or needs; empty for a file that is none of Qt's."""
+def text_of(name):
+    return name.split(b"\0")[0].decode("ascii", "replace")
+
+
+def elf_code(data):
+    """The unchanging parts of a 64-bit ELF file, by processor."""
+    machine, = struct.unpack_from("<H", data, 0x12)
+    table, = struct.unpack_from("<Q", data, 0x28)
+    size, count, names_at = struct.unpack_from("<HHH", data, 0x3A)
+    sections = [struct.unpack_from("<II8x8xQQ", data, table + i * size) for i in range(count)]
+    names = data[sections[names_at][2]:][:sections[names_at][3]]
+    return {machine: {text_of(names[name:]): data[start:start + length] for name, _, start, length in sections}}
+
+
+def macho_code(data):
+    """The unchanging parts of a 64-bit Mach-O file, by processor: each one of a universal file."""
+    if data.startswith(b"\xca\xfe\xba\xbe"):
+        found = {}
+        for i in range(struct.unpack_from(">I", data, 4)[0]):
+            start, length = struct.unpack_from(">8xII", data, 8 + 20 * i)
+            found.update(macho_code(data[start:start + length]))
+        return found
+    processor, = struct.unpack_from("<I", data, 4)
+    commands, = struct.unpack_from("<I", data, 16)
+    sections, at = {}, 32
+    for _ in range(commands):
+        kind, length = struct.unpack_from("<II", data, at)
+        if kind == 0x19:  # LC_SEGMENT_64
+            for i in range(struct.unpack_from("<I", data, at + 64)[0]):
+                name, segment, size, start = struct.unpack_from("<16s16s8xQI", data, at + 72 + 80 * i)
+                if text_of(segment) == "__TEXT" or text_of(name).startswith("."):
+                    sections[text_of(name)] = data[start:start + size]
+        at += length
+    return {processor: sections}
+
+
+def pe_code(data):
+    """The unchanging parts of a Windows file, by processor."""
+    header, = struct.unpack_from("<I", data, 0x3C)
+    machine, count = struct.unpack_from("<HH", data, header + 4)
+    table = header + 24 + struct.unpack_from("<H", data, header + 20)[0]
+    sections = [struct.unpack_from("<8sI4xII", data, table + 40 * i) for i in range(count)]
+    return {machine: {text_of(name): data[start:start + min(used, size)] for name, used, size, start in sections}}
+
+
+def code(path):
+    """The unchanging parts of a program or library, by processor; empty for a file that is none or is damaged."""
     data = path.read_bytes()
-    found = {(match[1][0], match[2][0]) for match in PLUGIN_VERSION.finditer(data)}
-    if data.startswith(b"MZ"):
-        if found or path.name.startswith("Qt6"):
-            for match in PE_VERSION.finditer(data):
-                parts = match[1].decode("utf-16-le").split(".")
-                found.add((int(parts[0]), int(parts[1])))
-    else:
-        rule = ELF_VERSION if data.startswith(b"\x7fELF") else MACHO_VERSION
-        found |= {(6, int(match[1])) for match in rule.finditer(data)}
-    return found
+    read, parts = ((elf_code, ELF_PARTS) if data.startswith(b"\x7fELF") else
+                   (pe_code, PE_PARTS) if data.startswith(b"MZ") else (macho_code, MACHO_PARTS))
+    try:
+        return {processor: {name: sections[name] for name in parts if name in sections}
+                for processor, sections in read(data).items()}
+    except (struct.error, IndexError):
+        return {}
 
 
-def plugin_problem(path, version):
-    """What is wrong with a file the window loads as a plugin of Qt @p version, or None."""
+def same_code(path, kit_file):
+    """Whether a packaged file is the kit's, for each processor it is for. A universal one may have lost some."""
+    ours, kits = code(path), code(kit_file)
+    return bool(ours) and all(parts and kits.get(processor) == parts for processor, parts in ours.items())
+
+
+def file_problem(path, kit_file):
     if not path.is_file():
         return "is not there"
-    found = {(match[1][0], match[2][0]) for match in PLUGIN_VERSION.finditer(path.read_bytes())}
-    if not found:
-        return "is no Qt plugin"
-    return None if found == {minor(version)} else "is a plugin of another Qt"
+    return None if same_code(path, kit_file) else "is not the kit's file"
 
 
-def minor(version):
-    return tuple(int(part) for part in version.split(".")[:2])
-
-
-def check_plugins(system, folder, version):
+def check_plugins(system, folder, kit):
     problems = []
     for kind, names in PLUGINS[system].items():
         for name in names:
-            path = folder / kind / LIBRARY[system].format(name)
-            if problem := plugin_problem(path, version):
-                problems.append(f"the plugin {kind}/{path.name} {problem}")
+            file = Path(kind) / LIBRARY[system].format(name)
+            if problem := file_problem(folder / file, kit / "plugins" / file):
+                problems.append(f"the plugin {file.as_posix()} {problem}")
     return problems
 
 
@@ -103,7 +146,7 @@ def needs(qmldir):
     return [name.replace(".", "/") for name in found]
 
 
-def check_modules(system, folder, kit, version):
+def check_modules(system, root, folder, kit):
     """Follow the kit's qmldir files, so a package's own cannot leave out what the window needs."""
     problems = []
     waiting, seen = [(module, "the window") for module in MODULES], set()
@@ -113,7 +156,8 @@ def check_modules(system, folder, kit, version):
             continue
         seen.add(module)
         name = module.replace("/", ".")
-        text = (kit / "qml" / module / "qmldir").read_text(encoding="utf-8")
+        source = kit / "qml" / module
+        text = (source / "qmldir").read_text(encoding="utf-8")
         waiting += [(needed, name) for needed in needs(text)]
         path = folder / module / "qmldir"
         if not path.is_file():
@@ -122,33 +166,54 @@ def check_modules(system, folder, kit, version):
         if path.read_text(encoding="utf-8", errors="replace") != text:
             problems.append(f"the QML module {name} is not the kit's: its qmldir differs")
         for plugin in re.findall(r"(?m)^\s*(?:optional\s+)?plugin\s+(\S+)", text):
-            library = path.parent / LIBRARY[system].format(plugin)
-            if problem := plugin_problem(library, version):
-                problems.append(f"the library {library.name} of the QML module {name} {problem}")
+            library = LIBRARY[system].format(plugin)
+            if problem := file_problem(path.parent / library, source / library):
+                problems.append(f"the library {library} of the QML module {name} {problem}")
+    # Qt looks beside the program before it looks in the folder it is told of.
+    whole = folder.resolve()
+    problems += [f"{path.relative_to(root).as_posix()} is a QML module outside {folder}"
+                 for path in root.rglob("qmldir") if not path.resolve().is_relative_to(whole)]
     return problems, len(seen)
 
 
-def check_files(root, core, version):
-    """Every file of Qt in the package: its version, and that it is of a release build and no debugging plugin."""
+def plain_name(system, path):
+    """A file's name without what a deployment may change in it: a Linux library's version, the case on Windows."""
+    if system == "windows":
+        return path.name.casefold()
+    return re.sub(r"\.so(\.\d+)*$", ".so", path.name) if system == "linux" else path.name
+
+
+def check_files(system, root, kit, core):
+    """Every file of Qt in the package, wherever it is and whatever else is asked for."""
+    kits, refused = {}, set()
+    for part in ("bin", "lib", "plugins", "qml"):
+        for path in native_files(kit / part):
+            kits.setdefault(plain_name(system, path), []).append(path)
+            if part == "plugins" and path.relative_to(kit / part).parts[0] in REFUSED:
+                refused.add(plain_name(system, path))
     problems = []
-    for path in root.rglob("*"):
-        if (path.is_dir() and path.name in REFUSED) or REFUSED_FILE.fullmatch(path.name):
-            problems.append(f"{path.relative_to(root).as_posix()}, which a release does not carry")
+    processors = set(code(core))
     for path in native_files(root):
         name = path.relative_to(root).as_posix()
-        # A debug build of Qt for Windows has names of its own, and every library of it imports the debug Qt Core.
-        if path.suffix.lower() == ".dll" and b"Qt6Cored.dll" in path.read_bytes():
-            problems.append(f"{name} is of a debug build of Qt")
-        # Qt Core names every version it is compatible with; check_core() reads its own.
-        elif not path.samefile(core) and (found := minor_versions(path)) and found != {minor(version)}:
-            versions = ", ".join(f"{a}.{b}" for a, b in sorted(found))
-            problems.append(f"{name} is of Qt {versions}, not {version}")
+        known = kits.get(plain_name(system, path))
+        # A debug build of Qt for Windows has names of its own, and what is built with it imports the debug Qt Core.
+        if system == "windows" and b"qt6cored.dll" in path.read_bytes().lower():
+            problems.append(f"{name} is of a debug build of Qt, or uses one")
+        elif plain_name(system, path) in refused:
+            problems.append(f"{name} is a debugging or design-time plugin, which a release does not carry")
+        elif known is None:
+            if QT_NAME.fullmatch(path.name):
+                problems.append(f"{name} is a library of Qt that the kit does not have")
+        elif not any(same_code(path, kit_file) for kit_file in known):
+            problems.append(f"{name} is not the kit's file of that name")
+        elif set(code(path)) != processors:
+            problems.append(f"{name} is not for the processors Qt Core is for")
     return problems
 
 
 def check_links(root):
     return [f"the link {path.relative_to(root).as_posix()} leads to {target}, not to a file of the package by a "
-            "relative path" for path, target in stray_links(root)]
+            "relative path within it" for path, target in stray_links(root)]
 
 
 def check_core(core, version):
@@ -176,9 +241,9 @@ def main():
                  if not path.resolve().is_relative_to(whole)]
     count = 0
     if not problems:
-        module_problems, count = check_modules(args.system, args.qml, args.kit, args.qt_version)
-        problems = (check_plugins(args.system, args.plugins, args.qt_version) + module_problems
-                    + check_files(args.root, args.core, args.qt_version) + check_links(args.root)
+        module_problems, count = check_modules(args.system, args.root, args.qml, args.kit)
+        problems = (check_plugins(args.system, args.plugins, args.kit) + module_problems
+                    + check_files(args.system, args.root, args.kit, args.core) + check_links(args.root)
                     + check_core(args.core, args.qt_version))
     for problem in problems:
         print(f"ERROR: {problem}", file=sys.stderr)

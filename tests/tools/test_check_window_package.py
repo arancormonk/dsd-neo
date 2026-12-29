@@ -6,6 +6,7 @@ import importlib.util
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,23 +22,47 @@ SPEC.loader.exec_module(tool)
 VERSION = "6.11.3"
 
 
-def plugin(system, minor=11):
-    """The start of a library of the system, and what makes it a plugin of Qt 6.<minor>."""
-    if system == "linux":
-        return b"\x7fELF\0Qt_6.%d\0qt-project!\0\x01\x06%c\x02" % (minor, minor)
-    if system == "macos":
-        return b"\xcf\xfa\xed\xfe\0_qt_version_tag_6_%d\0QTMETADATA !\x01\x06%c\0" % (minor, minor)
-    return b"MZ\0QTMETADATA !\x01\x06%c\x01" % minor + library_version(f"6.{minor}.0.0")
+PROCESSORS = {"linux": (0x3E, 0xB7), "macos": (0x01000007, 0x0100000C), "windows": (0x8664, 0xAA64)}
 
 
-def library_version(version):
-    return b"\0" + "FileVersion\0".encode("utf-16-le") + b"\0\0" + (version + "\0").encode("utf-16-le")
+def elf(text, path=b"", processor=0x3E):
+    """A 64-bit ELF file with @p text for its code and @p path for what re-linking changes."""
+    parts = [(b"", b""), (b".text", text), (b".dynstr", path)]
+    names = b"\0.text\0.dynstr\0.shstrtab\0"
+    data, sections = b"", b""
+    for name, content in [*parts, (b".shstrtab", names)]:
+        sections += struct.pack("<II8x8xQQ24x", names.index(name + b"\0") if name else 0, 1, 64 + len(data), len(content))
+        data += content
+    return struct.pack("<4sBBB9xHHI8x8xQI6xHHH", b"\x7fELF", 2, 1, 1, 3, processor, 1, 64 + len(data), 0, 64,
+                       len(parts) + 1, len(parts)) + data + sections
 
 
-def library(system, minor=11):
-    if system == "windows":
-        return b"MZ" + library_version(f"6.{minor}.3.0")
-    return plugin(system, minor).split(b"qt-project!" if system == "linux" else b"QTMETADATA !")[0]
+def macho(text, path=b"", processor=0x01000007):
+    command = struct.pack("<II16s32xIIII", 0x19, 72 + 80, b"__TEXT", 7, 5, 1, 0)
+    start = 32 + 72 + 80
+    section = struct.pack("<16s16sQQI28x", b"__text", b"__TEXT", 0, len(text), start)
+    return struct.pack("<4sIIIII8x", b"\xcf\xfa\xed\xfe", processor, 0, 6, 1, 72 + 80) + command + section + text + path
+
+
+def universal(text, path=b"", processors=PROCESSORS["macos"]):
+    slices, head = b"", struct.pack(">4sI", b"\xca\xfe\xba\xbe", len(processors))
+    start = 8 + 20 * len(processors)
+    for processor in processors:
+        one = macho(text + str(processor).encode(), path, processor)
+        head += struct.pack(">IIIII", processor, 0, start + len(slices), len(one), 0)
+        slices += one
+    return head + slices
+
+
+def pe(text, path=b"", processor=0x8664):
+    head = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0" + struct.pack("<HH12xHH", processor, 2, 0, 0x2022)
+    start = len(head) + 80
+    table = struct.pack("<8sIIII16x", b".text", len(text), 0, len(text), start)
+    table += struct.pack("<8sIIII16x", b".rdata", len(path), 0, len(path), start + len(text))
+    return head + table + text + path
+
+
+BUILD = {"linux": elf, "macos": universal, "windows": pe}
 
 
 class CheckWindowPackage(unittest.TestCase):
@@ -54,12 +79,18 @@ class CheckWindowPackage(unittest.TestCase):
         path.write_bytes(data)
 
     def package(self, system):
-        """A complete package, and the kit it comes from."""
+        """A complete package whose files the deployment has re-linked, and the kit they come from."""
         root, kit = self.work / system / "package", self.work / system / "kit"
         shutil.rmtree(self.work / system, ignore_errors=True)
+
+        def both(place, text=None):
+            text = text or place.encode()
+            self.write(kit / place, BUILD[system](text, b"as built"))
+            self.write(root / place, BUILD[system](text, b"re-linked, longer than it was"))
+
         for kind, names in tool.PLUGINS[system].items():
             for name in names:
-                self.write(root / "plugins" / kind / tool.LIBRARY[system].format(name), plugin(system))
+                both(f"plugins/{kind}/{tool.LIBRARY[system].format(name)}")
         for module in (*tool.MODULES, "QtQml/Models"):
             name = module.replace("/", "").lower() + "plugin"
             lines = [f"module {module.replace('/', '.')}", f"optional plugin {name}"]
@@ -69,18 +100,31 @@ class CheckWindowPackage(unittest.TestCase):
                       "QtQuick/Dialogs": ["depends QtQuick.Layouts auto"]}.get(module, [])
             for place in (root, kit):
                 self.write(place / "qml" / module / "qmldir", "\n".join(lines).encode() + b"\n")
-            self.write(root / "qml" / module / tool.LIBRARY[system].format(name), plugin(system))
-        self.write(root / "lib/core", library(system)[:4] + b"\0Qt_6.8\0qt_version_tag_6_2\0Qt " + VERSION.encode()
-                   + b" (x86_64-little_endian-lp64 shared)\0")
-        self.write(root / "lib/Qt6Gui.dll", library(system))
-        self.write(root / "lib/other", library(system)[:4] + library_version("1.2.0.0"))  # no file of Qt's
+            both(f"qml/{module}/{tool.LIBRARY[system].format(name)}")
+        both(f"lib/{self.core(system)}", b"\0Qt " + VERSION.encode() + b" (x86_64-little_endian-lp64 shared)\0")
+        both(f"lib/{self.gui(system)}")
+        for kind in tool.REFUSED:
+            self.write(kit / "plugins" / kind / tool.LIBRARY[system].format(f"{kind}_x"), BUILD[system](kind.encode()))
+        # Beside Qt's files: the window's program and a library of dsd-neo's own.
+        self.write(root / "bin/dsd-neo-gui", BUILD[system](b"the window"))
+        self.write(root / "bin" / tool.LIBRARY[system].format("rtlsdr"), BUILD[system](b"a receiver"))
+        # A folder named like the design-time plugins', in which the kit has pictures and QML.
+        self.write(root / "qml/QtQuick/Controls/designer/images/button.png", b"\x89PNG")
         return root
+
+    @staticmethod
+    def core(system):
+        return {"linux": "libQt6Core.so.6", "macos": "QtCore", "windows": "Qt6Core.dll"}[system]
+
+    @staticmethod
+    def gui(system):
+        return {"linux": "libQt6Gui.so.6", "macos": "QtGui", "windows": "Qt6Gui.dll"}[system]
 
     def run_tool(self, system, root, version=VERSION):
         return subprocess.run(
             [sys.executable, str(TOOL), "--system", system, "--root", str(root), "--plugins", str(root / "plugins"),
-             "--qml", str(root / "qml"), "--core", str(root / "lib/core"), "--kit", str(root.parent / "kit"),
-             "--qt-version", version], capture_output=True, text=True, check=False)
+             "--qml", str(root / "qml"), "--core", str(root / "lib" / self.core(system)), "--kit",
+             str(root.parent / "kit"), "--qt-version", version], capture_output=True, text=True, check=False)
 
     def refused(self, system, root, words, **more):
         result = self.run_tool(system, root, **more)
@@ -93,21 +137,56 @@ class CheckWindowPackage(unittest.TestCase):
                 result = self.run_tool(system, self.package(system))
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_each_plugin_has_to_be_there_and_be_one(self):
+    def test_each_plugin_has_to_be_the_kits(self):
         for system, kinds in tool.PLUGINS.items():
+            root = self.package(system)
+            good = {path: path.read_bytes() for path in (root / "plugins").rglob("*") if path.is_file()}
             for kind, names in kinds.items():
                 for name in names:
-                    path = Path("plugins") / kind / tool.LIBRARY[system].format(name)
-                    for data, words in ((None, "is not there"), (b"", "is no Qt plugin"),
-                                        (library(system), "is no Qt plugin"),
-                                        (plugin(system, 10), "is a plugin of another Qt")):
-                        with self.subTest(system=system, plugin=name, words=words):
-                            root = self.package(system)
-                            if data is None:
-                                (root / path).unlink()
-                            else:
-                                self.write(root / path, data)
-                            self.refused(system, root, f"the plugin {kind}/{path.name} {words}")
+                    path = root / "plugins" / kind / tool.LIBRARY[system].format(name)
+                    with self.subTest(system=system, plugin=name):
+                        path.unlink()
+                        self.refused(system, root, f"the plugin {kind}/{path.name} is not there")
+                        path.write_bytes(b"")
+                        self.refused(system, root, f"the plugin {kind}/{path.name} is not the kit's file")
+                        path.write_bytes(good[path])
+
+    def test_every_file_of_qt_is_the_kits_code_for_code(self):
+        # Another release or build, another file under the name, another processor, a cut off and an empty one.
+        for system, build in BUILD.items():
+            root = self.package(system)
+            path = root / "lib" / self.gui(system)
+            good, text = path.read_bytes(), path.relative_to(root).as_posix().encode()
+            other = PROCESSORS[system][1]
+            cases = {"another build": build(b"other code"), "cut off": good[:70],
+                     "another processor": macho(text, b"", 0x0100000D) if system == "macos" else build(text, b"", other)}
+            for label, data in cases.items():
+                with self.subTest(system=system, case=label):
+                    path.write_bytes(data)
+                    self.refused(system, root, f"{text.decode()} is not the kit's file of that name")
+        # Wherever it is, a file with a name of the kit's counts, and so does a library of Qt the kit lacks.
+        root = self.package("linux")
+        self.write(root / "other/libQt6Gui.so.6.10.2", elf(b"older"))
+        self.refused("linux", root, "other/libQt6Gui.so.6.10.2 is not the kit's file of that name")
+        for system, name in (("linux", "libQt5Core.so.5"), ("windows", "Qt5Core.dll"), ("macos", "QtWidgets")):
+            root = self.package(system)
+            self.write(root / "lib" / name, BUILD[system](b"no file of this kit"))
+            with self.subTest(system=system, name=name):
+                self.refused(system, root, f"lib/{name} is a library of Qt that the kit does not have")
+
+    def test_a_universal_file_may_be_thinned_but_all_alike(self):
+        root = self.package("macos")
+        arm = PROCESSORS["macos"][1]
+        for path in [path for path in root.rglob("*") if path.is_file()]:
+            data = path.read_bytes()
+            if data.startswith(b"\xca\xfe\xba\xbe"):
+                at, size = struct.unpack_from(">8xII", data, 8 + 20)
+                path.write_bytes(data[at:at + size])
+        result = self.run_tool("macos", root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.write(root / "lib/QtGui", macho(b"lib/QtGui" + str(PROCESSORS["macos"][0]).encode()))
+        self.assertNotEqual(arm, PROCESSORS["macos"][0])
+        self.refused("macos", root, "lib/QtGui is not for the processors Qt Core is for")
 
     def test_a_missing_module_or_its_library_is_named(self):
         root = self.package("linux")
@@ -121,8 +200,8 @@ class CheckWindowPackage(unittest.TestCase):
         (root / "qml/QtQml/Models/libqtqmlmodelsplugin.dylib").unlink()
         self.refused("macos", root, "libqtqmlmodelsplugin.dylib of the QML module QtQml.Models is not there")
         root = self.package("windows")
-        self.write(root / "qml/QtQuick/qtquickplugin.dll", b"")
-        self.refused("windows", root, "qtquickplugin.dll of the QML module QtQuick is no Qt plugin")
+        shutil.copy(root / "qml/QtQml/qtqmlplugin.dll", root / "qml/QtQuick/qtquickplugin.dll")
+        self.refused("windows", root, "qtquickplugin.dll of the QML module QtQuick is not the kit's file")
 
     def test_a_module_that_says_less_than_the_kits_is_refused(self):
         # Without its plugin line the module asks for no library, and Qt finds nothing in it.
@@ -132,31 +211,30 @@ class CheckWindowPackage(unittest.TestCase):
         self.refused("linux", root, "the QML module QtQuick.Controls is not the kit's")
         self.refused("linux", root, "libqtquickcontrolsplugin.so of the QML module QtQuick.Controls is not there")
 
+    def test_modules_outside_the_qml_folder_are_refused(self):
+        root = self.package("windows")
+        self.write(root / "bin/QtQuick/Controls/qmldir", b"module QtQuick.Controls\n")
+        self.refused("windows", root, "bin/QtQuick/Controls/qmldir is a QML module outside")
+
     def test_debugging_plugins_and_debug_builds_are_refused_in_any_folder(self):
-        for place in (*(f"plugins/{kind}/x" for kind in tool.REFUSED), "bin/qmltooling/x", "PlugIns/quick/libqmldbg_tcp.dylib",
-                      "bin/qmldbg_debugger.dll"):
-            root = self.package("macos")
-            self.write(root / place, b"x")
-            with self.subTest(place=place):
-                self.refused("macos", root, "which a release does not carry")
-        for place in ("plugins/platforms/qwindowsd.dll", "qml/QtQuick/xd.dll", "bin/Qt6Guid.dll"):
+        for system in tool.PLUGINS:
+            for kind in tool.REFUSED:
+                name = tool.LIBRARY[system].format(f"{kind}_x")
+                for place in (f"plugins/{kind}/{name}", f"bin/{name.upper() if system == 'windows' else name}"):
+                    root = self.package(system)
+                    self.write(root / place, BUILD[system](kind.encode()))
+                    with self.subTest(system=system, place=place):
+                        self.refused(system, root, f"{place} is a debugging or design-time plugin")
+        for place in ("plugins/platforms/qwindowsd.dll", "bin/Qt6Guid.dll", "bin/dsd-neo-gui.exe"):
             root = self.package("windows")
-            self.write(root / place, b"MZ\0Qt6Cored.dll\0")
+            self.write(root / place, pe(b"code", b"Qt6Cored.dll\0"))
             with self.subTest(place=place):
                 self.refused("windows", root, f"{place} is of a debug build of Qt")
 
-    def test_a_file_of_another_qt_is_refused(self):
-        for system in tool.PLUGINS:
-            for place, data in (("lib/Qt6Quick.dll", library(system, 10)), ("plugins/imageformats/qx", plugin(system, 12))):
-                root = self.package(system)
-                self.write(root / place, data)
-                with self.subTest(system=system, place=place):
-                    self.refused(system, root, f"{place} is of Qt 6.1")
+    def test_the_version_is_the_one_asked_for(self):
         root = self.package("linux")
         self.refused("linux", root, f"is Qt {VERSION}, not 6.11.4", version="6.11.4")
-        self.write(root / "lib/core", b"\x7fELF not Qt")
-        self.refused("linux", root, "of no known version")
-        (root / "lib/core").unlink()
+        (root / "lib/libQt6Core.so.6").unlink()
         self.refused("linux", root, "is not there")
 
     def test_the_checked_folders_are_the_packages(self):
@@ -181,7 +259,9 @@ class CheckWindowPackage(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         outside = root.parent / "kit/libqtquickplugin.dylib"
         shutil.copy(moved, outside)
-        for target in (str(outside), str(moved), "../../../kit/libqtquickplugin.dylib"):
+        # The last one comes back into the package by the name it has here, and an AppImage is mounted under another.
+        for target in (str(outside), str(moved), "../../../kit/libqtquickplugin.dylib",
+                       "../../../package/PlugIns/quick/libqtquickplugin.dylib"):
             module.unlink()
             module.symlink_to(target)
             with self.subTest(target=target):
