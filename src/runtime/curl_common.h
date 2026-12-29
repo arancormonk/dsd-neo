@@ -78,6 +78,27 @@ int dsd_curl_body_buf_init(dsd_curl_body_buf* buf, size_t cap_max);
 void dsd_curl_body_buf_free(dsd_curl_body_buf* buf);
 
 #ifdef USE_CURL
+#if defined(__linux__) && !defined(__ANDROID__)
+#define DSD_CURL_SYSTEM_CA_BUNDLE 1
+/**
+ * @brief The CA bundle to name to a libcurl whose built-in one this system does not have.
+ *
+ * @param builtin The bundle compiled into libcurl; NULL or empty when it has none.
+ * @param places  Where systems keep theirs, tried in turn.
+ * @param count   How many places there are.
+ * @return The first place with a readable file, or NULL to leave libcurl as it is: its own bundle is readable, it has
+ *         none, or the system has none of these.
+ */
+const char* dsd_curl_ca_bundle_instead_of(const char* builtin, const char* const* places, size_t count);
+
+/**
+ * @brief The CA bundle compiled into a libcurl, as @p info of it says.
+ *
+ * libcurl says so from 7.70 on. For an older one it is what the build was told (DSD_CURL_CA_BUNDLE), or NULL, not known.
+ */
+const char* dsd_curl_builtin_ca_bundle(const curl_version_info_data* info);
+#endif
+
 /**
  * @brief The loaded libcurl's curl_version_info(CURLVERSION_NOW), read once.
  *
@@ -96,7 +117,8 @@ const curl_version_info_data* dsd_curl_version_info(void);
  *
  * Sets connect/total timeouts, disables signals and redirects, restricts the
  * protocol allowlist to http/https, sets the user agent, and points libcurl at the
- * Android trust store when there is one. Deliberately does not touch CURLOPT_URL,
+ * Android trust store when there is one, or on Linux at the system's CA bundle when
+ * libcurl's built-in one is not there. Deliberately does not touch CURLOPT_URL,
  * the request body, the write callback or CURLOPT_NOPROGRESS: those are per-caller.
  *
  * @param curl               Easy handle to configure.

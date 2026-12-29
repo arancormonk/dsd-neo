@@ -111,9 +111,10 @@ kit for macOS (`tools/ci_fetch_qt.sh macos`), whose files are for macOS 13, and
 has a copy of the same libraries, so it needs the same macOS as the rest. The bundled SoapySDR 0.8.1 cannot load Homebrew's SoapySDR 0.9
 modules. AppImage builds use pinned CI source checkouts for compiled
 dependencies that are not suitable from the Ubuntu 20.04 base image, including
-SoapySDR 0.8.1 or newer. Linux source-install validation uses pinned Docker
-images from `tools/ci-dependency-pins.env` to exercise apt, dnf, zypper, apk,
-and pacman bootstrap paths. Overlay ports, CI source checkouts, and validation
+SoapySDR 0.8.1 or newer, and share them between the terminal program and the
+desktop window, which is built on Ubuntu 22.04 (x86_64) or 24.04 (aarch64).
+Linux source-install validation uses pinned Docker images from
+`tools/ci-dependency-pins.env` to exercise apt, dnf, zypper, apk, and pacman bootstrap paths. Overlay ports, CI source checkouts, and validation
 container images must use immutable source references and hashes as described in
 `docs/supply-chain-guardrails.md`.
 
@@ -121,10 +122,11 @@ AppImage's pinned libcrypto tracks OpenSSL 3.5 LTS (supported through April 2030
 independently of the vcpkg registry's OpenSSL version. Keep each runtime's
 `libssl` and `libcrypto` compatible: a newer `libssl.so.3` can require symbols
 that an older `libcrypto.so.3` does not provide despite the shared major version.
-The AppImage build installs CMake 4. SoapySDR, libairspy, linuxdeploy and its
-AppImage plugin still declare CMake minimums older than 3.5, which CMake 4
-rejects, so their builds pass `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`. Drop the
-option for a source once its pinned revision declares 3.5 or newer.
+In the AppImage the window's libcurl gets both from that one build.
+The AppImage build installs CMake 4. SoapySDR, libairspy and linuxdeploy
+still declare CMake minimums older than 3.5, which CMake 4 rejects, so their
+builds pass `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`. Drop the option for a source
+once its pinned revision declares 3.5 or newer.
 
 Two packaging pins are held below upstream on purpose:
 

@@ -21,7 +21,9 @@ REQUIRED = {"project", "legacy-isc", "bch3", "rockliff-rs", "wallace-golay",
             "gqrx-scanner", "soapysdr", "soapy-airspy", "soapy-hackrf", "libhackrf", "libusb",
             "pthreads4w", "msvc-runtime", "vcpkg-ports", "soapysdr-util", "codec2", "portaudio", "pdcurses", "ncurses",
             "openssl", "appimage-openssl", "curl", "expat", "zlib", "libsndfile", "libflac", "libogg", "libvorbis",
-            "opus", "mp3lame", "mpg123", "qt", "qt-windows", "qt-macos", "ndk-runtime", "androidx", "kotlin"}
+            "opus", "mp3lame", "mpg123", "qt", "qt-windows", "qt-macos", "qt-linux", "icu", "ndk-runtime", "androidx",
+            "kotlin", "appimage-ubuntu-terminal", "appimage-ubuntu-window",
+            "appimage-runtime"}
 # The notices each package carries for a component, under its documentation folder, and where its staging takes
 # each one from: the record's <platform>_release map. A source is the repository or the configured build tree (each
 # a relative path under it), the copyright file a vcpkg port installs (share/<port>/copyright) or the package's
@@ -31,7 +33,7 @@ RELEASE_MAPS = {"windows": "windows_release", "android": "android_release", "mac
                 "linux": "linux_release"}
 # The packages whose staging reads their maps, so every component they carry has one. A platform joins once its
 # staging and its package check read the map (cmake/stage_release_notices.cmake, --release-notices).
-COMPLETE_RELEASE_MAPS = {"windows", "android", "macos"}
+COMPLETE_RELEASE_MAPS = {"windows", "android", "macos", "linux"}
 NOTICE_PATH = re.compile(r"[\w.+/-]+")
 VCPKG_PORT = re.compile(r"[a-z0-9-]+")
 # A file name Windows can load, as tools/windows/release_tree_checks.psm1 (Test-ImportName) accepts an import: no

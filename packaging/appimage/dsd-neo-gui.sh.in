@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+#
+# The dsd-neo-gui that dsd-neo finds beside itself in the AppImage. The window has a folder of its own, usr/gui: its
+# libraries are newer than the terminal program's, which must not get them. They find each other by their own paths
+# (DT_RPATH, which goes before LD_LIBRARY_PATH), so no library path is set here that a program the window starts would
+# inherit.
+gui=$(dirname "$(readlink -f "$0")")/../gui
+
+# The window needs a newer system than the terminal program does. The loader would say so once for each library. A
+# version that does not read as 2.<number> is for the loader to judge.
+needed=@GLIBC_MINOR@
+version=$(getconf GNU_LIBC_VERSION 2> /dev/null)
+minor=${version#glibc 2.}
+case "$minor" in
+  '' | *[!0-9]*) ;;
+  *)
+    if [ "$minor" -lt "$needed" ]; then
+      echo "dsd-neo: the window of this AppImage needs glibc 2.$needed or newer, and this system has 2.$minor." >&2
+      exit 1
+    fi
+    ;;
+esac
+
+# Plugins and QML modules of a Qt installed here are not for the window's own Qt.
+unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH QML_PLUGIN_PATH
+# The desktop's own file dialogs. As an argument, so that the programs the window opens keep the user's choice.
+if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
+  set -- -platformtheme xdgdesktopportal "$@"
+fi
+exec "$gui/bin/dsd-neo-gui" "$@"

@@ -53,7 +53,24 @@ For each release asset, preserve the following together:
    its source is provided the APK's way: `<DMG name>.qt-source.txt` beside
    every published DMG, written by the same tool from that kit, and the same
    text as `licenses/Qt-SOURCE.txt` in both notice folders of the DMG. The
-   release job asks each address in it whether it answers. AppImage copies its built runtime closure.
+   release job asks each address in it whether it answers.
+   The AppImage builds OpenSSL, mbelib,
+   codec2, librtlsdr, libairspy and SoapySDR from pinned commits
+   (`packaging/appimage/build_dependencies.sh`, the same patches) and copies the
+   rest of its libraries. For its Qt it does as the APK: every AppImage the
+   release workflow publishes has `<AppImage name>.qt-source.txt` beside it, and
+   the same text in it as `licenses/Qt-SOURCE.txt`. The build writes it from its
+   Qt kit and from the packages it took libraries from. Besides Qt's archives and
+   the Public Suffix List it names ICU's source archive and, for each source
+   package of Ubuntu in `usr/lib` and `usr/gui/lib`, its exact version and the
+   Launchpad addresses of its files, the package of the Public Suffix List that
+   libpsl has compiled in among them, and the sources of the AppImage runtime and
+   of what is linked into it (`packaging/appimage/runtime-sources.json`), libfuse
+   under the LGPL 2.1 among them. The job asks every address before it
+   publishes the text. The release notes do not repeat it. No copy is kept on
+   dsd-neo's servers either, so what is said above of Qt's servers holds for
+   ICU's and Launchpad too. The text does not name the libraries built from
+   pinned commits.
 4. The actual binary dependency/SBOM inventory, with any claimed system-library
    exclusions justified per platform. Do not assume every shared library is
    excluded merely because it was installed by a package manager.
@@ -72,7 +89,7 @@ For each release asset, preserve the following together:
 GPLv3's `Corresponding Source` definition and section 6 are in the repository
 `LICENSE`. Applicable LGPL, Qt and other component obligations also need to be
 evaluated against the actual distribution method. This document records work
-needed to close the finding; apart from the Qt source directions in item 3, it
+needed to close the finding; apart from the source directions in item 3, it
 does not assert that an archive, written offer, relink kit or store compliance
 review has already been supplied.
 

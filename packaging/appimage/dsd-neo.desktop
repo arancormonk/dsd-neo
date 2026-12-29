@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=dsd-neo
+Name=DSD-neo
 GenericName=Digital Speech Decoder
-Comment=Decode various digital voice protocols from audio and SDR
-Exec=dsd-neo
+Comment=Listen to digital voice radio from an SDR, the network or a file
+Exec=dsd-neo --gui
 Icon=dsd-neo
-Terminal=true
-Categories=AudioVideo;Audio;Utility;HamRadio;
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Audio;HamRadio;
+Keywords=scanner;P25;DMR;NXDN;SDR;radio;

@@ -17,6 +17,10 @@ should be included via `#include <dsd-neo/...>`.
 - `docs/` — documentation
 - `examples/` — sample CSV inputs (channel maps, groups, source IDs, keys) used by the config system and tooling
 - `packaging/` — packaging assets/scripts (AppImage, macOS, Windows)
+  - `packaging/appimage/`: the AppImage's build, checks and trial starts, one script for the release and the
+    pull-request workflow (`README-linux.txt` there: layout and steps). `usr/gui` holds the window apart from the
+    terminal program, whose older system it must not reach; `usr/bin/dsd-neo-gui`, beside `dsd-neo` where
+    `launch_window_posix.c` looks, is a script that checks the system's glibc, drops the host's Qt paths and execs it.
 - `tools/macos/`: the DMG, by the same scripts in the release job (`macos-ci`) and on every pull request (`macos-pr`):
   `configure.sh`, `stage_package.sh` (the folder on the DMG; `stage_app.sh` makes `DSD-neo.app` in it, `bundle_libraries.sh`
   gives a program its libraries), `sign_package.sh`, `create_dmg.sh`, and `test_dmg.sh`, which mounts, copies and runs it
@@ -22180,20 +22184,23 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   carry them into portable packages and Android assets. Each record in `legal/components.json`
   names the notices a package carries for it in a per-platform map (`windows_release`,
   `android_release`, `macos_release`, `linux_release`); `cmake/stage_release_notices.cmake` stages a
-  platform's map (the APK and the macOS DMG), `tools/legal_inventory.py --release-notices
+  platform's map (the APK, the macOS DMG and the AppImage), `tools/legal_inventory.py --release-notices
   <platform>` lists it, and `tools/check_release_notices.py` checks a package's
   documentation folder against it, text included (both notice folders of the mounted DMG,
   and the folder `android-ci` unpacks from the finished APK). The desktop maps also list the
   files each component is in (`binaries`: Windows file names; for the DMG, the executable's
   name or a library's name without its version and `.dylib`), and the check refuses a file in
-  the mounted DMG's `bin/`, `lib/` or `DSD-neo.app` that no record lists. The Windows ZIP's scripts (`tools/windows/`) read the maps
+  the mounted DMG's `bin/`, `lib/` or `DSD-neo.app`, or anywhere in the unpacked AppImage, that no record lists. The Windows ZIP's scripts (`tools/windows/`) read the maps
   themselves: `build_release.ps1` builds both programs, `package_release.ps1` stages the tree
   (`stage_release_tree.ps1`, which lays out the window's Qt with `windeployqt` in `bin/plugins/` and `bin/qml/`), makes the
   ZIP and runs `verify_release_tree.ps1` on the tree and on the unpacked ZIP; `windows-ci` and the pull requests'
   `build-native-msvc` call the same two. Every DLL and program needs its name in a record; only the `.qml`, `.qmltypes`,
   `.png` and `qmldir` files in a folder a record names (`windows_release.folders`, `bin/qml`) go without
   (`Get-ReleaseFileRecords`). A new Windows DLL import goes into `$script:WindowsDlls` once it is known to be part of
-  Windows 10 version 1809, the oldest the window's Qt supports. `tools/legal_inventory.py` checks the maps
+  Windows 10 version 1809, the oldest the window's Qt supports. The AppImage's
+  libraries from Ubuntu are recorded through `packaging/appimage/ubuntu-packages.json`: `tools/appimage_libraries.py`
+  traces each to its package while building, refuses one or a copyright file nobody has read, and writes the package's
+  texts and the addresses of its sources. `tools/legal_inventory.py` checks the maps
   and retained notice hashes and supplements release SBOMs without asserting legal clearance.
   `legal/android-runtime-lock.json` holds what the `qt`, `ndk-runtime`, `androidx`, `kotlin` and `project` records
   were reviewed for (Qt version and kit SBOM namespaces, NDK revision, the Gradle release runtime classpath, the SHA-256

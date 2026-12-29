@@ -8712,6 +8712,32 @@ if(DSD_HAS_CURL)
         add_test(NAME ${_cc_test} COMMAND dsd-neo_test_runtime_${_cc_target})
     endforeach()
 
+    # Which CA bundle a libcurl from another system is given, over made-up places.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(
+            dsd-neo_test_runtime_curl_ca_bundle
+            runtime/test_runtime_curl_ca_bundle.c
+        )
+        target_include_directories(
+            dsd-neo_test_runtime_curl_ca_bundle
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/runtime
+        )
+        target_link_libraries(
+            dsd-neo_test_runtime_curl_ca_bundle
+            PRIVATE
+                dsd-neo_runtime
+                dsd-neo_platform
+                dsd-neo_feature_curl
+                dsd-neo_test_support
+        )
+        add_test(
+            NAME RUNTIME_CURL_CA_BUNDLE
+            COMMAND dsd-neo_test_runtime_curl_ca_bundle
+        )
+    endif()
+
     # The built-in transport with the real libcurl against a loopback server, over
     # plain http (DSD_TILE_FETCH_TEST_PLAIN_HTTP; the shipped library is https
     # only): an answer over the body cap keeps its status and the header lines
@@ -32855,6 +32881,22 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_window_package.py
     )
+    # The AppImage's packaging tools, its workflows and the scripts inside it. They
+    # run on Linux alone.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DSD_NEO_BASH_EXECUTABLE)
+        add_test(
+            NAME TOOLS_APPIMAGE_PACKAGING
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_appimage_packaging.py
+        )
+        add_test(
+            NAME TOOLS_APPIMAGE_SCRIPTS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_appimage_scripts.sh
+        )
+    endif()
     # The APK's Qt kit, NDK runtime, Gradle release runtime classpath and native
     # libraries against legal/android-runtime-lock.json, with fake builds.
     add_test(

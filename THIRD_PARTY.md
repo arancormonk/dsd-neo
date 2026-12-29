@@ -68,7 +68,8 @@ not a finding that every component is cleared for redistribution.
   (c) IBM Corp., https://github.com/IBM/plex) - SIL Open Font License 1.1. License text
   `src/ui/qt/fonts/IBMPlex-LICENSE.txt` (installed as `share/doc/dsd-neo/licenses/ibm-plex-OFL-1.1.txt`).
   Compiled into the Qt Quick frontend's resource bundle, so it is redistributed by any build that has the frontend
-  (`DSD_ENABLE_QT_UI`): the Android app, the Windows ZIP, and packages made from source with the desktop window.
+  (`DSD_ENABLE_QT_UI`): the Android app, the Windows ZIP, the macOS DMG, the Linux AppImage, and packages made from
+  source with the desktop window.
 
 ## Online Map Data (fetched at run time, not shipped)
 
@@ -358,14 +359,52 @@ its check (`tools/check_release_notices.py`, which also refuses a file in `bin/`
 
 ## AppImage OpenSSL
 
-- **OpenSSL 3.5.9** (`usr/lib/libcrypto.so.3` in the Linux AppImage; https://www.openssl.org, the 3.5 LTS commit
+- **OpenSSL 3.5.9** (`libcrypto.so.3` in `usr/lib` and, with `libssl.so.3`, in `usr/gui/lib` of the Linux AppImage; https://www.openssl.org, the 3.5 LTS commit
   `OPENSSL_SHA` in `tools/ci-dependency-pins.env`, tag `openssl-3.5.9`) - Apache-2.0 AND CC0-1.0 AND
-  LicenseRef-OpenSSL-KISA-SEED. The AppImage builds this libcrypto itself, apart from the vcpkg 3.6.5 the other
-  packages carry, and carries no libssl from it. `licenses/OpenSSL-3.5-NOTICES.txt`
+  LicenseRef-OpenSSL-KISA-SEED. The AppImage builds these itself, apart from the vcpkg 3.6.5 the other
+  packages carry. `licenses/OpenSSL-3.5-NOTICES.txt`
   (`packaging/appimage/OpenSSL-3.5-NOTICES.txt`) names the holders of the sources that commit compiles for x86_64 and
   aarch64, with their dual-license, CC0 and public-domain notes; `licenses/Apache-2.0.txt`,
   `licenses/OpenSSL-AUTHORS.md` (the same AUTHORS.md as 3.6.5) and `licenses/LicenseRef-OpenSSL-KISA-SEED.txt` (the
   SEED terms, unchanged in 3.5.9) complete it.
+
+## AppImage Desktop Window
+
+- **Qt 6.11.3** (The Qt Company Ltd. and other contributors; https://www.qt.io) - `usr/gui` of the Linux AppImage holds
+  Qt's Core, D-Bus, Gui, Network, OpenGL, Qml, Quick, Quick Controls (Basic style), Quick Dialogs, Quick Layouts, Labs
+  FolderListModel, Wayland client and XCB libraries with the plugins and QML modules the window uses, from the Qt
+  6.11.3 kits linux_gcc_64 (x86_64) and linux_gcc_arm64 (aarch64). Used under the GNU LGPL version 3
+  (`licenses/LGPL-3.0-only.txt`; the GPL text is `LICENSE`). The notices of the third-party code in Qt are in
+  `licenses/Qt-NOTICES.txt`. dsd-neo changes no code of Qt, and the library files can be replaced with a modified Qt's.
+  Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
+- **ICU 73.2** (Unicode, Inc. and others; https://icu.unicode.org) - the build of `libicudata`, `libicui18n` and
+  `libicuuc` that comes with these Qt kits; `licenses/ICU-73.2-LICENSE.txt`.
+
+The records are `qt-linux` and `icu` in `legal/components.json`. The source code of Qt, ICU and the libraries below is
+named in `<AppImage name>.qt-source.txt` beside every published AppImage and in it as `licenses/Qt-SOURCE.txt`
+(`legal/source-delivery.md`).
+
+## AppImage Libraries from Ubuntu
+
+The AppImage bundles the other libraries its two programs load from Ubuntu's packages, but for those that every desktop
+has (the AppImage project's exclude list): for the terminal program (`usr/lib`) from Ubuntu 20.04, among them
+libsndfile, libpulse, libcurl, OpenSSL 1.1, GnuTLS, Kerberos and ncurses; for the window (`usr/gui/lib`) from Ubuntu
+22.04 on x86_64 and 24.04 on aarch64, among them the XCB libraries, libxkbcommon, GLib, libsndfile, libpulse and
+libcurl. `packaging/appimage/ubuntu-packages.json` lists each source package with the terms of these libraries. The
+AppImage carries `licenses/Ubuntu-libraries.txt`, which names every library with its package, version and terms, and in
+`licenses/ubuntu/` each package's copyright file and the common licence texts they point to. libpsl has the Public
+Suffix List (MPL-2.0) of the `publicsuffix` package compiled in, which is listed too. The records are
+`appimage-ubuntu-terminal` and `appimage-ubuntu-window` in `legal/components.json`.
+
+## AppImage Runtime
+
+- **AppImage type2-runtime** (Simon Peter and others; https://github.com/AppImage/type2-runtime) - MIT. The program at the
+  start of the AppImage, which mounts or unpacks the rest and starts it: the AppImage project's own build, pinned by
+  SHA-256 in `tools/ci-dependency-pins.env`. It holds, linked statically, libfuse 3.15.0 (LGPL-2.1-only), squashfuse
+  0.5.2 (BSD-2-Clause), musl 1.2.5 (MIT), Zstandard 1.5.6 (BSD-3-Clause OR GPL-2.0-only), zlib 1.3.2 (Zlib), mimalloc
+  (MIT) and parts of GCC's runtime library (GPL-3.0-or-later WITH GCC-exception-3.1). Notices in
+  `licenses/AppImage-runtime-NOTICES.txt` (`packaging/appimage/AppImage-runtime-NOTICES.txt`); the directions to the
+  sources beside the AppImage name each. The record is `appimage-runtime` in `legal/components.json`.
 
 ## Windows Visual C++ Runtime
 

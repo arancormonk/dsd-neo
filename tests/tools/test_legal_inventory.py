@@ -195,10 +195,10 @@ class InventoryTests(unittest.TestCase):
                 legal.validate(inventory, ROOT)
         # The macOS map has the shape of the others; the DMG's staging and its check read them, so every component the
         # DMG carries has one (COMPLETE_RELEASE_MAPS).
-        self.assertEqual(legal.COMPLETE_RELEASE_MAPS, {"windows", "android", "macos"})
+        self.assertEqual(legal.COMPLETE_RELEASE_MAPS, {"windows", "android", "macos", "linux"})
 
     def test_linux_release_records_are_checked(self):
-        # The AppImage's map has the shape of the DMG's. Its job does not read the maps yet, so none has to be there.
+        # The AppImage's map has the shape of the DMG's, and its build stages from them, so none may be missing.
         def edit(**release):
             inventory = copy.deepcopy(self.inventory)
             record = next(c for c in inventory["components"] if c["id"] == "appimage-openssl")
@@ -224,6 +224,99 @@ class InventoryTests(unittest.TestCase):
             "binaries": ["libpdcurses"], "notices": {"licenses/p.txt": "vcpkg:pdcurses"}}
         with self.assertRaises(ValueError):
             legal.validate(inventory, ROOT)
+        inventory = copy.deepcopy(self.inventory)
+        del next(c for c in inventory["components"] if c["id"] == "appimage-openssl")["linux_release"]
+        with self.assertRaisesRegex(ValueError, "linux binary component lists no release notices"):
+            legal.validate(inventory, ROOT)
+
+    def test_the_records_of_the_libraries_from_ubuntu_follow_the_reviewed_list(self):
+        # The build takes a library only as packaging/appimage/ubuntu-packages.json lists it. The two records name the
+        # same libraries, and their terms joined.
+        packages = json.loads((ROOT / "packaging/appimage/ubuntu-packages.json").read_text(encoding="utf-8"))["packages"]
+        components = {c["id"]: c for c in self.inventory["components"]}
+        self.assertEqual(list(packages), sorted(packages))
+        for source, entry in packages.items():
+            with self.subTest(package=source):
+                self.assertLessEqual({"license", "copyright_sha256"}, set(entry))
+                self.assertTrue({"terminal", "window"} & set(entry))
+                self.assertEqual("20.04" in entry["copyright_sha256"], "terminal" in entry)
+                if isinstance(entry["license"], dict):
+                    self.assertEqual(set(entry["license"]), set(entry["copyright_sha256"]))
+                self.assertEqual(bool({"22.04", "24.04"} & set(entry["copyright_sha256"])), "window" in entry)
+                for digest in entry["copyright_sha256"].values():
+                    self.assertRegex(digest, r"\A[0-9a-f]{64}\Z")
+        for program in ("terminal", "window"):
+            record = components[f"appimage-ubuntu-{program}"]
+            taken = [entry for entry in packages.values() if program in entry]
+            with self.subTest(program=program):
+                self.assertEqual((record["platforms"], record["license_concluded"]), (["linux"], "NOASSERTION"))
+                self.assertEqual(record["linux_release"]["binaries"],
+                                 sorted({name for entry in taken for name in entry[program]}))
+                terms = set()
+                releases = ("20.04",) if program == "terminal" else ("22.04", "24.04")
+                for entry in taken:
+                    given = entry["license"]
+                    for joined in {given} if isinstance(given, str) else {given[r] for r in releases if r in given}:
+                        terms |= {f"({joined})"} if " OR " in joined else set(joined.split(" AND "))
+                self.assertEqual(record["license_declared"], " AND ".join(sorted(terms, key=str.lower)))
+                self.assertEqual(record["linux_release"]["notices"]["licenses/Ubuntu-libraries.txt"],
+                                 "build:appimage-notices/Ubuntu-libraries.txt")
+        self.assertIn("39 source packages of Ubuntu 20.04", components["appimage-ubuntu-terminal"]["assessment"])
+        # But for the package whose list libpsl has compiled in, which has no library of its own.
+        self.assertEqual(sum("terminal" in entry for entry in packages.values()) - 1, 39)
+        self.assertEqual((packages["publicsuffix"]["license"], packages["publicsuffix"]["terminal"]), ("MPL-2.0", ["libpsl"]))
+        # Ubuntu 20.04's Nettle has other terms in its copyright file than the later ones.
+        self.assertEqual(packages["nettle"]["license"]["20.04"], "LGPL-2.1-or-later")
+        self.assertIn("LGPL-3.0-or-later OR GPL-2.0-or-later", packages["nettle"]["license"]["22.04"])
+
+    def test_the_appimage_runtime_is_recorded_as_pinned(self):
+        # The program before the file system is in no unpacked tree. A new pin has to fail here until the record, the
+        # notices and the sources are of the new build.
+        record = next(c for c in self.inventory["components"] if c["id"] == "appimage-runtime")
+        for pin in ("APPIMAGE_RUNTIME_X86_64_SHA256", "APPIMAGE_RUNTIME_AARCH64_SHA256"):
+            self.assertIn(self.pins[pin], record["assessment"])
+        self.assertEqual((record["platforms"], record["license_concluded"]), (["linux"], "NOASSERTION"))
+        self.assertEqual(record["linux_release"]["binaries"], ["appimage-runtime"])
+        notices = (ROOT / "packaging/appimage/AppImage-runtime-NOTICES.txt").read_text(encoding="utf-8")
+        sources = json.loads((ROOT / "packaging/appimage/runtime-sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(re.findall(r"(?m)^={78}\n\d+\. ", notices)), len(sources))
+        for source in sources:
+            with self.subTest(part=source["name"]):
+                self.assertIn(source["version"], record["assessment"])
+                self.assertIn(source["version"], notices)
+                self.assertIn(source["license"], record["assessment"])
+        self.assertIn("LGPL-2.1-only", record["license_declared"])
+
+    def test_the_appimages_qt_is_recorded_apart_from_the_apks(self):
+        components = {c["id"]: c for c in self.inventory["components"]}
+        apk, linux = components["qt"], components["qt-linux"]
+        self.assertEqual((linux["platforms"], linux["distribution"]), (["linux"], ["binary"]))
+        self.assertTrue(linux["license_concluded"].startswith("LGPL-3.0-only AND "))
+        self.assertNotRegex(linux["license_concluded"], r"\bGPL-2\.0-only|\bGPL-3\.0-only| OR ")
+        # Of the parts that only some systems' Qt has, those of Linux and no others.
+        self.assertIn("LGPL-2.1-or-later", linux["license_concluded"])
+        self.assertNotIn("IJG", linux["license_concluded"])
+        self.assertEqual(linux["notices"], apk["notices"])
+        self.assertEqual({**linux["linux_release"]["notices"], "licenses/Qt-SOURCE.txt": ""},
+                         {**apk["android_release"]["notices"], "licenses/Qt-SOURCE.txt": ""})
+        self.assertEqual(linux["linux_release"]["notices"]["licenses/Qt-SOURCE.txt"],
+                         "build:appimage-notices/Qt-SOURCE.txt")
+        binaries = linux["linux_release"]["binaries"]
+        self.assertEqual(len(binaries), 47)
+        self.assertIn("(22 Qt6 modules in lib/, 11 plugins, 14 QML plugins", linux["assessment"])
+        self.assertEqual(sum(name.startswith("libQt6") for name in binaries), 22)
+        # Every plugin the package check asks for has a record.
+        spec = importlib.util.spec_from_file_location("check_window_package", ROOT / "tools/check_window_package.py")
+        check = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools"))
+        spec.loader.exec_module(check)
+        for names in check.PLUGINS["linux"].values():
+            for name in names:
+                self.assertIn("lib" + name, binaries)
+        # The kits' own ICU, and the fonts, which are in every build of the frontend.
+        self.assertEqual(components["icu"]["linux_release"]["binaries"], ["libicudata", "libicui18n", "libicuuc"])
+        self.assertIn("linux", components["ibm-plex"]["platforms"])
 
     def test_the_qt_notice_covers_every_system(self):
         # One file serves the APK and the desktop packages: a section on code only some systems' Qt has says which.
@@ -296,8 +389,9 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual("ncurses" in packages, platform == "macos")
             self.assertEqual("qt-macos" in packages, platform == "macos")
             self.assertEqual("libusb" in packages, platform in ("macos", "windows"))
-            self.assertEqual("ibm-plex" in packages, platform in ("android", "macos", "windows"))
+            self.assertIn("ibm-plex", packages)
             self.assertEqual("qt-windows" in packages, platform == "windows")
+            self.assertEqual("qt-linux" in packages, platform == "linux")
             notices = {n["licenseId"]: n["extractedText"] for n in document["hasExtractedLicensingInfos"]}
             self.assertIn("free for non-commercial purposes", notices["LicenseRef-BCH3-Noncommercial"])
             self.assertIn("author's contribution", notices["LicenseRef-Simon-Rockliff"])
@@ -341,8 +435,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertIn("macOS DMG", codec2["sourceInfo"])
         android = (ROOT / ".github/workflows/android-ci.yaml").read_text(encoding="utf-8")
         self.assertIn("grep -qE '(^| )codec2_create$'", android)
-        self.assertIn('build_dep https://github.com/arancormonk/codec2 "$codec2_sha"',
-                      (ROOT / ".github/workflows/linux-appimage.yaml").read_text(encoding="utf-8"))
+        self.assertIn('build_dep https://github.com/arancormonk/codec2 "$CODEC2_SHA"',
+                      (ROOT / "packaging/appimage/build_dependencies.sh").read_text(encoding="utf-8"))
 
     def test_windows_library_records_follow_their_sources(self):
         # The libraries vcpkg builds for the Windows ZIP: the license expression their pinned sources support, every
@@ -421,8 +515,8 @@ class InventoryTests(unittest.TestCase):
                     self.assertIn(notice, components[ident]["notices"])
         self.assertEqual(components["desktop-rtl"]["windows_release"]["notices"].get("licenses/librtlsdr-NOTICES.txt"),
                          "repo:LICENSES/librtlsdr-NOTICES.txt")
-        self.assertIn("licenses/librtlsdr-NOTICES.txt",
-                      (ROOT / ".github/workflows/linux-appimage.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(components["desktop-rtl"]["linux_release"]["notices"]["licenses/librtlsdr-NOTICES.txt"],
+                         "repo:LICENSES/librtlsdr-NOTICES.txt")
         for ident, name in (("android-rtl", "licenses/librtlsdr-NOTICES.txt"),
                             ("android-libusb", "licenses/libusb-android-NOTICES.txt")):
             self.assertEqual(components[ident]["android_release"]["notices"][name], "repo:LICENSES/" + name[9:])
@@ -452,6 +546,8 @@ class InventoryTests(unittest.TestCase):
                              ("Copyright 2011 Google Inc.", "crypto/ec/ecp_nistp256.c"),
                              ("Copyright 2023 IBM Corp.", "crypto/ec/ecp_nistp384.c"),
                              ("Copyright (C) Cavium networks Ltd. 2016.", "crypto/aes/asm/aes-sha1-armv8.pl"),
+                             ("Copyright 2005 Nokia. All rights reserved.", "ssl/s3_lib.c"),
+                             ("Copyright (c) 2004, EdelKey Project. All Rights Reserved.", "ssl/tls_srp.c"),
                              ("Copyright 2006 NTT (Nippon Telegraph and Telephone Corporation) .",
                               "crypto/camellia/camellia.c"),
                              ("Copyright (c) 2004, 2018, Richard Levitte <richard@levitte.org>", "crypto/LPdir_unix.c"),
@@ -467,9 +563,9 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse((ROOT / "packaging/windows/OpenSSL-NOTICES.txt").exists())
 
     def test_appimage_openssl_is_recorded_from_its_own_pin(self):
-        # The AppImage builds libcrypto.so.3 from the OpenSSL 3.5 LTS commit OPENSSL_SHA, not from the vcpkg baseline's
+        # The AppImage builds libcrypto.so.3 and libssl.so.3 from the OpenSSL 3.5 LTS commit OPENSSL_SHA, not from the vcpkg baseline's
         # 3.6.5 the openssl record covers: it has a record of its own, with the version, commit and holders of that
-        # source, and the AppImage job requires its notices.
+        # source, and the AppImage's staging and check take its notices from that record.
         components = {c["id"]: c for c in self.inventory["components"]}
         self.assertIn("appimage-openssl", legal.REQUIRED)
         record = components["appimage-openssl"]
@@ -496,13 +592,14 @@ class InventoryTests(unittest.TestCase):
                              ("Copyright Patrick Powell 1995", "crypto/bio/bio_print.c"),
                              ("Copyright (c) 2008 Andy Polyakov <appro@openssl.org>",
                               "crypto/camellia/asm/cmll-x86_64.pl"),
+                             ("Copyright 2005 Nokia. All rights reserved.", "ssl/s3_lib.c"),
+                             ("Copyright (c) 2004, EdelKey Project. All Rights Reserved.", "ssl/tls_srp.c"),
                              ("Copyright 2006 NTT (Nippon Telegraph and Telephone Corporation) .",
                               "crypto/camellia/camellia.c")):
             with self.subTest(holder=holder):
                 self.assertIn(path, listed.get(holder, ()))
-        # The default build leaves out the NIST P-224/256/384/521 code, and 3.5.9 has no Cavium files; libssl's own
-        # sources are not in the AppImage.
-        for absent in ("Google Inc.", "IBM Corp.", "Cavium", "ssl/s3_lib.c"):
+        # The default build leaves out the NIST P-224/256/384/521 code, and 3.5.9 has no Cavium files.
+        for absent in ("Google Inc.", "IBM Corp.", "Cavium"):
             self.assertNotIn(absent, text)
         # The Linux SBOM names the AppImage's libcrypto by its pinned commit.
         document = {"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT", "packages": []}
@@ -510,14 +607,12 @@ class InventoryTests(unittest.TestCase):
         packages = {p["SPDXID"].removeprefix("SPDXRef-dsd-reviewed-"): p for p in document["packages"]}
         self.assertEqual(packages["appimage-openssl"]["versionInfo"], self.pins["OPENSSL_SHA"])
         self.assertNotIn("openssl", packages)
-        # The AppImage carries the notice under licenses/ and its job requires the four files.
-        workflow = (ROOT / ".github/workflows/linux-appimage.yaml").read_text(encoding="utf-8")
-        self.assertIn('cp -f packaging/appimage/OpenSSL-3.5-NOTICES.txt "$docdir/licenses/OpenSSL-3.5-NOTICES.txt"',
-                      workflow)
-        required = re.search(r"(?m)^ +required=\((.*)\)$", workflow)[1].split()
-        for name in ("licenses/OpenSSL-3.5-NOTICES.txt", "licenses/Apache-2.0.txt", "licenses/OpenSSL-AUTHORS.md",
-                     "licenses/LicenseRef-OpenSSL-KISA-SEED.txt"):
-            self.assertIn(name, required)
+        # The AppImage carries the four files under licenses/.
+        self.assertEqual(record["linux_release"], {"binaries": ["libcrypto", "libssl"], "notices": {
+            "licenses/OpenSSL-3.5-NOTICES.txt": "repo:packaging/appimage/OpenSSL-3.5-NOTICES.txt",
+            "licenses/Apache-2.0.txt": "repo:LICENSES/Apache-2.0.txt",
+            "licenses/OpenSSL-AUTHORS.md": "repo:LICENSES/OpenSSL-AUTHORS.md",
+            "licenses/LicenseRef-OpenSSL-KISA-SEED.txt": "repo:LICENSES/LicenseRef-OpenSSL-KISA-SEED.txt"}})
 
     def test_android_records_name_the_vcpkg_libraries_the_app_links(self):
         # The APK links vcpkg's static builds of these libraries into libdsd-neo-app_arm64-v8a.so, from the same
@@ -700,7 +795,7 @@ class InventoryTests(unittest.TestCase):
     def test_sboms_name_only_the_soapysdr_programs_each_package_carries(self):
         # The AppImage builds SoapySDR without its programs (ENABLE_APPS=OFF) and the DMG without the overlay's tools
         # feature; only the Windows ZIP carries SoapySDRUtil.exe, so only its SBOM names it.
-        appimage = (ROOT / ".github/workflows/linux-appimage.yaml").read_text(encoding="utf-8")
+        appimage = (ROOT / "packaging/appimage/build_dependencies.sh").read_text(encoding="utf-8")
         self.assertIn("-DENABLE_APPS=OFF", appimage)
         for platform in legal.PLATFORMS:
             document = {"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT", "packages": []}

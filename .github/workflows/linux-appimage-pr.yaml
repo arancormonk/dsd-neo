@@ -1,0 +1,86 @@
+name: linux-appimage-pr
+
+# The AppImages as linux-appimage builds, checks and tries them, on every pull
+# request: both workflows run packaging/appimage/build_appimage.sh. Nothing is
+# published, so the token can only read, and no secret is used.
+#
+# A job an `if:` skips still reports a check run under its name, as a success. In a
+# workflow that a push or a dispatch can also start, a skipped run of a required
+# pull-request job on a pull request's head commit could stand in for the real
+# one, so this is a workflow of its own that nothing else starts, and its job
+# carries no condition.
+
+on:
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package-appimage:
+    name: package-appimage (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Name what the caches hold
+        id: keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          deps=$(packaging/appimage/dependency_manifest.sh '${{ matrix.arch }}' | sha256sum)
+          {
+            echo "deps=${deps:0:32}"
+            echo "qt=$(packaging/appimage/qt_kit.sh '${{ matrix.arch }}')"
+          } >> "$GITHUB_OUTPUT"
+      # Pull requests take what linux-appimage saved on main and save nothing themselves.
+      - name: Restore AppImage dependency cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps/appimage-${{ matrix.arch }}
+          key: deps-appimage-${{ matrix.arch }}-${{ steps.keys.outputs.deps }}
+      - name: Restore Qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps/${{ steps.keys.outputs.qt }}
+          key: ${{ steps.keys.outputs.qt }}
+      - name: Restore AppImage ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache/appimage-${{ matrix.arch }}
+          key: ccache-appimage-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-appimage-${{ matrix.arch }}-
+      - name: Build, check and try the AppImage
+        shell: bash
+        env:
+          APPIMAGE_FILE: dist/dsd-neo-linux-${{ matrix.arch }}-portable-pr.AppImage
+          APPIMAGE_SOURCE: https://github.com/${{ github.repository }}/tree/${{ github.sha }}
+        run: packaging/appimage/build_appimage.sh pr "$APPIMAGE_FILE"
+      # The addresses of the source code are asked on main and for tags, where they are published.
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsd-neo-linux-${{ matrix.arch }}-portable-pr
+          path: |
+            dist/dsd-neo-linux-${{ matrix.arch }}-portable-pr.AppImage
+            dist/dsd-neo-linux-${{ matrix.arch }}-portable-pr.AppImage.qt-source.txt
+          if-no-files-found: error
+          retention-days: 3

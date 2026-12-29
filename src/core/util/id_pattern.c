@@ -46,10 +46,12 @@ dsd_id_pattern_is_candidate(const char* token) {
     return 0;
 }
 
-/* Close a reachable set over the stars' empty match: a star at i lets the pattern move on to i + 1 without a digit. */
+/* Close a reachable set over the stars' empty match: a star at i lets the pattern move on to i + 1 without a digit. The
+ * caller has capped len. The loop repeats the cap because GCC 13 loses it when it unrolls the loop, and then sees writes
+ * past the set. */
 static void
 id_pattern_close_stars(const char* text, size_t len, uint8_t reach[][2]) {
-    for (size_t i = 0; i < len; i++) {
+    for (size_t i = 0; i < len && i < ID_PATTERN_CANON_MAX; i++) {
         if (text[i] == '*') {
             reach[i + 1][0] |= reach[i][0];
             reach[i + 1][1] |= reach[i][1];

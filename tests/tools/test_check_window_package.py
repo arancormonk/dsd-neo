@@ -25,10 +25,10 @@ VERSION = "6.11.3"
 PROCESSORS = {"linux": (0x3E, 0xB7), "macos": (0x01000007, 0x0100000C), "windows": (0x8664, 0xAA64)}
 
 
-def elf(text, path=b"", processor=0x3E):
-    """A 64-bit ELF file with @p text for its code and @p path for what re-linking changes."""
-    parts = [(b"", b""), (b".text", text), (b".dynstr", path)]
-    names = b"\0.text\0.dynstr\0.shstrtab\0"
+def elf(text, path=b"", processor=0x3E, second=b".dynstr"):
+    """A 64-bit ELF file with @p text for its code and @p path, in the section @p second, for what re-linking changes."""
+    parts = [(b"", b""), (b".text", text), (second, path)]
+    names = b"\0.text\0" + second + b"\0.shstrtab\0"
     data, sections = b"", b""
     for name, content in [*parts, (b".shstrtab", names)]:
         sections += struct.pack("<II8x8xQQ24x", names.index(name + b"\0") if name else 0, 1, 64 + len(data), len(content))

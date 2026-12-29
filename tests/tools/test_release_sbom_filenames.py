@@ -22,7 +22,7 @@ CASES = (
 )
 # Files a publisher uploads beside its package and SBOM: the directions to the source of the Qt inside.
 EXTRAS = {"publish-apk": (".qt-source.txt",), "publish-native-msvc": (".qt-source.txt",),
-          "publish-portable-dmg": (".qt-source.txt",)}
+          "publish-portable-dmg": (".qt-source.txt",), "publish-appimage": (".qt-source.txt",)}
 
 
 def steps(source):

@@ -277,19 +277,34 @@ class AirspyPackaging(unittest.TestCase):
         self.assertIn("0008-librtlsdr-repeat-a-refused-tuner-power-down.patch", errors[0])
 
     def test_t15_release_builds_apply_and_check_the_patches(self):
-        appimage = (ROOT / ".github/workflows/linux-appimage.yaml").read_text()
+        packaging = ROOT / "packaging/appimage"
+        recipe = (packaging / "build_dependencies.sh").read_text().replace("\\\n", " ")
         for repo, series in (("airspy/airspyone_host", "libairspy"), ("arancormonk/rtl-sdr", "librtlsdr")):
             with self.subTest(appimage=series):
-                line = next(line for line in appimage.splitlines()
-                            if line.strip().startswith(f"build_dep https://github.com/{repo} "))
-                self.assertTrue(line.rstrip().endswith(" " + series), line)
-                key = series.removeprefix("lib")
-                self.assertIn(f'grep -Fxq "{key}_patches=${{{{ steps.dep-shas.outputs.{key}_patches }}}}"', appimage)
-                self.assertIn(f'echo "{key}_patches=$(/work/tools/usb_dependency_patches.sh digest {series})"',
-                              appimage)
-        self.assertIn("/work/tools/usb_dependency_patches.sh apply \"$patches\"", appimage)
-        self.assertIn("usb_patches_key }}", appimage)
-        self.assertEqual(appimage.count("/work/tools/check_patched_usb_libs.sh"), 2)
+                line = next(line for line in recipe.splitlines()
+                            if line.startswith(f"build_dep https://github.com/{repo} "))
+                self.assertEqual(line.split()[3], series, line)
+                # Other patches make another build, and another cache.
+                digest = run([str(USB_PATCHES), "digest", series])
+                self.assert_success(digest)
+                for arch in ("x86_64", "aarch64"):
+                    manifest = run([str(packaging / "dependency_manifest.sh"), arch])
+                    self.assert_success(manifest)
+                    self.assertIn(f"{series.removeprefix('lib')}_patches={digest.stdout.strip()}",
+                                  manifest.stdout.splitlines())
+        self.assertIn('/work/tools/usb_dependency_patches.sh apply "$patches"', recipe)
+        self.assertIn("/work/packaging/appimage/dependency_manifest.sh", recipe)
+        for workflow in ("linux-appimage.yaml", "linux-appimage-pr.yaml"):
+            text = (ROOT / ".github/workflows" / workflow).read_text()
+            self.assertIn("packaging/appimage/dependency_manifest.sh", text)
+            self.assertIn("steps.keys.outputs.deps }}", text)
+            self.assertIn("packaging/appimage/build_appimage.sh", text)
+        # Each program is checked twice: as it is linked, and as it is packaged.
+        for script in ("build_terminal.sh", "build_window.sh"):
+            text = (packaging / script).read_text()
+            self.assertIn("\ncheck_linked_usb_libs ", text)
+            self.assertIn("\ncheck_bundled_usb_libs ", text)
+        self.assertEqual((packaging / "container_lib.sh").read_text().count("/work/tools/check_patched_usb_libs.sh"), 2)
 
         for workflow in ("macos-ci.yaml", "macos-pr.yaml"):
             with self.subTest(workflow=workflow):
@@ -329,14 +344,14 @@ class AirspyPackaging(unittest.TestCase):
         gpl, patches = "licenses/librtlsdr-GPL-2.0-or-later.txt", "licenses/librtlsdr-PATCHES.txt"
         # LICENSES/ reaches every package whole (the legal install component and the APK staging).
         holders = "licenses/librtlsdr-NOTICES.txt"
-        appimage = (ROOT / ".github/workflows/linux-appimage.yaml").read_text()
-        required = re.search(r"required=\(([^\n]+)\)", appimage).group(1).split()
-        self.assertIn(gpl, required)
-        self.assertIn(patches, required)
-        self.assertIn(holders, required)
-        self.assertIn(f'cp -f android/third_party/librtlsdr/COPYING "$docdir/{gpl}"', appimage)
-        self.assertIn(f'cp -f packaging/librtlsdr-PATCHES.txt "$docdir/{patches}"', appimage)
-        # The DMG's staging copies the notices of the record's macos_release map.
+        # The AppImage's and the DMG's staging copy the notices of the record's maps.
+        self.assert_appimage_stages_the_maps()
+        linux = next(c for c in json.loads((ROOT / "legal/components.json").read_text())["components"]
+                     if c["id"] == "desktop-rtl")["linux_release"]
+        self.assertEqual(linux, {"binaries": ["librtlsdr"],
+                                 "notices": {gpl: "repo:android/third_party/librtlsdr/COPYING",
+                                             patches: "repo:packaging/librtlsdr-PATCHES.txt",
+                                             holders: "repo:LICENSES/librtlsdr-NOTICES.txt"}})
         self.assert_macos_stages_the_maps()
         macos = next(c for c in json.loads((ROOT / "legal/components.json").read_text())["components"]
                      if c["id"] == "desktop-rtl")["macos_release"]
@@ -476,12 +491,15 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual(notice.read_bytes(), (ROOT / "android/third_party/libairspy/LICENSE").read_bytes())
 
     def test_b1_release_notice_requirements(self):
-        appimage = (ROOT / ".github/workflows/linux-appimage.yaml").read_text()
-        required = re.search(r"required=\(([^\n]+)\)", appimage).group(1)
-        self.assertIn("licenses/" + NOTICE, required.split())
-        build_dep = next(line for line in appimage.splitlines()
-                         if "build_dep https://github.com/airspy/airspyone_host " in line)
+        recipe = (ROOT / "packaging/appimage/build_dependencies.sh").read_text().replace("\\\n", " ")
+        build_dep = next(line for line in recipe.splitlines()
+                         if line.startswith("build_dep https://github.com/airspy/airspyone_host "))
         self.assertIn("-DCMAKE_POLICY_VERSION_MINIMUM=3.5", build_dep)
+        self.assert_appimage_stages_the_maps()
+        linux = next(c for c in json.loads((ROOT / "legal/components.json").read_text())["components"]
+                     if c["id"] == "airspy")["linux_release"]
+        self.assertEqual(linux, {"binaries": ["libairspy"],
+                                 "notices": {"licenses/" + NOTICE: "repo:android/third_party/libairspy/LICENSE"}})
         self.assert_macos_stages_the_maps()
         macos = next(c for c in json.loads((ROOT / "legal/components.json").read_text())["components"]
                      if c["id"] == "airspy")["macos_release"]
@@ -493,6 +511,13 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual(windows, {"binaries": ["airspy.dll"],
                                    "notices": {"licenses/" + NOTICE: "repo:android/third_party/libairspy/LICENSE"}})
         self.assert_windows_release_scripts()
+
+    def assert_appimage_stages_the_maps(self):
+        """The AppImage's build stages each component's notices from its record's linux_release map, and checks them."""
+        self.assertRegex((ROOT / "packaging/appimage/build_window.sh").read_text(),
+                         r"cmake -DPLATFORM=linux [^\n]*\\\n +-P cmake/stage_release_notices.cmake")
+        self.assertIn("check_release_notices.py\" --platform linux ",
+                      (ROOT / "packaging/appimage/check_package.sh").read_text())
 
     def assert_macos_stages_the_maps(self):
         """The DMG job stages each component's notices from its record's macos_release map."""

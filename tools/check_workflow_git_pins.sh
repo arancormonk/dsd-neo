@@ -13,7 +13,7 @@ violations=$(
   rg -n \
     -e 'git[[:space:]]+clone[^#\n]*(https://github\.com|\$repo|"\$repo")' \
     -e 'git[[:space:]]+ls-remote[^\n]*https://github\.com' \
-    .github/workflows tools \
+    .github/workflows tools packaging \
     --glob '!tools/fetch-pinned-git.sh' \
     --glob '!tools/check_workflow_git_pins.sh' |
     grep -Ev 'aur\.archlinux\.org' ||

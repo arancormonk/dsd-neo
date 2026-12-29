@@ -40,9 +40,11 @@ On Arch Linux, install [dsd-neo](https://aur.archlinux.org/packages/dsd-neo) fro
 
 Getting started with a download:
 
-- **Linux AppImage:** make it executable and run it: `chmod +x dsd-neo-linux-*.AppImage`, then
-  `./dsd-neo-linux-*.AppImage -h`. It needs glibc 2.31 or newer (Ubuntu 20.04 or later). An RTL-SDR dongle needs the
-  usual USB permissions (udev rules).
+- **Linux AppImage:** make it executable (`chmod +x dsd-neo-linux-*.AppImage`) and double-click it, or run it without
+  options, to open the desktop window. With options, such as `./dsd-neo-linux-*.AppImage -h`, it is the terminal
+  program. The window needs a desktop with glibc 2.35 or newer (Ubuntu 22.04 or later), on aarch64 2.38 or newer
+  (Ubuntu 24.04 or later). The terminal program needs glibc 2.31 or newer (Ubuntu 20.04 or later); on a system too old
+  for the window it starts in its place. An RTL-SDR dongle needs the usual USB permissions (udev rules).
 - **macOS DMG:** copy the `dsd-neo-macos` folder out of the DMG. `DSD-neo.app` in it is the desktop window; it also runs
   alone from Applications. For the command line, run `./dsd-neo.sh -h` in Terminal from inside the folder. Apple has not
   checked the app (it is not notarized), so macOS refuses the first start: open System Settings → Privacy & Security and
@@ -118,9 +120,8 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   UDP ([docs/udp-control.md](docs/udp-control.md)), and on a computer it serves a JSON control and telemetry API
   ([docs/api.md](docs/api.md)).
 
-On a computer the downloads run from a terminal. The Windows ZIP also has a desktop window, `dsd-neo-gui`, and the macOS
-DMG has it as `DSD-neo.app`. So has a [build from source](#build-from-source) or the AUR package where Qt 6.10 or newer is
-installed. The Android app is a full touch app
+On a computer each download has a desktop window and the terminal program. A [build from source](#build-from-source) or the
+AUR package has the window where Qt 6.10 or newer is installed. The Android app is a full touch app
 with saved systems, scan lists, call history and backup.
 
 Compared with DSD-FME, DSD-neo adds TETRA; a fuller M17 implementation (packet, BERT, M17 over UDP/IP, decryption,

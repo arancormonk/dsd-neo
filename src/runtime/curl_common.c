@@ -18,6 +18,10 @@
 
 #ifdef USE_CURL
 #include <curl/curlver.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #ifdef DSD_CURL_COMMON_TEST_HOOKS
 #include "curl_common_test_hooks.h"
 #endif
@@ -294,6 +298,57 @@ dsd_curl_android_ca_path(void) {
 }
 #endif
 
+#ifdef DSD_CURL_SYSTEM_CA_BUNDLE
+/*
+ * A libcurl has the CA bundle of the system it was built on compiled in, and a named bundle it cannot read fails every
+ * https:// request (CURLE_SSL_CACERT_BADFILE). The AppImage carries Ubuntu's libcurl to systems that keep theirs
+ * elsewhere, so there the system's own is named instead. Verification stays on either way.
+ */
+static const char* const k_system_ca_bundles[] = {
+    "/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Arch, Gentoo
+    "/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // where that one leads to
+    "/etc/ssl/ca-bundle.pem",                            // openSUSE
+    "/etc/ssl/cert.pem",                                 // Alpine
+};
+
+/* A bundle is usually a link to the file. */
+static int
+readable_file(const char* path) {
+    dsd_stat_t st;
+    return dsd_stat_path(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, R_OK) == 0;
+}
+
+const char*
+dsd_curl_ca_bundle_instead_of(const char* builtin, const char* const* places, size_t count) {
+    if (builtin == NULL || builtin[0] == '\0' || readable_file(builtin)) {
+        return NULL;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (readable_file(places[i])) {
+            return places[i];
+        }
+    }
+    return NULL;
+}
+
+const char*
+dsd_curl_builtin_ca_bundle(const curl_version_info_data* info) {
+#if LIBCURL_VERSION_NUM >= 0x074600
+    if (info != NULL && info->age >= CURLVERSION_SEVENTH) {
+        return info->cainfo;
+    }
+#else
+    (void)info;
+#endif
+#ifdef DSD_CURL_CA_BUNDLE
+    return DSD_CURL_CA_BUNDLE;
+#else
+    return NULL;
+#endif
+}
+#endif
+
 void
 dsd_curl_apply_hardening(CURL* curl, int connect_timeout_ms, int total_timeout_ms, const char* user_agent) {
     if (curl == NULL) {
@@ -321,6 +376,15 @@ dsd_curl_apply_hardening(CURL* curl, int connect_timeout_ms, int total_timeout_m
          * than copying a few hundred kilobytes per request. */
         struct curl_blob blob = {(void*)ca_blob, ca_blob_len, CURL_BLOB_NOCOPY};
         curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob);
+    }
+#endif
+#ifdef DSD_CURL_SYSTEM_CA_BUNDLE
+    const char* ca_bundle =
+        dsd_curl_ca_bundle_instead_of(dsd_curl_builtin_ca_bundle(dsd_curl_version_info()), k_system_ca_bundles,
+                                      sizeof(k_system_ca_bundles) / sizeof(k_system_ca_bundles[0]));
+    if (ca_bundle != NULL) {
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle);
+        curl_easy_setopt(curl, CURLOPT_PROXY_CAINFO, ca_bundle); // an https:// proxy is asked for its own certificate
     }
 #endif
     /* Still set, as the fallback for a build or a device where the blob above

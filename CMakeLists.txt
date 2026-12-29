@@ -149,6 +149,12 @@ option(
 option(DSD_REQUIRE_CODEC2 "Fail configure when Codec2 is not found" OFF)
 option(DSD_REQUIRE_CURL "Fail configure when libcurl is not found" OFF)
 option(DSD_REQUIRE_EXPAT "Fail configure when expat is not found" OFF)
+# For a package that takes its libcurl to other systems. From 7.70 on libcurl says itself where it looks.
+set(DSD_CURL_CA_BUNDLE
+    ""
+    CACHE STRING
+    "The CA bundle compiled into a libcurl older than 7.70 (empty: not known)"
+)
 
 # RadioReference issues an application key per application. Bake it in when one
 # is supplied, otherwise the app prompts the user for their own. Prefer the
@@ -1449,6 +1455,12 @@ endif()
 if(DSD_HAS_CURL)
     add_library(dsd-neo_feature_curl INTERFACE)
     target_compile_definitions(dsd-neo_feature_curl INTERFACE USE_CURL)
+    if(DSD_CURL_CA_BUNDLE)
+        target_compile_definitions(
+            dsd-neo_feature_curl
+            INTERFACE DSD_CURL_CA_BUNDLE="${DSD_CURL_CA_BUNDLE}"
+        )
+    endif()
     target_link_libraries(dsd-neo_feature_curl INTERFACE CURL::libcurl)
 else()
     add_library(dsd-neo_feature_curl INTERFACE)

@@ -62,6 +62,15 @@
         "notices": {
           "LICENSE": "repo:LICENSE"
         }
+      },
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "LICENSE": "repo:LICENSE"
+        }
       }
     },
     {
@@ -111,6 +120,15 @@
         }
       },
       "macos_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
+        }
+      },
+      "linux_release": {
         "binaries": [
           "dsd-neo",
           "dsd-neo-gui"
@@ -177,7 +195,17 @@
           "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
         }
       },
-      "finding": "BCH-NONCOMMERCIAL"
+      "finding": "BCH-NONCOMMERCIAL",
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/LicenseRef-BCH3-Noncommercial.txt": "repo:LICENSES/LicenseRef-BCH3-Noncommercial.txt",
+          "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
+        }
+      }
     },
     {
       "id": "rockliff-rs",
@@ -235,6 +263,16 @@
           "licenses/LicenseRef-Simon-Rockliff.txt": "repo:LICENSES/LicenseRef-Simon-Rockliff.txt",
           "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
         }
+      },
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/LicenseRef-Simon-Rockliff.txt": "repo:LICENSES/LicenseRef-Simon-Rockliff.txt",
+          "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
+        }
       }
     },
     {
@@ -279,7 +317,14 @@
         ],
         "notices": {}
       },
-      "finding": "GOLAY-PERMISSION"
+      "finding": "GOLAY-PERMISSION",
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {}
+      }
     },
     {
       "id": "mixed-origins",
@@ -342,7 +387,17 @@
           "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
         }
       },
-      "finding": "MIXED-PROVENANCE"
+      "finding": "MIXED-PROVENANCE",
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "LICENSE": "repo:LICENSE",
+          "licenses/ISC.txt": "repo:LICENSES/ISC.txt"
+        }
+      }
     },
     {
       "id": "tiny-aes",
@@ -388,6 +443,15 @@
         }
       },
       "macos_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/Unlicense.txt": "repo:LICENSES/Unlicense.txt"
+        }
+      },
+      "linux_release": {
         "binaries": [
           "dsd-neo",
           "dsd-neo-gui"
@@ -458,7 +522,19 @@
           "licenses/LicenseRef-PFFFT.txt": "repo:LICENSES/LicenseRef-PFFFT.txt"
         }
       },
-      "pin": "PFFFT_SHA"
+      "pin": "PFFFT_SHA",
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/pffft-neo-README.md": "build:pffft-licenses/pffft-neo-README.md",
+          "licenses/pffft-neo-LICENSE.txt": "build:pffft-licenses/pffft-neo-LICENSE.txt",
+          "licenses/pffft-LICENSE.txt": "build:pffft-licenses/pffft-LICENSE.txt",
+          "licenses/LicenseRef-PFFFT.txt": "repo:LICENSES/LicenseRef-PFFFT.txt"
+        }
+      }
     },
     {
       "id": "tetra-crypto",
@@ -509,7 +585,16 @@
           "licenses/tetra_crypto-LICENSE.txt": "build:tetra_crypto-licenses/tetra_crypto-LICENSE.txt"
         }
       },
-      "pin": "TETRA_CRYPTO_SHA"
+      "pin": "TETRA_CRYPTO_SHA",
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/tetra_crypto-LICENSE.txt": "build:tetra_crypto-licenses/tetra_crypto-LICENSE.txt"
+        }
+      }
     },
     {
       "id": "mbelib",
@@ -592,7 +677,27 @@
         }
       },
       "finding": "MBELIB-ETSI",
-      "pin": "MBELIB_NEO_SHA"
+      "pin": "MBELIB_NEO_SHA",
+      "linux_release": {
+        "binaries": [
+          "libmbe-neo"
+        ],
+        "notices": {
+          "licenses/mbelib-neo/LICENSE": "legal-component",
+          "licenses/mbelib-neo/GPL-2.0-or-later.txt": "legal-component",
+          "licenses/mbelib-neo/ISC.txt": "legal-component",
+          "licenses/mbelib-neo/LicenseRef-PFFFT.txt": "legal-component",
+          "licenses/mbelib-neo/LicenseRef-ETSI-EN-300-395-2-data.txt": "legal-component",
+          "licenses/mbelib-neo/upstream-mbelib-attribution.md": "legal-component",
+          "licenses/mbelib-neo/pffft-neo/LICENSE": "legal-component",
+          "licenses/mbelib-neo/pffft-neo/README.md": "legal-component",
+          "licenses/mbelib-neo/pffft-neo/third_party/pffft/LICENSE.txt": "legal-component",
+          "licenses/mbelib-neo/pffft-neo/third_party/pffft/LicenseRef-PFFFT.txt": "legal-component",
+          "licenses/mbelib-neo/legal/components.json": "legal-component",
+          "licenses/mbelib-neo/legal/status.md": "legal-component",
+          "licenses/mbelib-neo/legal/patents.md": "legal-component"
+        }
+      }
     },
     {
       "id": "android-libusb",
@@ -734,7 +839,17 @@
           "licenses/librtlsdr-NOTICES.txt": "repo:LICENSES/librtlsdr-NOTICES.txt"
         }
       },
-      "pin": "RTL_SDR_SHA"
+      "pin": "RTL_SDR_SHA",
+      "linux_release": {
+        "binaries": [
+          "librtlsdr"
+        ],
+        "notices": {
+          "licenses/librtlsdr-GPL-2.0-or-later.txt": "repo:android/third_party/librtlsdr/COPYING",
+          "licenses/librtlsdr-PATCHES.txt": "repo:packaging/librtlsdr-PATCHES.txt",
+          "licenses/librtlsdr-NOTICES.txt": "repo:LICENSES/librtlsdr-NOTICES.txt"
+        }
+      }
     },
     {
       "id": "airspy",
@@ -789,7 +904,15 @@
           "licenses/libairspy-LICENSE.txt": "repo:android/third_party/libairspy/LICENSE"
         }
       },
-      "pin": "AIRSPY_SHA"
+      "pin": "AIRSPY_SHA",
+      "linux_release": {
+        "binaries": [
+          "libairspy"
+        ],
+        "notices": {
+          "licenses/libairspy-LICENSE.txt": "repo:android/third_party/libairspy/LICENSE"
+        }
+      }
     },
     {
       "id": "ibm-plex",
@@ -804,18 +927,19 @@
       "platforms": [
         "android",
         "windows",
-        "macos"
+        "macos",
+        "linux"
       ],
       "license_declared": "OFL-1.1",
       "license_concluded": "OFL-1.1",
       "notices": [
         "src/ui/qt/fonts/IBMPlex-LICENSE.txt"
       ],
-      "assessment": "Compiled into Qt resource bundle; all Qt builds must retain the notice. The packages that carry them are the Android app, the Windows ZIP, in dsd-neo-gui.exe, and the macOS DMG, in DSD-neo.app.",
+      "assessment": "Compiled into Qt resource bundle; all Qt builds must retain the notice. The packages that carry them are the Android app, the Windows ZIP, in dsd-neo-gui.exe, the macOS DMG, in DSD-neo.app, and the Linux AppImage, in dsd-neo-gui.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
-      "review_date": "2026-10-17",
+      "review_date": "2026-12-28",
       "notice_sha256": {
         "src/ui/qt/fonts/IBMPlex-LICENSE.txt": "37784b44044a4ffd9256702b7c0982c37e5c8887ba90c6dca0479aea93dc898d"
       },
@@ -833,6 +957,14 @@
         }
       },
       "macos_release": {
+        "binaries": [
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/ibm-plex-OFL-1.1.txt": "repo:src/ui/qt/fonts/IBMPlex-LICENSE.txt"
+        }
+      },
+      "linux_release": {
         "binaries": [
           "dsd-neo-gui"
         ],
@@ -924,7 +1056,17 @@
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
       "review_date": "2026-10-17",
-      "assessment": "Retained neural75 MIT grant from initial commit 88c8999d5559211dc655d580940b0e917488c334; LICENSE history is unchanged since 2017."
+      "assessment": "Retained neural75 MIT grant from initial commit 88c8999d5559211dc655d580940b0e917488c334; LICENSE history is unchanged since 2017.",
+      "linux_release": {
+        "binaries": [
+          "dsd-neo",
+          "dsd-neo-gui"
+        ],
+        "notices": {
+          "licenses/ISC.txt": "repo:LICENSES/ISC.txt",
+          "licenses/gqrx-scanner-MIT.txt": "repo:LICENSES/gqrx-scanner-MIT.txt"
+        }
+      }
     },
     {
       "id": "soapysdr",
@@ -976,7 +1118,16 @@
           "licenses/SoapySDR-COPYRIGHT.txt": "repo:LICENSES/SoapySDR-COPYRIGHT.txt"
         }
       },
-      "pin": "SOAPY_SDR_SHA"
+      "pin": "SOAPY_SDR_SHA",
+      "linux_release": {
+        "binaries": [
+          "libSoapySDR"
+        ],
+        "notices": {
+          "licenses/BSL-1.0.txt": "repo:LICENSES/BSL-1.0.txt",
+          "licenses/SoapySDR-COPYRIGHT.txt": "repo:LICENSES/SoapySDR-COPYRIGHT.txt"
+        }
+      }
     },
     {
       "id": "soapysdr-util",
@@ -1224,7 +1375,7 @@
       "paths": [
         "vcpkg.json",
         "vcpkg-ports/codec2/",
-        ".github/workflows/linux-appimage.yaml",
+        "packaging/appimage/build_dependencies.sh",
         ".github/workflows/macos-ci.yaml",
         "LICENSES/codec2-LGPL-2.1.txt",
         "LICENSES/codec2-NOTICES.txt",
@@ -1285,7 +1436,17 @@
           "licenses/LicenseRef-codec2-varicode.txt": "repo:LICENSES/LicenseRef-codec2-varicode.txt"
         }
       },
-      "pin": "CODEC2_SHA"
+      "pin": "CODEC2_SHA",
+      "linux_release": {
+        "binaries": [
+          "libcodec2"
+        ],
+        "notices": {
+          "licenses/codec2-LGPL-2.1.txt": "repo:LICENSES/codec2-LGPL-2.1.txt",
+          "licenses/codec2-NOTICES.txt": "repo:LICENSES/codec2-NOTICES.txt",
+          "licenses/LicenseRef-codec2-varicode.txt": "repo:LICENSES/LicenseRef-codec2-varicode.txt"
+        }
+      }
     },
     {
       "id": "portaudio",
@@ -1493,10 +1654,10 @@
     },
     {
       "id": "appimage-openssl",
-      "name": "OpenSSL 3.5.9 libcrypto (Linux AppImage)",
+      "name": "OpenSSL 3.5.9 (Linux AppImage)",
       "paths": [
         "tools/ci-dependency-pins.env",
-        ".github/workflows/linux-appimage.yaml",
+        "packaging/appimage/build_dependencies.sh",
         "packaging/appimage/OpenSSL-3.5-NOTICES.txt",
         "LICENSES/Apache-2.0.txt",
         "LICENSES/OpenSSL-AUTHORS.md",
@@ -1516,18 +1677,273 @@
         "packaging/appimage/OpenSSL-3.5-NOTICES.txt",
         "LICENSES/LicenseRef-OpenSSL-KISA-SEED.txt"
       ],
-      "assessment": "usr/lib/libcrypto.so.3 in the Linux AppImage: OpenSSL 3.5.9 (the 3.5 LTS line), which the AppImage job builds from the commit OPENSSL_SHA (45e844fa2a14ec92d146bd8f5778ac130b6625fb, tag openssl-3.5.9, fetched by commit and checked) for linux-x86_64 and linux-aarch64 with OpenSSL's defaults plus shared and no-tests, separately from the vcpkg baseline's 3.6.5 that the openssl record covers. dsd-neo links only libcrypto, and the AppImage carries neither libssl.so.3 nor the engine and legacy provider modules, which this build makes as separate files (the v2.12.1 AppImage, built from the same commit, carries libcrypto.so.3 reporting \"OpenSSL 3.5.9 29 Sep 2026\" and none of them). The library is under the Apache License 2.0; crypto/siphash/siphash.c is dedicated under CC0-1.0, and the SEED sources carry the Korea Information Security Agency's terms, unchanged from 3.6.5 (LicenseRef-OpenSSL-KISA-SEED). Files also offered under other terms (crypto/LPdir_unix.c, include/internal/o_dir.h, crypto/x509/v3_pci*.c, the Camellia, CRYPTOGAMS and Arm assembly) are used under the Apache License 2.0. AUTHORS.md is identical to 3.6.5's, so the AppImage carries LICENSES/OpenSSL-AUTHORS.md, with LICENSES/Apache-2.0.txt and LICENSES/LicenseRef-OpenSSL-KISA-SEED.txt; packaging/appimage/OpenSSL-3.5-NOTICES.txt, installed as licenses/OpenSSL-3.5-NOTICES.txt, names the holders of the sources the two architectures compile, from this commit: the holders of the 3.6.5 notice less Google's and IBM's NIST curve code (not built by default), Cavium's arm64 files and Intel's 2025 files (not in 3.5.9) and the libssl sources, each with the dual-license, CC0 and public-domain notes its files carry. No patent statement beyond the Apache License's grant. Corresponding source is open (CORRESPONDING-SOURCE).",
+      "assessment": "libcrypto.so.3 in usr/lib and usr/gui/lib and libssl.so.3 in usr/gui/lib of the Linux AppImage: OpenSSL 3.5.9 (the 3.5 LTS line), which the AppImage job builds from the commit OPENSSL_SHA (45e844fa2a14ec92d146bd8f5778ac130b6625fb, tag openssl-3.5.9, fetched by commit and checked) for linux-x86_64 and linux-aarch64 with OpenSSL's defaults plus shared and no-tests, separately from the vcpkg baseline's 3.6.5 that the openssl record covers. dsd-neo and dsd-neo-gui link only libcrypto. The window's libcurl, from Ubuntu, loads libssl.so.3, and the AppImage gives it the one of this build; the terminal program's libcurl is built for OpenSSL 1.1 (appimage-ubuntu-terminal). The AppImage does not carry the engine and legacy provider modules, which this build makes as separate files. The library is under the Apache License 2.0; crypto/siphash/siphash.c is dedicated under CC0-1.0, and the SEED sources carry the Korea Information Security Agency's terms, unchanged from 3.6.5 (LicenseRef-OpenSSL-KISA-SEED). Files also offered under other terms (crypto/LPdir_unix.c, include/internal/o_dir.h, crypto/x509/v3_pci*.c, the Camellia, CRYPTOGAMS and Arm assembly) are used under the Apache License 2.0. AUTHORS.md is identical to 3.6.5's, so the AppImage carries LICENSES/OpenSSL-AUTHORS.md, with LICENSES/Apache-2.0.txt and LICENSES/LicenseRef-OpenSSL-KISA-SEED.txt; packaging/appimage/OpenSSL-3.5-NOTICES.txt, installed as licenses/OpenSSL-3.5-NOTICES.txt, names the holders of the sources the two architectures compile, from this commit: the holders of the 3.6.5 notice less Google's and IBM's NIST curve code (not built by default), Cavium's arm64 files and Intel's 2025 files (not in 3.5.9), each with the dual-license, CC0 and public-domain notes its files carry. No patent statement beyond the Apache License's grant. Corresponding source is open (CORRESPONDING-SOURCE).",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
-      "review_date": "2026-11-19",
+      "review_date": "2026-12-28",
       "notice_sha256": {
         "LICENSES/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "LICENSES/OpenSSL-AUTHORS.md": "b9f638dfc06b59c2d3b808186c3b30f713805a5db390f5b77b1703ac58acb83e",
-        "packaging/appimage/OpenSSL-3.5-NOTICES.txt": "8a5de1ffd2ce1f94f500352152703b9adf790fb6b966e00fb7796137655761f4",
+        "packaging/appimage/OpenSSL-3.5-NOTICES.txt": "8bdbc6c683a355956f358b388de75a2717e2563d78dce157025f27ccdf17c598",
         "LICENSES/LicenseRef-OpenSSL-KISA-SEED.txt": "c99ddbef66aee7e2d676e27c81ae748d0922b3d1f831ae952d5a1786b7aaf9ab"
       },
-      "pin": "OPENSSL_SHA"
+      "pin": "OPENSSL_SHA",
+      "linux_release": {
+        "binaries": [
+          "libcrypto",
+          "libssl"
+        ],
+        "notices": {
+          "licenses/OpenSSL-3.5-NOTICES.txt": "repo:packaging/appimage/OpenSSL-3.5-NOTICES.txt",
+          "licenses/Apache-2.0.txt": "repo:LICENSES/Apache-2.0.txt",
+          "licenses/OpenSSL-AUTHORS.md": "repo:LICENSES/OpenSSL-AUTHORS.md",
+          "licenses/LicenseRef-OpenSSL-KISA-SEED.txt": "repo:LICENSES/LicenseRef-OpenSSL-KISA-SEED.txt"
+        }
+      }
+    },
+    {
+      "id": "appimage-ubuntu-terminal",
+      "name": "Ubuntu 20.04 libraries of the AppImage's terminal program",
+      "paths": [
+        "packaging/appimage/ubuntu-packages.json",
+        "tools/appimage_libraries.py",
+        "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "license_declared": "(AFL-2.1 OR GPL-2.0-or-later) AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND blessing AND BSD-2-Clause AND BSD-3-Clause AND BSD-Attribution-HPND-disclaimer AND curl AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LicenseRef-liblzma-Public-Domain AND MIT AND MIT-open-group AND MPL-2.0 AND OLDAP-2.8 AND OpenSSL AND TCP-wrappers AND X11-distribute-modifications-variant",
+      "license_concluded": "NOASSERTION",
+      "notices": [
+        "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+      ],
+      "assessment": "The 58 libraries in usr/lib of the Linux AppImage that dsd-neo loads and that are neither built from pinned source nor left to the system: linuxdeploy copies them from 39 source packages of Ubuntu 20.04, where the terminal program is built, strips them and sets their library path. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. libpsl has the Public Suffix List compiled in (MPL-2.0), from Ubuntu's package publicsuffix 20200303.0012-1: the library names the SHA-1 of that package's list, 058e4a8bfa961331ac088bc4f66b675ca616ca8f. The build checks that and lists the package with the others. Where the terms differ between the releases of Ubuntu the list gives them for each, and where a copyright file and the source files differ it says so (Nettle, GLib, Zstandard, SQLite). The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "not-reviewed",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-28",
+      "notice_sha256": {
+        "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt": "3635bf20efc949825a8505e1ba57ecccd3b0c6ad921cf0745ba3c1281d6c2be9"
+      },
+      "linux_release": {
+        "binaries": [
+          "libFLAC",
+          "libXau",
+          "libXdmcp",
+          "libapparmor",
+          "libasn1",
+          "libasyncns",
+          "libbrotlicommon",
+          "libbrotlidec",
+          "libbsd",
+          "libcrypt",
+          "libcrypto",
+          "libcurl",
+          "libdbus-1",
+          "libffi",
+          "libgcrypt",
+          "libgnutls",
+          "libgssapi",
+          "libgssapi_krb5",
+          "libhcrypto",
+          "libheimbase",
+          "libheimntlm",
+          "libhogweed",
+          "libhx509",
+          "libidn2",
+          "libk5crypto",
+          "libkeyutils",
+          "libkrb5",
+          "libkrb5support",
+          "liblber-2.4",
+          "libldap_r-2.4",
+          "liblz4",
+          "liblzma",
+          "libncursesw",
+          "libnettle",
+          "libnghttp2",
+          "libnsl",
+          "libogg",
+          "libp11-kit",
+          "libpsl",
+          "libpulse",
+          "libpulsecommon-13.99",
+          "libroken",
+          "librtmp",
+          "libsasl2",
+          "libsndfile",
+          "libsqlite3",
+          "libssh",
+          "libssl",
+          "libsystemd",
+          "libtasn1",
+          "libtinfo",
+          "libudev",
+          "libunistring",
+          "libvorbis",
+          "libvorbisenc",
+          "libwind",
+          "libwrap"
+        ],
+        "notices": {
+          "licenses/Ubuntu-libraries.txt": "build:appimage-notices/Ubuntu-libraries.txt",
+          "licenses/LicenseRef-liblzma-Public-Domain.txt": "repo:packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+        }
+      }
+    },
+    {
+      "id": "appimage-ubuntu-window",
+      "name": "Ubuntu 22.04 and 24.04 libraries of the AppImage's desktop window",
+      "paths": [
+        "packaging/appimage/ubuntu-packages.json",
+        "tools/appimage_libraries.py",
+        "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "license_declared": "(AFL-2.1 OR GPL-2.0-or-later) AND (BSD-3-Clause OR GPL-2.0-only) AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND BSD-2-Clause AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-Attribution-HPND-disclaimer AND curl AND HPND AND LGPL-2.0-or-later AND LGPL-2.1-only AND LGPL-2.1-or-later AND LicenseRef-liblzma-Public-Domain AND MIT AND MIT-open-group AND MPL-2.0 AND OLDAP-2.8 AND X11",
+      "license_concluded": "NOASSERTION",
+      "notices": [
+        "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+      ],
+      "assessment": "The libraries in usr/gui/lib of the Linux AppImage that dsd-neo-gui and its Qt load and that are neither Qt's, nor built from pinned source, nor left to the system: linuxdeploy copies them from the source packages of Ubuntu 22.04 for x86_64 (61 libraries of 43 packages) and of Ubuntu 24.04 for aarch64 (which has PCRE2 in place of PCRE, LAME and mpg123, which its libsndfile loads, and libSM and libICE, which the aarch64 build of Qt's XCB library loads, with libbsd and libmd, which that libICE loads), strips them and sets their library path. The record lists those of both. packaging/appimage/ubuntu-packages.json lists each source package with the main terms of these libraries, as the package's copyright file gives them; the declared expression joins them. The terms of single files are in those copyright files, whole: the build puts each package's own into licenses/ubuntu/, the common licence texts they point to beside them, and a list of every library with its package, version and terms into licenses/Ubuntu-libraries.txt (tools/appimage_libraries.py). It stops at a library that is not in the list, one that is not the package's file, and a copyright file whose SHA-256 is not the one that was read. libpsl has the Public Suffix List compiled in (MPL-2.0), from Ubuntu's package publicsuffix, 20211207.1025-1 in 22.04 and 20231001.0357-0.1 in 24.04: the library names the SHA-1 of that package's list, 80b551fe3a0b850cb78954fc4e2898feb0c57b16 and 4fbf845143fc9b0c7bb11d3956a13ab0d8ff3bd3. The build checks that and lists the package with the others. Where the terms differ between the releases of Ubuntu the list gives them for each, and where a copyright file and the source files differ it says so (Nettle, GLib, Zstandard, SQLite). The libraries were recorded from Ubuntu's copyright files, not from a review of their sources, so no conclusion is recorded. Their source packages are named, by their addresses on Launchpad, in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "not-reviewed",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-28",
+      "notice_sha256": {
+        "packaging/appimage/LicenseRef-liblzma-Public-Domain.txt": "3635bf20efc949825a8505e1ba57ecccd3b0c6ad921cf0745ba3c1281d6c2be9"
+      },
+      "linux_release": {
+        "binaries": [
+          "libFLAC",
+          "libICE",
+          "libSM",
+          "libapparmor",
+          "libasyncns",
+          "libbrotlicommon",
+          "libbrotlidec",
+          "libbsd",
+          "libcap",
+          "libcurl",
+          "libdbus-1",
+          "libffi",
+          "libgcrypt",
+          "libglib-2.0",
+          "libgnutls",
+          "libgssapi_krb5",
+          "libgthread-2.0",
+          "libhogweed",
+          "libidn2",
+          "libk5crypto",
+          "libkeyutils",
+          "libkrb5",
+          "libkrb5support",
+          "liblber",
+          "liblber-2.5",
+          "libldap",
+          "libldap-2.5",
+          "liblz4",
+          "liblzma",
+          "libmd",
+          "libmp3lame",
+          "libmpg123",
+          "libnettle",
+          "libnghttp2",
+          "libogg",
+          "libopus",
+          "libp11-kit",
+          "libpcre",
+          "libpcre2-8",
+          "libpsl",
+          "libpulse",
+          "libpulsecommon-15.99",
+          "libpulsecommon-16.1",
+          "librtmp",
+          "libsasl2",
+          "libsndfile",
+          "libssh",
+          "libsystemd",
+          "libtasn1",
+          "libunistring",
+          "libvorbis",
+          "libvorbisenc",
+          "libwayland-cursor",
+          "libwayland-egl",
+          "libxcb-cursor",
+          "libxcb-glx",
+          "libxcb-icccm",
+          "libxcb-image",
+          "libxcb-keysyms",
+          "libxcb-randr",
+          "libxcb-render",
+          "libxcb-render-util",
+          "libxcb-shape",
+          "libxcb-shm",
+          "libxcb-sync",
+          "libxcb-util",
+          "libxcb-xfixes",
+          "libxcb-xkb",
+          "libxkbcommon",
+          "libxkbcommon-x11",
+          "libzstd"
+        ],
+        "notices": {
+          "licenses/Ubuntu-libraries.txt": "build:appimage-notices/Ubuntu-libraries.txt",
+          "licenses/LicenseRef-liblzma-Public-Domain.txt": "repo:packaging/appimage/LicenseRef-liblzma-Public-Domain.txt"
+        }
+      }
+    },
+    {
+      "id": "appimage-runtime",
+      "name": "AppImage runtime (type2-runtime fedfad51a)",
+      "paths": [
+        "tools/ci-dependency-pins.env",
+        "packaging/appimage/build_window.sh",
+        "packaging/appimage/runtime-sources.json",
+        "packaging/appimage/AppImage-runtime-NOTICES.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "license_declared": "MIT AND LGPL-2.1-only AND BSD-2-Clause AND (BSD-3-Clause OR GPL-2.0-only) AND Zlib AND GPL-3.0-or-later WITH GCC-exception-3.1",
+      "license_concluded": "NOASSERTION",
+      "notices": [
+        "packaging/appimage/AppImage-runtime-NOTICES.txt",
+        "LICENSES/codec2-LGPL-2.1.txt",
+        "LICENSE"
+      ],
+      "assessment": "The program at the start of the AppImage, before the file system, which mounts or unpacks the rest and starts it: the AppImage project's own build of https://github.com/AppImage/type2-runtime at commit fedfad51acc2860b2916a1eef32ba4a500ff31ef, from the release \"continuous\" as published on 2026-10-19 (SHA-256 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 for x86_64 and 9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900 for aarch64, the APPIMAGE_RUNTIME pins). appimagetool changes the 16 bytes of its digest and nothing else. The program is linked statically on Alpine Linux 3.21. What it holds was read from its build scripts at that commit, its strings, and the symbols and compile units of the debug files published with it: the runtime itself (MIT, with public-domain MD5 code), libfuse 3.15.0 with the project's patch to lib/mount.c (LGPL-2.1-only), squashfuse 0.5.2 (BSD-2-Clause), musl 1.2.5 (MIT and other permissive terms), Zstandard 1.5.6 (BSD-3-Clause OR GPL-2.0-only), zlib 1.3.2 (Zlib), mimalloc (MIT) and start-up code of GCC 14.2.0's runtime library, on aarch64 with its arithmetic and atomic helpers (GPL-3.0-or-later WITH GCC-exception-3.1). The program does not name its mimalloc; 2.1.7 is the version of Alpine 3.21's package. Which revisions of Alpine's packages, and so which of Alpine's patches to them, went in is not recorded anywhere that was found. packaging/appimage/AppImage-runtime-NOTICES.txt holds the notices of the parts; the terms are from their licence files and headers, not from a review of the sources, so no conclusion is recorded. The directions beside the AppImage name the source of each part, for libfuse the release's archive and the runtime's archive, which has the patch and the build scripts. The package check takes the program off the finished AppImage and compares it, those 16 bytes aside, with the pinned file (packaging/appimage/check_package.sh). A new pin needs this record, the notices and packaging/appimage/runtime-sources.json reviewed.",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "not-reviewed",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-29",
+      "notice_sha256": {
+        "packaging/appimage/AppImage-runtime-NOTICES.txt": "cea5db8a551a25209e691c8730d09cec8bdaea65082a74070da71f365bb6be5d",
+        "LICENSES/codec2-LGPL-2.1.txt": "9ebb6f82b7380a62ac74c5f0322c88e6744dedf2ebe1f54d6f088282b39844bf",
+        "LICENSE": "f817886ee6bb65ed3098a7987b1e9781653d15c71f85589ce0d2af663c66d373"
+      },
+      "linux_release": {
+        "binaries": [
+          "appimage-runtime"
+        ],
+        "notices": {
+          "licenses/AppImage-runtime-NOTICES.txt": "repo:packaging/appimage/AppImage-runtime-NOTICES.txt",
+          "licenses/codec2-LGPL-2.1.txt": "repo:LICENSES/codec2-LGPL-2.1.txt",
+          "LICENSE": "repo:LICENSE"
+        }
+      }
     },
     {
       "id": "curl",
@@ -2509,6 +2925,157 @@
           "licenses/Unicode-3.0.txt": "repo:LICENSES/Unicode-3.0.txt",
           "licenses/LicenseRef-SHA1-Public-Domain.txt": "repo:LICENSES/LicenseRef-SHA1-Public-Domain.txt",
           "licenses/LicenseRef-ICC-License.txt": "repo:LICENSES/LicenseRef-ICC-License.txt"
+        }
+      }
+    },
+    {
+      "id": "qt-linux",
+      "name": "Qt 6.11.3 for Linux (AppImage)",
+      "paths": [
+        "packaging/appimage/build_window.sh",
+        "tools/ci-dependency-pins.env",
+        "tools/ci_fetch_qt.sh",
+        "tools/appimage_qt_parts.py",
+        "tools/check_window_package.py",
+        "tools/qt_source_directions.py",
+        "packaging/qt/Qt-NOTICES.txt",
+        "LICENSES/LGPL-3.0-only.txt",
+        "LICENSES/MPL-2.0.txt",
+        "LICENSES/Unicode-3.0.txt",
+        "LICENSES/LicenseRef-SHA1-Public-Domain.txt",
+        "LICENSES/LicenseRef-ICC-License.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "license_declared": "(LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only) AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-2-Clause AND Unicode-3.0 AND (CC0-1.0 OR Apache-2.0) AND CC0-1.0 AND LicenseRef-SHA1-Public-Domain AND MIT AND Apache-2.0 AND OGL-UK-3.0 AND Libpng AND libpng-2.0 AND (FTL OR GPL-2.0-or-later) AND MIT-open-group AND MIT-Modern-Variant AND LicenseRef-ICC-License AND Imlib2 AND X11 AND HPND AND MIT-Khronos-old AND (Apache-2.0 OR MIT) AND MPL-2.0 AND HPND-sell-variant AND LGPL-2.1-or-later",
+      "license_concluded": "LGPL-3.0-only AND BSD-3-Clause AND BSD-3-Clause WITH PCRE2-exception AND BSD-2-Clause AND Unicode-3.0 AND CC0-1.0 AND LicenseRef-SHA1-Public-Domain AND MIT AND Apache-2.0 AND OGL-UK-3.0 AND Libpng AND libpng-2.0 AND FTL AND MIT-open-group AND MIT-Modern-Variant AND LicenseRef-ICC-License AND Imlib2 AND X11 AND HPND AND MIT-Khronos-old AND MPL-2.0 AND HPND-sell-variant AND LGPL-2.1-or-later",
+      "notices": [
+        "LICENSE",
+        "LICENSES/LGPL-3.0-only.txt",
+        "packaging/qt/Qt-NOTICES.txt",
+        "LICENSES/Apache-2.0.txt",
+        "LICENSES/MPL-2.0.txt",
+        "LICENSES/Unicode-3.0.txt",
+        "LICENSES/LicenseRef-SHA1-Public-Domain.txt",
+        "LICENSES/LicenseRef-ICC-License.txt"
+      ],
+      "assessment": "The Qt libraries, plugins and QML modules of the desktop window in usr/gui of the Linux AppImage (22 Qt6 modules in lib/, 11 plugins, 14 QML plugins with their qmldir files; no debugging or design-time plugin). They come from The Qt Company's kits linux_gcc_64 (built on RHEL 9.6) for x86_64 and linux_gcc_arm64 (built on Ubuntu 24.04) for aarch64, whose archives tools/ci_fetch_qt.sh checks against the SHA-256 pins in tools/ci-dependency-pins.env. In both kits each of the 47 files matches by SHA-1 a file of that kit's build SBOMs, which offer every one under LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (or commercially); dsd-neo uses LGPL-3.0-only. linuxdeploy sets their library path and leaves their code alone, and the package job compares the code of each packaged file with the kit's (tools/check_window_package.py). The source archives are the ones of the qt record. The binaries also contain the third-party code that packaging/qt/Qt-NOTICES.txt lists for Linux and for these libraries. Against the Android build these are missing: FreeType but for Qt's qgrayraster.c (used under the FTL; the system's FreeType is loaded), libjpeg-turbo, XSVG, the Material style's values and the nine-patch header. These are added: the Wayland protocols (MIT, HPND-sell-variant, BSD-3-Clause and, for the KDE application menu, LGPL-2.1-or-later), XCB-XInput (MIT), XConvertCase from libxkbcommon (MIT-open-group AND MIT) and KDE's D-Bus interface descriptions (BSD-3-Clause). ICU, which these builds of Qt need, has a record of its own (icu). Qt's libraries load zlib, OpenGL, fontconfig, FreeType and libX11 from the system and the libraries of appimage-ubuntu-window from the AppImage. The AppImage carries the same texts as the APK, and the window's licences screen shows them. Corresponding source: directions beside every published AppImage (<AppImage name>.qt-source.txt) and in it as licenses/Qt-SOURCE.txt, which tools/qt_source_directions.py writes from the build's kit; they name Qt's three archives, the Public Suffix List's source form, ICU's archive and the source packages of the libraries from Ubuntu (legal/source-delivery.md).",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "reviewed-terms",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-28",
+      "notice_sha256": {
+        "LICENSE": "f817886ee6bb65ed3098a7987b1e9781653d15c71f85589ce0d2af663c66d373",
+        "LICENSES/LGPL-3.0-only.txt": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+        "packaging/qt/Qt-NOTICES.txt": "dfafb965f390e8351be445427219f8a2e0ae7b1abb3017d8499a0360fd2acf43",
+        "LICENSES/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSES/MPL-2.0.txt": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+        "LICENSES/Unicode-3.0.txt": "80bb6294022d8764adb36a9d65ebb6bd94efb1865918a71e31e6c247607d7634",
+        "LICENSES/LicenseRef-SHA1-Public-Domain.txt": "65d86b8ec6b1cd8b8f6e64fd8710274ba00d6a3c520e00dfdcd1c3d2071f3305",
+        "LICENSES/LicenseRef-ICC-License.txt": "9e34ff47b3a44814e183342e7e198d127a6740e29d20e8381fba7688dafc79dd"
+      },
+      "linux_release": {
+        "binaries": [
+          "libQt6Core",
+          "libQt6DBus",
+          "libQt6Gui",
+          "libQt6LabsFolderListModel",
+          "libQt6Network",
+          "libQt6OpenGL",
+          "libQt6Qml",
+          "libQt6QmlMeta",
+          "libQt6QmlModels",
+          "libQt6QmlWorkerScript",
+          "libQt6Quick",
+          "libQt6QuickControls2",
+          "libQt6QuickControls2Basic",
+          "libQt6QuickControls2BasicStyleImpl",
+          "libQt6QuickControls2Impl",
+          "libQt6QuickDialogs2",
+          "libQt6QuickDialogs2QuickImpl",
+          "libQt6QuickDialogs2Utils",
+          "libQt6QuickLayouts",
+          "libQt6QuickTemplates2",
+          "libQt6WaylandClient",
+          "libQt6XcbQpa",
+          "libbradient",
+          "libcomposeplatforminputcontextplugin",
+          "libibusplatforminputcontextplugin",
+          "libqoffscreen",
+          "libqt-plugin-wayland-egl",
+          "libqwayland",
+          "libqxcb",
+          "libqxcb-egl-integration",
+          "libqxcb-glx-integration",
+          "libqxdgdesktopportal",
+          "libxdg-shell",
+          "libmodelsplugin",
+          "libqmlfolderlistmodelplugin",
+          "libqmlplugin",
+          "libqquicklayoutsplugin",
+          "libqtquick2plugin",
+          "libqtquickcontrols2basicstyleimplplugin",
+          "libqtquickcontrols2basicstyleplugin",
+          "libqtquickcontrols2implplugin",
+          "libqtquickcontrols2plugin",
+          "libqtquickdialogs2quickimplplugin",
+          "libqtquickdialogsplugin",
+          "libqtquicktemplates2plugin",
+          "libquickwindowplugin",
+          "libworkerscriptplugin"
+        ],
+        "notices": {
+          "LICENSE": "repo:LICENSE",
+          "licenses/LGPL-3.0-only.txt": "repo:LICENSES/LGPL-3.0-only.txt",
+          "licenses/Qt-NOTICES.txt": "repo:packaging/qt/Qt-NOTICES.txt",
+          "licenses/Qt-SOURCE.txt": "build:appimage-notices/Qt-SOURCE.txt",
+          "licenses/Apache-2.0.txt": "repo:LICENSES/Apache-2.0.txt",
+          "licenses/MPL-2.0.txt": "repo:LICENSES/MPL-2.0.txt",
+          "licenses/Unicode-3.0.txt": "repo:LICENSES/Unicode-3.0.txt",
+          "licenses/LicenseRef-SHA1-Public-Domain.txt": "repo:LICENSES/LicenseRef-SHA1-Public-Domain.txt",
+          "licenses/LicenseRef-ICC-License.txt": "repo:LICENSES/LicenseRef-ICC-License.txt"
+        }
+      }
+    },
+    {
+      "id": "icu",
+      "name": "ICU 73.2 (with Qt for Linux)",
+      "paths": [
+        "tools/ci-dependency-pins.env",
+        "tools/ci_fetch_qt.sh",
+        "packaging/qt/ICU-73.2-LICENSE.txt"
+      ],
+      "distribution": [
+        "binary"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "license_declared": "Unicode-DFS-2016 AND ICU AND BSD-3-Clause AND BSD-2-Clause",
+      "license_concluded": "NOASSERTION",
+      "notices": [
+        "packaging/qt/ICU-73.2-LICENSE.txt"
+      ],
+      "assessment": "libicudata, libicui18n and libicuuc 73.2 in usr/gui/lib of the Linux AppImage: the builds The Qt Company publishes for its Linux kits (icu-linux-Rhel8.6-x86_64 and icu-linux-Debian11.6-arm64, fetched and checked by tools/ci_fetch_qt.sh), which Qt Core loads. The declared expression gives the licence families of ICU's LICENSE file, which packaging/qt/ICU-73.2-LICENSE.txt reproduces and the AppImage carries: Unicode's terms, the older ICU licence, and the terms of the word lists and code from others, among them the IPADIC dictionary's own, which have no SPDX identifier; so no conclusion is recorded. Source: ICU's release archive, named in the directions beside the AppImage and in licenses/Qt-SOURCE.txt.",
+      "copyright_permission": "notice-retained",
+      "gpl_compatibility": "not-reviewed",
+      "patent_status": "not-cleared",
+      "review_date": "2026-12-28",
+      "notice_sha256": {
+        "packaging/qt/ICU-73.2-LICENSE.txt": "f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416"
+      },
+      "linux_release": {
+        "binaries": [
+          "libicudata",
+          "libicui18n",
+          "libicuuc"
+        ],
+        "notices": {
+          "licenses/ICU-73.2-LICENSE.txt": "repo:packaging/qt/ICU-73.2-LICENSE.txt"
         }
       }
     },

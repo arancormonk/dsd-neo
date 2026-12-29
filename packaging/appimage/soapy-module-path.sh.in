@@ -1,0 +1,12 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+#
+# Where the distributions install SoapySDR's device modules, after the folders the user named.
+soapy_module_paths="/usr/lib/@MULTIARCH@/SoapySDR/modules@ABI@:/usr/local/lib/@MULTIARCH@/SoapySDR/modules@ABI@:/usr/lib64/SoapySDR/modules@ABI@:/usr/local/lib64/SoapySDR/modules@ABI@:/usr/lib/SoapySDR/modules@ABI@:/usr/local/lib/SoapySDR/modules@ABI@"
+if [ -n "${SOAPY_SDR_PLUGIN_PATH:-}" ]; then
+  export SOAPY_SDR_PLUGIN_PATH="${SOAPY_SDR_PLUGIN_PATH}:${soapy_module_paths}"
+else
+  export SOAPY_SDR_PLUGIN_PATH="${soapy_module_paths}"
+fi
+unset soapy_module_paths

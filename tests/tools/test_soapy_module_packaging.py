@@ -298,7 +298,8 @@ class SoapyModulePackaging(unittest.TestCase):
         self.assertRegex(portfile, r"if\(VCPKG_TARGET_IS_WINDOWS\)\n\s+vcpkg_cmake_config_fixup\(CONFIG_PATH cmake\)\n"
                                    r"else\(\)\n\s+vcpkg_cmake_config_fixup\(CONFIG_PATH share/cmake/SoapySDR\)\nendif\(\)\n")
         # The AppImage builds SoapySDR from the same pin.
-        self.assertIn('soapy_sdr_sha="$SOAPY_SDR_SHA"', read(".github/workflows/linux-appimage.yaml"))
+        self.assertIn('build_dep https://github.com/pothosware/SoapySDR "$SOAPY_SDR_SHA" ',
+                      read("packaging/appimage/build_dependencies.sh"))
 
     def test_manifest_takes_the_modules_and_the_tool_on_windows_only(self):
         entries = {e["name"]: e for e in json.loads(read("vcpkg.json"))["dependencies"] if isinstance(e, dict)}
@@ -342,8 +343,6 @@ class SoapyModulePackaging(unittest.TestCase):
         # The NOTICE shipped with PThreads4W names its contributors by pointing at this file.
         self.assertIn("listed in the file\nCONTRIBUTORS included with this software", read("packaging/windows/PThreads4W-NOTICE.txt"))
         self.assertIn("Ross Johnson", read("packaging/windows/PThreads4W-CONTRIBUTORS.txt"))
-        self.assertIn("licenses/SoapySDR-COPYRIGHT.txt",
-                      re.search(r"required=\(([^\n]+)\)", read(".github/workflows/linux-appimage.yaml")).group(1).split())
 
     def test_legal_records(self):
         inventory = {c["id"]: c for c in json.loads(read("legal/components.json"))["components"]}
@@ -380,8 +379,10 @@ class SoapyModulePackaging(unittest.TestCase):
                 self.assertIn(f'"{ident}"', required)
         self.assertEqual(read("LICENSES/BSL-1.0.txt").splitlines()[0], "Boost Software License - Version 1.0 - "
                          "August 17th, 2003")
-        self.assertIn("licenses/BSL-1.0.txt", re.search(r"required=\(([^\n]+)\)",
-                                                        read(".github/workflows/linux-appimage.yaml")).group(1).split())
+        self.assertEqual(inventory["soapysdr"]["linux_release"],
+                         {"binaries": ["libSoapySDR"],
+                          "notices": {"licenses/BSL-1.0.txt": "repo:LICENSES/BSL-1.0.txt",
+                                      "licenses/SoapySDR-COPYRIGHT.txt": "repo:LICENSES/SoapySDR-COPYRIGHT.txt"}})
 
     def test_visual_cpp_runtime_record(self):
         # The Windows ZIP carries Microsoft's runtime DLLs: the record names the files it may carry, Microsoft's terms
@@ -461,8 +462,8 @@ class SoapyModulePackaging(unittest.TestCase):
     def test_codec2_notices_ship_with_every_package_that_carries_codec2(self):
         # The Windows ZIP, the APK and the AppImage carry codec2 from the pinned commit, and each carries its LGPL 2.1
         # text and its holders' and BSD notices: LICENSES/ is installed whole by the desktop packages' legal component
-        # and copied whole into the APK; the AppImage's check requires them, and the APK's every notice the record's
-        # android_release map names.
+        # and copied whole into the APK; the AppImage's and the APK's checks require every notice that the record's map for
+        # the package names.
         component = next(c for c in json.loads(read("legal/components.json"))["components"] if c["id"] == "codec2")
         self.assertEqual(sorted(component["platforms"]), ["android", "linux", "macos", "windows"])
         self.assertEqual(component["notices"], ["LICENSES/codec2-LGPL-2.1.txt", "LICENSES/codec2-NOTICES.txt",
@@ -472,7 +473,7 @@ class SoapyModulePackaging(unittest.TestCase):
         # The APK staging copies LICENSES/ whole into its fresh documentation folder, which becomes assets/doc/dsd-neo.
         self.assertRegex(read("cmake/stage_android_package.cmake"),
                          r'file\(\s*COPY "\$\{REPO_DIR\}/LICENSES/"\s+DESTINATION "\$\{_fresh_dir\}/licenses"[\s\w{}$]*\)')
-        appimage = re.search(r"required=\(([^\n]+)\)", read(".github/workflows/linux-appimage.yaml")).group(1).split()
+        appimage = list(component["linux_release"]["notices"])
         android = list(component["android_release"]["notices"])
         self.assertIn("tools/check_release_notices.py --platform android", read(".github/workflows/android-ci.yaml"))
         checklist = read("docs/release-assets-checklist.md")
