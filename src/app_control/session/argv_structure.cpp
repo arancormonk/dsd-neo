@@ -84,7 +84,7 @@ class Utf8Argv {
 /* Whether argument @p index stands in @p run. The program's name is argument 0 and in no run. */
 bool
 in_run(const ArgRun& run, int index) {
-    return index > 0 && static_cast<std::size_t>(index) > run.begin && static_cast<std::size_t>(index) <= run.end;
+    return static_cast<std::size_t>(index) > run.begin && static_cast<std::size_t>(index) <= run.end;
 }
 
 /* The typed field that argument @p index stands in, and its place there from 1 on in @p position; Item and 0 for any

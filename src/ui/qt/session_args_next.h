@@ -10,13 +10,14 @@
  * They stand beside the ones a start uses until all of them are here, and UI_QT_SESSION_ARGS_DIFFERENTIAL holds each to
  * its namesake. Each is documented where that is: session_args.h, app_receiver.h, site_groups.h, radio_settings.h,
  * app_squelch_default.h, decode_mode_flag.h and iq_capture_name.h. override_field_error() is private to session_args.cpp.
- * The last two are what amBandwidthError() and tetraRateError() of SessionArgsBuilder answer, given the app's
- * bandwidth.
+ * The last five are what SessionArgsBuilder answers once it has read the app's settings: amBandwidthError(),
+ * tetraRateError() and keyError(), then preflightError() and build() for a start that it has resolved.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_SESSION_ARGS_NEXT_H_
 #define DSD_NEO_SRC_UI_QT_SESSION_ARGS_NEXT_H_
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -90,11 +91,18 @@ QStringList session_args_recording_decode_flags();
 int session_args_effective_bandwidth_khz(const QString& decodeFlag, const QString& sourceType, int systemKhz,
                                          int prefsKhz);
 
+QStringList session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs,
+                               dsd_session::SessionArgsError* error, QString* message = nullptr,
+                               SessionArgsFault* fault = nullptr);
 dsd_session::SessionArgsError session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs,
                                                            QString* message = nullptr);
+QString session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs);
+QString session_args_error_owner(dsd_session::SessionArgsError error, const QVariantMap& system,
+                                 const SessionArgPrefs& prefs);
 QString session_args_field_name(dsd_session::SessionArgsField field);
 QString session_args_structure_text(const SessionArgsFault& fault, const QString& name, bool instruction);
 bool session_args_argv_sound(const QStringList& args);
+QByteArray session_args_dmr_channels_csv(const QVariantMap& system);
 dsd_session::SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
 QString session_args_search_resume_error(const QVariantList& ranges, const QVariantMap& runningSource);
 
@@ -109,6 +117,11 @@ QString session_args_error_code(dsd_session::SessionArgsError error);
 
 QString am_bandwidth_error(const QString& sourceType, int systemKhz, int prefsKhz);
 QString tetra_rate_error(const QString& decodeFlag, const QString& sourceType, int systemKhz, int prefsKhz);
+QString key_error(const QString& type, const QString& value, const QString& csvPath, int force,
+                  const QString& protocol);
+QVariantMap preflight_error(const QVariantMap& input, const SessionArgPrefs& prefs);
+QVariantMap verdict(dsd_session::SessionArgsError error, const QVariantMap& input, const SessionArgPrefs& prefs,
+                    const QString& profileError, const SessionArgsFault& fault);
 
 } // namespace dsd_qt::next
 

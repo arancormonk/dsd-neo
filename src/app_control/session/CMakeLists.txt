@@ -10,6 +10,7 @@ target_sources(
         option_walk.cpp
         receiver_fields.cpp
         session_message.cpp
+        start_args.cpp
         start_checks.cpp
         system_fields.cpp
         text_rules.cpp

@@ -44,12 +44,11 @@ input_spec(const Text& input) {
 Refusal
 stream_refusal(const Text& input, MessageId iq_stream, MessageId if_audio) {
     const std::string spec = input_spec(input);
-    switch (dsd_opts_audio_in_dev_fixed_stream_kind(spec.c_str())) {
-        case DSD_FIXED_STREAM_IQ: return {SessionArgsError::FixedStreamInput, {iq_stream, {}}};
-        case DSD_FIXED_STREAM_IF_AUDIO: return {SessionArgsError::FixedStreamInput, {if_audio, {}}};
-        case DSD_FIXED_STREAM_NONE:
-        default: return {};
+    const dsd_fixed_stream_kind kind = dsd_opts_audio_in_dev_fixed_stream_kind(spec.c_str());
+    if (kind == DSD_FIXED_STREAM_NONE) {
+        return {};
     }
+    return {SessionArgsError::FixedStreamInput, {kind == DSD_FIXED_STREAM_IF_AUDIO ? if_audio : iq_stream, {}}};
 }
 
 /* The first -i in @p options that names a stream. */
@@ -246,6 +245,37 @@ extras_then_flag(const SystemInput& system, const StartPrefs& prefs) {
     return system.extra_args + u' ' + prefs.extra_args + u' ' + system.decode_flag.text;
 }
 
+/* What the extra options, and the decode flag with them, may not hold. */
+Refusal
+extra_refusal(const SystemInput& system, const StartPrefs& prefs) {
+    const Text options = extras_then_flag(system, prefs);
+    if (!extra_safe(options)) {
+        return {SessionArgsError::UnsafeOption, {}};
+    }
+    if (extra_incomplete(system.extra_args) || extra_incomplete(prefs.extra_args)) {
+        return {SessionArgsError::ExtraIncomplete, {}};
+    }
+    Refusal refusal = stream_option_refusal(options);
+    if (refusal.error == SessionArgsError::None) {
+        refusal.error = capture_extra_error(options);
+    }
+    if (refusal.error == SessionArgsError::None) {
+        refusal.error = recording_extra_error(options, prefs.record_calls, prefs.recording_unavailable);
+    }
+    if (refusal.error == SessionArgsError::None && prefs.desktop_window) {
+        refusal.error = window_extra_error(options);
+    }
+    return refusal;
+}
+
+/* Confirmed radio settings that hold what they may, and whose decode flag is the system's. */
+bool
+radio_settings_fit(const SystemInput& system) {
+    const OptionalText& flag = system.radio.decode_flag;
+    return radio_settings_valid(system.radio)
+           && (!flag.present || (system.decode_flag.present && flag.text == system.decode_flag.text));
+}
+
 /* @p hz in MHz with six decimals. */
 Text
 megahertz(std::uint32_t hz) {
@@ -260,11 +290,52 @@ range_hz(const OptionalReal& mhz) {
     return mhz.valid && hz >= 1.0 && hz <= 4294967295.0 ? static_cast<std::uint32_t>(std::llround(hz)) : 0U;
 }
 
+/* Whether the app's extra options are what is to be mended about @p error. */
+bool
+app_extras_at_fault(SessionArgsError error, const TypedStart& start) {
+    if (error == SessionArgsError::FixedStreamInput) {
+        /* The stream that is named is the first: the system's own come before the app's. */
+        return stream_option_refusal(start.system.extra_args).error == SessionArgsError::None
+               && stream_option_refusal(start.prefs.extra_args).error != SessionArgsError::None;
+    }
+    if (error == SessionArgsError::IqCaptureFile) {
+        return capture_refusal(start.system, start.prefs).message.id == MessageId::IqCaptureInAppExtras;
+    }
+    /* They are when they alone are refused so, whatever the system's say. */
+    return extra_refusal(SystemInput(), start.prefs).error == error;
+}
+
 } // namespace
 
 bool
 is_radio(const Text& source) {
     return source == u"usb" || source == u"airspy" || source == u"rtltcp";
+}
+
+Refusal
+build_refusal(const SystemInput& system, const StartPrefs& prefs) {
+    Refusal refusal{app_receiver_error(system, prefs), {}};
+    if (refusal.error == SessionArgsError::None) {
+        refusal = extra_refusal(system, prefs);
+    }
+    if (refusal.error == SessionArgsError::None) {
+        refusal = stream_file_refusal(system);
+    }
+    if (refusal.error == SessionArgsError::None) {
+        refusal = capture_refusal(system, prefs);
+    }
+    if (refusal.error != SessionArgsError::None) {
+        return refusal;
+    }
+    if (!prefs.iq_capture_path.empty() && prefs.iq_capture_max_mb <= 0) {
+        return {SessionArgsError::IqCaptureRequest, {}};
+    }
+    return radio_settings_fit(system) ? source_refusal(system, prefs) : Refusal{SessionArgsError::UnsafeOption, {}};
+}
+
+Message
+refusal_message(const Refusal& refusal) {
+    return refusal.message.id != MessageId::None ? refusal.message : error_message(refusal.error);
 }
 
 Refusal
@@ -282,6 +353,23 @@ preflight(const SystemInput& system, const StartPrefs& prefs) {
         refusal = capture_refusal(start.system, start.prefs);
     }
     return refusal.error == SessionArgsError::None ? source_refusal(start.system, start.prefs) : refusal;
+}
+
+const char*
+refusal_owner(SessionArgsError error, const SystemInput& system, const StartPrefs& prefs) {
+    switch (error) {
+        case SessionArgsError::None: return "";
+        case SessionArgsError::ReceiverDamaged: return "receiver";
+        case SessionArgsError::Endpoint:
+        case SessionArgsError::RtlSerial:
+        case SessionArgsError::AirspySerial:
+        case SessionArgsError::AirspySettings: return system.tuner.app_receiver ? "receiver" : "item";
+        case SessionArgsError::ReceiverOptionAppExtras:
+        case SessionArgsError::ReceiverArgsAppExtras: return "appExtras";
+        case SessionArgsError::ExtraStructure:
+            return try_start(system, prefs).fault.field == SessionArgsField::AppExtras ? "appExtras" : "item";
+        default: return app_extras_at_fault(error, typed_start(system, prefs)) ? "appExtras" : "item";
+    }
 }
 
 Message

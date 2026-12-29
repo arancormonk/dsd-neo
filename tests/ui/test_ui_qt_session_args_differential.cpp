@@ -36,10 +36,12 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -49,6 +51,7 @@
 #include "app_receiver.h"
 #include "app_squelch_default.h"
 #include "decode_mode_flag.h"
+#include "decryption_profile_provider.h"
 #include "iq_capture_name.h"
 #include "radio_settings.h"
 #include "session_args.h"
@@ -379,6 +382,14 @@ compare_rates(const live::SessionArgsBuilder& builder, int app_khz, const QStrin
     same_sentence(builder.amBandwidthError(source, system_khz), next::am_bandwidth_error(source, system_khz, app_khz));
 }
 
+/* What a build or a preflight answers, over what the caller had there before. */
+struct Answer {
+    QStringList args;
+    SessionArgsError error = SessionArgsError::Ppm;
+    QString message = QStringLiteral("before");
+    live::SessionArgsFault fault = {SessionArgsField::DecodeFlag, QStringLiteral("before")};
+};
+
 void
 same_structure_text(const live::SessionArgsFault& fault, const QString& name) {
     const QString text = live::session_args_structure_text(fault, name, false);
@@ -389,41 +400,98 @@ same_structure_text(const live::SessionArgsFault& fault, const QString& name) {
     g_sentences.insert(whole.mid(text.size() + 1));
 }
 
-/* The preflight of @p start. The sentence stays as it was when there is no closer one. */
 void
-compare_preflight(const StartCase& start) {
-    g_subject = QStringLiteral("preflight");
-    g_start = &start;
-    QString message = QStringLiteral("before");
-    QString next_message = message;
-    same_refusal(live::session_args_preflight_error(start.system, start.prefs, &message),
-                 next::session_args_preflight_error(start.system, start.prefs, &next_message));
-    check(message == next_message);
-    if (message != QLatin1String("before")) {
-        g_sentences.insert(message);
-    }
-    check(live::session_args_preflight_error(start.system, start.prefs)
-          == next::session_args_preflight_error(start.system, start.prefs));
-    g_start = nullptr;
+same_owner(SessionArgsError error, const StartCase& start) {
+    check(live::session_args_error_owner(error, start.system, start.prefs)
+          == next::session_args_error_owner(error, start.system, start.prefs));
 }
 
-/* The same, and everything else there is to ask of a start. What the window's build says of it. */
-SessionArgsError
+/* The build and the preflight of @p start; the build's answer. */
+Answer
+compare_build(const StartCase& start) {
+    g_subject = QStringLiteral("build");
+    g_start = &start;
+    Answer current;
+    Answer candidate;
+    current.args =
+        live::session_args_build(start.system, start.prefs, &current.error, &current.message, &current.fault);
+    candidate.args =
+        next::session_args_build(start.system, start.prefs, &candidate.error, &candidate.message, &candidate.fault);
+    same_refusal(current.error, candidate.error);
+    check(current.args == candidate.args);
+    check(current.message == candidate.message);
+    check(current.fault.field == candidate.fault.field && current.fault.detail == candidate.fault.detail);
+    if (current.message != QLatin1String("before")) {
+        g_sentences.insert(current.message);
+    }
+
+    g_subject = QStringLiteral("preflight");
+    Answer asked;
+    Answer next_asked;
+    asked.error = live::session_args_preflight_error(start.system, start.prefs, &asked.message);
+    next_asked.error = next::session_args_preflight_error(start.system, start.prefs, &next_asked.message);
+    same_refusal(asked.error, next_asked.error);
+    check(asked.message == next_asked.message);
+    same_owner(current.error, start);
+    same_owner(asked.error, start);
+    g_start = nullptr;
+    return current;
+}
+
+/* The plan's own receiver in the place of the system's, field by field: the bridge writes only some of them. */
+void
+compare_applied(const StartCase& start) {
+    const live::AppReceiver& receiver = start.prefs.appReceiver;
+    dsd_session::AppReceiver plan;
+    plan.kind = live::to_text(receiver.kind);
+    plan.rtl_serial = live::to_text(receiver.rtlSerial);
+    plan.host = live::to_text(receiver.host);
+    plan.port = receiver.port;
+    plan.airspy = live::system_input({{"airspy", receiver.airspy}}).tuner.airspy;
+    plan.damaged = receiver.damaged;
+    dsd_session::TunerInput tuner = live::system_input(start.system).tuner;
+    (void)dsd_session::apply_app_receiver(&tuner, plan);
+    const dsd_session::TunerInput current =
+        live::system_input(live::session_args_apply_app_receiver(start.system, receiver)).tuner;
+    check(current.source == tuner.source && current.source_is_text == tuner.source_is_text);
+    check(current.host == tuner.host && current.rtl_serial == tuner.rtl_serial && current.ppm == tuner.ppm);
+    check(current.port.valid == tuner.port.valid && current.port.number == tuner.port.number);
+    check(current.bias_tee.is_bool == tuner.bias_tee.is_bool && current.bias_tee.on == tuner.bias_tee.on);
+    check(current.bias_tee.number.valid == tuner.bias_tee.number.valid);
+    check(current.bias_tee.number.value == tuner.bias_tee.number.value);
+    check(current.gain_db.valid == tuner.gain_db.valid && current.gain_db.value == tuner.gain_db.value);
+    check(current.bandwidth_khz.valid == tuner.bandwidth_khz.valid);
+    check(current.bandwidth_khz.value == tuner.bandwidth_khz.value);
+    check(current.freq_mhz == tuner.freq_mhz);
+    check(current.app_receiver == tuner.app_receiver);
+    check(current.airspy.serial_is_text == tuner.airspy.serial_is_text);
+    check(current.airspy.gain_mode == tuner.airspy.gain_mode);
+    for (std::size_t i = 0; i < dsd_session::kAirspyKeyCount; ++i) {
+        check(current.airspy.settings[i].present == tuner.airspy.settings[i].present);
+        check(current.airspy.settings[i].text == tuner.airspy.settings[i].text);
+    }
+}
+
+/* The same, and everything else there is to ask of a start. */
+Answer
 compare_start(const StartCase& start) {
-    compare_preflight(start);
+    const Answer built = compare_build(start);
     g_subject = QStringLiteral("rest");
     g_start = &start;
-    SessionArgsError error = SessionArgsError::None;
-    live::SessionArgsFault fault;
-    (void)live::session_args_build(start.system, start.prefs, &error, nullptr, &fault);
-    if (error == SessionArgsError::ExtraStructure) {
-        same_structure_text(fault, start.system.value("name").toString());
+    if (built.error == SessionArgsError::ExtraStructure) {
+        same_structure_text(built.fault, start.system.value("name").toString());
     }
     /* What the decoder's own check would refuse too. */
     StartCase unchecked = start;
     unchecked.prefs.checkStructure = false;
     const QStringList args = live::session_args_build(unchecked.system, unchecked.prefs, nullptr);
+    check(args == next::session_args_build(unchecked.system, unchecked.prefs, nullptr));
+    /* A sentence that nobody asks for. */
+    check(live::session_args_preflight_error(start.system, start.prefs)
+          == next::session_args_preflight_error(start.system, start.prefs));
     same_answer("sound", live::session_args_argv_sound(args), next::session_args_argv_sound(args));
+    check(live::session_args_saved_row_error(start.system, start.prefs)
+          == next::session_args_saved_row_error(start.system, start.prefs));
 
     const QVariantMap applied = live::session_args_apply_app_receiver(start.system, start.prefs.appReceiver);
     same_map(applied, next::session_args_apply_app_receiver(start.system, start.prefs.appReceiver));
@@ -436,8 +504,9 @@ compare_start(const StartCase& start) {
     }
     same_map(live::session_args_start_receiver(start.system, start.prefs),
              next::session_args_start_receiver(start.system, start.prefs));
+    compare_applied(start);
     g_start = nullptr;
-    return error;
+    return built;
 }
 
 void
@@ -459,6 +528,70 @@ compare_ranges(const QVariantList& ranges) {
         check(live::session_args_search_resume_error(ranges, running)
               == next::session_args_search_resume_error(ranges, running));
     }
+}
+
+/* Stands in for the stored decryption profiles. */
+class Profiles : public live::DecryptionProfileProvider {
+  public:
+    QVariantMap
+    configuration(const QString& uid, QString* error) const override {
+        if (uid == QLatin1String("files")) {
+            return {{"decryptionProtocol", "p25"}, {"keysHexCsvPath", "a.csv"}, {"decryptionForce", 1}};
+        }
+        if (uid == QLatin1String("other protocol")) {
+            return {{"decryptionProtocol", "ysf"}};
+        }
+        if (uid == QLatin1String("damaged")) {
+            return {{"decryptionVendorArgs", QStringList{"-9", "99999"}}};
+        }
+        *error = uid == QLatin1String("missing") ? QStringLiteral("There is no such profile.") : QString();
+        return {};
+    }
+};
+
+/* @p input with its decryption profile, as the builder reads it; false with @p refusal when it has none to give. */
+bool
+add_profile(QVariantMap* input, QString* refusal) {
+    const QString uid = input->value("decryptionProfileUid").toString();
+    if (uid.isEmpty()) {
+        return true;
+    }
+    const QVariantMap profile = Profiles().configuration(uid, refusal);
+    for (auto it = profile.cbegin(); it != profile.cend(); ++it) {
+        input->insert(it.key(), *it);
+    }
+    return !profile.isEmpty();
+}
+
+/* What the window's builder, with the app's settings @p app, tells QML of a start of @p system. */
+void
+compare_builder(const live::SessionArgsBuilder& builder, const live::AppPrefs& app, const QVariantMap& system) {
+    StartCase start;
+    start.prefs = live::session_args_prefs(&app);
+    start.system = next::session_args_apply_app_receiver(system, start.prefs.appReceiver);
+    g_subject = QStringLiteral("builder");
+    g_start = &start;
+    same_map(builder.preflightError(system), next::preflight_error(start.system, start.prefs));
+    same_map(builder.startReceiver(system), next::session_args_start_receiver(system, start.prefs));
+
+    QVariantMap with_profile = start.system;
+    QString profile_error;
+    live::SessionArgsFault fault;
+    SessionArgsError error = SessionArgsError::KeyType;
+    if (add_profile(&with_profile, &profile_error)) {
+        (void)next::session_args_build(with_profile, start.prefs, &error, nullptr, &fault);
+    }
+    same_map(builder.build(system), next::verdict(error, start.system, start.prefs, profile_error, fault));
+
+    QVariantMap saved = system;
+    QString row_error;
+    if (add_profile(&saved, &row_error)) {
+        row_error = next::session_args_saved_row_error(saved, start.prefs);
+    } else if (row_error.isEmpty()) {
+        row_error = next::session_args_error_text(SessionArgsError::KeyType);
+    }
+    check(builder.savedRowError(system) == row_error);
+    g_start = nullptr;
 }
 
 /* ---- Known cases ---- */
@@ -884,15 +1017,48 @@ test_faulty_starts() {
     for (qsizetype i = 0; i < faults.size(); ++i) {
         const StartCase& fault = faults.at(i);
         const StartCase start = with_fault(sound, fault);
-        const SessionArgsError error = compare_start(start);
+        const SessionArgsError error = compare_start(start).error;
         g_subject = QStringLiteral("another refusal than the one meant: ") + live::session_args_error_text(error)
                     + written_out(start);
         check(error == fault.error);
+        for (int value = 0; value <= static_cast<int>(dsd_session::SessionArgsErrorLast) + 1; ++value) {
+            g_subject = QStringLiteral("owner of refusal ") + QString::number(value);
+            same_owner(static_cast<SessionArgsError>(value), start);
+        }
         for (qsizetype j = i + 1; j < faults.size() && j <= i + 12; ++j) {
             /* In both orders: where they set the same field, the second one's stays. */
-            compare_preflight(with_fault(start, faults.at(j)));
-            compare_preflight(with_fault(with_fault(sound, faults.at(j)), fault));
+            (void)compare_build(with_fault(start, faults.at(j)));
+            (void)compare_build(with_fault(with_fault(sound, faults.at(j)), fault));
         }
+    }
+}
+
+/* A start says who mends a fault of the receiver it ran on, so it is asked of the system the app receiver is in. */
+void
+test_receiver_owners() {
+    const struct {
+        SessionArgsError error;
+        const char* kind;
+        const char* host;
+        const char* serial;
+        QVariantMap airspy;
+    } receivers[] = {{SessionArgsError::Endpoint, "rtltcp", "a b", "", {}},
+                     {SessionArgsError::RtlSerial, "usb", "", "a:b", {}},
+                     {SessionArgsError::AirspySerial, "airspy", "", "", {{"serial", "5"}}},
+                     {SessionArgsError::AirspySettings, "airspy", "", "", {{"sample_rate", "10000001"}}}};
+
+    for (const auto& receiver : receivers) {
+        StartCase start;
+        start.system = sound_system("usb");
+        start.prefs.appReceiver.kind = receiver.kind;
+        start.prefs.appReceiver.host = receiver.host;
+        start.prefs.appReceiver.rtlSerial = receiver.serial;
+        start.prefs.appReceiver.airspy = receiver.airspy;
+        check(compare_start(start).error == receiver.error);
+        start.system = live::session_args_apply_app_receiver(start.system, start.prefs.appReceiver);
+        check(compare_start(start).error == receiver.error);
+        g_subject = QStringLiteral("owner of the receiver's fault");
+        check(live::session_args_error_owner(receiver.error, start.system, start.prefs) == QLatin1String("receiver"));
     }
 }
 
@@ -914,12 +1080,27 @@ test_special_starts() {
             (void)compare_start(start);
         }
     }
+    /* The plan's own defaults are the window's. */
+    StartCase full;
+    full.system = sound_system("usb");
+    full.prefs.recordCalls = true;
+    full.prefs.recordingFolder = QStringLiteral("/calls");
+    dsd_session::StartPrefs defaults;
+    defaults.record_calls = true;
+    defaults.recording_folder = u"/calls";
+    const std::vector<dsd_session::Text> args =
+        dsd_session::build_start(live::system_input(full.system), defaults).args;
+    QStringList next_args;
+    std::transform(args.begin(), args.end(), std::back_inserter(next_args), live::to_qstring);
+    check(compare_build(full).args == next_args);
     /* One of a running session is not the next start's, and an empty one is none. */
-    const QStringList profile{"--profile", "b"};
-    check(live::session_args_argv_sound(profile) && next::session_args_argv_sound(profile));
+    StartCase start;
+    start.system = sound_system("usb");
+    start.prefs.extraArgs = QStringLiteral("--profile b");
+    check(compare_build(start).error == SessionArgsError::None);
     config(DSD_ENV_LAYER_SESSION, "e.ini");
     config(DSD_ENV_LAYER_HOST, "");
-    check(!live::session_args_argv_sound(profile) && !next::session_args_argv_sound(profile));
+    check(compare_build(start).error == SessionArgsError::ExtraStructure);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     config(DSD_ENV_LAYER_HOST, nullptr);
 }
@@ -963,6 +1144,87 @@ test_ranges() {
         }
     }
     compare_ranges({});
+}
+
+void
+test_channel_files() {
+    const auto compare = [](const QVariant& channels) {
+        g_subject = QStringLiteral("channels of type ") + QLatin1String(channels.typeName());
+        const QVariantMap system{{"dmrChannels", channels}};
+        check(live::session_args_dmr_channels_csv(system) == next::session_args_dmr_channels_csv(system));
+    };
+    for (const QVariant& value : typed_values()) {
+        compare(value);
+        compare(QVariantList{QVariantMap{{"lpcn", 7}, {"hz", value}}, QVariantMap{{"lpcn", value}, {"hz", 0}}});
+    }
+    compare(QVariantList{QVariantMap{{"lpcn", 40}, {"hz", 451137500}}, QVariantMap{{"lpcn", 3}, {"hz", 4294967295LL}},
+                         QVariantMap{{"lpcn", 40}, {"hz", 1}}});
+}
+
+void
+test_key_fields() {
+    const live::SessionArgsBuilder builder(nullptr);
+    for (const QString& type : key_types()) {
+        for (const char* value :
+             {"", "5", "256", "1234567890", "12345678\uFB00", "\u00DF\u00DF\u00DF\u00DF\u00DF", "00"}) {
+            const QString key = QString::fromUtf8(value);
+            for (const char* file : {"", "keys.csv"}) {
+                for (const int force : {-1, 0, 2, 3}) {
+                    for (const char* protocol : {"", "p25", "nxdn"}) {
+                        g_subject = QStringList{"key fields", type, key, file, protocol}.join(QLatin1Char(' '));
+                        same_sentence(builder.keyError(type, key, file, force, protocol),
+                                      next::key_error(type, key, file, force, protocol));
+                    }
+                }
+            }
+        }
+    }
+}
+
+void
+test_builder() {
+    live::AppPrefs prefs;
+    live::SessionArgsBuilder builder(&prefs);
+    Profiles profiles;
+    builder.setDecryptionProfiles(&profiles);
+    StartCase sound;
+    sound.system = sound_system("usb");
+    QList<QVariantMap> systems{sound.system, sound_system("file")};
+    for (const char* profile : {"files", "other protocol", "damaged", "missing", "silent"}) {
+        systems << sound.system;
+        systems.last().insert("decryptionProfileUid", profile);
+    }
+    QList<QVariantMap> faulty;
+    for (const StartCase& fault : faulty_starts()) {
+        faulty << with_fault(sound, fault).system;
+    }
+    /* The settings a start reads, each away from its default. */
+    prefs.setGainDb(20);
+    prefs.setPpm(3);
+    prefs.setBiasTee(true);
+    prefs.setHangtimeSec(3.5);
+    const QVariantMap receiver{{"kind", "airspy"},
+                               {"airspy", QVariantMap{{"gain_mode", "Manual"}, {"bias_tee", "on"}}}};
+    for (const bool desktop : {false, true}) {
+        live::session_args_set_desktop_window(desktop);
+        live::use_computer_words(desktop);
+        check(dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", desktop ? "d.ini" : nullptr) == 0);
+        for (const bool replaced : {false, true}) {
+            check(prefs.setAppReceiver(replaced ? receiver : QVariantMap{{"kind", ""}}));
+            for (const char* extras : {"", "-N", "--bogus", "-i ifaudio", "-i a.iq", "--profile b", "-F"}) {
+                prefs.setExtraArgs(extras);
+                for (const QVariantMap& system : systems) {
+                    compare_builder(builder, prefs, system);
+                }
+            }
+            for (const QVariantMap& system : faulty) {
+                compare_builder(builder, prefs, system);
+            }
+        }
+    }
+    live::session_args_set_desktop_window(false);
+    live::use_computer_words(false);
+    check(dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr) == 0);
 }
 
 /* ---- Every code unit ---- */
@@ -1040,9 +1302,13 @@ test_random_cases() {
         const QStringList fields{draw(2) == 0 ? one_of(flags()) : random_options(), random_options(), random_options()};
         compare_typed_fields(fields.at(0), fields.at(1), fields.at(2));
     }
-    for (int i = 0; i < 600; ++i) {
-        (void)compare_start(random_start());
+    constexpr int kStarts = 600;
+    int built = 0;
+    for (int i = 0; i < kStarts; ++i) {
+        built += compare_start(random_start()).args.isEmpty() ? 0 : 1;
     }
+    g_subject = QStringLiteral("random starts that give arguments: ") + QString::number(built);
+    check(built >= kStarts / 3);
 }
 
 /* ---- What the cases reached ---- */
@@ -1059,36 +1325,14 @@ reached(MessageId id) {
     });
 }
 
-/* The refusals of the numbers, the keys and the typed options. Until the plan builds a start, only the table of the
-   refusals' own sentences has them. */
-constexpr MessageId kNotReached[] = {MessageId::Ppm,
-                                     MessageId::Hangtime,
-                                     MessageId::KeyType,
-                                     MessageId::KeyBasic,
-                                     MessageId::KeyHex,
-                                     MessageId::KeyRc4,
-                                     MessageId::KeyScrambler,
-                                     MessageId::KeyM17Scrambler,
-                                     MessageId::KeyM17Aes,
-                                     MessageId::KeyConflict,
-                                     MessageId::ForceKey,
-                                     MessageId::UnsafeOption,
-                                     MessageId::ExtraIncomplete,
-                                     MessageId::ProfileProtocol,
-                                     MessageId::ExtraStructure,
-                                     MessageId::ProfileArguments,
-                                     MessageId::IqCaptureRequest};
-
-/* Each sentence was given or stands on the list, never both, and each yes or no rule said yes and no. Every refusal has
-   a sentence of its own, so none is missed either. */
+/* Each sentence was given, and each yes or no rule said yes and no. Every refusal has a sentence of its own, so none is
+   missed either. */
 void
 test_everything_was_reached() {
     for (int value = 1; value <= static_cast<int>(dsd_session::MessageIdLast); ++value) {
         const auto id = static_cast<MessageId>(value);
-        g_subject = QStringLiteral("never given, or given though listed: ")
-                    + QString::fromUtf8(dsd_session::message_source(id));
-        const bool listed = std::find(std::begin(kNotReached), std::end(kNotReached), id) != std::end(kNotReached);
-        check(reached(id) != listed);
+        g_subject = QStringLiteral("never given: ") + QString::fromUtf8(dsd_session::message_source(id));
+        check(reached(id));
     }
     for (const auto& answers : g_answers) {
         g_subject = QStringLiteral("always the same answer: ") + QString::fromStdString(answers.first);
@@ -1105,6 +1349,8 @@ main(int argc, char** argv) {
     QCoreApplication::setApplicationName(
         QStringLiteral("dsd-neo-session-args-differential-%1").arg(QCoreApplication::applicationPid()));
     dsd_test_qt_isolate_paths(); /* AppPrefs' settings */
+    /* What the machine has set is no part of any case. */
+    check(dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr) == 0);
     test_error_table();
     test_receivers();
     test_airspy_settings();
@@ -1119,9 +1365,13 @@ main(int argc, char** argv) {
     test_capture_routes();
     test_rates();
     test_faulty_starts();
+    test_receiver_owners();
     test_special_starts();
     test_structure_texts();
     test_ranges();
+    test_channel_files();
+    test_key_fields();
+    test_builder();
     test_every_code_unit();
     test_random_cases();
     test_everything_was_reached();

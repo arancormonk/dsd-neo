@@ -32,6 +32,9 @@ bool chooses_input(const std::vector<Text>& given);
 /** @brief Whether the last -f in @p decode_flag selects @p mode, by its value's first letter as the decoder reads it. */
 bool selects_mode(const Text& decode_flag, char16_t mode);
 
+/** @brief The DSP bandwidth in kHz an input spec asks for, which the radio may round: effective_bandwidth_khz(). */
+int requested_bandwidth_khz(const Text& decode_flag, int system_khz, int app_khz);
+
 /** A start whose typed fields hold the words its arguments get of them, one space between two. Every rule below reads
     this, so that none sees a word the decoder does not. */
 struct TypedStart {
@@ -45,6 +48,14 @@ TypedStart typed_start(const SystemInput& system, const StartPrefs& prefs);
 
 /** @brief Whether @p source is a radio: an RTL-SDR, an Airspy or an rtl_tcp server. */
 bool is_radio(const Text& source);
+
+/** @brief Every refusal that comes before the numbers, the profile and the keys. */
+Refusal build_refusal(const SystemInput& system, const StartPrefs& prefs);
+
+/* ---- start_args.cpp ---- */
+
+/** @brief build_start() for its answer alone: the arguments are erased. */
+StartArgs try_start(const SystemInput& system, const StartPrefs& prefs);
 
 /* ---- argv_structure.cpp ---- */
 

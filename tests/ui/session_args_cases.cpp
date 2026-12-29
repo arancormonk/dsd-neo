@@ -84,11 +84,14 @@ flags() {
 
 const QStringList&
 squelches() {
-    static const QStringList known{
-        "",          "off",      "OFF",     "0",       "-60",      "-60.5",     "0.001",    "auto",      "auto+2",
-        "auto+3",    "auto+30",  "auto+31", "auto+03", "auto+300", "noise",     "noise+10", "noise+10 ", " off",
-        "noise+ 1",  "noise++5", "auto+",   "auto-5",  "Auto+5",   "auto+10\n", "off\n",    "off\n\n",   "\n",
-        "auto+1\n0", "-60 dB",   "1e-3",    "1e400",   "nan",      "+",         "xauto+5",  "auto+5+5",  "noise+5a"};
+    static const QStringList known{"",         "off",      "OFF",       "0",         "-60",
+                                   "-60.5",    "0.001",    "auto",      "auto+2",    "auto+3",
+                                   "auto+30",  "auto+31",  "auto+03",   "auto+300",  "auto+99999999999",
+                                   "noise",    "noise+10", "noise+10 ", " off",      "noise+ 1",
+                                   "noise++5", "auto+",    "auto-5",    "Auto+5",    "auto+10\n",
+                                   "off\n",    "off\n\n",  "\n",        "auto+1\n0", "-60 dB",
+                                   "1e-3",     "1e400",    "nan",       "+",         "xauto+5",
+                                   "auto+5+5", "noise+5a"};
     return known;
 }
 
@@ -511,6 +514,9 @@ add_sources(Starts& starts) {
             starts.list << full;
             full.system = sound_system(source);
             starts.list << full;
+            full.prefs.appReceiver.airspy = {{"serial", "0123456789ABCDEF"}, {"gain_mode", "Linearity"}};
+            full.system.insert("biasTee", true);
+            starts.list << full;
             full.prefs.appReceiver.airspy.clear();
             full.prefs.appReceiver.port = 70000;
             starts.list << full;
@@ -553,9 +559,11 @@ add_inputs_that_are_files(Starts& starts) {
         }
     }
     for (const char* input :
-         {"rtl:serial=a.iq", "RTL:0:155M:radio.iq", "\uFEFFrtl:0:a.iq", "\uFEFFRTL:0:a.iq", "pulse:a.iq", "tcp:a.iq",
-          "udp:a.iq", "m17udp:a.iq", "soapy:a.iq", "Airspy:a.iq", "./ifaudio", "a.iq"}) {
-        const QString option = QStringLiteral("-i ") + QString::fromUtf8(input);
+         {"rtl:serial=a.iq", "RTL:0:155M:radio.iq", "^rtl:0:a.iq", "^RTL:0:a.iq", "pulse:a.iq", "tcp:a.iq", "udp:a.iq",
+          "m17udp:a.iq", "soapy:a.iq", "Airspy:a.iq", "./ifaudio", "a.iq"}) {
+        /* U+FEFF for the '^': read from UTF-8, a first one would be left out. */
+        const QString option =
+            QStringLiteral("-i ") + QString::fromLatin1(input).replace(QLatin1Char('^'), QChar(0xFEFF));
         starts.add("usb", {}, option);
         starts.add("usb", {{"extraArgs", option}});
         starts.add("usb", {{"extraArgs", option}}, "-i b.wav");
@@ -578,6 +586,21 @@ add_settings(Starts& starts) {
             starts.list << start;
         }
     }
+    const QMap<QString, QString> keys{{"basic", " 5 "},         {"hex", "0x12-34:56 78 9a"},
+                                      {"rc4", "0abc"},          {"scrambler", "32767"},
+                                      {"m17Scrambler", "0a0b"}, {"m17Aes", "0123456789abcdef 0123456789ABCDEF"}};
+    for (auto it = keys.cbegin(); it != keys.cend(); ++it) {
+        starts.add("usb", {{"decodeFlag", "-fz"}, {"encKeyType", it.key()}, {"encKeyValue", *it}});
+    }
+    for (const bool hex : {false, true}) {
+        starts.add("usb", {{"keyCsvPath", "-keys.csv"}, {"keyCsvHex", hex}});
+    }
+    starts.add("airspy", {{"airspy", QVariantMap{{"serial", ""}}}});
+    starts.add("airspy", {{"name", ""}, {"freqMhz", "10"}});
+    /* What becomes of the lone half depends on the capital before it. */
+    const QString mode = QStringLiteral("M") + QChar(0xD800) + QStringLiteral("ANUAL");
+    starts.add("usb", {}).appReceiver.kind = QStringLiteral("airspy");
+    starts.list.last().prefs.appReceiver.airspy = {{"gain_mode", mode}};
     for (const char* text :
          {" ", "0", "-0", "0.05", "0.15", "0.25", "1.95", "29.95", "30", "3e1", "1e-400", "-1", "x", "nan"}) {
         starts.add("udp", {{"hangtime", text}});
@@ -609,7 +632,7 @@ add_refused_arguments(Starts& starts) {
     for (const QStringList& vendor :
          {QStringList{"--"}, QStringList{"-9", "--"}, QStringList{"--dmr-vertex-ks-csv", "--"}, QStringList{"", "-5"},
           QStringList{"--dmr-vertex-ks-csv", "--dmr-vertex-ks-csv", "-x"}, QStringList{"--dmr-vertex-ks-csv"},
-          QStringList{"-5", QStringLiteral("0A") + QChar(u'\0')}}) {
+          QStringList{"--dmr-vertex-ks-csv", ""}, QStringList{"-5", QStringLiteral("0A") + QChar(u'\0')}}) {
         for (const char* extras : {"", "x", "--bogus"}) {
             const QVariantMap fields{{"decryptionVendorArgs", vendor},
                                      {"decryptionProfileRef", "site_1"},
@@ -619,6 +642,35 @@ add_refused_arguments(Starts& starts) {
             starts.add("usb", fields).checkStructure = false;
             starts.add("usb", fields).appReceiver.kind = QStringLiteral("airspy");
         }
+    }
+    /* The same without a reference, which would be refused first: a character that cannot be read in a second word. */
+    const QString unreadable = QStringLiteral("-F --frame-log a") + QChar(u'\0');
+    const QVariantMap ended{{"decryptionVendorArgs", QStringList{"--"}}, {"dmrChanOverridesPath", "c.csv"}};
+    for (const char* field : {"decodeFlag", "extraArgs", ""}) {
+        QVariantMap fields = ended;
+        fields.insert(field, unreadable);
+        starts.add("usb", fields, *field == '\0' ? unreadable : QString());
+    }
+    /* The channels file itself is the system's, though it stands where the profile's words began. */
+    starts.add("usb", {{"decryptionVendorArgs", QStringList{"--"}},
+                       {"dmrChanOverridesPath", QStringLiteral("c") + QChar(u'\0')}});
+    /* It parts the profile's words, and those behind it are still the profile's. */
+    starts.add("usb", {{"decryptionVendorArgs", QStringList{"-9", "5", "--", QStringLiteral("a") + QChar(u'\0')}},
+                       {"dmrChanOverridesPath", "c.csv"}});
+    /* An attached value belongs to its option, and one that is not is stepped over. */
+    for (const char* option : {"--m17-aes-key=--", "--api-token=x", "--api-token", "--profile=", "--bogus=x"}) {
+        starts
+            .add("usb", {{"decryptionVendorArgs", QStringList{option, "--", "--"}}, {"dmrChanOverridesPath", "c.csv"}})
+            .checkStructure = false;
+    }
+    /* Half of a surrogate pair does not hide an option from the search for the "--". */
+    for (const char* option : {"--profile", "--bogus"}) {
+        const QStringList vendor{QChar(0xD800) + QString(option), "--", "-" + QString(QChar(0xDC00)) + "-if-hz", "--"};
+        starts.add("usb", {{"decryptionVendorArgs", vendor}, {"dmrChanOverridesPath", "c.csv"}}).checkStructure = false;
+    }
+    for (const char* field : {"keysHexCsvPath", "keysDecCsvPath", "dmrTgKeyCsvPath", "keyCsvPath"}) {
+        starts.add("usb", {{field, "a\nb"}});
+        starts.add("usb", {{field, QStringLiteral("a") + QChar(u'\0')}});
     }
     starts.add("usb", {{"decodeFlag", "-ft -- -F"}, {"dmrChanOverridesPath", "c.csv"}}).checkStructure = false;
     starts.add("usb", {{"decodeFlag", "-ft --frame-log -- -F"}, {"dmrChanOverridesPath", "c.csv"}});
@@ -652,6 +704,11 @@ add_typed_values(Starts& starts) {
         for (const char* key : {"signalSearch", "searchRanges"}) {
             starts.add("airspy", {{"signalSearch", true}, {key, value}});
         }
+    }
+    /* Ranges an Airspy cannot tune are a search's alone. */
+    const QVariantList below{QVariantMap{{"name", "Low"}, {"enabled", true}, {"startMHz", 10.0}, {"endMHz", 30.0}}};
+    for (const bool search : {false, true}) {
+        starts.add("airspy", {{"signalSearch", search}, {"searchRanges", below}});
     }
 }
 

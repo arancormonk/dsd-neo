@@ -4971,7 +4971,7 @@ add_test(
     COMMAND dsd-neo_test_app_control_session_text
 )
 
-# Its field rules, option gates, sentences and checks of a start, through its public headers.
+# Its field rules, option gates, sentences and starts, through its public headers.
 add_executable(
     dsd-neo_test_app_control_session_plan
     ui/test_app_control_session_plan.cpp

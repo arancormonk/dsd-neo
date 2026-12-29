@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "app_receiver.h"
+#include "saved_systems_model.h"
 #include "session_args.h"
 #include "session_input_qt.h"
 #include "ui_words.h"
@@ -87,9 +88,29 @@ start_config_path() {
 dsd_session::StartPrefs
 prefs_input(const SessionArgPrefs& prefs) {
     dsd_session::StartPrefs out;
+    out.gain_db = prefs.gainDb;
+    out.ppm = prefs.ppm;
     out.bandwidth_khz = prefs.bandwidthKhz;
+    out.bias_tee = prefs.biasTee;
+    out.skip_encrypted = prefs.skipEncrypted;
+    out.persist_lockouts = prefs.persistTgLockouts;
+    out.auto_ppm = prefs.autoPpm;
+    out.relaxed_crc = prefs.relaxedCrc;
+    out.hangtime_sec = prefs.hangtimeSec;
     out.extra_args = to_text(prefs.extraArgs);
+    out.squelch_default = to_text(prefs.squelchDefault);
+    out.record_calls = prefs.recordCalls;
+    out.record_unknown_only = prefs.recordUnknownOnly;
+    out.analog_max_gap_ms = prefs.analogMaxGapMs;
+    out.analog_preroll_ms = prefs.analogPrerollMs;
+    out.recording_folder = to_text(prefs.recordingFolder);
+    out.recording_unavailable = prefs.recordingUnavailable;
+    out.iq_capture_path = to_text(prefs.iqCapturePath);
+    out.iq_capture_max_mb = prefs.iqCaptureMaxMb;
     out.app_receiver = receiver_input(prefs.appReceiver);
+    out.check_structure = prefs.checkStructure;
+    out.desktop_window = prefs.desktopWindow;
+    out.config_path = start_config_path();
     return out;
 }
 
@@ -359,6 +380,31 @@ session_args_effective_bandwidth_khz(const QString& decodeFlag, const QString& s
     return dsd_session::effective_bandwidth_khz(to_text(decodeFlag), to_text(sourceType), systemKhz, prefsKhz);
 }
 
+QStringList
+session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, dsd_session::SessionArgsError* error,
+                   QString* message, SessionArgsFault* fault) {
+    using dsd_session::SessionArgsError;
+    dsd_session::StartArgs built = dsd_session::build_start(system_input(system), prefs_input(prefs));
+    const dsd_session::Refusal& refusal = built.refusal;
+    if (error != nullptr) {
+        *error = refusal.error;
+    }
+    // The other two are left alone when there is nothing to say there.
+    if (message != nullptr && refusal.message.id != dsd_session::MessageId::None) {
+        *message = shown(refusal.message);
+    }
+    if (fault != nullptr
+        && (refusal.error == SessionArgsError::ExtraStructure || refusal.error == SessionArgsError::ProfileArguments)) {
+        *fault = {built.fault.field, to_qstring(built.fault.detail)};
+    }
+    QStringList args;
+    for (const dsd_session::Text& argument : built.args) {
+        args.append(to_qstring(argument));
+    }
+    dsd_session::erase_args(&built.args);
+    return args;
+}
+
 dsd_session::SessionArgsError
 session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs, QString* message) {
     const dsd_session::Refusal refusal = dsd_session::preflight(system_input(map), prefs_input(prefs));
@@ -366,6 +412,16 @@ session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& pref
         *message = shown(refusal.message);
     }
     return refusal.error;
+}
+
+QString
+session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    return shown(dsd_session::saved_row_error(system_input(system), prefs_input(prefs)));
+}
+
+QString
+session_args_error_owner(dsd_session::SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs) {
+    return QString::fromLatin1(dsd_session::refusal_owner(error, system_input(system), prefs_input(prefs)));
 }
 
 QString
@@ -385,7 +441,19 @@ bool
 session_args_argv_sound(const QStringList& args) {
     std::vector<dsd_session::Text> given;
     std::transform(args.cbegin(), args.cend(), std::back_inserter(given), to_text);
-    return dsd_session::argv_sound(given, start_config_path());
+    const bool sound = dsd_session::argv_sound(given, start_config_path());
+    dsd_session::erase_args(&given);
+    return sound;
+}
+
+QByteArray
+session_args_dmr_channels_csv(const QVariantMap& system) {
+    std::vector<dsd_session::DmrChannel> channels;
+    for (const QVariant& row : SavedSystemsModel::validDmrChannels(system.value("dmrChannels"))) {
+        const QVariantMap entry = row.toMap();
+        channels.push_back({entry.value("lpcn").toInt(), entry.value("hz").toLongLong()});
+    }
+    return QByteArray::fromStdString(dsd_session::dmr_channels_csv(channels));
 }
 
 dsd_session::SessionArgsError
@@ -486,6 +554,73 @@ QString
 tetra_rate_error(const QString& decodeFlag, const QString& sourceType, int systemKhz, int prefsKhz) {
     return session_args_error_text(
         dsd_session::tetra_rate_error(to_text(decodeFlag), to_text(sourceType), systemKhz, prefsKhz));
+}
+
+QString
+key_error(const QString& type, const QString& value, const QString& csvPath, int force, const QString& protocol) {
+    const QString rule = session_args_key_protocol_error(protocol, type, value);
+    return rule.isEmpty() ? session_args_error_text(dsd_session::key_fields_error(system_input({
+                                {QStringLiteral("encKeyType"), type},
+                                {QStringLiteral("encKeyValue"), value},
+                                {QStringLiteral("keyCsvPath"), csvPath},
+                                {QStringLiteral("encForceKey"), force},
+                            })))
+                          : rule;
+}
+
+QVariantMap
+preflight_error(const QVariantMap& input, const SessionArgPrefs& prefs) {
+    const dsd_session::SystemInput system = system_input(input);
+    const dsd_session::StartPrefs app = prefs_input(prefs);
+    const dsd_session::Refusal refusal = dsd_session::preflight(system, app);
+    if (refusal.error == dsd_session::SessionArgsError::None) {
+        return {};
+    }
+    QVariantMap out{
+        {QStringLiteral("code"), session_args_error_code(refusal.error)},
+        {QStringLiteral("category"), QString::fromLatin1(dsd_session::refusal_owner(refusal.error, system, app))},
+        {QStringLiteral("message"), shown(dsd_session::refusal_message(refusal))}};
+    if (refusal.error == dsd_session::SessionArgsError::AmBandwidth) {
+        out.insert(QStringLiteral("bandwidthChoices"), session_args_am_bandwidth_choices());
+    }
+    return out;
+}
+
+QVariantMap
+verdict(dsd_session::SessionArgsError error, const QVariantMap& input, const SessionArgPrefs& prefs,
+        const QString& profileError, const SessionArgsFault& fault) {
+    using dsd_session::SessionArgsError;
+    QVariantMap result{{QStringLiteral("ok"), error == SessionArgsError::None},
+                       {QStringLiteral("error"), session_args_error_code(error)}};
+    if (error == SessionArgsError::ExtraStructure) {
+        const QString name = input.value("name").toString();
+        const bool extras = fault.field == dsd_session::SessionArgsField::AppExtras;
+        result.insert(QStringLiteral("errorText"), next::session_args_structure_text(fault, name, true));
+        result.insert(QStringLiteral("category"), QString::fromLatin1(extras ? "appExtras" : "item"));
+        result.insert(QStringLiteral("field"), session_args_field_name(fault.field));
+        result.insert(QStringLiteral("shortText"), next::session_args_structure_text(fault, name, false));
+        result.insert(QStringLiteral("code"), session_args_error_code(error));
+        result.insert(QStringLiteral("detail"), fault.detail);
+        return result;
+    }
+    // The preflight's closer sentence, when it refuses the start for the same reason.
+    const dsd_session::SystemInput system = system_input(input);
+    const dsd_session::StartPrefs app = prefs_input(prefs);
+    dsd_session::Refusal refusal = dsd_session::preflight(system, app);
+    if (refusal.error != error) {
+        refusal = {error, {}};
+    }
+    result.insert(QStringLiteral("errorText"), shown(dsd_session::refusal_message(refusal)));
+    result.insert(QStringLiteral("category"), QString::fromLatin1(dsd_session::refusal_owner(error, system, app)));
+    if (error == SessionArgsError::AmBandwidth) {
+        result.insert(QStringLiteral("bandwidthChoices"), session_args_am_bandwidth_choices());
+    }
+    const bool profile = error == SessionArgsError::ProfileProtocol || error == SessionArgsError::ProfileArguments;
+    const QString profile_text = profile ? session_args_error_text(error) : profileError;
+    if (error != SessionArgsError::None && !profile_text.isEmpty()) {
+        result.insert(QStringLiteral("profileError"), profile_text);
+    }
+    return result;
 }
 
 } // namespace dsd_qt::next

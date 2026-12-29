@@ -299,9 +299,14 @@ capture_decode_flags() {
 }
 
 int
-effective_bandwidth_khz(const Text& decode_flag, const Text& source, int system_khz, int app_khz) {
+requested_bandwidth_khz(const Text& decode_flag, int system_khz, int app_khz) {
     const int fallback = selects_mode(decode_flag, u'T') ? DSD_TETRA_DSP_BW_KHZ : app_khz;
-    return dsp_bandwidth_khz(source, system_khz > 0 ? system_khz : fallback);
+    return system_khz > 0 ? system_khz : fallback;
+}
+
+int
+effective_bandwidth_khz(const Text& decode_flag, const Text& source, int system_khz, int app_khz) {
+    return dsp_bandwidth_khz(source, requested_bandwidth_khz(decode_flag, system_khz, app_khz));
 }
 
 SessionArgsError

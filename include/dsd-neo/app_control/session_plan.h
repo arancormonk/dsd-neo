@@ -5,8 +5,8 @@
 
 /**
  * @file
- * @brief The start of a saved system: whether its receiver and its input can start, whether the decoder takes the built
- * arguments, and what the typed options may hold: the decode flag, a system's own extra options and the app's.
+ * @brief The start of a saved system: whether it can start, the arguments the decoder gets, and what the typed options
+ * may hold: the decode flag, a system's own extra options and the app's.
  *
  * Nothing here opens, writes or reads a file or the environment. Options are read as the decoder reads its command line,
  * so another option's value is never taken for an option ("-c -7" does not name a folder), and nothing after a "--" that
@@ -17,6 +17,7 @@
 #ifndef DSD_NEO_APP_CONTROL_SESSION_PLAN_H
 #define DSD_NEO_APP_CONTROL_SESSION_PLAN_H
 
+#include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <string>
@@ -38,11 +39,43 @@ struct AppReceiver {
     bool damaged = false;
 };
 
-/** The app's own settings that a start is judged by. */
+constexpr const char16_t* kDefaultSquelch = u"noise+10";
+constexpr int kDefaultMaxGapMs = 200;
+constexpr int kDefaultPrerollMs = 200;
+
+/** The app's own settings, which fill what a system leaves open, and what one start adds to them. */
 struct StartPrefs {
+    int gain_db = 30;
+    int ppm = 0;
     int bandwidth_khz = 48;
+    bool bias_tee = false;
+    bool skip_encrypted = true;
+    bool persist_lockouts = true;
+    bool auto_ppm = false;
+    bool relaxed_crc = false;
+    double hangtime_sec = 2.0;
     Text extra_args;
+    /** What squelch_default_valid() takes. Anything else runs as kDefaultSquelch. */
+    Text squelch_default = kDefaultSquelch;
+    bool record_calls = false;
+    bool record_unknown_only = false;
+    int analog_max_gap_ms = kDefaultMaxGapMs;
+    int analog_preroll_ms = kDefaultPrerollMs;
+    /** The folder the call recordings go to; empty for a start that names none. */
+    Text recording_folder;
+    /** There is no storage for call recordings. */
+    bool recording_unavailable = false;
+    /** The file this start records I/Q to, and how large it gets; empty for a start that records none. */
+    Text iq_capture_path;
+    int iq_capture_max_mb = 0;
     AppReceiver app_receiver;
+    /** Whether the built arguments are checked as the decoder checks them. A row about to be saved is not: that is the
+        start's to do, with the app's extra options as they are then. */
+    bool check_structure = true;
+    /** The host is a desktop window, whose own options no field may name (window_extra_error()). */
+    bool desktop_window = false;
+    /** DSD_NEO_CONFIG as the decoder will read it, for a typed --profile; empty for none. */
+    std::string config_path;
 };
 
 /* ---- A whole start ---- */
@@ -54,16 +87,52 @@ struct Refusal {
     Message message;
 };
 
+/** @brief The sentence @p refusal shows: the closer one if it has one, else the refusal's own. */
+Message refusal_message(const Refusal& refusal);
+
+/** What build_start() gives: the arguments without the program's name, or why there are none. */
+struct StartArgs {
+    std::vector<Text> args;
+    Refusal refusal;
+    /** For ExtraStructure alone. */
+    ArgvFault fault;
+};
+
+/** @brief The arguments @p system starts with. They hold its keys: never show or store them, and erase_args() them after use.
+ * The library erases those it drops and the copy its parser reads, not every shorter-lived text: the keys stay in
+ * @p system for as long as its owner keeps it. */
+StartArgs build_start(const SystemInput& system, const StartPrefs& prefs);
+
 /** @brief Why @p system cannot start, as far as its receiver, its input and what they can decode tell: what is asked
- * before a receiver is touched. */
+ * before a receiver is touched. build_start() refuses each of these too. */
 Refusal preflight(const SystemInput& system, const StartPrefs& prefs);
 
-/** @brief Whether the decoder takes @p args, built arguments that were changed since. @p config_path:
- * DSD_NEO_CONFIG as the decoder will read it, for a --profile; empty for none. */
+/** @brief Why @p system would not start as it is saved, on its own receiver and whatever the app receiver is; None when
+ * it would. */
+Message saved_row_error(SystemInput system, StartPrefs prefs);
+
+/** @brief Who mends the refusal @p error of a start of @p system: "receiver" for the app receiver, "appExtras" for the
+ * app's extra options, else "item", the system itself; "" for None. @p system is the one the refused start ran on: with
+ * an app receiver, as apply_app_receiver() left it, or a fault of that receiver is taken for the system's. */
+const char* refusal_owner(SessionArgsError error, const SystemInput& system, const StartPrefs& prefs);
+
+/** @brief Overwrites the text of @p args, which can hold keys, and empties the list. */
+void erase_args(std::vector<Text>* args);
+
+/** @brief Whether the decoder takes @p args, built arguments that were changed since. @p config_path: as in StartPrefs. */
 bool argv_sound(const std::vector<Text>& args, const std::string& config_path);
 
 /** @brief AirspyRange for the first enabled range of @p ranges that an Airspy cannot tune, named in it; else None. */
 Message airspy_ranges_error(const std::vector<SearchRange>& ranges);
+
+/** One DMR Tier III channel: its logical number and its frequency, 0 for one that is hidden. */
+struct DmrChannel {
+    int lpcn = 0;
+    std::int64_t hz = 0;
+};
+
+/** @brief The file a start passes with --dmr-chan-overrides (SystemInput::dmr_overrides_path); empty for no channels. */
+std::string dmr_channels_csv(const std::vector<DmrChannel>& channels);
 
 /* ---- The receiver of a start ---- */
 
