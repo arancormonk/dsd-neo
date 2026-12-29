@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief The session plan's field rules and sentences, by fixed examples and without Qt.
+ * @brief The session plan's field rules, option gates and sentences, by fixed examples and without Qt.
  */
 
 #include <cstdio>
@@ -14,6 +14,7 @@
 #include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
@@ -169,6 +170,118 @@ test_radio_settings() {
 }
 
 void
+test_option_gates() {
+    using dsd_session::extra_incomplete;
+    using dsd_session::extra_safe;
+    using dsd_session::recording_extra_error;
+    using dsd_session::scan_extra_safe;
+    using dsd_session::window_extra_error;
+    check(extra_safe(u"-F -c5 -GFT.csv --bogus") && !extra_safe(u"-Fe") && !extra_safe(u"-\u00E9x"));
+    check(extra_safe(u"-\u00E9") && !extra_safe(u"--show-keys=1") && !extra_safe(u"--trunk-scan-hold a"));
+    check(scan_extra_safe(u"-F --scan-skip-silent-ms 500") && !scan_extra_safe(u"--scan-skip-silent"));
+    check(!scan_extra_safe(u"-ft") && !scan_extra_safe(u"-FT"));
+
+    /* An unknown long option and a word that is no option are skipped, an unknown short one ends the reading. */
+    check(extra_incomplete(u"--") && extra_incomplete(u"-c --") && !extra_incomplete(u"--api-token --"));
+    check(extra_incomplete(u"-Fc") && !extra_incomplete(u"-Fc5") && !extra_incomplete(u"-c 5"));
+    check(extra_incomplete(u"--bogus -c") && extra_incomplete(u"x -c") && !extra_incomplete(u"-\u00E9 -c"));
+    check(extra_incomplete(u"--if-hz -F") && !extra_incomplete(u"--config") && extra_incomplete(u"--api-token"));
+
+    /* The options are named up to an unknown one, a long one included, or a "--". */
+    const auto recording = [](const Text& options) { return recording_extra_error(options, true, true); };
+    check(recording(u"x -7") == SessionArgsError::CallRecordingOption);
+    check(recording(u"-c -7") == SessionArgsError::None && recording(u"--api-token -7") == SessionArgsError::None);
+    check(recording(u"--bogus -7") == SessionArgsError::None && recording(u"-\u00E9 -7") == SessionArgsError::None);
+    check(recording(u"-F -- -7") == SessionArgsError::None);
+    check(recording(u"-- --wav-journal a") == SessionArgsError::None);
+    check(recording(u"-7 --") == SessionArgsError::CallRecordingOption);
+    check(recording(u"--wav-journal=a") == SessionArgsError::CallRecordingOption);
+    check(recording(u"-Fw a") == SessionArgsError::CallRecordingStaticWav);
+    check(recording(u"-P") == SessionArgsError::CallRecordingNoStorage);
+    check(recording_extra_error(u"-w a -P", false, false) == SessionArgsError::None);
+    check(window_extra_error(u"--frontend=gui") == SessionArgsError::WindowOption);
+    check(window_extra_error(u"--frontends") == SessionArgsError::None);
+    check(dsd_session::capture_extra_error(u"--iq-capture a") == SessionArgsError::IqCaptureOption);
+    check(dsd_session::capture_extra_error(u"--iq-replay a") == SessionArgsError::None);
+    check(dsd_session::extra_sets_pause_hold(u"--analog-record-max-gap-ms=500"));
+    check(!dsd_session::extra_sets_preroll(u"\u00A0--analog-record-preroll-ms 500"));
+    check(dsd_session::scan_extras(u" -F \t\u00A0 -c\xD800 ") == u"-F \u00A0 -c\uFFFD");
+}
+
+dsd_session::SystemInput
+typed_system(const Text& decode_flag, const Text& extra_args) {
+    dsd_session::SystemInput system;
+    system.tuner.source = u"usb";
+    system.decode_flag = given(decode_flag);
+    system.extra_args = extra_args;
+    return system;
+}
+
+void
+test_receiver_options() {
+    const auto conflict = [](const Text& decode_flag, const Text& extra_args, const Text& app_extra_args) {
+        return dsd_session::receiver_option_conflict(typed_system(decode_flag, extra_args), u"airspy", app_extra_args);
+    };
+    check(conflict(u"-ft", u"-c 5", u"-F") == MessageId::None);
+    check(conflict(u"-ft -i", u"", u"") == MessageId::ReceiverChosenDecode);
+    check(conflict(u"", u"--airspy-serial=0", u"") == MessageId::ReceiverChosenExtras);
+    check(conflict(u"", u"", u"--iq-replay a") == MessageId::ReceiverChosenAppExtras);
+    check(conflict(u"", u"\u00A0", u"-i a") == MessageId::ReceiverChosenAppExtras);
+    /* An option that begins in one field and ends in the next. */
+    check(conflict(u"", u"-f", u"U") == MessageId::ReceiverChosenExtras);
+    check(conflict(u"-f", u"U", u"") == MessageId::ReceiverChosenExtras);
+    /* Only the three fields together have the -i, and U+FEFF is no input. */
+    check(conflict(u"--rdio-api-key", u"--api-token -i", u"a.wav") == MessageId::ReceiverChosenExtras);
+    check(conflict(u"--rdio-api-key", u"--api-token -i", u"\uFEFF") == MessageId::None);
+
+    const auto error = [](const Text& decode_flag, const Text& extra_args, const Text& app_extra_args) {
+        return dsd_session::app_receiver_options_error(typed_system(decode_flag, extra_args), app_extra_args);
+    };
+    check(error(u"-ft", u"-i a --config", u"-c 5") == SessionArgsError::None);
+    check(error(u"-fU", u"", u"") == SessionArgsError::ReceiverOptionDecode);
+    check(error(u"x", u"-r a", u"") == SessionArgsError::ReceiverArgsDecode);
+    check(error(u"", u"-r a", u"") == SessionArgsError::ReceiverOptionExtras);
+    check(error(u"", u"", u"-f B") == SessionArgsError::ReceiverOptionAppExtras);
+    /* A stray word hides what follows it, unless the decoder has refused an unknown option before it. */
+    check(error(u"", u"-F x", u"") == SessionArgsError::ReceiverArgsExtras);
+    check(error(u"", u"--bogus x", u"") == SessionArgsError::None);
+    check(error(u"", u"-\u00E9 x", u"") == SessionArgsError::None);
+    check(error(u"", u"", u"-i -- x") == SessionArgsError::ReceiverArgsAppExtras);
+    /* A blank word is trimmed from the end of the options, not from between the two fields. */
+    check(error(u"", u"-F \u00A0", u"") == SessionArgsError::None);
+    check(error(u"", u"-F \u00A0", u"-F") == SessionArgsError::ReceiverArgsExtras);
+}
+
+void
+test_capture_route() {
+    using dsd_session::capture_route_error;
+    dsd_session::SystemInput system = typed_system(u"-fs", u" ");
+    check(capture_route_error(system, u"\u00A0") == MessageId::None);
+    check(capture_route_error(system, u"-F") == MessageId::CaptureAppExtras);
+    system.decode_flag.text = u"-fs ";
+    check(capture_route_error(system, u"") == MessageId::CaptureDecodeMode);
+    system.extra_args = u"-F";
+    check(capture_route_error(system, u"-F") == MessageId::CaptureExtras);
+    system.tuner.source = u"file";
+    check(capture_route_error(system, u"") == MessageId::CaptureNeedsRadio);
+    check(dsd_session::capture_decode_flags().size() == 13);
+}
+
+void
+test_decode_flag_bandwidth() {
+    using dsd_session::effective_bandwidth_khz;
+    using dsd_session::tetra_rate_error;
+    check(effective_bandwidth_khz(u"-f T", u"usb", 0, 24) == 72);
+    check(effective_bandwidth_khz(u"-fT", u"usb", 48, 24) == 48);
+    check(effective_bandwidth_khz(u"-fT -fs", u"usb", -1, 24) == 24);
+    check(tetra_rate_error(u"-fT", u"usb", 48, 72) == SessionArgsError::TetraRate);
+    check(tetra_rate_error(u"-fT", u"usb", 0, 48) == SessionArgsError::None);
+    check(tetra_rate_error(u"-fs", u"usb", 48, 48) == SessionArgsError::None);
+    check(dsd_session::am_bandwidth_error(u"usb", 0, 6) == SessionArgsError::AmBandwidth);
+    check(dsd_session::am_bandwidth_error(u"usb", 12, 6) == SessionArgsError::None);
+}
+
+void
 test_messages() {
     using dsd_session::error_code;
     using dsd_session::error_message;
@@ -202,6 +315,10 @@ main() {
     test_frequency_and_bandwidth();
     test_keys();
     test_radio_settings();
+    test_option_gates();
+    test_receiver_options();
+    test_capture_route();
+    test_decode_flag_bandwidth();
     test_messages();
     (void)std::printf("session plan rules hold\n");
     return 0;

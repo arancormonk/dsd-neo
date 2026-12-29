@@ -1819,7 +1819,8 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/position_view.h
   CXX
 )
-# What a saved system or a scan list gives a start, the rules for its fields and the sentences of a refusal. C++ only.
+# What a saved system or a scan list gives a start, the rules for its fields and its options, and the sentences of a
+# refusal. C++ only.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_input_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_INPUT_CXX
@@ -1836,6 +1837,12 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_message_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_MESSAGE_CXX
   dsd-neo/app_control/session_message.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_session_plan_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SESSION_PLAN_CXX
+  dsd-neo/app_control/session_plan.h
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
@@ -4964,7 +4971,7 @@ add_test(
     COMMAND dsd-neo_test_app_control_session_text
 )
 
-# Its field rules and sentences, through its public headers.
+# Its field rules, option gates and sentences, through its public headers.
 add_executable(
     dsd-neo_test_app_control_session_plan
     ui/test_app_control_session_plan.cpp
