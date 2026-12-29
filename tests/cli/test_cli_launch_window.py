@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """dsd-neo and the window's program: a copy of dsd-neo starts a stand-in beside it.
 
-Usage: test_cli_launch_window.py <dsd-neo> <stand-in>
+Usage: test_cli_launch_window.py <dsd-neo> <stand-in> <packaging/macos/dsd-neo-gui.sh>
 """
 
 import os
@@ -92,6 +92,27 @@ def until(process, text, limit=60.0):
     finally:
         watchdog.cancel()
     return "".join(lines)
+
+
+class MacPackage(Install):
+    """The macOS package's folder: the window's program is in DSD-neo.app, and a script beside dsd-neo starts it."""
+
+    def __init__(self, folder, dsd_neo, stand_in, script):
+        super().__init__(os.path.join(folder, "bin"), dsd_neo, None)
+        self.app = os.path.join(folder, "DSD-neo.app")
+        os.makedirs(os.path.join(self.app, "Contents", "MacOS"))
+        shutil.copy2(stand_in, os.path.join(self.app, "Contents", "MacOS", "dsd-neo-gui"))
+        shutil.copy2(script, os.path.join(self.folder, "dsd-neo-gui"))
+
+
+def mac_package(install):
+    """By the script as by the program itself; without the app it says so, and the start goes on in the terminal."""
+    words(install)
+    standard_streams_closed(install)
+    signals(install)
+    shutil.move(install.app, install.app + " elsewhere")
+    got, _, err = install.run("open:3", "--gui")
+    check("the app moved away", got == 1 and "DSD-neo.app is not in " in err and "could not open" in err, "rc {} {}".format(got, err))
 
 
 def words(install):
@@ -194,7 +215,7 @@ def signals(install):
 
 
 def main():
-    dsd_neo, stand_in = sys.argv[1:3]
+    dsd_neo, stand_in, mac_script = sys.argv[1:4]
     if not WINDOWS:
         signal.signal(signal.SIGHUP, signal.SIG_DFL)  # ignored under nohup, and inherited
     with tempfile.TemporaryDirectory() as folder:
@@ -211,6 +232,7 @@ def main():
         if not WINDOWS:
             standard_streams_closed(install)
             signals(install)
+            mac_package(MacPackage(os.path.join(folder, "a package \u00fc"), dsd_neo, stand_in, mac_script))
     return 1 if failures else 0
 
 

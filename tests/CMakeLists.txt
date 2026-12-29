@@ -11989,6 +11989,7 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_launch_window.py
             $<TARGET_FILE:dsd-neo> $<TARGET_FILE:dsd-neo_test_launch_stand_in>
+            ${PROJECT_SOURCE_DIR}/packaging/macos/dsd-neo-gui.sh
     )
     set_tests_properties(CLI_LAUNCH_WINDOW PROPERTIES TIMEOUT 300)
 endif()
@@ -32898,6 +32899,20 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(
             TOOLS_CHECK_MACOS_PORTABLE_DEPS
             PROPERTIES ENVIRONMENT "DSD_TEST_BASH=${DSD_NEO_BASH_EXECUTABLE}"
+        )
+        # The scripts that make, sign and test the DMG, with stand-ins for Apple's
+        # and Qt's tools, and the two jobs that call them.
+        add_test(
+            NAME TOOLS_MACOS_PACKAGE
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_macos_package.py
+        )
+        set_tests_properties(
+            TOOLS_MACOS_PACKAGE
+            PROPERTIES
+                ENVIRONMENT "DSD_TEST_BASH=${DSD_NEO_BASH_EXECUTABLE}"
+                TIMEOUT 300
         )
     endif()
     # The Windows ZIP's SoapySDR modules: overlays, pins, notices, legal records and

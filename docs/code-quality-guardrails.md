@@ -102,12 +102,13 @@ Run the smallest useful set before opening a PR, then broaden it when the change
     destination, for Windows DLLs).
 - Packaging checks: `tools/check_patched_usb_libs.sh` (libairspy and librtlsdr binaries carry DSD-neo's patches),
   `tools/check_macos_portable_deps.sh` (the macOS portable bundle's library dependencies, that every staged file
-  is built for the triplet's deployment target, and that the bundled terminal database itself holds readable
+  is built for the triplet's deployment target, that `DSD-neo.app` loads nothing from outside itself, with Qt's files for
+  the kit's macOS, and that the bundled terminal database itself holds readable
   `xterm-256color` and `tmux-256color` entries), `tools/check_release_notices.py` (a package's documentation folder
   holds every notice its records' `<platform>_release` maps name, with the text of its source, and the general legal
-  files with the text of the repository's or of the mbelib-neo notices the build selected; the DMG job runs it on the
-  staged tree and the mounted DMG, android-ci on the finished APK with `--index notice-index.txt` (the licences
-  screen's index names every other file), and with `--binary-dir` it refuses a file in the mounted DMG's `bin/` or `lib/` that no record's
+  files with the text of the repository's or of the mbelib-neo notices the build selected; the DMG jobs run it on
+  both notice folders of the mounted DMG, android-ci on the finished APK with `--index notice-index.txt` (the licences
+  screen's index names every other file), and with `--binary-dir` (and `--binary-tree` for its `DSD-neo.app`) it refuses a file in the mounted DMG's `bin/` or `lib/` that no record's
   `binaries` list names),
   `tools/check_android_runtime_lock.py` (the APK's Qt kit, NDK, Gradle release runtime classpath, the Java libraries
   in the generated Gradle project's `libs/` and native libraries are the ones `legal/android-runtime-lock.json`

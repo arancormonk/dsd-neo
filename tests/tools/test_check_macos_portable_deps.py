@@ -12,6 +12,7 @@ which their shebang lines need.
 """
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -27,6 +28,9 @@ FAKE_OTOOL = r"""#!/usr/bin/env bash
 set -euo pipefail
 mode=$1
 file=$2
+if grep -qx "unreadable $mode" "$file"; then
+  exit 1
+fi
 case "$mode" in
   -L)
     echo "$file:"
@@ -37,7 +41,13 @@ case "$mode" in
     done < "$file"
     ;;
   -l)
-    n=0
+    # llvm-otool says this of any other file, and ends with success.
+    if grep -qx "no object file" "$file"; then
+      echo "$file: is not an object file"
+      exit 0
+    fi
+    printf 'Load command 0\n      cmd LC_SEGMENT_64\n'
+    n=1
     while read -r kind value; do
       case "$kind" in
         rpath)
@@ -67,9 +77,13 @@ case "$mode" in
 esac
 """
 
-# codesign --verify --strict --verbose=2 <file>, as the checker calls it.
+# codesign --verify --strict --verbose=2 <file>, as the checker calls it, and with --deep for the app.
 FAKE_CODESIGN = r"""#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == "--verify --deep --strict --verbose=2 "*.app ]]; then
+  [[ ! -e "$5/bad-seal" ]]
+  exit
+fi
 [[ $# -eq 4 && "$1" == --verify && "$2" == --strict && "$3" == --verbose=2 ]] || exit 2
 if grep -qx bad-signature "$4"; then
   echo "$4: invalid signature (code or signature have been modified)" >&2
@@ -193,6 +207,105 @@ class CheckMacosPortableDeps(unittest.TestCase):
         result = self.run_check("26.0")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("loads @rpath/libssl.3.dylib but", result.stderr)
+
+    # DSD-neo.app: Qt's files for the kit's macOS, the rest for the deployment target, nothing outside the app.
+    CORE = "dep @rpath/QtCore.framework/Versions/A/QtCore"
+
+    def app(self):
+        """The window's app in the tree, and the Qt kit its Qt is from."""
+        self.kit = self.work / "kit"
+        core = self.kit / "lib/QtCore.framework/Versions/A/QtCore"
+        core.parent.mkdir(parents=True)
+        core.write_bytes(b"minos 13.0\n")
+        self.write("DSD-neo.app/Contents/Info.plist", "<key>LSMinimumSystemVersion</key>", "<string>26.0</string>")
+        self.write("DSD-neo.app/Contents/MacOS/dsd-neo-gui", "dep @rpath/libusb-1.0.0.dylib", self.CORE,
+                   "rpath @executable_path/../Frameworks", "minos 26.0")
+        self.write("DSD-neo.app/Contents/Frameworks/libusb-1.0.0.dylib", "dep @rpath/libusb-1.0.0.dylib",
+                   "dep /usr/lib/libSystem.B.dylib", "rpath @loader_path", "minos 26.0")
+        self.write("DSD-neo.app/Contents/Frameworks/QtCore.framework/Versions/A/QtCore", self.CORE,
+                   "rpath @loader_path/../../../", "minos 13.0")
+        self.write("DSD-neo.app/Contents/PlugIns/platforms/libqcocoa.dylib", self.CORE,
+                   "rpath @loader_path/../../Frameworks", "minos 13.0")
+        self.write("bin/dsd-neo-gui", "#!/bin/sh")
+        (self.stage / "bin/dsd-neo-gui").chmod(0o755)
+
+    def refused(self, words):
+        result = self.run_check("26.0", str(self.kit))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(words, result.stderr)
+
+    def test_an_app_for_two_versions_of_macos_passes(self):
+        self.app()
+        result = self.run_check("26.0", str(self.kit))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_app_has_to_be_there_and_be_checked_with_its_kit(self):
+        self.app()
+        self.assertEqual(self.run_check("26.0").returncode, 2)
+        shutil.rmtree(self.stage / "DSD-neo.app")
+        self.refused("missing the desktop window")
+
+    def test_each_file_of_the_app_is_for_its_own_macos(self):
+        cases = {"DSD-neo.app/Contents/MacOS/dsd-neo-gui": ("26.0", "27.0"),
+                 "DSD-neo.app/Contents/Frameworks/libusb-1.0.0.dylib": ("26.0", "13.0"),
+                 "DSD-neo.app/Contents/Frameworks/QtCore.framework/Versions/A/QtCore": ("13.0", "26.0"),
+                 "DSD-neo.app/Contents/PlugIns/platforms/libqcocoa.dylib": ("13.0", "15.0")}
+        self.app()
+        for rel, (right, wrong) in cases.items():
+            path = self.stage / rel
+            good = path.read_bytes()
+            path.write_bytes(good.replace(f"minos {right}".encode(), f"minos {wrong}".encode()))
+            with self.subTest(file=rel):
+                self.refused(f"{rel} is built for macOS {wrong}, not {right}")
+            path.write_bytes(good)
+
+    def test_the_app_asks_for_the_macos_its_files_need(self):
+        self.app()
+        self.write("DSD-neo.app/Contents/Info.plist", "<key>LSMinimumSystemVersion</key>", "<string>13.0</string>")
+        self.refused("DSD-neo.app says it runs on macOS 13.0, but its files need 26.0")
+
+    def test_the_app_loads_nothing_from_outside_itself(self):
+        plugin = "DSD-neo.app/Contents/PlugIns/platforms/libqcocoa.dylib"
+        for lines, words in (
+                (["dep @rpath/QtSvg.framework/Versions/A/QtSvg"], "loads @rpath/QtSvg.framework/Versions/A/QtSvg"),
+                # The folder's own copy, which an app in Applications does not have beside it.
+                (["dep @loader_path/../../../../lib/libusb-1.0.0.dylib"], "loads @loader_path/../../../../lib/libusb"),
+                (["dep /opt/homebrew/lib/libz.1.dylib"], "loads /opt/homebrew/lib/libz.1.dylib"),
+                (["rpath @loader_path/../../../../lib"], "leads out of the app: @loader_path/../../../../lib"),
+                (["rpath @loader_path/../../Frameworks not there"], "leads out of the app: @loader_path/../../Frameworks not"),
+                (["rpath /Users/runner/qt/lib"], "leads out of the app: /Users/runner/qt/lib")):
+            with self.subTest(lines=lines):
+                shutil.rmtree(self.work / "kit", ignore_errors=True)
+                self.app()
+                self.write(plugin, self.CORE, "minos 13.0", *lines)
+                self.refused(f"{plugin} ")
+                self.refused(words)
+
+    def test_a_file_otool_cannot_read_is_no_file_without_libraries(self):
+        self.app()
+        for rel in ("DSD-neo.app/Contents/PlugIns/platforms/libqcocoa.dylib", "bin/dsd-neo"):
+            path = self.stage / rel
+            good = path.read_bytes()
+            for line in ("unreadable -L", "unreadable -l", "no object file"):
+                path.write_bytes(good + f"dep /opt/homebrew/lib/libz.1.dylib\n{line}\n".encode())
+                with self.subTest(file=rel, line=line):
+                    self.refused(f"{rel} cannot be read by otool")
+            path.write_bytes(good)
+
+    def test_a_library_inside_a_framework_is_refused(self):
+        self.app()
+        self.write("DSD-neo.app/Contents/Frameworks/QtCore.framework/Versions/A/Libraries/libz.1.dylib", "minos 27.0")
+        self.refused("QtCore.framework/Versions/A/Libraries/libz.1.dylib is a library inside a framework")
+
+    def test_the_apps_signature_covers_all_of_it(self):
+        self.app()
+        self.write("DSD-neo.app/bad-seal")
+        self.refused("DSD-neo.app has an invalid code signature")
+
+    def test_dsd_neo_needs_its_way_to_the_window(self):
+        self.app()
+        (self.stage / "bin/dsd-neo-gui").unlink()
+        self.refused("bin/dsd-neo-gui, by which dsd-neo starts the window, is missing")
 
 
 if __name__ == "__main__":

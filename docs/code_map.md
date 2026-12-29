@@ -17,6 +17,12 @@ should be included via `#include <dsd-neo/...>`.
 - `docs/` — documentation
 - `examples/` — sample CSV inputs (channel maps, groups, source IDs, keys) used by the config system and tooling
 - `packaging/` — packaging assets/scripts (AppImage, macOS, Windows)
+- `tools/macos/`: the DMG, by the same scripts in the release job (`macos-ci`) and on every pull request (`macos-pr`):
+  `configure.sh`, `stage_package.sh` (the folder on the DMG; `stage_app.sh` makes `DSD-neo.app` in it, `bundle_libraries.sh`
+  gives a program its libraries), `sign_package.sh`, `create_dmg.sh`, and `test_dmg.sh`, which mounts, copies and runs it
+  (`check_package.sh` for what is in it). The app has its own libraries, Qt and notices, so it can be moved alone;
+  `bin/dsd-neo-gui` there is a script (`packaging/macos/dsd-neo-gui.sh`), since by a link macOS would not see the app
+  its program belongs to
 - `android/` — Android app shell: Kotlin foreground service, JNI lifecycle glue, and vendored libusb/librtlsdr
   (`android/README.md`); built only for `ANDROID` with `DSD_ENABLE_QT_UI=ON`
 - `images/` — screenshots and other project assets used by docs/README
@@ -22176,11 +22182,11 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   `android_release`, `macos_release`, `linux_release`); `cmake/stage_release_notices.cmake` stages a
   platform's map (the APK and the macOS DMG), `tools/legal_inventory.py --release-notices
   <platform>` lists it, and `tools/check_release_notices.py` checks a package's
-  documentation folder against it, text included (the DMG's staged tree and mounted image,
+  documentation folder against it, text included (both notice folders of the mounted DMG,
   and the folder `android-ci` unpacks from the finished APK). The desktop maps also list the
   files each component is in (`binaries`: Windows file names; for the DMG, the executable's
   name or a library's name without its version and `.dylib`), and the check refuses a file in
-  the mounted DMG's `bin/` or `lib/` that no record lists. The Windows ZIP's scripts (`tools/windows/`) read the maps
+  the mounted DMG's `bin/`, `lib/` or `DSD-neo.app` that no record lists. The Windows ZIP's scripts (`tools/windows/`) read the maps
   themselves: `build_release.ps1` builds both programs, `package_release.ps1` stages the tree
   (`stage_release_tree.ps1`, which lays out the window's Qt with `windeployqt` in `bin/plugins/` and `bin/qml/`), makes the
   ZIP and runs `verify_release_tree.ps1` on the tree and on the unpacked ZIP; `windows-ci` and the pull requests'

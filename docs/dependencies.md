@@ -106,7 +106,9 @@ the DMG job still builds itself (the `airspy` overlay's build is Windows-only),
 load the same libusb as dsd-neo. The triplet's `VCPKG_OSX_DEPLOYMENT_TARGET`
 is the oldest macOS the DMG runs on; the preset and the patched builds use the
 same value, and `tools/check_macos_portable_deps.sh` checks every staged file
-against it. The bundled SoapySDR 0.8.1 cannot load Homebrew's SoapySDR 0.9
+against it. `DSD-neo.app` on the DMG, the desktop window, is built with Qt's own
+kit for macOS (`tools/ci_fetch_qt.sh macos`), whose files are for macOS 13, and
+has a copy of the same libraries, so it needs the same macOS as the rest. The bundled SoapySDR 0.8.1 cannot load Homebrew's SoapySDR 0.9
 modules. AppImage builds use pinned CI source checkouts for compiled
 dependencies that are not suitable from the Ubuntu 20.04 base image, including
 SoapySDR 0.8.1 or newer. Linux source-install validation uses pinned Docker

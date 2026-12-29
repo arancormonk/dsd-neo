@@ -32,7 +32,7 @@ branch: they have the newest fixes but less testing. Each file has an `.spdx.jso
 | Android (arm64, Android 10 or newer) | [Google Play](https://play.google.com/store/apps/details?id=io.github.arancormonk.dsdneo), or `dsd-neo-android-arm64-app-v<version>.apk` | [APK](https://github.com/arancormonk/dsd-neo/releases/download/nightly/dsd-neo-android-arm64-app-nightly.apk) |
 | Linux x86_64 (AppImage) | `dsd-neo-linux-x86_64-portable-v<version>.AppImage` | [AppImage](https://github.com/arancormonk/dsd-neo/releases/download/nightly/dsd-neo-linux-x86_64-portable-nightly.AppImage) |
 | Linux aarch64 (AppImage) | `dsd-neo-linux-aarch64-portable-v<version>.AppImage` | [AppImage](https://github.com/arancormonk/dsd-neo/releases/download/nightly/dsd-neo-linux-aarch64-portable-nightly.AppImage) |
-| macOS (Apple Silicon; no Intel build) | `dsd-neo-macos-arm64-portable-v<version>.dmg` | [DMG](https://github.com/arancormonk/dsd-neo/releases/download/nightly/dsd-neo-macos-arm64-portable-nightly.dmg) |
+| macOS 26 or newer (Apple Silicon; no Intel build) | `dsd-neo-macos-arm64-portable-v<version>.dmg` | [DMG](https://github.com/arancormonk/dsd-neo/releases/download/nightly/dsd-neo-macos-arm64-portable-nightly.dmg) |
 | Windows x86_64 | `dsd-neo-msvc-x86_64-native-v<version>.zip` | [ZIP](https://github.com/arancormonk/dsd-neo/releases/download/nightly/dsd-neo-msvc-x86_64-native-nightly.zip) |
 
 On Arch Linux, install [dsd-neo](https://aur.archlinux.org/packages/dsd-neo) from the AUR for stable releases, or
@@ -43,9 +43,11 @@ Getting started with a download:
 - **Linux AppImage:** make it executable and run it: `chmod +x dsd-neo-linux-*.AppImage`, then
   `./dsd-neo-linux-*.AppImage -h`. It needs glibc 2.31 or newer (Ubuntu 20.04 or later). An RTL-SDR dongle needs the
   usual USB permissions (udev rules).
-- **macOS DMG:** copy the `dsd-neo-macos` folder out of the DMG, then run `./dsd-neo.sh -h` in Terminal from inside it.
-  If macOS refuses to run it, run `xattr -dr com.apple.quarantine .` once from inside that folder, or allow it under
-  System Settings → Privacy & Security. Audio goes through macOS's own Core Audio; nothing else needs installing.
+- **macOS DMG:** copy the `dsd-neo-macos` folder out of the DMG. `DSD-neo.app` in it is the desktop window; it also runs
+  alone from Applications. For the command line, run `./dsd-neo.sh -h` in Terminal from inside the folder. Apple has not
+  checked the app (it is not notarized), so macOS refuses the first start: open System Settings → Privacy & Security and
+  choose Open Anyway, or run `xattr -dr com.apple.quarantine .` once from inside the folder. Audio goes through macOS's
+  own Core Audio; nothing else needs installing.
 - **Windows ZIP:** unzip it and double-click `bin\dsd-neo-gui.exe` for the desktop window (64-bit Windows 10 version
   1809 or later), or run `bin\dsd-neo.exe -h` from a terminal in the unzipped folder. An RTL-SDR dongle
   needs the WinUSB driver, which you install once with [Zadig](https://zadig.akeo.ie/). An Airspy normally needs
@@ -116,8 +118,9 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   UDP ([docs/udp-control.md](docs/udp-control.md)), and on a computer it serves a JSON control and telemetry API
   ([docs/api.md](docs/api.md)).
 
-On a computer the downloads run from a terminal. The Windows ZIP also has a desktop window, `dsd-neo-gui`, and so has a
-[build from source](#build-from-source) or the AUR package where Qt 6.10 or newer is installed. The Android app is a full touch app
+On a computer the downloads run from a terminal. The Windows ZIP also has a desktop window, `dsd-neo-gui`, and the macOS
+DMG has it as `DSD-neo.app`. So has a [build from source](#build-from-source) or the AUR package where Qt 6.10 or newer is
+installed. The Android app is a full touch app
 with saved systems, scan lists, call history and backup.
 
 Compared with DSD-FME, DSD-neo adds TETRA; a fuller M17 implementation (packet, BERT, M17 over UDP/IP, decryption,

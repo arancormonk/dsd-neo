@@ -384,18 +384,18 @@ class CheckReleaseNotices(unittest.TestCase):
         self.doc.mkdir()
         self.assertEqual(write().returncode, 1)
 
-    def test_dmg_job_checks_the_staged_tree_and_the_dmg(self):
-        # The DMG job runs the check on the staged tree and again on the mounted DMG, with the general files.
-        workflow = (ROOT / ".github/workflows/macos-ci.yaml").read_text(encoding="utf-8")
-        job = workflow[workflow.index("  package-portable-dmg:"):workflow.index("  publish-portable-dmg:")]
-        self.assertEqual(job.count("tools/check_release_notices.py --platform macos"), 2)
-        # The mounted DMG's bin/ and lib/ hold only files a record names.
-        mounted = job[job.index('--doc-dir "$mnt/dsd-neo-macos/share/doc/dsd-neo"'):]
-        self.assertIn('--binary-dir "$mnt/dsd-neo-macos/bin" "$mnt/dsd-neo-macos/lib"', mounted[:mounted.index("\n\n")])
-        for line in [line for line in job.splitlines() if "python3 tools/check_release_notices.py" in line]:
-            self.assertIn("--build-dir", job[job.index(line):job.index("\n\n", job.index(line))])
-        for name in ("LICENSE", "COPYRIGHT", "THIRD_PARTY.md", "legal/status.md", "legal/components.json"):
-            self.assertIn(f" {name}", job[job.index("DMG_REQUIRED_DOCS"):])
+    def test_the_dmg_is_checked_as_a_user_gets_it(self):
+        # On the mounted DMG: both copies of the notices with the general files and the index, a record for each file in
+        # bin/ and lib/ and for each program and library in the app. That both jobs run it: TOOLS_MACOS_PACKAGE.
+        test = (ROOT / "tools/macos/test_dmg.sh").read_text(encoding="utf-8")
+        self.assertIn('"$tools/check_package.sh" "$work/image/dsd-neo-macos" "$build" "$kit"', test)
+        script = (ROOT / "tools/macos/check_package.sh").read_text(encoding="utf-8")
+        self.assertIn('for documents in "$package/share/doc/dsd-neo" "$contents/Resources/doc/dsd-neo"; do', script)
+        check = script[script.index("tools/check_release_notices.py"):script.index("\ndone\n")]
+        for words in ("--platform macos", "--index notice-index.txt",
+                      '--binary-dir "$package/bin" "$package/lib" --binary-tree "$app"',
+                      "--require LICENSE COPYRIGHT THIRD_PARTY.md legal/status.md legal/components.json"):
+            self.assertIn(words, check)
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("unzip"),
