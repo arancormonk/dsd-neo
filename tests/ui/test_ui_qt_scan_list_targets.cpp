@@ -19,6 +19,7 @@
 #include <QtGlobal>
 #include <array>
 #include <cstdio>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/scan_mode.h>

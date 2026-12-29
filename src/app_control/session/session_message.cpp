@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+#include <cstddef>
+#include <dsd-neo/app_control/session_fields.h>
+#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
+#include <string>
+#include <vector>
+
+#include "text_rules.h"
+
+namespace dsd_session {
+
+namespace {
+
+struct MessageRow {
+    MessageId id;
+    const char* source;
+};
+
+/* One row per MessageId value, in the enum's order, so a value is its row's index. */
+constexpr MessageRow kMessages[] = {
+    {MessageId::None, ""},
+    {MessageId::Frequency, "Enter a frequency from 0.000001 to 4294.967295 MHz"},
+    {MessageId::Ppm, "Enter a whole number for PPM."},
+    {MessageId::Hangtime, "Enter hang time in seconds from 0 to 30."},
+    {MessageId::KeyType, "Choose one encryption key type."},
+    {MessageId::KeyBasic, "Enter a basic key from 0 to 255."},
+    {MessageId::KeyHex, "Enter 10, 32, or 64 hexadecimal digits."},
+    {MessageId::KeyRc4, "Enter 1 to 16 hexadecimal digits."},
+    {MessageId::KeyScrambler, "Enter a scrambler key from 0 to 32767."},
+    {MessageId::KeyM17Scrambler, "Enter a nonzero M17 seed with 2, 4, or 6 hex digits."},
+    {MessageId::KeyM17Aes,
+     "Enter an M17 AES key with 32, 48, or 64 hex digits; an all-zero key is unavailable to the decoder."},
+    {MessageId::KeyConflict, "Choose either a direct key or a key CSV file."},
+    {MessageId::ForceKey, "Choose force key mode 0, 1, or 2."},
+    {MessageId::UnsafeOption, "Extra options contain a prohibited option or grouped short options. Remove prohibited "
+                              "options and write each short option separately."},
+    {MessageId::AmNeedsRadio, "AM needs a radio source (USB dongle, Airspy or RTL-TCP): network and file audio arrives "
+                              "already demodulated. Choose a radio source, or another decode mode."},
+    /* %1: am_bandwidth_choices(). */
+    {MessageId::AmBandwidth, "AM needs a bandwidth of 8 kHz or more: its 6 kHz channel does not fit a narrower one. "
+                             "Set the bandwidth to %1 kHz, or choose another decode mode."},
+    {MessageId::TetraNeedsIq,
+     "TETRA needs a radio source (USB dongle, Airspy or RTL-TCP), or a symbol capture (.bin) file: network audio and "
+     "audio files arrive already demodulated. Choose a radio source, or another decode mode."},
+    {MessageId::RecordingMissing,
+     "This system's recording is missing. Edit the system and choose its recording again."},
+    {MessageId::CallRecordingOption,
+     "The app decides where call recordings are saved and when they are deleted. Remove -7, --wav-journal and "
+     "--rdio-api-delete-after-upload from the extra decoder arguments."},
+    {MessageId::WindowOption,
+     "On a desktop the app sets the display (-N, --frontend), the sound output (-o) and the settings file (--config, "
+     "--profile) itself, serves no control API (--api), and can't run options that only print or ask something (such "
+     "as -h, -O, --rtl-list or --interactive-setup). Remove them from the extra decoder arguments."},
+    {MessageId::CallRecordingStaticWav,
+     "The -w option records to one file and can't run while Record calls is on. Remove it from the extra decoder "
+     "arguments, or turn off Record calls in Settings."},
+    {MessageId::CallRecordingNoStorage, "There's no storage for call recordings right now, so -P can't record. Remove "
+                                        "it from the extra decoder arguments to listen without recording."},
+    {MessageId::TetraRate, "TETRA needs a bandwidth of 72 kHz: no other bandwidth decodes it. Set the bandwidth to 72 "
+                           "kHz, or choose another decode mode."},
+    {MessageId::FixedStreamInput, "A saved system can't start an I/Q stream or IF audio input. Run dsd-neo from the "
+                                  "command line, or remove that input from the system."},
+    {MessageId::ExtraIncomplete, "The extra decoder arguments contain \"--\" or end with an option that needs a value. "
+                                 "Remove the \"--\", or give the option its value."},
+    {MessageId::RtlSerial,
+     "Enter an RTL-SDR serial of up to 127 printable ASCII characters, with no : or \" and no space at either end."},
+    {MessageId::Source, "This system's source is not one the app knows. Edit it."},
+    {MessageId::Endpoint, "Enter a host name or IPv4 address, and a port from 1 to 65535."},
+    {MessageId::AirspySerial, "Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy."},
+    {MessageId::AirspySettings, "This system's Airspy settings are outside what an Airspy takes (a sample rate from "
+                                "225000 to 10000000, or auto). Edit its source to correct them."},
+    {MessageId::ReceiverDamaged,
+     "The receiver chosen in Settings can't be read. Choose it again in Settings, or set Receiver to As saved."},
+    {MessageId::ReceiverOptionDecode,
+     "This system's decode mode chooses another input (-r, --iq-replay, -fU, -fB or -fP), which can't run on the app "
+     "receiver. Choose another decode mode, or set Receiver to As saved in Settings."},
+    {MessageId::ReceiverOptionExtras,
+     "This system's Advanced arguments choose another input (-r, --iq-replay, -fU, -fB or -fP), which can't run on the "
+     "app receiver. Remove it, or set Receiver to As saved in Settings."},
+    {MessageId::ReceiverOptionAppExtras,
+     "The app's Extra decoder arguments choose another input (-r, --iq-replay, -fU, -fB or -fP), which can't run on "
+     "the app receiver. Remove it in Settings, or set Receiver to As saved."},
+    {MessageId::ReceiverArgsDecode,
+     "This system's decode mode contains \"--\", a word that is no option, or an option without its value, so the app "
+     "receiver can't apply. Choose another decode mode, or set Receiver to As saved in Settings."},
+    {MessageId::ReceiverArgsExtras,
+     "This system's Advanced arguments contain \"--\", a word that is no option, or an option without its value, so "
+     "the app receiver can't apply. Fix them, or set Receiver to As saved in Settings."},
+    {MessageId::ReceiverArgsAppExtras,
+     "The app's Extra decoder arguments contain \"--\", a word that is no option, or an option without its value, so "
+     "the app receiver can't apply. Fix them in Settings, or set Receiver to As saved."},
+    {MessageId::AirspyFrequency,
+     "An Airspy tunes 24 to 1700 MHz. Choose another receiver, or a frequency in that range."},
+    {MessageId::ProfileProtocol,
+     "The decryption profile is for another protocol. Choose a profile for this system's protocol."},
+    {MessageId::ExtraStructure, "The decoder refuses these arguments as written: an option where a value belongs, an "
+                                "unknown option, or a word that is no option. Correct the extra decoder arguments."},
+    {MessageId::ProfileArguments, "Open this decryption profile and save it again."},
+    {MessageId::IqCaptureOption,
+     "The app decides where I/Q captures are saved and how large they get. Remove --iq-capture, --iq-capture-format "
+     "and --iq-capture-max-mb from the extra decoder arguments, and use Start and record I/Q in the system's More menu "
+     "on Listen instead."},
+    {MessageId::IqCaptureFile,
+     "This system's input is an I/Q capture, which a File source can't play: it would be read as audio. Edit the "
+     "system and choose an audio or symbol recording (.wav, .bin), or replay the capture with --iq-replay."},
+    {MessageId::IqCaptureRequest, "The I/Q capture could not be set up. Try Start and record I/Q again."},
+    {MessageId::EndpointHost, "Enter a host name or IPv4 address."},
+    {MessageId::EndpointPort, "Enter a port from 1 to 65535."},
+    {MessageId::CheckAirspySettings, "Check the Airspy settings."},
+    {MessageId::KeyP25Aes, "P25 AES needs 32 or 64 hex digits."},
+    {MessageId::KeyNxdnAes, "NXDN AES needs 64 hex digits."},
+    /* %1: what asks for the frequency, and the frequency. */
+    {MessageId::AirspyRange,
+     "%1 is outside the 24 to 1700 MHz an Airspy tunes. Choose another receiver, or a frequency in that range."},
+};
+
+struct ErrorRow {
+    SessionArgsError error;
+    MessageId message;
+    const char* code;
+};
+
+/* One row per SessionArgsError value, in the enum's order. */
+constexpr ErrorRow kErrors[] = {
+    {SessionArgsError::None, MessageId::None, ""},
+    {SessionArgsError::Frequency, MessageId::Frequency, "frequency"},
+    {SessionArgsError::Ppm, MessageId::Ppm, "ppm"},
+    {SessionArgsError::Hangtime, MessageId::Hangtime, "hangtime"},
+    {SessionArgsError::KeyType, MessageId::KeyType, "encryption"},
+    {SessionArgsError::KeyBasic, MessageId::KeyBasic, "encryption"},
+    {SessionArgsError::KeyHex, MessageId::KeyHex, "encryption"},
+    {SessionArgsError::KeyRc4, MessageId::KeyRc4, "encryption"},
+    {SessionArgsError::KeyScrambler, MessageId::KeyScrambler, "encryption"},
+    {SessionArgsError::KeyM17Scrambler, MessageId::KeyM17Scrambler, "encryption"},
+    {SessionArgsError::KeyM17Aes, MessageId::KeyM17Aes, "encryption"},
+    {SessionArgsError::KeyConflict, MessageId::KeyConflict, "encryption"},
+    {SessionArgsError::ForceKey, MessageId::ForceKey, "encryption"},
+    {SessionArgsError::UnsafeOption, MessageId::UnsafeOption, "unsafe-option"},
+    {SessionArgsError::AmNeedsRadio, MessageId::AmNeedsRadio, "am-needs-radio"},
+    {SessionArgsError::AmBandwidth, MessageId::AmBandwidth, "am-bandwidth"},
+    {SessionArgsError::TetraNeedsIq, MessageId::TetraNeedsIq, "tetra-needs-iq"},
+    {SessionArgsError::RecordingMissing, MessageId::RecordingMissing, "recording-missing"},
+    {SessionArgsError::CallRecordingOption, MessageId::CallRecordingOption, "call-recording-option"},
+    {SessionArgsError::WindowOption, MessageId::WindowOption, "window-option"},
+    {SessionArgsError::CallRecordingStaticWav, MessageId::CallRecordingStaticWav, "call-recording-static-wav"},
+    {SessionArgsError::CallRecordingNoStorage, MessageId::CallRecordingNoStorage, "call-recording-option"},
+    {SessionArgsError::TetraRate, MessageId::TetraRate, "tetra-rate"},
+    {SessionArgsError::FixedStreamInput, MessageId::FixedStreamInput, "fixed-stream-input"},
+    {SessionArgsError::ExtraIncomplete, MessageId::ExtraIncomplete, "extra-incomplete"},
+    {SessionArgsError::RtlSerial, MessageId::RtlSerial, "rtl-serial"},
+    {SessionArgsError::Source, MessageId::Source, "source"},
+    {SessionArgsError::Endpoint, MessageId::Endpoint, "endpoint"},
+    {SessionArgsError::AirspySerial, MessageId::AirspySerial, "airspy-serial"},
+    {SessionArgsError::AirspySettings, MessageId::AirspySettings, "airspy-settings"},
+    {SessionArgsError::ReceiverDamaged, MessageId::ReceiverDamaged, "receiver-damaged"},
+    {SessionArgsError::ReceiverOptionDecode, MessageId::ReceiverOptionDecode, "receiver-option"},
+    {SessionArgsError::ReceiverOptionExtras, MessageId::ReceiverOptionExtras, "receiver-option"},
+    {SessionArgsError::ReceiverOptionAppExtras, MessageId::ReceiverOptionAppExtras, "receiver-option"},
+    {SessionArgsError::ReceiverArgsDecode, MessageId::ReceiverArgsDecode, "receiver-args"},
+    {SessionArgsError::ReceiverArgsExtras, MessageId::ReceiverArgsExtras, "receiver-args"},
+    {SessionArgsError::ReceiverArgsAppExtras, MessageId::ReceiverArgsAppExtras, "receiver-args"},
+    {SessionArgsError::AirspyFrequency, MessageId::AirspyFrequency, "airspy-frequency"},
+    {SessionArgsError::ProfileProtocol, MessageId::ProfileProtocol, "encryption"},
+    {SessionArgsError::ExtraStructure, MessageId::ExtraStructure, "extra-structure"},
+    {SessionArgsError::ProfileArguments, MessageId::ProfileArguments, "encryption"},
+    {SessionArgsError::IqCaptureOption, MessageId::IqCaptureOption, "iq-capture-option"},
+    {SessionArgsError::IqCaptureFile, MessageId::IqCaptureFile, "iq-capture-file"},
+    {SessionArgsError::IqCaptureRequest, MessageId::IqCaptureRequest, "iq-capture-request"},
+};
+
+constexpr std::size_t kMessageCount = sizeof(kMessages) / sizeof(kMessages[0]);
+constexpr std::size_t kErrorCount = sizeof(kErrors) / sizeof(kErrors[0]);
+
+constexpr bool
+messages_in_enum_order() {
+    for (std::size_t i = 0; i < kMessageCount; ++i) {
+        if (static_cast<std::size_t>(kMessages[i].id) != i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr bool
+errors_in_enum_order() {
+    for (std::size_t i = 0; i < kErrorCount; ++i) {
+        if (static_cast<std::size_t>(kErrors[i].error) != i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(kMessageCount == static_cast<std::size_t>(MessageIdLast) + 1U, "every MessageId value needs a row");
+static_assert(messages_in_enum_order(), "the rows of kMessages must follow the MessageId order");
+static_assert(kErrorCount == static_cast<std::size_t>(SessionArgsErrorLast) + 1U,
+              "every SessionArgsError value needs a row");
+static_assert(errors_in_enum_order(), "the rows of kErrors must follow the SessionArgsError order");
+
+} // namespace
+
+const char*
+message_source(MessageId id) {
+    const auto row = static_cast<std::size_t>(id);
+    return row < kMessageCount ? kMessages[row].source : "";
+}
+
+Text
+message_text(const char* source, const std::vector<Text>& args) {
+    const Text text = from_c_text(source);
+    Text out;
+    for (std::size_t at = 0; at < text.size(); ++at) {
+        /* "%1" is args[0]. A place is one or two digits; a '%' before anything else is a '%'. */
+        std::size_t place = 0;
+        std::size_t end = at + 1;
+        while (text[at] == u'%' && end < text.size() && end < at + 3 && text[end] >= u'0' && text[end] <= u'9') {
+            place = place * 10 + (text[end] - u'0');
+            ++end;
+        }
+        if (place >= 1 && place <= args.size()) {
+            out += args[place - 1];
+            at = end - 1;
+        } else {
+            out += text[at];
+        }
+    }
+    return out;
+}
+
+Message
+error_message(SessionArgsError error) {
+    const auto row = static_cast<std::size_t>(error);
+    Message message;
+    if (row < kErrorCount) {
+        message.id = kErrors[row].message;
+    }
+    if (message.id == MessageId::AmBandwidth) {
+        message.args.push_back(am_bandwidth_choices());
+    }
+    return message;
+}
+
+const char*
+error_code(SessionArgsError error) {
+    const auto row = static_cast<std::size_t>(error);
+    return row < kErrorCount ? kErrors[row].code : "encryption";
+}
+
+} // namespace dsd_session

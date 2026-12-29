@@ -51,6 +51,7 @@
 #include <dsd-neo/app_control/history_tap.h>
 #include <dsd-neo/app_control/position_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/shown_action.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/core/access_code.h>
