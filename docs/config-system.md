@@ -1372,7 +1372,8 @@ Config/CLI interaction:
    input opens. Explicit `soapy_settings` values are rendered under their
    normalized key.
 4. If no CLI args and no config is loaded, the interactive bootstrap wizard runs, unless the start opens the desktop
-   window instead ([docs/cli.md](cli.md#the-window-or-the-terminal)).
+   window instead ([docs/cli.md](cli.md#the-window-or-the-terminal)), `DSD_NEO_NO_BOOTSTRAP` is on, or standard input or
+   output is no terminal.
 5. When a config is loaded: interactive bootstrap is skipped unless
    `--interactive-setup` is specified.
 

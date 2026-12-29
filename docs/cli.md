@@ -601,8 +601,10 @@ Notes:
 
 Windows console runs:
 
-- A no-argument run opens the desktop window where it is installed; `dsd-neo.exe --interactive-setup` asks the first-run
-  questions in the console. Without the window, a no-argument run asks them when no config is loaded.
+- `dsd-neo.exe --interactive-setup` asks the first-run questions in the console. A no-argument run opens the desktop
+  window where it can ([The Window Or The Terminal](#the-window-or-the-terminal)); one that stays in the console asks
+  them when no config is loaded and `DSD_NEO_NO_BOOTSTRAP` is not on.
+- The questions need a console for input and output; with either redirected, the start goes on without them.
 - For a console debug run, pass explicit CLI arguments, for example:
   `dsd-neo.exe -fs -i tcp --dmr-debug-burst`.
 - To suppress the interactive setup in `cmd.exe`, run `set DSD_NEO_NO_BOOTSTRAP=1` before starting `dsd-neo.exe`.
