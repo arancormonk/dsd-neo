@@ -72,7 +72,7 @@ start 2.35 "$WORK/link"
 # The user's theme stays; the host's plugins and modules go.
 # A library path the user set stays theirs: the window's files have a DT_RPATH, which goes before it.
 start 2.35 QT_QPA_PLATFORMTHEME=kde QT_PLUGIN_PATH=/x QT_QPA_PLATFORM_PLUGIN_PATH=/x QML_IMPORT_PATH=/x \
-  QML2_IMPORT_PATH=/x QT_SCALE_FACTOR=2 LD_LIBRARY_PATH=/none "$gui"
+  QML2_IMPORT_PATH=/x QML_PLUGIN_PATH=/x QT_SCALE_FACTOR=2 LD_LIBRARY_PATH=/none "$gui"
 [[ "$(sed 1d "$WORK/out" | paste -sd ' ')" == "LD_LIBRARY_PATH=/none QT_QPA_PLATFORMTHEME=kde QT_SCALE_FACTOR=2" ]] ||
   fail "with a theme chosen the window gets: $(cat "$WORK/out")"
 

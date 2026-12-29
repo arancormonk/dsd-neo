@@ -120,9 +120,8 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   UDP ([docs/udp-control.md](docs/udp-control.md)), and on a computer it serves a JSON control and telemetry API
   ([docs/api.md](docs/api.md)).
 
-On a computer the downloads run from a terminal. The Windows ZIP also has a desktop window, `dsd-neo-gui`, and the macOS
-DMG has it as `DSD-neo.app`. So has a [build from source](#build-from-source) or the AUR package where Qt 6.10 or newer is
-installed. The Android app is a full touch app
+On a computer each download has a desktop window and the terminal program. A [build from source](#build-from-source) or the
+AUR package has the window where Qt 6.10 or newer is installed. The Android app is a full touch app
 with saved systems, scan lists, call history and backup.
 
 Compared with DSD-FME, DSD-neo adds TETRA; a fuller M17 implementation (packet, BERT, M17 over UDP/IP, decryption,

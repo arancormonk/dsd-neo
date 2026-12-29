@@ -138,8 +138,10 @@ open_window() {
   start=$!
   wait_for "the window" window_there
   window=$(pgrep -x dsd-neo-gui)
-  if awk '$6 ~ /Qt6|\/qml\/|\/plugins\// { print $6 }' "/proc/$window/maps" | sort -u | grep -v '/usr/gui/'; then
-    fail "$name: the window loaded these files of another Qt"
+  # libSM and libICE too: this system has them for its own programs, and not every desktop does.
+  if awk '$6 ~ /Qt6|\/qml\/|\/plugins\/|\/lib(SM|ICE)\.so/ { print $6 }' "/proc/$window/maps" | sort -u |
+    grep -v '/usr/gui/'; then
+    fail "$name: the window loaded these files, which are not the package's"
   fi
   grep -qF libqxdgdesktopportal.so "/proc/$window/maps" || fail "$name: the desktop's file dialogs are not asked for"
   if tr '\0' '\n' < "/proc/$window/environ" | grep -vxF "LD_LIBRARY_PATH=$HOME/other-qt" |
@@ -160,10 +162,11 @@ says "drawn on platform 'xcb'"
 # A Qt of this system's is not to be looked at, whatever the variables of its desktop say.
 open_window "no arguments" env QT_PLUGIN_PATH=/usr/lib/qt6/plugins QML2_IMPORT_PATH=/usr/lib/qt6/qml "${appimage[@]}"
 open_window "--gui" "${appimage[@]}" --gui
-# Nor is one in the user's library path. The loader ends a program for which it finds this file.
+# Nor is one in the user's library or QML plugin path. A window that finds one of these files does not open.
 mkdir other-qt
-echo "not a library" > other-qt/libQt6Core.so.6
+echo "not a library" | tee other-qt/libQt6Core.so.6 > other-qt/libqtquickcontrols2plugin.so
 open_window "another Qt in LD_LIBRARY_PATH" env LD_LIBRARY_PATH="$HOME/other-qt" "${appimage[@]}" --gui
+open_window "another Qt in QML_PLUGIN_PATH" env QML_PLUGIN_PATH="$HOME/other-qt" "${appimage[@]}" --gui
 run "$decodes" "--console" "${appimage[@]}" --console
 says "$decoding"
 says_not "window"

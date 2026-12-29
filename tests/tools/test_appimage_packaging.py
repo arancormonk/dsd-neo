@@ -287,12 +287,20 @@ class Runtime(Case):
             libraries.take_runtime(appimage, self.write("pinned", pinned), self.work / "runtime")
 
     def test_the_runtime_is_taken_off_the_finished_file_and_compared(self):
-        pinned, start = elf(b"the runtime", b"no digest"), elf(b"the runtime", b"a digest ")
+        def runtime(code, digest, tail=b""):
+            return elf(code, digest, second=b".digest_md5") + tail
+
+        pinned, start = runtime(b"the runtime", bytes(16), b"more"), runtime(b"the runtime", b"a digest of it..", b"more")
         self.take(start, pinned, len(start))
         self.assertEqual((self.work / "runtime").read_bytes(), start)
-        for label, other in (("another program", elf(b"some runtime", b"a digest")), ("a longer one", start + b"more"),
-                             ("none at all", b"x" * len(start))):
+        for label, other in (("another program", runtime(b"some runtime", bytes(16), b"more")),
+                             ("a longer one", start + b"more"),
+                             ("one that differs outside its code", start[:-1] + b"!")):
             with self.subTest(label), self.assertRaisesRegex(libraries.LibraryError, "not start with the pinned runtime"):
+                self.take(other, pinned, len(other))
+        for label, other in (("no program", b"x" * len(start)), ("a program without the field", elf(b"the runtime")),
+                             ("an empty one", b"")):
+            with self.subTest(label), self.assertRaisesRegex(libraries.LibraryError, "no field for its digest"):
                 self.take(other, pinned, len(other))
 
 

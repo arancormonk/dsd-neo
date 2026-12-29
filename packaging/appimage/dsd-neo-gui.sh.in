@@ -24,7 +24,7 @@ case "$minor" in
 esac
 
 # Plugins and QML modules of a Qt installed here are not for the window's own Qt.
-unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH QML_PLUGIN_PATH
 # The desktop's own file dialogs. As an argument, so that the programs the window opens keep the user's choice.
 if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
   set -- -platformtheme xdgdesktopportal "$@"

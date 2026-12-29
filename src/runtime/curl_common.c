@@ -331,17 +331,20 @@ dsd_curl_ca_bundle_instead_of(const char* builtin, const char* const* places, si
     return NULL;
 }
 
-/* The bundle the loaded libcurl looks in by itself. Before 7.70 it does not say; Ubuntu 20.04's, the AppImage's, is
- * one of those. */
-static const char*
-builtin_ca_bundle(void) {
+const char*
+dsd_curl_builtin_ca_bundle(const curl_version_info_data* info) {
 #if LIBCURL_VERSION_NUM >= 0x074600
-    const curl_version_info_data* info = dsd_curl_version_info();
     if (info != NULL && info->age >= CURLVERSION_SEVENTH) {
         return info->cainfo;
     }
+#else
+    (void)info;
 #endif
-    return k_system_ca_bundles[0];
+#ifdef DSD_CURL_CA_BUNDLE
+    return DSD_CURL_CA_BUNDLE;
+#else
+    return NULL;
+#endif
 }
 #endif
 
@@ -375,10 +378,12 @@ dsd_curl_apply_hardening(CURL* curl, int connect_timeout_ms, int total_timeout_m
     }
 #endif
 #ifdef DSD_CURL_SYSTEM_CA_BUNDLE
-    const char* ca_bundle = dsd_curl_ca_bundle_instead_of(builtin_ca_bundle(), k_system_ca_bundles,
-                                                          sizeof(k_system_ca_bundles) / sizeof(k_system_ca_bundles[0]));
+    const char* ca_bundle =
+        dsd_curl_ca_bundle_instead_of(dsd_curl_builtin_ca_bundle(dsd_curl_version_info()), k_system_ca_bundles,
+                                      sizeof(k_system_ca_bundles) / sizeof(k_system_ca_bundles[0]));
     if (ca_bundle != NULL) {
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle);
+        curl_easy_setopt(curl, CURLOPT_PROXY_CAINFO, ca_bundle); // an https:// proxy is asked for its own certificate
     }
 #endif
     /* Still set, as the fallback for a build or a device where the blob above

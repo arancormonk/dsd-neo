@@ -22,11 +22,11 @@ use_dependencies
 
 cd /work
 build=/work/build/appimage
-# Shipped binaries target the baseline CPU.
+# Shipped binaries target the baseline CPU. This Ubuntu's libcurl is too old to say where it looks for certificates.
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDSD_ENABLE_LTO=OFF \
   -DDSD_ENABLE_NATIVE=OFF -DDSD_ENABLE_QT_UI=OFF \
   -DDSD_REQUIRE_RTLSDR=ON -DDSD_REQUIRE_SOAPYSDR=ON -DDSD_REQUIRE_AIRSPY=ON \
-  -DOPENSSL_ROOT_DIR="$DEPS" -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF
+  -DDSD_CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DOPENSSL_ROOT_DIR="$DEPS" -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF
 cmake --build "$build"
 program="$build/apps/dsd-cli/dsd-neo"
 "$program" -h > /dev/null

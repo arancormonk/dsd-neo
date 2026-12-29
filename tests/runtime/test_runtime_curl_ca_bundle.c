@@ -6,6 +6,7 @@
 /*
  * dsd_curl_ca_bundle_instead_of(): a libcurl that is told of a CA bundle this system does not have, as the AppImage's
  * is outside Debian's family, gets the first one the system does have; any other libcurl is left alone.
+ * dsd_curl_builtin_ca_bundle(): which one a libcurl is told of, as far as that is known.
  */
 
 #include "curl_common.h"
@@ -71,6 +72,24 @@ main(void) {
         expect("a bundle that may not be read is as good as none", dsd_curl_ca_bundle_instead_of(closed, guarded, 2),
                file);
     }
+
+    curl_version_info_data info;
+    DSD_MEMSET(&info, 0, sizeof info);
+#if LIBCURL_VERSION_NUM >= 0x074600
+    info.age = CURLVERSION_SEVENTH;
+    info.cainfo = "/opt/company/roots.pem";
+    expect("a libcurl that names its bundle is believed", dsd_curl_builtin_ca_bundle(&info), "/opt/company/roots.pem");
+    info.cainfo = NULL;
+    expect("also when it has none", dsd_curl_builtin_ca_bundle(&info), NULL);
+#endif
+#ifdef DSD_CURL_CA_BUNDLE
+    const char* const told = DSD_CURL_CA_BUNDLE;
+#else
+    const char* const told = NULL;
+#endif
+    info.age = CURLVERSION_FIRST;
+    expect("of an older one only what the build was told is known", dsd_curl_builtin_ca_bundle(&info), told);
+    expect("and of one that says nothing", dsd_curl_builtin_ca_bundle(NULL), told);
 
     (void)unlink(link);
     (void)unlink(broken);

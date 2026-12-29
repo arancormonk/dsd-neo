@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -228,13 +229,27 @@ def notices(records, reviewed, doc, sources, further=()):
     return overview(records, reviewed)
 
 
+def without_digest(runtime):
+    """A runtime's bytes with its digest blank, the one field of it that appimagetool fills in."""
+    try:
+        table, = struct.unpack_from("<Q", runtime, 0x28)
+        size, count, names_at = struct.unpack_from("<HHH", runtime, 0x3A)
+        sections = [struct.unpack_from("<I20xQQ", runtime, table + size * i) for i in range(count)]
+        names = sections[names_at][1]
+        for name, start, length in sections:
+            if runtime[names + name:].startswith(b".digest_md5\0"):
+                return runtime[:start] + bytes(length) + runtime[start + length:]
+    except (struct.error, IndexError):
+        pass
+    raise LibraryError("the AppImage's runtime has no field for its digest")
+
+
 def take_runtime(appimage, pinned, output):
     """Write the runtime of an AppImage to a file: what is before the file system. Refuse another than @p pinned."""
     size = int(output_of(str(appimage), "--appimage-offset"))
     with appimage.open("rb") as stream:
         output.write_bytes(stream.read(size))
-    # appimagetool writes a digest of the whole into the runtime's data, so only its code is still the same.
-    if size != pinned.stat().st_size or not same_code(output, pinned):
+    if without_digest(output.read_bytes()) != without_digest(pinned.read_bytes()):
         raise LibraryError(f"{appimage.name} does not start with the pinned runtime")
     print(f"{appimage.name} starts with the pinned runtime.")
 

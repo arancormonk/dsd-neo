@@ -90,6 +90,13 @@ void dsd_curl_body_buf_free(dsd_curl_body_buf* buf);
  *         none, or the system has none of these.
  */
 const char* dsd_curl_ca_bundle_instead_of(const char* builtin, const char* const* places, size_t count);
+
+/**
+ * @brief The CA bundle compiled into a libcurl, as @p info of it says.
+ *
+ * libcurl says so from 7.70 on. For an older one it is what the build was told (DSD_CURL_CA_BUNDLE), or NULL, not known.
+ */
+const char* dsd_curl_builtin_ca_bundle(const curl_version_info_data* info);
 #endif
 
 /**
