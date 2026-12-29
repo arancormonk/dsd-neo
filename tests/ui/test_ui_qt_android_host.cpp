@@ -774,7 +774,8 @@ DecoderHostAndroid::platformTransferRecordings(qint64 id, const QStringList& pat
     r.transferId = id;
     ++r.transfers;
     r.entered.release();
-    // At most about five seconds, so a host that never cancels fails its checks instead of hanging the test.
+    // A bounded number of waits, so a host that never cancels fails its checks instead of hanging the test. No test waits
+    // for that end: it is five seconds away, or sixteen where a timer ticks every 15.6 ms (Windows).
     for (int waits = 0;
          r.hold && (r.ignoresCancel || r.cancelled.load() != id) && waits < 1000 && !r.released.tryAcquire(1, 5);
          ++waits) {}
@@ -3823,7 +3824,7 @@ check_recording_transfers() {
 
     drain();
     // A job blocked where a cancel cannot reach (a provider's pipe): the host waits a bounded time, says so, and goes;
-    // the job finishes later and touches nothing of it.
+    // the job finishes later, once the pipe lets it, and touches nothing of it.
     {
         hostDiagnostics = 0;
         r.ignoresCancel = true;
@@ -3834,7 +3835,9 @@ check_recording_transfers() {
     }
     check(hostDiagnostics == 1 && lastHostDiagnostic.contains(QStringLiteral("did not stop")),
           "a host whose transfer would not stop goes after its bound, and logs it");
-    check(r.returned.tryAcquire(1, 10000), "the abandoned job returns on its own");
+    check(r.returned.available() == 0, "the job is still blocked when its host is gone");
+    r.released.release();
+    check(r.returned.tryAcquire(1, 10000), "the abandoned job returns once nothing blocks it");
     QCoreApplication::processEvents();
     r.ignoresCancel = false;
     r.hold = false;
