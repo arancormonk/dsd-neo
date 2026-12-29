@@ -288,12 +288,13 @@ class CheckReleaseNotices(unittest.TestCase):
                 result = check()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"The {len(files)} binaries", result.stdout)
-                stray = tree / "plugins/imageformats/stray"
+                # Not under "plugins": macOS takes that for the PlugIns folder above.
+                stray = tree / "more/imageformats/stray"
                 self.write(stray, "")
                 stray.write_bytes(magic + b"rest")
                 result = check()
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(f"plugins/imageformats/stray in {tree} is in no record's {platform}_release binaries",
+                self.assertIn(f"more/imageformats/stray in {tree} is in no record's {platform}_release binaries",
                               result.stderr)
         # Each folder given counts, in one option or in several, and an option without any is no pass.
         other = self.work / "other"
