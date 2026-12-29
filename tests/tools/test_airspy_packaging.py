@@ -498,10 +498,11 @@ class AirspyPackaging(unittest.TestCase):
     def assert_windows_release_scripts(self):
         """The Windows release job and the pull-request Release build stage and check the tree with the scripts."""
         for workflow in ("windows-ci.yaml", "windows-pr.yaml"):
-            text = (ROOT / ".github/workflows" / workflow).read_text()
-            for script in ("./tools/windows/stage_release_tree.ps1", "./tools/windows/verify_release_tree.ps1"):
-                with self.subTest(workflow=workflow, script=script):
-                    self.assertIn(script, text)
+            with self.subTest(workflow=workflow):
+                self.assertIn("./tools/windows/package_release.ps1", (ROOT / ".github/workflows" / workflow).read_text())
+        package = (ROOT / "tools/windows/package_release.ps1").read_text()
+        for script in ("stage_release_tree.ps1", "verify_release_tree.ps1"):
+            self.assertIn(f"& (Join-Path $PSScriptRoot '{script}')", package)
 
     @unittest.skipUnless(shutil.which("clang-format"), "clang-format is required")
     def test_b2_upstream_format_is_ignored(self):

@@ -10,30 +10,41 @@
 #      a file in bin\ unless it is an API set or one of the Windows DLLs
 #      release_tree_checks.psm1 lists, no debug Visual C++ runtime, no Visual C++
 #      runtime DLL that the msvc-runtime record the tree ships
-#      (share\doc\dsd-neo\legal\components.json) does not list; the binaries are every
-#      .exe and .dll in bin\ and the module folder and every file they import, directly
-#      or not, and each is an x64 image that passes check_release_hardening.ps1;
+#      (share\doc\dsd-neo\legal\components.json) does not list, and none of either
+#      runtime outside bin\; the binaries are every
+#      .exe and .dll in bin\ with its folders and the module folder and every file they
+#      import, directly or not, and each is an x64 image that passes
+#      check_release_hardening.ps1;
 #   3. every file in bin\ and lib\, hidden or not, is one a component record of the tree's
 #      components.json lists (windows_release), and the tree carries the notices of
 #      those records, each with the right text: a notice from the repository the text
 #      its record reviewed (notice_sha256), any other the text staging recorded in
 #      share\doc\dsd-neo\notices.sha256;
+#      With the window in the tree, its copy of Qt is also the one of the kit
+#      (tools/check_window_package.py), and notice-index.txt names every notice
+#      (tools/check_release_notices.py);
 #   4. dsd-neo.exe -h;
 #   5. SoapySDRUtil --check=<driver> finds each of the two drivers;
 #   6. SoapySDRUtil --info finds exactly the two modules under this root;
 #   7. dsd-neo.exe reaches each driver (it cannot open a device: there is none);
 #   8. without lib\, no driver is found;
-#   9. without bin\hackrf.dll, only the HackRF module fails to load.
+#   9. without bin\hackrf.dll, only the HackRF module fails to load;
+#  10. with the window: in a copy whose path has a space and a letter outside ASCII,
+#      dsd-neo.exe -h runs and dsd-neo-gui.exe opens its window (--self-test).
 # -SkipProgramRuns stops after step 3 and runs no program of the tree: for a test of a
 # change to steps 0-3 only. It never prints "Release tree verified"; the release jobs
 # run every step.
 # Each program runs in a fresh process from an empty working directory, with PATH
-# reduced to bin\ and the Windows folders and SOAPY_SDR_ROOT, SOAPY_SDR_PLUGIN_PATH
-# and DSD_NEO_CONFIG removed.
+# reduced to bin\ and the Windows folders and the variables that name other modules,
+# another Qt or a config file removed (Invoke-IsolatedProcess).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$Root,
+
+    # The Qt kit the tree's window was built with: needed when the tree carries the window,
+    # and a tree without it is refused when this is given.
+    [string]$QtKit,
 
     # dsd-neo.exe's exit code when it cannot open its input.
     [int]$ProbeExitCode = 1,
@@ -318,9 +329,9 @@ function Test-LoadPath {
     # about that: it holds the Visual C++ redistributable and whatever its driver
     # packages installed, which a user's may lack (Get-DllKind). Windows loads the file
     # an import names whatever its name ends in (vendor.drv), so the binaries are every
-    # .exe and .dll in bin\ and the module folder and every file they import, directly
-    # or not; dumpbin refuses any that is not an image, and Get-ImageDependents any that
-    # is not x64.
+    # .exe and .dll in bin\ with its folders (Qt's plugins and QML modules) and in the
+    # module folder and every file they import, directly or not; dumpbin refuses any that
+    # is not an image, and Get-ImageDependents any that is not x64.
     # A Visual C++ runtime DLL the tree carries, imported or not, must be one the
     # msvc-runtime record lists with Microsoft's terms for it.
     $missing = New-Object 'System.Collections.Generic.List[string]'
@@ -329,7 +340,7 @@ function Test-LoadPath {
     $images = New-Object 'System.Collections.Generic.List[string]'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $queue = New-Object 'System.Collections.Generic.Queue[System.IO.FileInfo]'
-    $roots = @(Get-ChildItem -LiteralPath $bin -File -Force) + @(Get-ChildItem -LiteralPath $moduleDir -File -Force)
+    $roots = @(Get-ChildItem -LiteralPath $bin -File -Recurse -Force) + @(Get-ChildItem -LiteralPath $moduleDir -File -Force)
     foreach ($root in @($roots | Where-Object { $_.Extension -in @('.exe', '.dll') })) {
         $queue.Enqueue($root)
     }
@@ -467,7 +478,54 @@ function Test-WithoutHackrfLibrary {
     Assert-Contains $run "Checking driver 'airspy'... PRESENT"
 }
 
+# The window's files against the kit they come from, and the notices for its Licenses screen.
+function Test-WindowFiles {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TreeRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Kit
+    )
+
+    $bin = Join-Path $TreeRoot 'bin'
+    Invoke-PythonTool -Arguments @('check_window_package.py', '--system', 'windows', '--root', $TreeRoot,
+        '--plugins', (Join-Path $bin 'plugins'), '--qml', (Join-Path $bin 'qml'), '--core', (Join-Path $bin 'Qt6Core.dll'),
+        '--kit', $Kit, '--qt-version', (Get-PinnedQtVersion))
+    Invoke-PythonTool -Arguments @('check_release_notices.py', '--platform', 'windows',
+        '--doc-dir', (Join-Path $TreeRoot 'share/doc/dsd-neo'), '--index', 'notice-index.txt',
+        '--binary-tree', $bin, (Join-Path $TreeRoot 'lib'))
+}
+
+# Both programs from a folder such as a user may unpack the ZIP into. The self-test opens the
+# window on the desktop, draws the first screen and ends; it fails when a DLL, a plugin or a
+# QML module is not found.
+function Test-WindowStart {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TreeRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Scratch
+    )
+
+    $copy = Join-Path $Scratch "Digital r$([char]0xE1)dio"
+    Copy-Item -Recurse -Force -LiteralPath $TreeRoot -Destination $copy
+    $bin = Join-Path $copy 'bin'
+    Invoke-TreeProgram -Bin $bin -Program 'dsd-neo.exe' -Arguments @('-h') -ExpectedExitCode 0 | Out-Null
+    $run = Invoke-TreeProgram -Bin $bin -Program 'dsd-neo-gui.exe' -Arguments @('--self-test') -ExpectedExitCode 0
+    Assert-Contains $run "self-test: drawn on platform 'windows'"
+    Write-Host $run.Output.TrimEnd()
+}
+
 $treeRoot = (Resolve-Path -LiteralPath $Root).ProviderPath
+$hasWindow = Test-Path -LiteralPath (Join-Path $treeRoot 'bin/dsd-neo-gui.exe') -PathType Leaf
+if ($hasWindow -and -not $QtKit) {
+    throw "$treeRoot carries the window: pass -QtKit, the Qt kit it was built with, to check it"
+}
+if ($QtKit -and -not $hasWindow) {
+    throw "$treeRoot has no bin\dsd-neo-gui.exe"
+}
 $script:Dumpbin = Resolve-Dumpbin
 $tempBase = $env:RUNNER_TEMP
 if (-not $tempBase) {
@@ -481,16 +539,23 @@ try {
     $recordedRuntime = Get-RecordedRuntimeFiles -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Test-PatchedRtlsdr -Bin (Join-Path $treeRoot 'bin')
     Test-PatchedAirspy -Bin (Join-Path $treeRoot 'bin')
+    Assert-RuntimePlacement -TreeRoot $treeRoot
     $images = Test-LoadPath -TreeRoot $treeRoot -RecordedRuntime $recordedRuntime
     Assert-ReleaseBinaryRecords -TreeRoot $treeRoot -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Write-Host 'OK: every file in bin\ and lib\ has a component record, and the tree carries its notices'
     Assert-ReleaseNoticeContents -TreeRoot $treeRoot -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Write-Host 'OK: every notice holds its reviewed or staged text'
+    if ($hasWindow) {
+        Test-WindowFiles -TreeRoot $treeRoot -Kit $QtKit
+    }
     Test-Hardening -Images $images
     if (-not $SkipProgramRuns) {
         Test-Drivers -TreeRoot $treeRoot
         Test-WithoutModules -TreeRoot $treeRoot -Scratch $scratch
         Test-WithoutHackrfLibrary -TreeRoot $treeRoot -Scratch $scratch
+        if ($hasWindow) {
+            Test-WindowStart -TreeRoot $treeRoot -Scratch $scratch
+        }
     }
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue

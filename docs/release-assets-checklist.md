@@ -14,7 +14,7 @@ Required license/notice files in every shipped asset:
 - `licenses/pffft-neo-README.md`, `licenses/pffft-neo-LICENSE.txt` and `licenses/pffft-LICENSE.txt` (from the configured build tree's `pffft-licenses/`: pffft-neo's copyright notice and grant, its GPL-2.0-or-later text and the inherited PFFFT/FFTPACK license), and `licenses/LicenseRef-PFFFT.txt` (pffft-neo's retained-notice record, from `LICENSES/`)
 - `licenses/tetra_crypto-LICENSE.txt` (the Apache-2.0 text of the pinned TETRA_crypto revision, from the configured build tree's `tetra_crypto-licenses/`)
 
-Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK)
+Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK and the Windows ZIP)
 additionally require `licenses/ibm-plex-OFL-1.1.txt` (from
 `src/ui/qt/fonts/IBMPlex-LICENSE.txt`): the fonts are compiled into the frontend's
 resource bundle, so they travel with the binary rather than as a separate file. Such an asset also carries Qt:
@@ -66,8 +66,16 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
         `licenses/libusb-LGPL-2.1-or-later.txt`, `licenses/libusb-COPYRIGHT.txt`, `licenses/PThreads4W-Apache-2.0.txt`,
         `licenses/PThreads4W-NOTICE.txt` and `licenses/PThreads4W-CONTRIBUTORS.txt` (the release job refuses a staged
         tree or an unpacked ZIP without any of them).
+  - [ ] Confirm `README-windows.txt` is there and names `bin\dsd-neo-gui.exe` as the program to double-click, and that
+        `bin/` holds that window with Qt's DLLs, `bin/plugins/platforms/qwindows.dll` and Qt's QML modules in
+        `bin/qml/`. The release job opens the window from the unpacked ZIP.
+  - [ ] Confirm `share/doc/dsd-neo/licenses/` holds the notices of the window's Qt and fonts: `LGPL-3.0-only.txt`,
+        `Qt-NOTICES.txt`, `Qt-SOURCE.txt`, `Apache-2.0.txt`, `MPL-2.0.txt`, `Unicode-3.0.txt`,
+        `LicenseRef-SHA1-Public-Domain.txt`, `LicenseRef-ICC-License.txt`, `LicenseRef-Lcs-Telegraphics.txt` and
+        `ibm-plex-OFL-1.1.txt`, and that `share/doc/dsd-neo/notice-index.txt` is there.
   - [ ] Confirm every file in `bin/` and `lib/` (except `bin/dlls-manifest.txt`) is one a record in
-        `legal/components.json` lists under `windows_release`, and that `share/doc/dsd-neo/` holds every notice
+        `legal/components.json` lists under `windows_release` (the `.qml`, `.qmltypes`, `.png` and `qmldir` files of
+        Qt's QML modules by their folder, `bin/qml`, everything else by its name), and that `share/doc/dsd-neo/` holds every notice
         those records name (for the libraries vcpkg builds, `licenses/<port>-copyright.txt`, the copyright file the
         port installs, and the notices of their sources listed below); `tools/windows/verify_release_tree.ps1` refuses
         a file without a record or a missing notice.
@@ -90,14 +98,19 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
         `pthreadVC3.dll`.
   - [ ] Confirm the only Visual C++ runtime DLLs in `bin/` (`vcruntime140*.dll`, `msvcp140*.dll` and the like) are
         ones the `msvc-runtime` record in `legal/components.json` lists, and that none is a debug build (`*d.dll`,
-        `ucrtbased.dll`); `tools/windows/verify_release_tree.ps1` refuses any other.
+        `ucrtbased.dll`), and that no other folder of the ZIP holds one; `tools/windows/verify_release_tree.ps1` refuses
+        any other.
   - [ ] When `bin/` holds any of those runtime DLLs, confirm `share/doc/dsd-neo/` holds
         `licenses/LicenseRef-Microsoft-Visual-CPP-Runtime.txt`, the end-user notice of Microsoft's terms for them, and
         `legal/msvc-runtime.md` (the release job refuses a tree without either). Before tagging, check that the Distributable Code section and the REDIST list it
         quotes are unchanged at <https://aka.ms/VisualStudioLicenses>.
   - [ ] On a Windows machine, if one is at hand, `bin\SoapySDRUtil.exe --info` from a fresh unzip lists the two
         modules and `Available factories... airspy, hackrf` (`tools/windows/verify_release_tree.ps1` checks this in
-        CI).
+        CI), a double-click on `bin\dsd-neo-gui.exe` opens the window with no console, and one on `bin\dsd-neo.exe`
+        opens it after a console shows for a moment.
+- [ ] Download `dsd-neo-msvc-x86_64-native-*.zip.qt-source.txt`, published beside the ZIP: it names the Qt version
+      `ANDROID_QT_VERSION` pins, Qt's source archives and the Public Suffix List's source, as `licenses/Qt-SOURCE.txt` in
+      the ZIP does (the release job checks that each address answers).
 
 ### Android (APK)
 
@@ -172,7 +185,7 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
 - [ ] Release tags use `vX.Y.Z`, match `project(dsd-neo VERSION X.Y.Z ...)` in `CMakeLists.txt`, and verify with `git tag -v` against one of the trusted keys in `release-keys/` (`arancormonk-desktop-2026.pgp` or `arancormonk-laptop-2026.pgp`).
 - [ ] For each workflow run, verify the staging steps did not emit “missing required license file” errors.
 - [ ] Spot-check nightly and tag builds across all OSes after any packaging changes.
-- [ ] Assets with the Qt Quick frontend (the APK): open the Map screen with tiles on and confirm the attribution
+- [ ] Assets with the Qt Quick frontend (the APK, the Windows ZIP): open the Map screen with tiles on and confirm the attribution
       "© OpenStreetMap contributors" shows at the bottom of the map, stays visible above an open detail sheet, and
       opens <https://www.openstreetmap.org/copyright> (the ODbL notice; `THIRD_PARTY.md`, "Online Map Data"). Tiles
       are fetched at run time and never bundled, so no license file ships for them; a release that changes the tile

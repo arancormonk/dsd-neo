@@ -21,7 +21,7 @@ REQUIRED = {"project", "legacy-isc", "bch3", "rockliff-rs", "wallace-golay",
             "gqrx-scanner", "soapysdr", "soapy-airspy", "soapy-hackrf", "libhackrf", "libusb",
             "pthreads4w", "msvc-runtime", "vcpkg-ports", "soapysdr-util", "codec2", "portaudio", "pdcurses", "ncurses",
             "openssl", "appimage-openssl", "curl", "expat", "zlib", "libsndfile", "libflac", "libogg", "libvorbis",
-            "opus", "mp3lame", "mpg123", "qt", "ndk-runtime", "androidx", "kotlin"}
+            "opus", "mp3lame", "mpg123", "qt", "qt-windows", "ndk-runtime", "androidx", "kotlin"}
 # The notices each package carries for a component, under its documentation folder, and where its staging takes
 # each one from: the record's <platform>_release map. A source is the repository or the configured build tree (each
 # a relative path under it), the copyright file a vcpkg port installs (share/<port>/copyright) or the package's
@@ -38,6 +38,9 @@ VCPKG_PORT = re.compile(r"[a-z0-9-]+")
 # folder, none of the characters Windows refuses in a name, not ending in a dot or a space. Records list it in
 # lower case, the one spelling of a name Windows compares without regard to case.
 RELEASE_FILE = re.compile(r'[^<>:"/\\|?*\x00-\x1f]*[^<>:"/\\|?*\x00-\x1f. ]')
+# A folder of the ZIP whose files a record covers without a line for each: what QML modules hold besides their DLLs
+# (tools/windows/release_tree_checks.psm1, Get-ReleaseFileRecords). Never bin or lib whole.
+RELEASE_FOLDER = re.compile(r"(bin|lib)(/[a-z0-9][a-z0-9_.-]*)+")
 RUNTIME_DLL = re.compile(r"(concrt|msvcp|vccorlib|vcruntime)140(_[a-z0-9_]+)?\.dll")
 # A file the DMG carries in bin/ or lib/, as its records list it: the executable's name, or a library's name without
 # its version and suffix (libssl for libssl.3.dylib), which tools/check_release_notices.py matches with any version.
@@ -45,6 +48,8 @@ MACOS_RELEASE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+.-]*")
 # The same for the AppImage: libQt6Core for libQt6Core.so.6, libqxcb for the plugin libqxcb.so.
 LINUX_RELEASE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+.-]*")
 LINUX_LIBRARY_SUFFIX = re.compile(r"\.so(\.[0-9]+)*$")
+# The programs dsd-neo's own code is compiled into.
+WINDOWS_PROGRAMS = {"dsd-neo.exe", "dsd-neo-gui.exe"}
 # Components the packages carry with no notice of their own: code compiled into dsd-neo whose grant is unresolved.
 NO_RELEASE_NOTICE = {"wallace-golay"}
 
@@ -138,8 +143,13 @@ def validate_windows_release(component, root=ROOT):
         raise ValueError(f"Release files must be distinct lower-case Windows file names: {ident}")
     if ident == "msvc-runtime" and not all(RUNTIME_DLL.fullmatch(name) for name in files):
         raise ValueError("The Visual C++ runtime record lists a file outside a toolset's runtime folder")
-    if release.get("notices") == {} and files != ["dsd-neo.exe"]:
+    if release.get("notices") == {} and not set(files) <= WINDOWS_PROGRAMS:
         raise ValueError(f"The ZIP carries no notice for a library it ships: {ident}")
+    folders = release.get("folders")
+    if "folders" in release and (
+            not isinstance(folders, list) or not folders or len(set(folders)) != len(folders)
+            or not all(isinstance(name, str) and RELEASE_FOLDER.fullmatch(name) for name in folders)):
+        raise ValueError(f"Release folders must be distinct lower-case folders inside bin or lib: {ident}")
 
 
 def validate_macos_release(component):
@@ -181,8 +191,11 @@ def validate_release_notices(component, platform):
     if not ships(component, platform):
         raise ValueError(f"Only a component the {platform} package carries has {key}: {ident}")
     allowed = {"notices"} if platform == "android" else {"notices", "binaries"}
+    if platform == "windows":
+        allowed.add("folders")
     if not isinstance(release, dict) or not set(release) <= allowed or "notices" not in release:
-        raise ValueError(f"{key} must hold only its notices and, on the desktop, its binaries: {ident}")
+        raise ValueError(f"{key} must hold only its notices, on the desktop its binaries and on Windows its folders: "
+                         f"{ident}")
     notices = release.get("notices")
     if not isinstance(notices, dict):
         raise ValueError(f"Release notices must map a path to its source: {ident}")

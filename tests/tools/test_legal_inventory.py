@@ -112,7 +112,7 @@ class InventoryTests(unittest.TestCase):
                 "soapy-airspy", lambda c: c["windows_release"]["notices"].update(
                     {"licenses/extra.txt": "repo:LICENSES/missing.txt"})),
             "a component the ZIP does not carry": edit(
-                "ibm-plex", lambda c: c.update(windows_release={"binaries": ["dsd-neo.exe"], "notices": {}})),
+                "ncurses", lambda c: c.update(windows_release={"binaries": ["dsd-neo.exe"], "notices": {}})),
             # A notice source must stay inside the root its prefix names, whatever follows the prefix.
             "a build notice above the build tree": edit(
                 "portaudio", lambda c: c["windows_release"]["notices"].update({"licenses/x.txt": "build:../COPYRIGHT"})),
@@ -136,6 +136,13 @@ class InventoryTests(unittest.TestCase):
             "embedded code without notices": edit("tiny-aes", lambda c: c["windows_release"].update(notices={})),
             "the exception in a standalone file": edit(
                 "wallace-golay", lambda c: c["windows_release"].update(binaries=["golay.dll"])),
+            # A folder stands for files no line names, so it is never bin or lib whole, and never on another system.
+            "the whole of bin": edit("qt-windows", lambda c: c["windows_release"].update(folders=["bin"])),
+            "a folder outside bin and lib": edit("qt-windows", lambda c: c["windows_release"].update(folders=["share/qml"])),
+            "a folder through its parent": edit("qt-windows", lambda c: c["windows_release"].update(folders=["bin/../lib"])),
+            "no folder": edit("qt-windows", lambda c: c["windows_release"].update(folders=[])),
+            "a folder twice": edit("qt-windows", lambda c: c["windows_release"].update(folders=["bin/qml", "bin/qml"])),
+            "a folder in the APK": edit("qt", lambda c: c["android_release"].update(folders=["lib/arm64"])),
         }
         for label, inventory in cases.items():
             with self.subTest(case=label), self.assertRaises(ValueError):
@@ -288,7 +295,8 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual("android-libusb" in packages, platform == "android")
             self.assertEqual("ncurses" in packages, platform == "macos")
             self.assertEqual("libusb" in packages, platform in ("macos", "windows"))
-            self.assertEqual("ibm-plex" in packages, platform == "android")
+            self.assertEqual("ibm-plex" in packages, platform in ("android", "windows"))
+            self.assertEqual("qt-windows" in packages, platform == "windows")
             notices = {n["licenseId"]: n["extractedText"] for n in document["hasExtractedLicensingInfos"]}
             self.assertIn("free for non-commercial purposes", notices["LicenseRef-BCH3-Noncommercial"])
             self.assertIn("author's contribution", notices["LicenseRef-Simon-Rockliff"])
@@ -619,6 +627,40 @@ class InventoryTests(unittest.TestCase):
                       "leaves the obligation to keep it available with dsd-neo as the\n   distributor"):
             self.assertIn(words, delivery)
         self.assertIn("tools/qt_source_directions.py", components["qt"]["paths"])
+
+    def test_the_windows_zip_records_its_qt(self):
+        components = {c["id"]: c for c in self.inventory["components"]}
+        qt = components["qt-windows"]
+        self.assertEqual((qt["platforms"], qt["distribution"]), (["windows"], ["binary"]))
+        self.assertNotIn("GPL-2.0-only", qt["license_concluded"])
+        # Every licence the notice gives a part of the Windows Qt is in the expression, but for the parts that do not
+        # ship: the JPEG plugin, Qt Svg and Qt D-Bus. Nothing else is.
+        notice = (ROOT / "packaging/qt/Qt-NOTICES.txt").read_text(encoding="utf-8")
+        found, left_out = {"LGPL-3.0-only"}, []
+        for head in re.findall(r"(?ms)^={78}\n(\d+\. .*?)^-{78}\n", notice):
+            systems = re.search(r"(?m)^Systems: (.*)\.$", head)
+            if systems and "Windows" not in systems[1]:
+                continue
+            if re.search(r"^In: lib(plugins_imageformats_qjpeg|Qt6Svg|Qt6DBus)\.", head, re.MULTILINE):
+                left_out.append(head.split(". ")[1].split(" ")[0])
+                continue
+            licence = re.search(r"Licence: (.*?)(?:\. |\.\n|\.$)", " ".join(head.split()))
+            if licence:
+                terms = re.sub(r"\([^)]*\)", "", licence[1])
+                found |= {term.strip() for term in re.split(r" AND | and ", terms)}
+        self.assertEqual(left_out, ["libjpeg-turbo", "XSVG", "libdbus-1"])
+        self.assertEqual(found, set(qt["license_concluded"].split(" AND ")))
+        # The window and what it carries: its fonts, dsd-neo's own code and Qt, one DLL per line.
+        release = qt["windows_release"]
+        self.assertEqual(release["folders"], ["bin/qml"])
+        self.assertIn("qwindows.dll", release["binaries"])
+        self.assertFalse([name for name in release["binaries"] if name.startswith(("qmldbg", "qt6test", "d3dcompiler"))])
+        self.assertEqual(release["notices"]["licenses/Qt-SOURCE.txt"], "build:qt-source/qt-source.txt")
+        self.assertEqual(components["ibm-plex"]["windows_release"]["binaries"], ["dsd-neo-gui.exe"])
+        for component in self.inventory["components"]:
+            binaries = component.get("windows_release", {}).get("binaries", [])
+            if "dsd-neo.exe" in binaries:
+                self.assertIn("dsd-neo-gui.exe", binaries, component["id"])
 
     def test_sboms_name_only_the_soapysdr_programs_each_package_carries(self):
         # The AppImage builds SoapySDR without its programs (ENABLE_APPS=OFF) and the DMG without the overlay's tools

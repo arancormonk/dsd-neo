@@ -9,6 +9,8 @@ checks the packaged files against the kit they come from (tools/ci_fetch_qt.sh):
   - each plugin the window uses on that system is there;
   - each QML module the screens import is there with its library, and so is each module those need,
     and each says of itself what the kit's says; no other folder holds QML modules;
+  - each other file of the QML folder, its .qml files and pictures, is one the kit has at that place
+    in its own, with the same content;
   - every file of Qt in the package is the kit's file of that name, code for code. Deployment tools
     strip, sign and re-link the files, which leaves their code alone. So a file of another version,
     processor or build, another file under that name and a damaged one are all refused;
@@ -195,6 +197,28 @@ def check_modules(system, root, folder, kit):
     return problems, len(seen)
 
 
+def content(path):
+    """A file's bytes, those of a text with LF line ends: a checkout or an archive may have changed them."""
+    data = path.read_bytes()
+    return data if b"\0" in data else data.replace(b"\r\n", b"\n")
+
+
+def check_module_files(folder, kit):
+    """The QML folder's files that are no program or library, which check_files() leaves out, against the kit's."""
+    problems = []
+    native = set(native_files(folder))
+    for path in sorted(folder.rglob("*")):
+        if path in native or path.is_symlink() or not path.is_file():
+            continue
+        place = path.relative_to(folder)
+        kit_file = kit / "qml" / place
+        if not kit_file.is_file():
+            problems.append(f"{place.as_posix()} in {folder} is no file of the kit's QML modules")
+        elif content(path) != content(kit_file):
+            problems.append(f"{place.as_posix()} in {folder} differs from the kit's")
+    return problems
+
+
 def plain_name(system, path):
     """A file's name without what a deployment may change in it: a Linux library's version, the case on Windows."""
     if system == "windows":
@@ -270,6 +294,7 @@ def main():
     if not problems:
         module_problems, count = check_modules(args.system, args.root, args.qml, args.kit)
         problems = (check_plugins(args.system, args.plugins, args.kit) + module_problems
+                    + check_module_files(args.qml, args.kit)
                     + check_files(args.system, args.root, args.kit, args.core) + check_links(args.root)
                     + check_core(args.core, args.qt_version))
     for problem in problems:

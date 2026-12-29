@@ -110,7 +110,9 @@ class CheckWindowPackage(unittest.TestCase):
         self.write(root / "bin" / tool.LIBRARY[system].format("rtlsdr"), BUILD[system](b"a receiver"))
         self.write(root / "lib/Headers" / self.gui(system), b"#include <QtGui/qaction.h>\n")  # as in a framework
         # A folder named like the design-time plugins', in which the kit has pictures and QML.
-        self.write(root / "qml/QtQuick/Controls/designer/images/button.png", b"\x89PNG")
+        for place in (root, kit):
+            self.write(place / "qml/QtQuick/Controls/designer/images/button.png", b"\x89PNG\r\n\x1a\n\0\0\0\r")
+            self.write(place / "qml/QtQuick/Controls/Button.qml", b"import QtQuick\nItem {}\n")
         return root
 
     @staticmethod
@@ -245,6 +247,37 @@ class CheckWindowPackage(unittest.TestCase):
         (root / "qml/QtQuick/Controls/libqtquickcontrolsplugin.so").unlink()
         self.refused("linux", root, "the QML module QtQuick.Controls is not the kit's")
         self.refused("linux", root, "libqtquickcontrolsplugin.so of the QML module QtQuick.Controls is not there")
+
+    def test_the_files_of_the_qml_folder_are_the_kits(self):
+        # A screen would load an extra or changed file as readily as Qt's own, and no other check reads these.
+        controls = "qml/QtQuick/Controls"
+        for system in tool.PLUGINS:
+            root = self.package(system)
+            for name in ("Extra.qml", "images/extra.png", "extra.qmltypes", "Extra/qmldir", "empty.js"):
+                path = root / controls / name
+                self.write(path, b"" if name == "empty.js" else b"not Qt's")
+                with self.subTest(system=system, extra=name):
+                    self.refused(system, root, f"QtQuick/Controls/{name} in {root / 'qml'} is no file of the kit's QML modules")
+                path.unlink()
+            for name in ("Button.qml", "designer/images/button.png", "qmldir"):
+                path = root / controls / name
+                good = path.read_bytes()
+                path.write_bytes(good + b"// more\n")
+                with self.subTest(system=system, changed=name):
+                    self.refused(system, root, f"QtQuick/Controls/{name} in {root / 'qml'} differs from the kit's")
+                path.write_bytes(good)
+            # At another place a file of the kit's is an extra one.
+            shutil.copy(root / controls / "Button.qml", root / "qml/QtQuick/Button.qml")
+            self.refused(system, root, f"QtQuick/Button.qml in {root / 'qml'} is no file of the kit's")
+            (root / "qml/QtQuick/Button.qml").unlink()
+        # Line ends make no difference to a text, but a picture is compared byte for byte.
+        root = self.package("windows")
+        self.write(root / controls / "Button.qml", b"import QtQuick\r\nItem {}\r\n")
+        result = self.run_tool("windows", root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        picture = root / controls / "designer/images/button.png"
+        picture.write_bytes(picture.read_bytes().replace(b"\r\n", b"\n"))
+        self.refused("windows", root, "designer/images/button.png")
 
     def test_modules_outside_the_qml_folder_are_refused(self):
         root = self.package("windows")

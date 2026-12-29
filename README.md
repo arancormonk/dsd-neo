@@ -46,7 +46,8 @@ Getting started with a download:
 - **macOS DMG:** copy the `dsd-neo-macos` folder out of the DMG, then run `./dsd-neo.sh -h` in Terminal from inside it.
   If macOS refuses to run it, run `xattr -dr com.apple.quarantine .` once from inside that folder, or allow it under
   System Settings → Privacy & Security. Audio goes through macOS's own Core Audio; nothing else needs installing.
-- **Windows ZIP:** unzip it and run `bin\dsd-neo.exe -h` from a terminal in the unzipped folder. An RTL-SDR dongle
+- **Windows ZIP:** unzip it and double-click `bin\dsd-neo-gui.exe` for the desktop window (64-bit Windows 10 version
+  1809 or later), or run `bin\dsd-neo.exe -h` from a terminal in the unzipped folder. An RTL-SDR dongle
   needs the WinUSB driver, which you install once with [Zadig](https://zadig.akeo.ie/). An Airspy normally needs
   nothing ([docs/airspy.md](docs/airspy.md)). The ZIP also includes the SoapySDR modules for Airspy and HackRF radios,
   and `SoapySDRUtil.exe` to list them ([docs/soapysdr.md](docs/soapysdr.md)).
@@ -115,8 +116,8 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   UDP ([docs/udp-control.md](docs/udp-control.md)), and on a computer it serves a JSON control and telemetry API
   ([docs/api.md](docs/api.md)).
 
-On a computer the downloads run from a terminal. A [build from source](#build-from-source) or the AUR package also has a
-desktop window, `dsd-neo-gui`, where Qt 6.10 or newer is installed. The Android app is a full touch app
+On a computer the downloads run from a terminal. The Windows ZIP also has a desktop window, `dsd-neo-gui`, and so has a
+[build from source](#build-from-source) or the AUR package where Qt 6.10 or newer is installed. The Android app is a full touch app
 with saved systems, scan lists, call history and backup.
 
 Compared with DSD-FME, DSD-neo adds TETRA; a fuller M17 implementation (packet, BERT, M17 over UDP/IP, decryption,

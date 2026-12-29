@@ -5894,6 +5894,10 @@ each platform a release ships for:
 | `macOS • Debug • ctest (arm64)` | `dev-debug`, AppleClang, Homebrew libraries | the DMG's toolchain; libc++, ld64 and BSD libc (the DMG's own build, `build-portable-dmg`, uses the `macos-arm64-release` preset and vcpkg) |
 | `Windows • Debug • ctest (MSVC x64)` | `win-msvc-debug` with Ninja | the ZIP; MSVC, the debug CRT and 32-bit `long` |
 
+On every pull request, `build-native-msvc` (`windows-pr`) makes the release's ZIP with the scripts `windows-ci` uses
+(`tools/windows/build_release.ps1` and `package_release.ps1`), unpacks it and runs both programs from it: `dsd-neo.exe -h`,
+and `dsd-neo-gui.exe --self-test`, which opens the window on the runner's desktop.
+
 Beside them, `Linux • Debug • build (radio off, clang)` builds `dev-debug` with
 every SDR backend off under the Arch toolchain's current Clang, with no ctest
 run (`backend-matrix (neither)` runs the radio-off tests). It first checks that

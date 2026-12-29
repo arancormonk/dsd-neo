@@ -92,11 +92,16 @@ spawn(const wchar_t* program, HANDLE out, PROCESS_INFORMATION* process) {
         // A handle fits 32 bits, whatever the size of the processes that share it.
         const int written = swprintf_s(line, line_chars, L"\"%ls\" --launched=%lu,%lu", program, HandleToULong(out),
                                        HandleToULong(g_start));
+        // A Windows too old for the window lacks some of the DLLs it needs. The start then just fails, as it does for
+        // any other reason: without this, inherited by the window, Windows first shows a message about the DLL.
+        const UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS);
+        (void)SetErrorMode(mode | SEM_FAILCRITICALERRORS);
         started = written > 0
                   && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof inherited,
                                                NULL, NULL)
                   && CreateProcessW(program, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
                                     &startup.StartupInfo, process);
+        (void)SetErrorMode(mode);
         DeleteProcThreadAttributeList(list);
     }
     free(line);

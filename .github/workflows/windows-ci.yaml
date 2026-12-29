@@ -105,30 +105,16 @@ jobs:
         shell: pwsh
         run: vcpkg install --triplet $env:VCPKG_DEFAULT_TRIPLET --overlay-triplets "$env:GITHUB_WORKSPACE\\vcpkg-triplets" --x-manifest-root "$env:GITHUB_WORKSPACE"
 
-      - name: Configure (MSVC Release)
+      # From Qt's own archives, each checked against its pin.
+      - name: Install Qt for the window
+        shell: bash
+        run: tools/ci_fetch_qt.sh windows "$(cygpath -m "$RUNNER_TEMP")/qt-msvc"
+
+      - name: Build both programs (MSVC Release)
         shell: pwsh
         env:
           DSD_COMPILER_LAUNCHER: ${{ steps.sccache.outcome == 'success' && 'sccache' || '' }}
-        run: |
-          cmake --preset win-msvc-release `
-            -DDSD_ENABLE_NATIVE=OFF `
-            -DCMAKE_C_COMPILER_LAUNCHER="$env:DSD_COMPILER_LAUNCHER" `
-            -DCMAKE_CXX_COMPILER_LAUNCHER="$env:DSD_COMPILER_LAUNCHER" `
-            -DDSD_REQUIRE_RTLSDR=ON `
-            -DDSD_REQUIRE_AIRSPY=ON `
-            -DDSD_REQUIRE_SOAPYSDR=ON
-
-      - name: Build (MSVC Release)
-        shell: pwsh
-        run: cmake --build --preset win-msvc-release
-
-      - name: Verify built release hardening (MSVC)
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem -Path 'build/win-msvc-release/apps/dsd-cli' -Recurse -Filter 'dsd-neo.exe' |
-            Select-Object -First 1
-          if ($null -eq $exe) { throw "dsd-neo.exe not found under build/win-msvc-release/apps/dsd-cli" }
-          ./tools/check_release_hardening.ps1 $exe.FullName
+        run: ./tools/windows/build_release.ps1 -QtKit "$env:RUNNER_TEMP/qt-msvc" -CompilerLauncher "$env:DSD_COMPILER_LAUNCHER"
 
       - name: Show sccache stats
         if: steps.sccache.outcome == 'success'
@@ -136,29 +122,12 @@ jobs:
         run: |
           & $env:SCCACHE_PATH --show-stats
 
-      - name: Stage native MSVC tree
-        if: github.event_name != 'pull_request'
-        id: stage
-        shell: pwsh
-        run: >-
-          ./tools/windows/stage_release_tree.ps1
-          -BuildDir build/win-msvc-release
-          -StageDir dist/dsd-neo-msvc
-          -InstalledDir "$env:GITHUB_WORKSPACE/vcpkg_installed/$env:VCPKG_TARGET_TRIPLET"
-
-      # The patched librtlsdr, hardening of every staged PE, the DLL closure and the
-      # bundled SoapySDR modules, loaded without hardware.
-      - name: Verify staged release tree (MSVC)
-        shell: pwsh
-        run: ./tools/windows/verify_release_tree.ps1 -Root dist/dsd-neo-msvc
-
-      - name: Archive native MSVC ZIP
+      - name: Name the ZIP
         shell: pwsh
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          $stage = 'dist/dsd-neo-msvc'
           if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME) {
             $zip = "dist/dsd-neo-msvc-x86_64-native-$($env:REF_NAME).zip"
             $artName = "dsd-neo-msvc-x86_64-native-$($env:REF_NAME)"
@@ -166,32 +135,40 @@ jobs:
             $zip = "dist/dsd-neo-msvc-x86_64-native-nightly.zip"
             $artName = "dsd-neo-msvc-x86_64-native-nightly"
           }
-          if (Test-Path $zip) { Remove-Item -Force $zip }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
           echo "ZIP_PATH=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           echo "ART_NAME=$artName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         id: zip
 
-      # The same checks on the ZIP unpacked into a new folder, as a user gets it.
-      - name: Verify ZIP contents (extract and verify)
+      # The staged tree, then the ZIP unpacked into a new folder: the patched librtlsdr, hardening of every PE file,
+      # the DLL closure, the notices, the bundled SoapySDR modules, loaded without hardware, and the window, opened.
+      - name: Stage, archive and verify native MSVC ZIP
         shell: pwsh
         env:
           ZIP_PATH: ${{ steps.zip.outputs.ZIP_PATH }}
-        run: |
-          $zip = $env:ZIP_PATH
-          if (!(Test-Path $zip)) { throw "ZIP not found: $zip" }
-          $dest = Join-Path $env:RUNNER_TEMP ('dsd-neo-msvc-' + [System.Guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
-          ./tools/windows/verify_release_tree.ps1 -Root $dest
+        run: >-
+          ./tools/windows/package_release.ps1
+          -BuildDir build/win-msvc-release
+          -InstalledDir "$env:GITHUB_WORKSPACE/vcpkg_installed/$env:VCPKG_TARGET_TRIPLET"
+          -QtKit "$env:RUNNER_TEMP/qt-msvc"
+          -StageDir dist/dsd-neo-msvc
+          -Zip "$env:ZIP_PATH"
+          -DsdSource "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA"
+
+      # A published ZIP must not send anyone to a source archive that is gone.
+      - name: Check the addresses of Qt's source code
+        shell: bash
+        env:
+          ZIP_PATH: ${{ steps.zip.outputs.ZIP_PATH }}
+        run: python tools/qt_source_directions.py links --directions "$ZIP_PATH.qt-source.txt"
 
       - name: Upload native MSVC artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.zip.outputs.ART_NAME }}
-          path: ${{ steps.zip.outputs.ZIP_PATH }}
+          path: |
+            ${{ steps.zip.outputs.ZIP_PATH }}
+            ${{ steps.zip.outputs.ZIP_PATH }}.qt-source.txt
+          if-no-files-found: error
           retention-days: 7
 
       - name: Generate native MSVC SBOM
@@ -306,6 +283,7 @@ jobs:
           set -euo pipefail
           test -f "${{ steps.names.outputs.ZIP_PATH }}"
           test -f "${{ steps.names.outputs.ZIP_PATH }}.spdx.json"
+          test -s "${{ steps.names.outputs.ZIP_PATH }}.qt-source.txt"
       - name: Wait for release metadata
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -328,6 +306,7 @@ jobs:
           gh release upload "${RELEASE_TAG}" \
             "${ZIP_PATH}" \
             "${SBOM_PATH}" \
+            "${ZIP_PATH}.qt-source.txt" \
             --repo "${RELEASE_REPOSITORY}" \
             --clobber
       - name: Upload native MSVC nightly assets (overwrite)
@@ -344,6 +323,7 @@ jobs:
           files: |
             ${{ steps.names.outputs.ZIP_PATH }}
             ${{ steps.names.outputs.ZIP_PATH }}.spdx.json
+            ${{ steps.names.outputs.ZIP_PATH }}.qt-source.txt
           overwrite_files: true
           fail_on_unmatched_files: true
           token: ${{ github.token }}

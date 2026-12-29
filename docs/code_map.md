@@ -16,7 +16,7 @@ should be included via `#include <dsd-neo/...>`.
 - `tools/` — development scripts (formatting, analysis, coverage)
 - `docs/` — documentation
 - `examples/` — sample CSV inputs (channel maps, groups, source IDs, keys) used by the config system and tooling
-- `packaging/` — packaging assets/scripts (AppImage, macOS)
+- `packaging/` — packaging assets/scripts (AppImage, macOS, Windows)
 - `android/` — Android app shell: Kotlin foreground service, JNI lifecycle glue, and vendored libusb/librtlsdr
   (`android/README.md`); built only for `ANDROID` with `DSD_ENABLE_QT_UI=ON`
 - `images/` — screenshots and other project assets used by docs/README
@@ -22180,7 +22180,14 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   and the folder `android-ci` unpacks from the finished APK). The desktop maps also list the
   files each component is in (`binaries`: Windows file names; for the DMG, the executable's
   name or a library's name without its version and `.dylib`), and the check refuses a file in
-  the mounted DMG's `bin/` or `lib/` that no record lists. `tools/legal_inventory.py` checks the maps
+  the mounted DMG's `bin/` or `lib/` that no record lists. The Windows ZIP's scripts (`tools/windows/`) read the maps
+  themselves: `build_release.ps1` builds both programs, `package_release.ps1` stages the tree
+  (`stage_release_tree.ps1`, which lays out the window's Qt with `windeployqt` in `bin/plugins/` and `bin/qml/`), makes the
+  ZIP and runs `verify_release_tree.ps1` on the tree and on the unpacked ZIP; `windows-ci` and the pull requests'
+  `build-native-msvc` call the same two. Every DLL and program needs its name in a record; only the `.qml`, `.qmltypes`,
+  `.png` and `qmldir` files in a folder a record names (`windows_release.folders`, `bin/qml`) go without
+  (`Get-ReleaseFileRecords`). A new Windows DLL import goes into `$script:WindowsDlls` once it is known to be part of
+  Windows 10 version 1809, the oldest the window's Qt supports. `tools/legal_inventory.py` checks the maps
   and retained notice hashes and supplements release SBOMs without asserting legal clearance.
   `legal/android-runtime-lock.json` holds what the `qt`, `ndk-runtime`, `androidx`, `kotlin` and `project` records
   were reviewed for (Qt version and kit SBOM namespaces, NDK revision, the Gradle release runtime classpath, the SHA-256

@@ -5,8 +5,9 @@
 SoapyModulePackaging reads the vcpkg overlays, the manifest, the notices, the legal records and the workflows.
 SoapyReleaseScripts runs tools/windows/stage_release_tree.ps1 under pwsh over a fake vcpkg tree and
 verify_release_tree.ps1 over a fake release tree, and feeds the readers verify_release_tree.ps1 uses (tools/windows/release_tree_checks.psm1) output that Windows builds of
-SoapySDRUtil 0.8.1 and dsd-neo printed under Wine. The release jobs run both scripts on the real tree; this test
-cannot build it.
+SoapySDRUtil 0.8.1 and dsd-neo printed under Wine. It also runs build_release.ps1 and package_release.ps1, which the
+workflows call, with fakes of what they start. The release jobs run all of them on the real tree; this test cannot build
+it.
 
 Every file and every child's output is read with CRLF turned into LF before it is matched.
 """
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import unittest_shards
@@ -147,7 +149,10 @@ WINDOWS_RELEASE_FILES = (
     "libmp3lame.DLL", "libusb-1.0.dll", "mbe-neo.dll", "mpg123.dll", "MSVCP140.dll", "ogg.dll", "opus.dll",
     "pdcurses.dll", "portaudio.dll", "pthreadVC3.dll", "rtlsdr.dll", "sndfile.dll", "SoapySDR.dll", "VCRUNTIME140.dll",
     "VCRUNTIME140_1.dll", "vorbis.dll", "vorbisenc.dll", "z.dll",
-    "SoapySDRUtil.exe", "hackrf.dll", "airspySupport.dll", "HackRFSupport.dll")
+    "SoapySDRUtil.exe", "hackrf.dll", "airspySupport.dll", "HackRFSupport.dll",
+    # The window and a file of each kind of its Qt.
+    "dsd-neo-gui.exe", "Qt6Core.dll", "Qt6Quick.dll", "qwindows.dll", "qtquick2plugin.dll", "MSVCP140_1.dll",
+    "MSVCP140_2.dll")
 
 
 def read(path):
@@ -562,8 +567,10 @@ class SoapyModulePackaging(unittest.TestCase):
                 # On a case-insensitive file system no new notice may replace the port's copyright file.
                 self.assertEqual(len({key.lower() for key in notices}), len(notices))
         self.assertEqual(records["vorbisenc.dll"], records["vorbis.dll"])
-        # dsd-neo.exe carries every component compiled into it.
+        # The window is dsd-neo's own code too, with its fonts and what Qt links into a program.
         embedded = {component for component, _ in records["dsd-neo.exe"]}
+        self.assertEqual({component for component, _ in records["dsd-neo-gui.exe"]}, embedded | {"ibm-plex", "qt-windows"})
+        # dsd-neo.exe carries every component compiled into it.
         self.assertEqual(embedded, {"project", "legacy-isc", "bch3", "rockliff-rs", "wallace-golay", "mixed-origins",
                                     "tiny-aes", "pffft", "tetra-crypto", "gqrx-scanner"})
         stage = read("tools/windows/stage_release_tree.ps1")
@@ -591,36 +598,47 @@ class SoapyModulePackaging(unittest.TestCase):
                       read("tools/windows/stage_release_tree.ps1"))
 
     def test_release_jobs_stage_and_verify(self):
-        stage = "./tools/windows/stage_release_tree.ps1"
-        verify = "./tools/windows/verify_release_tree.ps1"
+        # Both jobs build, stage, archive and check with the same two scripts, so a pull request tests the ZIP that a
+        # release would carry.
+        build, package = "./tools/windows/build_release.ps1", "./tools/windows/package_release.ps1"
+        qt = 'tools/ci_fetch_qt.sh windows "$(cygpath -m "$RUNNER_TEMP")/qt-msvc"'
         pr = job_block("windows-pr.yaml", "build-native-msvc")
-        self.assertEqual(pr.count(stage), 1)
-        self.assertEqual(pr.count(verify), 1)
-        self.assertLess(pr.index(stage), pr.index(verify))
-        # Pull requests read the vcpkg cache and publish nothing.
+        release = job_block("windows-ci.yaml", "package-native-msvc")
+        for job in (pr, release):
+            order = [job.index("uses: TheMrMilchmann/setup-msvc-dev@"), job.index("vcpkg install"), job.index(qt),
+                     job.index(build), job.index(package)]
+            self.assertEqual(order, sorted(order))
+            for once in ("uses: TheMrMilchmann/setup-msvc-dev@", qt, build, package):
+                self.assertEqual(job.count(once), 1, once)
+            # Nothing the scripts do is done here as well.
+            for word in ("cmake --preset", "stage_release_tree", "verify_release_tree", "CreateFromDirectory", "Copy-Item"):
+                self.assertNotIn(word, job)
+            arguments = job[job.index(package):].split("\n\n")[0]
+            self.assertEqual(re.findall(r"(?m)^ +-(\w+) ", arguments),
+                             ["BuildDir", "InstalledDir", "QtKit", "StageDir", "Zip", "DsdSource"])
+        # Pull requests read the vcpkg cache and publish nothing; the job runs on each of them.
         self.assertIn("packages: read", pr)
         self.assertRegex(pr, r"index\.json,read\"")
-        for word in ("upload-artifact", "attest", "sbom"):
+        for word in ("upload-artifact", "attest", "sbom", ": write"):
             self.assertNotIn(word, pr)
-        release = job_block("windows-ci.yaml", "package-native-msvc")
-        self.assertEqual(release.count(stage), 1)
+        self.assertNotRegex(pr, r"(?m)^    (if|needs):")
+        # Every address of Qt's source is asked for before a ZIP is published.
+        self.assertIn('qt_source_directions.py links --directions "$ZIP_PATH.qt-source.txt"', release)
+        self.assertNotIn("qt_source_directions.py links", pr)
         # Once on the staged tree, once on the ZIP unpacked in a new folder.
-        self.assertEqual(release.count(verify), 2)
-        self.assertLess(release.index(stage), release.index(verify))
-        self.assertLess(release.index("Archive native MSVC ZIP"), release.rindex(verify))
-        self.assertIn("ExtractToDirectory", release[release.index("Archive native MSVC ZIP"):release.rindex(verify)])
+        text = read("tools/windows/package_release.ps1")
+        order = [text.index("'stage_release_tree.ps1'"), text.index("'verify_release_tree.ps1'"),
+                 text.index("CreateFromDirectory"), text.index("ExtractToDirectory"), text.rindex("'verify_release_tree.ps1'")]
+        self.assertEqual(order, sorted(set(order)))
         # -SkipProgramRuns stops the check before it runs the tree's programs: only tests use it, never a workflow.
+        self.assertNotIn("SkipProgramRuns", text)
         for workflow in sorted((ROOT / ".github/workflows").iterdir()):
             self.assertNotIn("SkipProgramRuns", workflow.read_text(encoding="utf-8"), workflow.name)
-        # The staging, the librtlsdr probe and the smoke runs live in the scripts now.
-        for old in ("Copy-Item", "no transfer left, canceling", "& $exe -h"):
-            self.assertNotIn(old, release)
-        # The developer shell the build runs in sets VCToolsInstallDir and VCToolsRedistDir for the staging, which
-        # takes the Visual C++ runtime from that toolset's folder and checks that the build's compilers are its own.
-        for job in (pr, release):
-            self.assertEqual(job.count("uses: TheMrMilchmann/setup-msvc-dev@"), 1)
-            self.assertLess(job.index("uses: TheMrMilchmann/setup-msvc-dev@"), job.index("cmake --preset win-msvc-release"))
-            self.assertLess(job.index("cmake --preset win-msvc-release"), job.index(stage))
+
+    def test_the_readme_says_which_program_to_start(self):
+        readme = read("packaging/windows/README-windows.txt")
+        self.assertIn("bin\\dsd-neo-gui.exe : the desktop window. Double-click this one.", readme)
+        self.assertTrue(readme.isascii())  # Notepad and "type" show it alike in every code page
 
 
 # Output of Windows builds run under Wine, CRLF kept: a mingw-w64 SoapySDRUtil 0.8.1 with one module (SoapyAirspy)
@@ -721,8 +739,13 @@ DLL_KINDS = {
     **{name: "Windows" for name in ("ADVAPI32.dll", "bcrypt.dll", "CRYPT32.dll", "GDI32.dll", "IPHLPAPI.DLL",
                                     "KERNEL32.dll", "ole32.dll", "Secur32.dll", "SETUPAPI.dll", "SHLWAPI.dll",
                                     "USER32.dll", "WINMM.dll", "WS2_32.dll")},
+    # Those only the window's Qt imports, all part of the Windows 10 version 1809 it needs.
+    **{name: "Windows" for name in ("AUTHZ.dll", "COMDLG32.dll", "d3d11.dll", "d3d12.dll", "d3d9.dll", "DNSAPI.dll",
+                                    "dwmapi.dll", "DWrite.dll", "dxgi.dll", "icuuc.dll", "IMM32.dll", "MPR.dll",
+                                    "NETAPI32.dll", "ntdll.dll", "OLEAUT32.dll", "SHELL32.dll", "UIAutomationCore.DLL",
+                                    "USERENV.dll", "UxTheme.dll", "VERSION.dll", "WINHTTP.dll", "WTSAPI32.dll")},
     **{name: "Other" for name in ("ucrtbase.dll", "mfc42.dll", "msvcp60.dll", "msvcrt.dll", "libusbK.dll",
-                                  "winusb.dll", "SHELL32.dll", "airspy.dll")},
+                                  "winusb.dll", "hid.dll", "airspy.dll")},
     "api-ms-win-crt-heap-l1-1-0.dll": "ApiSet", "ext-ms-win-ntuser-uicontext-ext-l1-1-0.dll": "ApiSet",
     **{name: "Redistributable" for name in ("VCRUNTIME140.dll", "vcruntime140_1.dll", "VCRUNTIME140_THREADS.dll",
                                             "MSVCP140.dll", "msvcp140_2.dll", "MSVCP140_ATOMIC_WAIT.dll",
@@ -778,9 +801,9 @@ try {
 """
 
 # Runs stage_release_tree.ps1 and prints a failure's message whole (pwsh's own error view wraps it).
-STAGE = r"""param([string]$Script, [string]$Build, [string]$Stage, [string]$Installed)
+STAGE = r"""param([string]$Script, [string]$Build, [string]$Stage, [string]$Installed, [string]$QtKit)
 try {
-    & $Script -BuildDir $Build -StageDir $Stage -InstalledDir $Installed
+    & $Script -BuildDir $Build -StageDir $Stage -InstalledDir $Installed -QtKit $QtKit
 } catch {
     [Console]::Error.WriteLine('FAILED: ' + $_.Exception.Message)
     exit 1
@@ -897,6 +920,12 @@ for module in modules:
         sys.stderr.write("[ERROR] SoapySDR::loadModule(%s/lib/SoapySDR/modules0.8/%s)\r\n"
                          "  LoadLibrary() failed: The specified module could not be found.\r\n" % (root, module.name))
 args = sys.argv[1:]
+if program.name == "dsd-neo-gui.exe":
+    if args != ["--self-test"] or not (bin_dir / "plugins/platforms/qwindows.dll").exists():
+        sys.exit(1)
+    print("self-test: drawn on platform '%s', graphics API 3, 1280x800 in %s\r"
+          % ((bin_dir / "Qt6Core.dll").read_text().split(" ")[-1], ascii(root.name)))
+    sys.exit(0)
 if program.name == "SoapySDRUtil.exe":
     if args == ["--info"]:
         print("Lib Version: v0.8.1-unknown\r\nABI Version: v0.8\r\nInstall root: %s\r" % root)
@@ -926,9 +955,9 @@ sys.exit(1)
 """
 
 # Runs verify_release_tree.ps1 and prints a failure's message whole.
-VERIFY = r"""param([string]$Script, [string]$Root, [switch]$SkipProgramRuns)
+VERIFY = r"""param([string]$Script, [string]$Root, [string]$QtKit, [switch]$SkipProgramRuns)
 try {
-    & $Script -Root $Root -TimeoutSeconds 60 -SkipProgramRuns:$SkipProgramRuns
+    & $Script -Root $Root -QtKit $QtKit -TimeoutSeconds 60 -SkipProgramRuns:$SkipProgramRuns
 } catch {
     [Console]::Error.WriteLine('FAILED: ' + $_.Exception.Message)
     exit 1
@@ -940,6 +969,75 @@ RELEASE_DEPENDENTS = dict(DEPENDENCIES, **{
     "libusb-1.0.dll": ["KERNEL32.dll"], "pthreadVC3.dll": ["KERNEL32.dll"], "portaudio.dll": ["KERNEL32.dll"],
     "MSVCP140.dll": ["VCRUNTIME140.dll", "KERNEL32.dll"], "VCRUNTIME140.dll": ["KERNEL32.dll"],
 })
+
+# Runs a script and prints a failure's message whole: pwsh breaks one it reports itself at the console's width.
+WHOLE_ERROR = r"""param({params})
+try {{
+    {call}
+}} catch {{
+    [Console]::Error.WriteLine('FAILED: ' + $_.Exception.Message)
+    exit 1
+}}
+exit $LASTEXITCODE
+"""
+
+# What Qt's windeployqt puts beside the window, in small, and what each file imports. Only the QML plugin asks for
+# MSVCP140_2.dll, so that DLL is staged only when the plugins are read too.
+WINDOW_FILES = {
+    "Qt6Core.dll": ["icuuc.dll", "VCRUNTIME140.dll", "KERNEL32.dll"],
+    "Qt6Quick.dll": ["Qt6Core.dll", "MSVCP140.dll", "KERNEL32.dll"],
+    "plugins/platforms/qwindows.dll": ["Qt6Core.dll", "d3d9.dll", "dwmapi.dll", "KERNEL32.dll"],
+    "qml/QtQuick/qtquick2plugin.dll": ["Qt6Quick.dll", "MSVCP140_2.dll", "KERNEL32.dll"],
+    "qml/QtQuick/qmldir": None,
+    "qml/QtQuick/plugins.qmltypes": None,
+    "qml/QtQuick/Controls/Basic/Button.qml": None,
+    "qml/QtQuick/Controls/FluentWinUI3/light/images/button.png": None,
+}
+WINDOW_DEPENDENCIES = {Path(name).name: imports for name, imports in WINDOW_FILES.items() if imports}
+WINDOW_DEPENDENCIES["dsd-neo-gui.exe"] = ["Qt6Quick.dll", "Qt6Core.dll", "portaudio.dll", "SHELL32.dll", "KERNEL32.dll"]
+
+# windeployqt: copies the kit's deploy/ to where its options say, and notes how it was called.
+FAKE_WINDEPLOYQT = r"""#!{python} -IS
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+here = Path(sys.argv[0]).resolve().parent
+args = sys.argv[1:]
+(here / "called.json").write_text(json.dumps({{"args": args, "path": os.environ["PATH"]}}))
+if (here / "fail").exists():
+    print("Unable to find the platform plugin.")
+    sys.exit(1)
+target = Path(args[-1]).parent
+for source in (here.parent / "deploy").iterdir():
+    place = {{"plugins": Path(args[args.index("--plugindir") + 1]),
+             "qml": Path(args[args.index("--qml-deploy-dir") + 1])}}.get(source.name)
+    if place:
+        shutil.copytree(source, place)
+    else:
+        shutil.copy(source, target)
+"""
+
+# python, for the scripts that call the repository's tools: notes each call, writes the file --output names, and fails
+# for the tool named in "fail" beside it. The tools have tests of their own.
+FAKE_PYTHON = r"""#!{python} -IS
+import json
+import sys
+from pathlib import Path
+
+here = Path(sys.argv[0]).resolve().parent
+tool, args = Path(sys.argv[1]).name, sys.argv[2:]
+with open(here / "python.log", "a", encoding="utf-8") as log:
+    log.write(json.dumps([tool] + args) + "\n")
+if "--output" in args:
+    Path(args[args.index("--output") + 1]).write_text("directions for " + args[args.index("--package") + 1] + "\n")
+if (here / "fail").exists() and (here / "fail").read_text() == tool:
+    print("ERROR: the fixture's reason")
+    sys.exit(1)
+"""
+
 
 @unittest.skipUnless(PWSH or REQUIRE_TOOLS, "pwsh is required")
 class SoapyReleaseScripts(unittest.TestCase):
@@ -1174,7 +1272,14 @@ class SoapyReleaseScripts(unittest.TestCase):
             f"VCPKG_INSTALLED_DIR:PATH={installed.parent}\r\nVCPKG_TARGET_TRIPLET:STRING={installed.name}\r\n"
             "VCPKG_TARGET_TRIPLET-ADVANCED:INTERNAL=1\r\n")
 
-    def stage(self, tools, build, installed, windows, repo=ROOT, folder="dsd-neo-msvc"):
+    def write_program(self, path, text):
+        path.write_text(text.format(python=sys.executable), encoding="utf-8")
+        path.chmod(0o755)
+
+    def python_calls(self, tools):
+        return [json.loads(line) for line in (tools / "python.log").read_text(encoding="utf-8").splitlines()]
+
+    def stage(self, tools, build, installed, windows, repo=ROOT, folder="dsd-neo-msvc", kit=None):
         stage = self.work / "dist" / folder
         env = dict(os.environ, PATH=str(tools), SystemRoot=str(windows))
         env["ProgramFiles(x86)"] = str(self.program_files)
@@ -1182,7 +1287,7 @@ class SoapyReleaseScripts(unittest.TestCase):
             env.pop(name, None)
         env.update(self.shell)
         rc, out, err = self.pwsh(STAGE, "-Script", repo / "tools/windows/stage_release_tree.ps1", "-Build", build,
-                                 "-Stage", stage, "-Installed", installed, env=env)
+                                 "-Stage", stage, "-Installed", installed, *(["-QtKit", kit] if kit else []), env=env)
         return rc, out + err, stage
 
     def test_stage_release_tree(self):
@@ -1233,6 +1338,200 @@ class SoapyReleaseScripts(unittest.TestCase):
         self.assertFalse(any(line.endswith("  licenses/portaudio-NOTICES.txt") for line in expected))
         log = normalized((tools / "cmake.log").read_text(encoding="utf-8"))
         self.assertEqual(log, f"--install {build} --prefix {stage} --component legal\n")
+
+    def window_build(self, tools, build):
+        """The window in the fake build tree, and a Qt kit whose windeployqt lays out WINDOW_FILES."""
+        (build / "apps/dsd-gui").mkdir()
+        (build / "apps/dsd-gui/dsd-neo-gui.exe").write_bytes(pe_image(b"dsd-neo-gui", dll=False))
+        (build / "qt-source").mkdir()
+        (build / "qt-source/qt-source.txt").write_text("where Qt's source is\n")
+        self.write_dumpbin(tools, dict(DEPENDENCIES, **WINDOW_DEPENDENCIES))
+        (tools / "python3").symlink_to(sys.executable)
+        (self.crt / "MSVCP140_2.dll").write_bytes(pe_image(b"MSVCP140_2.dll"))
+        kit = self.work / "qt kit"
+        for name, imports in WINDOW_FILES.items():
+            path = kit / "deploy" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(pe_image(name.encode()) if imports else b"a file of Qt's\n")
+        (kit / "bin").mkdir()
+        self.write_program(kit / "bin/windeployqt.exe", FAKE_WINDEPLOYQT)
+        return kit
+
+    def test_stage_release_tree_with_the_window(self):
+        tools, build, installed, windows = self.fake_tree()
+        kit = self.window_build(tools, build)
+        rc, output, stage = self.stage(tools, build, installed, windows, folder="Radio [new]", kit=kit)
+        self.assertEqual(rc, 0, output)
+        for name in WINDOW_FILES:
+            self.assertEqual((stage / "bin" / name).read_bytes(), (kit / "deploy" / name).read_bytes(), name)
+        self.assertEqual((stage / "bin/dsd-neo-gui.exe").read_bytes(), pe_image(b"dsd-neo-gui", dll=False))
+        self.assertEqual((stage / "README-windows.txt").read_bytes(), read_bytes("packaging/windows/README-windows.txt"))
+        # The runtime DLLs only a plugin of Qt's asks for come from the toolset too.
+        self.assertEqual((stage / "bin/MSVCP140_2.dll").read_bytes(), (self.crt / "MSVCP140_2.dll").read_bytes())
+        # Qt's tool sees the kit and Windows alone, and is told what a release leaves out.
+        called = json.loads((kit / "bin/called.json").read_text())
+        self.assertEqual(called["path"], f"{kit}/bin;{windows}/System32;{windows}")
+        for option in ("--release", "--no-translations", "--no-compiler-runtime", "--no-opengl-sw",
+                       "--no-system-d3d-compiler", "--no-system-dxc-compiler"):
+            self.assertIn(option, called["args"])
+        self.assertIn("qmltooling", called["args"][called["args"].index("--skip-plugin-types") + 1])
+        self.assertEqual(Path(called["args"][called["args"].index("--qmldir") + 1]).resolve(), (ROOT / "src/ui/qt/qml").resolve())
+        # The notices of the window's Qt and fonts, and the index the Licenses screen reads, which names every other file.
+        docs = stage / "share/doc/dsd-neo"
+        self.assertEqual((docs / "licenses/Qt-SOURCE.txt").read_text(), "where Qt's source is\n")
+        self.assertEqual((docs / "licenses/Qt-NOTICES.txt").read_bytes(), (ROOT / "packaging/qt/Qt-NOTICES.txt").read_bytes())
+        self.assertTrue((docs / "licenses/ibm-plex-OFL-1.1.txt").is_file())
+        index = (docs / "notice-index.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(index), sorted(p.relative_to(docs).as_posix() for p in docs.rglob("*")
+                                               if p.is_file() and p.name != "notice-index.txt"))
+        self.assertIn(NOTICE_MANIFEST, index)
+
+    def test_stage_release_tree_refuses_a_window_it_cannot_vouch_for(self):
+        tools, build, installed, windows = self.fake_tree()
+        kit = self.window_build(tools, build)
+        deploy, bin_dir = kit / "deploy", self.work / "dist/dsd-neo-msvc/bin"
+
+        def put(name, data):
+            return lambda: (deploy / name).write_bytes(data), lambda: (deploy / name).unlink()
+
+        def hold(path):
+            return lambda: path.rename(self.work / "held"), lambda: (self.work / "held").rename(path)
+
+        cases = (
+            ("Qt's tool fails", put("../bin/fail", b""), ("windeployqt failed (exit 1)", "Unable to find the platform plugin.")),
+            ("Qt's tool leaves out a DLL", hold(deploy / "Qt6Core.dll"), ("Missing DLL dependencies", "Qt6Core.dll (imported by")),
+            ("no window was built", hold(build / "apps/dsd-gui/dsd-neo-gui.exe"), ("dsd-neo-gui.exe not found under",)),
+            ("no directions to Qt's source", hold(build / "qt-source/qt-source.txt"), ("licenses/Qt-SOURCE.txt of qt-windows",)),
+            ("a runtime DLL beside a QML plugin", put("qml/QtQuick/MSVCP140.dll", pe_image(b"another toolset's")),
+             ("Visual C++ runtime DLLs outside", str(bin_dir / "qml/QtQuick/MSVCP140.dll"))),
+            ("a debug runtime DLL beside a plugin", put("plugins/platforms/VCRUNTIME140D.dll", pe_image(b"debug")),
+             ("Visual C++ runtime DLLs outside", str(bin_dir / "plugins/platforms/VCRUNTIME140D.dll"))),
+            ("a plugin no record names", put("plugins/platforms/qextra.dll", pe_image(b"extra")),
+             ("No component record", str(bin_dir / "plugins/platforms/qextra.dll"))),
+        )
+        for label, (break_it, repair), words in cases:
+            with self.subTest(case=label):
+                break_it()
+                rc, output, stage = self.stage(tools, build, installed, windows, kit=kit)
+                repair()
+                shutil.rmtree(stage)
+                self.assertEqual(rc, 1, output)
+                for word in words:
+                    self.assertIn(word, output)
+
+    def scripts_repo(self, *scripts):
+        """A repository of the named scripts and what they read, whose other scripts a test writes itself."""
+        repo = self.work / "repo"
+        (repo / "tools/windows").mkdir(parents=True)
+        for name in ("windows/release_tree_checks.psm1", "ci-dependency-pins.env", *scripts):
+            shutil.copyfile(ROOT / "tools" / name, repo / "tools" / name)
+        tools = self.work / "tools"
+        tools.mkdir()
+        return repo, tools
+
+    def test_package_release(self):
+        repo, tools = self.scripts_repo("windows/package_release.ps1")
+        self.write_program(tools / "python", FAKE_PYTHON)
+        (repo / "tools/windows/stage_release_tree.ps1").write_text(
+            "param($BuildDir, $StageDir, $InstalledDir, $QtKit)\n"
+            "New-Item -ItemType Directory -Force -Path (Join-Path $StageDir 'bin/qml') | Out-Null\n"
+            "Copy-Item -LiteralPath (Join-Path $BuildDir 'qt-source/qt-source.txt') -Destination (Join-Path $StageDir 'bin/qml')\n"
+            "Write-Host \"stage $InstalledDir $QtKit\"\n")
+        (repo / "tools/windows/verify_release_tree.ps1").write_text(
+            "param($Root, $QtKit)\n"
+            "Write-Host \"verify $Root $QtKit $(Get-Content -LiteralPath (Join-Path $Root 'bin/qml/qt-source.txt'))\"\n"
+            "if ($env:DSD_TEST_REFUSE -and $Root -match 'dsd-neo-msvc-[0-9a-f]{32}') { throw 'the unpacked ZIP is refused' }\n"
+            "$global:LASTEXITCODE = 7\n")
+        for name in ("build", "kit", "temp"):
+            (self.work / name).mkdir()
+        archive = self.work / "dist/dsd-neo-1.zip"
+        run = WHOLE_ERROR.format(params="$Script, $Work", call=(
+            "& $Script -BuildDir $Work/build -InstalledDir installed -QtKit $Work/kit -StageDir $Work/stage "
+            "-Zip $Work/dist/dsd-neo-1.zip -DsdSource https://example.org/tree/1"))
+        env = dict(os.environ, PATH=str(tools), RUNNER_TEMP=str(self.work / "temp"))
+        rc, out, err = self.pwsh(run, repo / "tools/windows/package_release.ps1", self.work, env=env)
+        self.assertEqual(rc, 0, out + err)
+        version = pins()["ANDROID_QT_VERSION"]
+        self.assertEqual(self.python_calls(tools), [[
+            "qt_source_directions.py", "directions", "--qt-version", version, "--qt-kit", f"{self.work}/kit", "--system",
+            "windows", "--package", "dsd-neo-1.zip", "--dsd-source", "https://example.org/tree/1", "--output",
+            f"{self.work}/build/qt-source/qt-source.txt"]])
+        # The same directions are inside the ZIP and beside it.
+        self.assertEqual(Path(f"{archive}.qt-source.txt").read_text(), "directions for dsd-neo-1.zip\n")
+        with zipfile.ZipFile(archive) as unpacked:
+            self.assertEqual(unpacked.read("bin/qml/qt-source.txt").decode(), "directions for dsd-neo-1.zip\n")
+        checked = re.findall(r"(?m)^verify (\S+) (\S+) directions for dsd-neo-1\.zip$", out)
+        self.assertEqual([kit for _, kit in checked], [f"{self.work}/kit"] * 2, out)
+        self.assertEqual(checked[0][0], f"{self.work}/stage")
+        self.assertRegex(checked[1][0], rf"^{re.escape(str(self.work))}/temp/dsd-neo-msvc-[0-9a-f]{{32}}$")
+        self.assertEqual(list((self.work / "temp").iterdir()), [])
+        # What the unpacked ZIP fails stops the job, and nothing stays behind.
+        shutil.rmtree(self.work / "stage")
+        rc, out, err = self.pwsh(run, repo / "tools/windows/package_release.ps1", self.work,
+                                 env=dict(env, DSD_TEST_REFUSE="1"))
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("the unpacked ZIP is refused", out + err)
+        self.assertEqual(list((self.work / "temp").iterdir()), [])
+
+    def test_build_release(self):
+        repo, tools = self.scripts_repo("windows/build_release.ps1")
+        (repo / "tools/check_release_hardening.ps1").write_text('param($Artifact)\nWrite-Host "hardening $Artifact"\n')
+        self.write_program(tools / "cmake", "#!{python} -IS\nimport os, sys\nprint('cmake', os.getcwd(), *sys.argv[1:], sep='|')\n"
+                           "sys.exit(3 if os.environ.get('DSD_TEST_FAIL') == sys.argv[1] else 0)\n")
+        for kit in ("kit", "kit-old"):
+            for package in ("Qt6", "Qt6Core", "Qt6Quick"):
+                (self.work / kit / "lib/cmake" / package).mkdir(parents=True)
+        cache = repo / "build/win-msvc-release/CMakeCache.txt"
+        cache.parent.mkdir(parents=True)
+
+        def write_cache(**folders):
+            # As CMake writes it: a line without a value, or for a package not found, says nothing of the kit used.
+            found = dict({"Qt6": "kit", "Qt6Core": "kit", "Qt6Quick": "kit"}, **folders)
+            lines = [f"{name}_DIR:PATH={self.work}/{kit}/lib/cmake/{name}" for name, kit in found.items() if kit]
+            lines += ["Qt6QmlTools_DIR:PATH=Qt6QmlTools_DIR-NOTFOUND", "Qt6Empty_DIR:PATH=", "CURL_DIR:PATH=/usr/lib/CURL"]
+            cache.write_text("".join(line + "\n" for line in lines))
+
+        write_cache()
+        run = WHOLE_ERROR.format(params="$Script, $Kit", call="& $Script -QtKit $Kit -CompilerLauncher sccache")
+        env = dict(os.environ, PATH=str(tools))
+        rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit", env=env)
+        self.assertEqual(rc, 0, out + err)
+        configure, build, *checks = out.splitlines()
+        folder, *options = configure.removeprefix("cmake|").split("|")
+        self.assertEqual(Path(folder).resolve(), repo.resolve())
+        self.assertEqual(options[:2], ["--preset", "win-msvc-release"])
+        for option in ("-DDSD_ENABLE_NATIVE=OFF", "-DDSD_ENABLE_QT_UI=ON", f"-DCMAKE_PREFIX_PATH={self.work}/kit",
+                       "-DCMAKE_C_COMPILER_LAUNCHER=sccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=sccache",
+                       "-DDSD_REQUIRE_RTLSDR=ON", "-DDSD_REQUIRE_AIRSPY=ON", "-DDSD_REQUIRE_SOAPYSDR=ON"):
+            self.assertIn(option, options)
+        self.assertTrue(build.endswith("|--build|--preset|win-msvc-release"), build)
+        self.assertEqual(checks, ["hardening build/win-msvc-release/apps/dsd-cli/dsd-neo.exe",
+                                  "hardening build/win-msvc-release/apps/dsd-gui/dsd-neo-gui.exe"])
+        for step, words in (("--preset", "could not configure"), ("--build", "did not build")):
+            rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit",
+                                     env=dict(env, DSD_TEST_FAIL=step))
+            self.assertNotEqual(rc, 0)
+            self.assertIn(words, out + err)
+            self.assertNotIn("hardening", out)
+        # CMake keeps the Qt a build folder already knows, whatever kit it is given now. A folder whose name only
+        # starts like the kit's is another one.
+        for label, folders, words in (
+                ("another kit", {"Qt6": "kit-old", "Qt6Core": "kit-old"}, ("Qt6_DIR = ", "Qt6Core_DIR = ")),
+                ("one module of another kit", {"Qt6Quick": "kit-old"}, ("Qt6Quick_DIR = ",)),
+                ("a kit that is gone", {"Qt6Core": "gone"}, ("Qt6Core_DIR = ",)),
+                ("no Qt", {"Qt6": None}, ("names no Qt6_DIR",))):
+            with self.subTest(case=label):
+                write_cache(**folders)
+                rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit", env=env)
+                self.assertNotEqual(rc, 0, out + err)
+                self.assertNotIn("|--build|", out)
+                for word in words:
+                    self.assertIn(word, out + err)
+        # Another spelling of the same folder is the same kit.
+        write_cache()
+        cache.write_text(cache.read_text().replace(f"{self.work}/kit/lib", f"{self.work}/kit-old/..\\kit\\lib"))
+        rc, out, err = self.pwsh(run, repo / "tools/windows/build_release.ps1", self.work / "kit", env=env)
+        self.assertEqual(rc, 0, out + err)
 
     def test_stage_release_tree_in_a_folder_with_brackets(self):
         # PowerShell reads [ ] in a -Path as a wildcard: staging into a folder such as "Radio [new]" must take the
@@ -1602,14 +1901,14 @@ class SoapyReleaseScripts(unittest.TestCase):
     def write_report(self, tools):
         (tools / "report.json").write_text(json.dumps(self.report), encoding="utf-8")
 
-    def verify(self, tools, root, windows, programs=True):
+    def verify(self, tools, root, windows, programs=True, kit=None):
         """Runs verify_release_tree.ps1 on the tree. programs=False stops it after steps 0-3 (-SkipProgramRuns): only
         for a passing run that shows a tree passes those steps before or after a test changes something they check;
         test_verify_release_tree and every refusal run the whole script."""
         env = dict(os.environ, PATH=str(tools), SystemRoot=str(windows), RUNNER_TEMP=str(self.work))
         switch = [] if programs else ["-SkipProgramRuns"]
         rc, out, err = self.pwsh(VERIFY, "-Script", ROOT / "tools/windows/verify_release_tree.ps1", "-Root", root,
-                                 *switch, env=env)
+                                 *(["-QtKit", kit] if kit else []), *switch, env=env)
         if not programs and rc == 0:
             self.assertIn(f"no program of the tree was run (-SkipProgramRuns), so it is not verified: {root}", out)
             self.assertNotIn("Release tree verified", out)
@@ -1716,9 +2015,97 @@ class SoapyReleaseScripts(unittest.TestCase):
         self.assertIn("hackrf.dll", output)
         del self.report["types"]
 
-    def assert_verify_refuses(self, tools, root, windows, *messages):
+    def add_window(self, tools, root):
+        """The window in a release tree, with fakes of the program and of python. Returns its Qt kit."""
+        for name, imports in WINDOW_FILES.items():
+            path = root / "bin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"MZ from platform windows" if imports else b"a file of Qt's\n")
+        (root / "bin/MSVCP140_2.dll").write_bytes(b"MZ MSVCP140_2.dll")
+        self.write_program(root / "bin/dsd-neo-gui.exe", FAKE_SOAPY_PROGRAM)
+        self.report["dependents"].update(json.loads(json.dumps(WINDOW_DEPENDENCIES)))
         self.write_report(tools)
+        self.write_program(tools / "python", FAKE_PYTHON)
+        self.write_notices(root)
+        kit = self.work / "kit"
+        kit.mkdir()
+        return kit
+
+    def test_verify_release_tree_with_the_window(self):
+        tools, root, windows = self.release_tree()
+        kit = self.work / "no window"
+        kit.mkdir()
+        rc, output = self.verify(tools, root, windows, kit=kit)
+        self.assertEqual(rc, 1, output)
+        self.assertIn("has no bin\\dsd-neo-gui.exe", output)
+        kit = self.add_window(tools, root)
         rc, output = self.verify(tools, root, windows)
+        self.assertEqual(rc, 1, output)
+        self.assertIn("carries the window: pass -QtKit", output)
+        rc, output = self.verify(tools, root, windows, kit=kit)
+        self.assertEqual(rc, 0, output)
+        self.assertIn(f"Release tree verified: {root}", output)
+        # Qt's plugins and QML plugins are read and checked as the DLLs in bin\ are.
+        for name in ("plugins/platforms/qwindows.dll", "qml/QtQuick/qtquick2plugin.dll"):
+            self.assertIn(f"Windows PE hardening OK: {root / 'bin' / name}", output)
+        # The window opened from a path with a space and a letter outside ASCII, where dsd-neo.exe ran too.
+        self.assertIn("self-test: drawn on platform 'windows', graphics API 3, 1280x800 in 'Digital r\\xe1dio'", output)
+        self.assertEqual(output.count("dsd-neo.exe -h"), 2)
+        window, notices = self.python_calls(tools)
+        self.assertEqual(window, [
+            "check_window_package.py", "--system", "windows", "--root", str(root), "--plugins", f"{root}/bin/plugins", "--qml",
+            f"{root}/bin/qml", "--core", f"{root}/bin/Qt6Core.dll", "--kit", str(kit), "--qt-version",
+            pins()["ANDROID_QT_VERSION"]])
+        self.assertEqual(notices, [
+            "check_release_notices.py", "--platform", "windows", "--doc-dir", f"{root}/share/doc/dsd-neo", "--index",
+            "notice-index.txt", "--binary-tree", f"{root}/bin", f"{root}/lib"])
+        # A window that opened nowhere a user sees it has not passed.
+        (root / "bin/Qt6Core.dll").write_bytes(b"MZ from platform offscreen")
+        rc, output = self.verify(tools, root, windows, kit=kit)
+        self.assertEqual(rc, 1, output)
+        self.assertIn("did not print 'self-test: drawn on platform 'windows''", output)
+
+    def test_verify_release_tree_refuses_a_window_it_cannot_vouch_for(self):
+        tools, root, windows = self.release_tree()
+        kit = self.add_window(tools, root)
+        rc, output = self.verify(tools, root, windows, programs=False, kit=kit)
+        self.assertEqual(rc, 0, output)
+        bin_dir = root / "bin"
+        # Only the parts of a QML module go without a line of their own, and only in the folder a record names: no DLL
+        # or program, whatever its name, and no other kind of file.
+        for name, data in (("qml/QtQuick/vendorplugin.dll", b"MZ vendor"), ("qml/QtQuick/Helper.qml", b"MZ a program"),
+                           ("qml/QtQuick/run.cmd", b"@echo off\n"), ("qml/QtQuick/tool.exe", b"text"),
+                           ("Button.qml", b"Item {}\n"), ("plugins/qmldir", b"module X\n"), ("qml.png", b"png")):
+            with self.subTest(file=name):
+                (bin_dir / name).write_bytes(data)
+                try:
+                    self.assert_verify_refuses(tools, root, windows, "No component record", str(bin_dir / name), kit=kit)
+                finally:
+                    (bin_dir / name).unlink()
+        # A runtime DLL has its name in a record, but its place is bin\ alone.
+        for name in ("bin/qml/QtQuick/MSVCP140.dll", "bin/plugins/vcruntime140d.dll", "lib/ucrtbased.dll",
+                     "share/MSVCP140_1.dll", "VCRUNTIME140.dll"):
+            with self.subTest(runtime=name):
+                (root / name).write_bytes(b"MZ runtime")
+                try:
+                    self.assert_verify_refuses(tools, root, windows, "Visual C++ runtime DLLs outside", str(root / name), kit=kit)
+                finally:
+                    (root / name).unlink()
+        # A DLL only a plugin of Qt's asks for has to be in bin\ too.
+        self.report["dependents"]["qwindows.dll"].append("d3dcompiler_99.dll")
+        self.assert_verify_refuses(tools, root, windows, "qwindows.dll -> d3dcompiler_99.dll", kit=kit)
+        self.report["dependents"]["qwindows.dll"].pop()
+        for tool in ("check_window_package.py", "check_release_notices.py"):
+            with self.subTest(tool=tool):
+                (tools / "fail").write_text(tool)
+                self.assert_verify_refuses(tools, root, windows, f"{tool} failed (exit 1)", "the fixture's reason", kit=kit)
+        (tools / "fail").unlink()
+        (bin_dir / "plugins/platforms/qwindows.dll").unlink()
+        self.assert_verify_refuses(tools, root, windows, "dsd-neo-gui.exe --self-test exited with 1", kit=kit)
+
+    def assert_verify_refuses(self, tools, root, windows, *messages, kit=None):
+        self.write_report(tools)
+        rc, output = self.verify(tools, root, windows, kit=kit)
         self.assertEqual(rc, 1, output)
         for message in messages:
             self.assertIn(message, output)
@@ -1993,25 +2380,27 @@ class SoapyReleaseScripts(unittest.TestCase):
 
 
 # The SoapyReleaseScripts tests each entry TOOLS_SOAPY_RELEASE_SCRIPTS_1 to _4 runs (DSD_NEO_TEST_SHARD), chosen from
-# measured times so the four take about as long: about 34 s each when eight tests run at once on a 32-thread desktop,
-# where the whole class takes about 135 s. A test this table does not name still runs in exactly one entry
+# measured times so the four take about as long: 40 to 60 s each when ten tests run at once on a 32-thread desktop,
+# where the whole class takes about 190 s. A test this table does not name still runs in exactly one entry
 # (unittest_shards).
 RELEASE_SCRIPT_SHARDS = (
-    ("test_stage_release_tree_refusals", "test_verify_release_tree_needs_a_record_and_notices_for_every_file",
+    ("test_build_release", "test_stage_release_tree_refuses_a_window_it_cannot_vouch_for",
+     "test_stage_release_tree_refusals", "test_verify_release_tree_needs_a_record_and_notices_for_every_file",
      "test_verify_release_tree", "test_verify_release_tree_reads_every_dependency_name",
      "test_verify_release_tree_needs_the_runtime_notice_with_the_runtime",
      "test_verify_release_tree_refuses_the_debug_runtime", "test_dumpbin_readers_refuse_lines_they_cannot_read"),
-    ("test_verify_release_tree_follows_imports_whatever_the_suffix",
+    ("test_stage_release_tree_with_the_window", "test_package_release", "test_verify_release_tree_follows_imports_whatever_the_suffix",
      "test_verify_release_tree_needs_the_runtime_record_with_the_runtime", "test_isolated_process_runner",
      "test_stage_release_tree_takes_the_vcpkg_tree_of_the_build", "test_verify_release_tree_sees_hidden_files",
      "test_stage_release_tree", "test_verify_release_tree_in_a_folder_with_brackets", "test_scripts_parse"),
-    ("test_stage_release_tree_keeps_notice_sources_in_their_roots",
+    ("test_verify_release_tree_with_the_window", "test_stage_release_tree_keeps_notice_sources_in_their_roots",
      "test_verify_release_tree_checks_the_text_of_every_notice",
      "test_verify_release_tree_refuses_unrecorded_runtime_dlls",
      "test_stage_release_tree_takes_the_runtime_from_the_toolset",
      "test_verify_release_tree_refuses_dlls_only_the_build_machine_has",
      "test_verify_release_tree_needs_one_copy_of_each_shared_library", "test_dumpbin_readers_read_every_name"),
-    ("test_stage_release_tree_needs_the_developer_shell_of_the_build",
+    ("test_verify_release_tree_refuses_a_window_it_cannot_vouch_for",
+     "test_stage_release_tree_needs_the_developer_shell_of_the_build",
      "test_stage_release_tree_checks_the_text_of_repository_notices",
      "test_verify_release_tree_refuses_images_of_another_machine", "test_verify_release_tree_refusals",
      "test_stage_release_tree_needs_an_empty_folder", "test_stage_release_tree_in_a_folder_with_brackets",

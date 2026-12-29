@@ -68,7 +68,7 @@ not a finding that every component is cleared for redistribution.
   (c) IBM Corp., https://github.com/IBM/plex) - SIL Open Font License 1.1. License text
   `src/ui/qt/fonts/IBMPlex-LICENSE.txt` (installed as `share/doc/dsd-neo/licenses/ibm-plex-OFL-1.1.txt`).
   Compiled into the Qt Quick frontend's resource bundle, so it is redistributed by any build that has the frontend
-  (`DSD_ENABLE_QT_UI`): the Android app, and packages made from source with the desktop window.
+  (`DSD_ENABLE_QT_UI`): the Android app, the Windows ZIP, and packages made from source with the desktop window.
 
 ## Online Map Data (fetched at run time, not shipped)
 
@@ -371,7 +371,7 @@ its check (`tools/check_release_notices.py`, which also refuses a file in `bin/`
 
 - **Microsoft Visual C++ runtime** (Microsoft Corporation) - Microsoft's license terms, not an open-source license. The
   Windows ZIP carries in `bin\` the runtime DLLs its binaries import (`MSVCP140.dll`, `VCRUNTIME140.dll`,
-  `VCRUNTIME140_1.dll`, or another file of the `msvc-runtime` record in `legal/components.json`), unmodified, from the
+  `VCRUNTIME140_1.dll`, `MSVCP140_1.dll`, `MSVCP140_2.dll`, or another file of the `msvc-runtime` record in `legal/components.json`), unmodified, from the
   `VC\Redist\MSVC\<version>\x64\Microsoft.VC<toolset>.CRT` folder of the Visual C++ toolset that built the release.
   The Distributable Code section of the [Visual Studio license terms](https://visualstudio.microsoft.com/license-terms/)
   and its REDIST list ([Visual Studio 2026 and later](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution),
@@ -380,6 +380,21 @@ its check (`tools/check_release_notices.py`, which also refuses a file in `bin/`
   these files alone, `packaging/windows/LicenseRef-Microsoft-Visual-CPP-Runtime.txt`, as
   `licenses/LicenseRef-Microsoft-Visual-CPP-Runtime.txt`. `legal/msvc-runtime.md` quotes Microsoft's terms and records
   how the release meets them and the GPL question it accepts as a risk.
+
+## Windows Desktop Window Runtime
+
+- **Qt 6.11.3** (The Qt Company Ltd. and other contributors; https://www.qt.io, sources
+  https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/) - the Windows ZIP ships the Qt libraries
+  `dsd-neo-gui.exe` uses (`bin\Qt6*.dll`), the Windows platform plugin (`bin\plugins\`) and QML modules (`bin\qml\`),
+  unmodified from the Qt 6.11.3 win64_msvc2022_64 kit. Used under the GNU LGPL version 3
+  (`licenses/LGPL-3.0-only.txt`; the GPL text is `LICENSE`). The notices of the third-party code Qt contains are in
+  `licenses/Qt-NOTICES.txt`; on Windows that includes the D3D12 Memory Allocator, zlib and the Wintab API's constants. Qt's
+  DLLs can be replaced with those of a modified Qt 6.11, and the program can be rebuilt against one from dsd-neo's public
+  source. Where Qt's own source is: `licenses/Qt-SOURCE.txt` in the ZIP and `<ZIP name>.qt-source.txt` beside it
+  (`legal/source-delivery.md`). Portions of this software are copyright © 2026 The FreeType Project
+  (https://freetype.org). All rights reserved.
+
+The record is `qt-windows` in `legal/components.json`.
 
 ## Android App Runtime
 

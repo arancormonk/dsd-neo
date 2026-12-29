@@ -143,9 +143,16 @@ function Find-SoapyLoadError {
 # the build machine's System32 (a driver package's libusbK.dll, say), is missing on a
 # clean Windows, so the release carries it or staging fails; a new Windows DLL import is
 # added here once it is known to be part of Windows.
+# The second list is what only the window's Qt imports (Qt 6.11.3, win64_msvc2022_64). Qt
+# 6.11 supports Windows 10 from version 1809, which has them all: the newest are
+# d3d12.dll, part of Windows since 10, and icuuc.dll, since 10 version 1703.
 $script:WindowsDlls = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('advapi32.dll', 'bcrypt.dll', 'crypt32.dll', 'gdi32.dll', 'iphlpapi.dll', 'kernel32.dll',
-        'ole32.dll', 'secur32.dll', 'setupapi.dll', 'shlwapi.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll'),
+    [string[]](@('advapi32.dll', 'bcrypt.dll', 'crypt32.dll', 'gdi32.dll', 'iphlpapi.dll', 'kernel32.dll',
+            'ole32.dll', 'secur32.dll', 'setupapi.dll', 'shlwapi.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll') +
+        @('authz.dll', 'comdlg32.dll', 'd3d11.dll', 'd3d12.dll', 'd3d9.dll', 'dnsapi.dll', 'dwmapi.dll',
+            'dwrite.dll', 'dxgi.dll', 'icuuc.dll', 'imm32.dll', 'mpr.dll', 'netapi32.dll', 'ntdll.dll',
+            'oleaut32.dll', 'shell32.dll', 'uiautomationcore.dll', 'userenv.dll', 'uxtheme.dll', 'version.dll',
+            'winhttp.dll', 'wtsapi32.dll')),
     [System.StringComparer]::OrdinalIgnoreCase)
 
 # How a release treats a DLL a binary imports, shared by the staging and the checks:
@@ -184,6 +191,24 @@ function Get-DllKind {
     return 'Other'
 }
 
+# Throws when a Visual C++ runtime DLL, debug or not, is anywhere in the tree but directly in
+# bin\. A record lists these by name alone, so a copy that Qt's kit or tool left beside a
+# plugin would pass for the toolset's own, which only bin\ is checked to hold.
+function Assert-RuntimePlacement {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TreeRoot
+    )
+
+    $bin = (Get-Item -Force -LiteralPath (Join-Path $TreeRoot 'bin')).FullName
+    $stray = @(Get-ChildItem -LiteralPath $TreeRoot -File -Recurse -Force |
+            Where-Object { $_.DirectoryName -ine $bin -and (Get-DllKind -Name $_.Name) -in @('Redistributable', 'DebugRuntime') } |
+            ForEach-Object { $_.FullName } | Sort-Object)
+    if ($stray.Count -gt 0) {
+        throw "Visual C++ runtime DLLs outside ${bin}, the one folder a release carries the toolset's runtime in:`n$($stray -join "`n")"
+    }
+}
+
 # The Visual C++ runtime DLLs a release may carry: the windows_release binaries of the
 # msvc-runtime record in legal/components.json, which also names Microsoft's terms for
 # them. Staging reads the repository's record, the release check the one the tree
@@ -218,8 +243,10 @@ function Get-RecordedRuntimeFiles {
 # staging takes it from (repo:<path>, build:<path>, vcpkg:<port>, or legal-component for
 # a notice the legal CMake component installs), and for a notice from the repository
 # the reviewed SHA-256 of its text (Reviewed: the record's notice_sha256 of that path,
-# $null when it has none). Staging reads the repository's inventory, the release check
-# the one the tree ships.
+# $null when it has none). A folder a record names (windows_release.folders, bin/qml) is a
+# key too, with a slash at its end, which no file name has; Get-ReleaseFileRecords looks a
+# file up. Staging reads the repository's inventory, the release check the one the tree
+# ships.
 function Get-ReleaseBinaryRecords {
     param(
         [Parameter(Mandatory = $true)]
@@ -252,7 +279,11 @@ function Get-ReleaseBinaryRecords {
             }
         }
         $record = [pscustomobject]@{ Component = [string]$component.id; Notices = $notices; Reviewed = $reviewed }
-        foreach ($name in @($component.windows_release.binaries)) {
+        $names = @($component.windows_release.binaries)
+        if ($component.windows_release.PSObject.Properties.Name -contains 'folders') {
+            $names += @($component.windows_release.folders | ForEach-Object { "$_/" })
+        }
+        foreach ($name in $names) {
             if (-not $map.ContainsKey($name)) {
                 $map[$name] = New-Object 'System.Collections.Generic.List[object]'
             }
@@ -260,6 +291,52 @@ function Get-ReleaseBinaryRecords {
         }
     }
     return , $map
+}
+
+# What a folder a record names may hold without a line for each file: the parts of a QML
+# module besides its DLL. A script or a program has no place here, whatever a record says.
+$script:FolderFiles = '^(?i)(qmldir|.+\.(qml|qmltypes|png))$'
+
+# The component records of one file of a release tree, or $null when it has none: those
+# that list its name, or, for one of the files above that is no program by its first bytes
+# either, those that name a folder it is in. So a new DLL or program always needs its name
+# in a record.
+function Get-ReleaseFileRecords {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]$Records,
+
+        [Parameter(Mandatory = $true)]
+        [System.IO.FileInfo]$File,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TreeRoot
+    )
+
+    if ($Records.ContainsKey($File.Name)) {
+        return , $Records[$File.Name]
+    }
+    if ($File.Name -notmatch $script:FolderFiles) {
+        return $null
+    }
+    $relative = [System.IO.Path]::GetRelativePath((Resolve-Path -LiteralPath $TreeRoot).ProviderPath, $File.FullName).Replace('\', '/')
+    foreach ($folder in @($Records.Keys | Where-Object { $_.EndsWith('/') })) {
+        if ($relative.StartsWith($folder, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $start = New-Object byte[] 2
+            $stream = [System.IO.File]::OpenRead($File.FullName)
+            try {
+                $program = (Read-StreamBytes -Stream $stream -Buffer $start) -and $start[0] -eq 0x4D -and $start[1] -eq 0x5A
+            } finally {
+                $stream.Dispose()
+            }
+            if ($program) {
+                return $null
+            }
+            return , $Records[$folder]
+        }
+    }
+    return $null
 }
 
 # The files of a release tree that need a component record: every file in bin\ and
@@ -303,11 +380,12 @@ function Assert-ReleaseBinaryRecords {
     $unrecorded = New-Object 'System.Collections.Generic.List[string]'
     $missing = New-Object 'System.Collections.Generic.List[string]'
     foreach ($file in @(Get-ReleaseTreeFiles -TreeRoot $TreeRoot)) {
-        if (-not $records.ContainsKey($file.Name)) {
+        $own = Get-ReleaseFileRecords -Records $records -File $file -TreeRoot $TreeRoot
+        if ($null -eq $own) {
             $unrecorded.Add($file.FullName)
             continue
         }
-        foreach ($record in $records[$file.Name]) {
+        foreach ($record in $own) {
             foreach ($notice in $record.Notices.Keys) {
                 $path = Join-Path $docDir $notice
                 if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -Force -LiteralPath $path).Length -eq 0) {
@@ -383,8 +461,9 @@ function Get-ReleaseNoticeHashes {
         [void]$required.Add($notice)
     }
     foreach ($file in @(Get-ReleaseTreeFiles -TreeRoot $TreeRoot)) {
-        if ($records.ContainsKey($file.Name)) {
-            foreach ($record in $records[$file.Name]) {
+        $own = Get-ReleaseFileRecords -Records $records -File $file -TreeRoot $TreeRoot
+        if ($null -ne $own) {
+            foreach ($record in $own) {
                 foreach ($notice in $record.Notices.Keys) {
                     [void]$required.Add($notice)
                 }
@@ -851,6 +930,53 @@ function Get-CMakeCacheValue {
     return $entries[0].Substring($entries[0].IndexOf('=') + 1).Trim()
 }
 
+# Throws unless the build took all of its Qt from the kit: Qt6_DIR and every other Qt6*_DIR
+# the build's CMakeCache.txt has a value for is a folder inside it. CMake keeps what a build
+# folder found before, whatever CMAKE_PREFIX_PATH says now, and a program built with one kit
+# would then ship with another's DLLs.
+function Assert-BuildQtKit {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Build,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Kit
+    )
+
+    $cache = Join-Path $Build 'CMakeCache.txt'
+    if (!(Test-Path -LiteralPath $cache -PathType Leaf)) {
+        throw "No CMakeCache.txt in $Build, so the Qt it is built with is unknown"
+    }
+    $folder = Resolve-CanonicalPath $Kit
+    $named = $false
+    $wrong = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($line in @(Get-Content -LiteralPath $cache)) {
+        if ($line -cnotmatch '^(Qt6[A-Za-z0-9_]*_DIR):[A-Z]+=(.*)$') {
+            continue
+        }
+        $name = $Matches[1]
+        $value = $Matches[2].Trim()
+        if ($value -eq '' -or $value.EndsWith('-NOTFOUND')) {
+            continue
+        }
+        $named = $named -or $name -ceq 'Qt6_DIR'
+        try {
+            $inside = Test-PathInside -Path (Resolve-CanonicalPath $value) -Folder $folder
+        } catch {
+            $inside = $false
+        }
+        if (-not $inside) {
+            $wrong.Add("$name = $value")
+        }
+    }
+    if ($wrong.Count -gt 0) {
+        throw "$Build uses a Qt outside the kit $Kit; delete that build folder and configure again:`n$($wrong -join "`n")"
+    }
+    if (-not $named) {
+        throw "$cache names no Qt6_DIR, so the Qt $Build uses is unknown"
+    }
+}
+
 # The x64 Visual C++ runtime a developer shell names (VCToolsRedistDir), checked against
 # the toolset it names (VCToolsInstallDir): both folders of one Visual Studio installation,
 # <VC>\Tools\MSVC\<tools version> and <VC>\Redist\MSVC\<runtime version>, and a pair of
@@ -915,7 +1041,7 @@ function Assert-ToolsetRedistributable {
 }
 
 # Runs a program in a fresh process, from a new empty working directory, with PATH
-# set to $PathValue and the variables that would point SoapySDR or dsd-neo elsewhere
+# set to $PathValue and the variables that would point SoapySDR, Qt or dsd-neo elsewhere
 # removed. Returns the exit code and both streams as check text; throws when the
 # program outlives the timeout.
 function Invoke-IsolatedProcess {
@@ -931,7 +1057,8 @@ function Invoke-IsolatedProcess {
 
         [int]$TimeoutSeconds = 120,
 
-        [string[]]$RemoveVariables = @('SOAPY_SDR_ROOT', 'SOAPY_SDR_PLUGIN_PATH', 'DSD_NEO_CONFIG')
+        [string[]]$RemoveVariables = @('SOAPY_SDR_ROOT', 'SOAPY_SDR_PLUGIN_PATH', 'DSD_NEO_CONFIG', 'QTDIR',
+            'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML_IMPORT_PATH', 'QML2_IMPORT_PATH')
     )
 
     $command = (@($FilePath) + $Arguments) -join ' '
@@ -983,10 +1110,40 @@ function Invoke-IsolatedProcess {
     }
 }
 
+# The version of Qt every package with the window is built with.
+function Get-PinnedQtVersion {
+    $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../ci-dependency-pins.env')
+    if ($pins -notmatch '(?m)^ANDROID_QT_VERSION=(\S+)') {
+        throw 'tools/ci-dependency-pins.env names no ANDROID_QT_VERSION'
+    }
+    return $Matches[1]
+}
+
+# Runs one of the repository's Python tools and shows what it prints; throws when it fails.
+function Invoke-PythonTool {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments
+    )
+
+    $python = Get-Command -CommandType Application -Name 'python', 'python3' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $python) {
+        throw "python not found: tools/$($Arguments[0]) checks the release"
+    }
+    $tool = Join-Path (Join-Path $PSScriptRoot '..') $Arguments[0]
+    $rest = @($Arguments | Select-Object -Skip 1)
+    $output = & $python.Source $tool @rest 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        throw "$($Arguments[0]) failed (exit $LASTEXITCODE):`n$output"
+    }
+    Write-Host $output.TrimEnd()
+}
+
 Export-ModuleMember -Function ConvertTo-CheckText, ConvertTo-CheckLines, ConvertTo-ComparablePath, Get-SoapyUtilInfo,
     Find-SoapyLoadError, Get-ReleaseNotices, Assert-ReleaseNotices, Get-ReleaseBinaryRecords, Get-ReleaseTreeFiles,
-    Assert-ReleaseBinaryRecords, Get-SoapyProbeMessages, Get-SoapyNoMatchMessage, Get-DllKind, Get-RecordedRuntimeFiles,
+    Get-ReleaseFileRecords, Assert-ReleaseBinaryRecords, Get-SoapyProbeMessages, Get-SoapyNoMatchMessage, Get-DllKind, Get-RecordedRuntimeFiles,
     Get-PeImageMachine, Test-PeImage, Assert-ReleaseMachine, Find-DumpbinDiagnostic, Get-DumpbinMachine,
     Test-DumpbinImageReport, Test-ImportName, Get-DumpbinDependents, Resolve-CanonicalPath, Test-SamePath,
-    Test-PathInside, Get-CMakeCacheValue, Assert-ToolsetRedistributable, Get-NoticeManifestName, Get-NoticeHash,
-    Get-ReleaseNoticeHashes, Write-NoticeManifest, Assert-ReleaseNoticeContents, Invoke-IsolatedProcess
+    Test-PathInside, Get-CMakeCacheValue, Assert-BuildQtKit, Assert-RuntimePlacement, Assert-ToolsetRedistributable, Get-NoticeManifestName, Get-NoticeHash,
+    Get-ReleaseNoticeHashes, Write-NoticeManifest, Assert-ReleaseNoticeContents, Invoke-IsolatedProcess, Get-PinnedQtVersion,
+    Invoke-PythonTool

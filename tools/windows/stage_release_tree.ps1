@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stages the Windows release tree that the ZIP is made from:
 #   bin\                          dsd-neo.exe, SoapySDRUtil.exe and every DLL they and
-#                                 the SoapySDR modules load
+#                                 the SoapySDR modules load; with -QtKit also
+#                                 dsd-neo-gui.exe, the window dsd-neo.exe opens, with
+#                                 Qt's DLLs, plugins\ and qml\
 #   lib\SoapySDR\modules<ABI>\    the SoapySDR modules (exactly the expected ones)
 #   share\doc\dsd-neo\            the project's notices and those of the components of
 #                                 every file in bin\ and lib\ (Get-ReleaseBinaryRecords:
 #                                 the windows_release of each record in
 #                                 legal/components.json), and notices.sha256, the
-#                                 SHA-256 of each of them no record reviews
+#                                 SHA-256 of each of them no record reviews; with
+#                                 -QtKit also notice-index.txt, which the window's
+#                                 Licenses screen reads
+#   README-windows.txt            with -QtKit: which program to start
 # windows-pr's Release build and windows-ci's release package both run it, and
 # verify_release_tree.ps1 checks what it leaves.
 [CmdletBinding()]
@@ -21,7 +26,12 @@ param(
 
     # vcpkg's installed tree for the target triplet (vcpkg_installed\<triplet>).
     [Parameter(Mandatory = $true)]
-    [string]$InstalledDir
+    [string]$InstalledDir,
+
+    # The Qt kit the build used (tools/ci_fetch_qt.sh windows). With it the tree carries the
+    # window, and the build tree must hold qt-source\qt-source.txt, the directions to Qt's
+    # source (package_release.ps1 writes it). The releases always pass it.
+    [string]$QtKit
 )
 
 Set-StrictMode -Version Latest
@@ -170,6 +180,56 @@ if (!(Test-Path -LiteralPath $util)) {
 Copy-Item -Force -LiteralPath $util -Destination $binDir
 & $stageRuntimeDlls -TargetBinary (Join-Path $binDir 'SoapySDRUtil.exe') -DestinationDir $binDir -SearchDirs $searchDirs
 
+# The window and its part of Qt, laid out by Qt's own tool. Qt looks for plugins\ and qml\
+# beside Qt6Core.dll. Left out, since the window does without them: Qt's translations, its
+# debugging plugins, those for pictures other than PNG and for TLS and network state, and
+# the Direct3D compilers, since Qt Quick's shaders come compiled. A PC without a usable GPU
+# draws through WARP, Direct3D's software renderer, which is part of Windows, so the
+# software OpenGL stays out too.
+function Add-Window {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Kit
+    )
+
+    $program = Get-ChildItem -LiteralPath (Join-Path $build 'apps/dsd-gui') -Recurse -File -Filter 'dsd-neo-gui.exe' |
+        Select-Object -First 1 -ExpandProperty FullName
+    if (-not $program) {
+        throw "dsd-neo-gui.exe not found under $(Join-Path $build 'apps/dsd-gui')"
+    }
+    Copy-Item -Force -LiteralPath $program -Destination $binDir
+    $window = Join-Path $binDir 'dsd-neo-gui.exe'
+    $plugins = Join-Path $binDir 'plugins'
+    $qml = Join-Path $binDir 'qml'
+    $kitBin = Join-Path $Kit 'bin'
+    $arguments = @('--release', '--no-translations', '--no-compiler-runtime', '--no-opengl-sw',
+        '--no-system-d3d-compiler', '--no-system-dxc-compiler', '--skip-plugin-types',
+        'generic,iconengines,imageformats,networkinformation,qmltooling,tls',
+        '--qtpaths', (Join-Path $kitBin 'qtpaths.exe'), '--qmldir', (Join-Path $repoRoot 'src/ui/qt/qml'),
+        '--plugindir', $plugins, '--qml-deploy-dir', $qml, $window)
+    # It copies some DLLs from wherever PATH has them: the build machine's other programs stay out of it.
+    $path = $env:PATH
+    try {
+        $env:PATH = "$kitBin;$(Join-Path $env:SystemRoot 'System32');$env:SystemRoot"
+        $output = & (Join-Path $kitBin 'windeployqt.exe') @arguments 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $env:PATH = $path
+    }
+    if ($exitCode -ne 0) {
+        throw "windeployqt failed (exit $exitCode):`n$output"
+    }
+    $binaries = @($window) + @(Get-ChildItem -LiteralPath $plugins, $qml -Recurse -File -Force -Filter '*.dll' |
+            Sort-Object -Property FullName | Select-Object -ExpandProperty FullName)
+    # Qt's own DLLs are in bin\ by now; one windeployqt left out stops the staging.
+    & $stageRuntimeDlls -TargetBinary $binaries -DestinationDir $binDir -SearchDirs $searchDirs
+    Copy-Item -Force -LiteralPath (Join-Path $repoRoot 'packaging/windows/README-windows.txt') -Destination $stage
+}
+
+if ($QtKit) {
+    Add-Window -Kit (Resolve-Path -LiteralPath $QtKit).ProviderPath
+}
+
 Push-Location -LiteralPath $repoRoot
 try {
     cmake --install $build --prefix $stage --component legal
@@ -178,6 +238,8 @@ try {
 } finally {
     Pop-Location
 }
+
+Assert-RuntimePlacement -TreeRoot $stage
 
 # The notices of the components of every file staged in bin\ and lib\, from where
 # their records say: the repository (repo:), the build tree (build:, the downloaded
@@ -189,10 +251,11 @@ $componentsPath = Join-Path $repoRoot 'legal/components.json'
 $records = Get-ReleaseBinaryRecords -ComponentsPath $componentsPath
 $stagedFrom = @{}
 foreach ($file in @(Get-ReleaseTreeFiles -TreeRoot $stage)) {
-    if (-not $records.ContainsKey($file.Name)) {
+    $own = Get-ReleaseFileRecords -Records $records -File $file -TreeRoot $stage
+    if ($null -eq $own) {
         throw "No component record in $componentsPath lists $($file.FullName) (windows_release), so its notices are unknown: add the record before a release carries it"
     }
-    foreach ($record in $records[$file.Name]) {
+    foreach ($record in $own) {
         foreach ($notice in $record.Notices.Keys) {
             $from = $record.Notices[$notice]
             if ($from -eq 'legal-component') {
@@ -245,4 +308,8 @@ Assert-ReleaseNotices -DocDir $docDir
 Assert-ReleaseBinaryRecords -TreeRoot $stage -ComponentsPath $shippedComponents
 Write-NoticeManifest -TreeRoot $stage -ComponentsPath $shippedComponents
 Assert-ReleaseNoticeContents -TreeRoot $stage -ComponentsPath $shippedComponents
+if ($QtKit) {
+    # Last, since it names every other file of the folder.
+    Invoke-PythonTool -Arguments @('write_notice_index.py', $docDir)
+}
 Write-Host "Staged release tree: $stage"
