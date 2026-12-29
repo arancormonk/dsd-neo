@@ -28,6 +28,9 @@ FAKE_OTOOL = r"""#!/usr/bin/env bash
 set -euo pipefail
 mode=$1
 file=$2
+if grep -qx "unreadable $mode" "$file"; then
+  exit 1
+fi
 case "$mode" in
   -L)
     echo "$file:"
@@ -270,6 +273,17 @@ class CheckMacosPortableDeps(unittest.TestCase):
                 self.write(plugin, self.CORE, "minos 13.0", *lines)
                 self.refused(f"{plugin} ")
                 self.refused(words)
+
+    def test_a_file_otool_cannot_read_is_no_file_without_libraries(self):
+        self.app()
+        for rel in ("DSD-neo.app/Contents/PlugIns/platforms/libqcocoa.dylib", "bin/dsd-neo"):
+            path = self.stage / rel
+            good = path.read_bytes()
+            for mode in ("-L", "-l"):
+                path.write_bytes(good + f"dep /opt/homebrew/lib/libz.1.dylib\nunreadable {mode}\n".encode())
+                with self.subTest(file=rel, mode=mode):
+                    self.refused(f"{rel} cannot be read by otool")
+            path.write_bytes(good)
 
     def test_the_apps_signature_covers_all_of_it(self):
         self.app()

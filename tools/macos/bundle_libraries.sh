@@ -34,7 +34,8 @@ list_rpaths() {
 }
 
 list_deps() {
-  otool -L "$1" | tail -n +2 | awk '{print $1}'
+  # A path of the build machine can have spaces.
+  otool -L "$1" | sed -n -e '1d' -e 's/^[[:space:]]*//' -e 's/ (compatibility version .*)$//p'
 }
 
 # What a program loads that is neither macOS's nor, with --leave-qt, Qt's.
@@ -99,6 +100,9 @@ resolve_dep() {
 collect_deps() {
   local file=$1
   local dep name resolved folder allowed
+  # Read once to see that it can be: a failure in the loop's input would pass for a file that loads nothing.
+  otool -L "$file" > /dev/null
+  otool -l "$file" > /dev/null
   while IFS= read -r dep; do
     name=$(basename "$dep")
     [[ -f "$libraries/$name" ]] && continue

@@ -68,7 +68,8 @@ draws() {
   grep '^self-test: ' "$log"
   sed -n 's/^dyld\[[0-9]*\]: <[^>]*> //p' "$log" > "$work/loaded"
   grep -Fq "$app/Contents/Frameworks/QtCore.framework/" "$work/loaded" || fail "no list of what the window loaded"
-  if grep -v -e '^/usr/lib/' -e '^/System/' -e '^/Library/' "$work/loaded" | grep -Fv "$app/Contents/"; then
+  # Of /Library only Apple's own folder comes with macOS; the rest is what this Mac had installed.
+  if grep -v -e '^/usr/lib/' -e '^/System/' -e '^/Library/Apple/' "$work/loaded" | grep -Fv "$app/Contents/"; then
     fail "the window loaded these from outside $app"
   fi
   # As the Finder opens it, which reads the app's Info.plist.

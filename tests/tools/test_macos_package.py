@@ -27,6 +27,8 @@ FAKES = {
     "otool": """
         mode, name = sys.argv[1:]
         lines = [line.split(" ", 1) for line in open(name, encoding="utf-8").read().splitlines()]
+        if ["unreadable", mode] in lines:
+            sys.exit("malformed object")
         print(name + ":")
         for kind, value in lines:
             if mode == "-L" and kind in ("id", "dep"):
@@ -110,7 +112,7 @@ def values(path, kind):
 class Workplace(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.work = Path(self.tmp.name).resolve()
+        self.work = Path(self.tmp.name).resolve() / "a place"  # a path can have spaces
         for name, body in FAKES.items():
             fake(self.work / "fakes" / name, body)
         self.log = self.work / "log"
@@ -167,6 +169,14 @@ class BundleLibraries(Workplace):
                 if path != program:
                     self.assertEqual(values(path, "id"), [f"@rpath/{path.name}"])
         self.assertIn("dep /usr/lib/libobjc.A.dylib", (self.work / "package/lib/libusb-1.0.0.dylib").read_text())
+
+    def test_a_file_otool_cannot_read_is_refused(self):
+        lines = self.build_trees()
+        for mode in ("-L", "-l"):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.work / "package", ignore_errors=True)
+                self.library(self.vcpkg, "libz.1.dylib", f"unreadable {mode}")
+                self.assertNotEqual(self.bundle(*lines)[1].returncode, 0)
 
     def test_a_library_of_the_build_machine_is_refused(self):
         lines = self.build_trees()
@@ -324,16 +334,24 @@ class TestDmg(Workplace):
               executable=True)
         self.window(folder)
 
-    def window(self, folder, loaded="$app/Frameworks/QtGui.framework/Versions/A/QtGui", asked="exit 0"):
-        write(folder / "DSD-neo.app/Contents/MacOS/dsd-neo-gui", "#!/bin/sh", 'app=${0%/MacOS/*}',
-              'if [ "$1" = --self-test ]; then',
-              '  if [ -n "$DYLD_PRINT_LIBRARIES" ]; then',
-              '    echo "dyld[12]: <4C4C4400-5555-3144> $app/Frameworks/QtCore.framework/Versions/A/QtCore" >&2',
-              '    echo "dyld[12]: <4C4C4400-5555-3144> /usr/lib/libSystem.B.dylib" >&2',
-              f'    echo "dyld[12]: <4C4C4400-5555-3144> {loaded}" >&2', "  fi",
-              '  [ -z "$VCPKG_TRIPLET_DIR$DEPS_PREFIX" ] || exit 9  # of the build, which must not reach it',
-              '  echo "self-test: drawn on platform \'cocoa\', graphics API 5, 1000x700"', "  exit 0", "fi",
-              f"trap '{asked}' TERM", "while :; do /bin/sleep 0.1; done", executable=True)
+    def window(self, folder, loaded="{app}/Frameworks/QtGui.framework/Versions/A/QtGui", asked=0):
+        # Not a script for /bin/sh: macOS takes DYLD_PRINT_LIBRARIES from its own programs.
+        fake(folder / "DSD-neo.app/Contents/MacOS/dsd-neo-gui", f"""
+            import signal, time
+            app = os.path.dirname(os.path.dirname(sys.argv[0]))
+            if sys.argv[1:] == ["--self-test"]:
+                if "DYLD_PRINT_LIBRARIES" in os.environ:
+                    for path in (app + "/Frameworks/QtCore.framework/Versions/A/QtCore", "/usr/lib/libSystem.B.dylib",
+                                 {loaded!r}.replace("{{app}}", app)):
+                        print("dyld[12]: <4C4C4400-5555-3144> " + path, file=sys.stderr)
+                if "VCPKG_TRIPLET_DIR" in os.environ or "DEPS_PREFIX" in os.environ:
+                    sys.exit(9)  # of the build, which must not reach it
+                print("self-test: drawn on platform 'cocoa', graphics API 5, 1000x700")
+                sys.exit(0)
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit({asked}))
+            while True:
+                time.sleep(0.1)
+            """)
 
     def use_dmg(self, **more):
         return self.run_script(self.script, self.image, self.work / "build", self.kit, **more)
@@ -352,17 +370,22 @@ class TestDmg(Workplace):
         self.assertTrue(self.kit.is_dir())
         log = self.log.read_text(encoding="utf-8").splitlines()
         self.assertEqual([log[0], log[2]], ["hdiutil attach", "hdiutil detach"])
-        self.assertRegex(log[1], r"^check_package \S+/image/dsd-neo-macos ")
+        self.assertRegex(log[1], r"^check_package .+/image/dsd-neo-macos ")
 
     def test_a_library_from_the_build_machine_is_found_out(self):
-        self.window(self.image / "dsd-neo-macos", loaded="/opt/homebrew/lib/QtGui.framework/Versions/A/QtGui")
-        self.refused("the window loaded these from outside")
+        for path in ("/opt/homebrew/lib/QtGui.framework/Versions/A/QtGui",
+                     "/Library/Frameworks/QtGui.framework/Versions/A/QtGui"):
+            with self.subTest(path=path):
+                self.window(self.image / "dsd-neo-macos", loaded=path)
+                self.refused("the window loaded these from outside")
+        self.window(self.image / "dsd-neo-macos", loaded="/Library/Apple/System/Library/x.dylib")
+        self.passed(self.use_dmg())
 
     def test_a_start_that_shows_no_window_fails(self):
         self.refused("dsd-neo without arguments opened no window", FAKE_WINDOWS="0")
 
     def test_a_window_that_ends_badly_fails(self):
-        self.window(self.image / "dsd-neo-macos", asked="exit 3")
+        self.window(self.image / "dsd-neo-macos", asked=3)
         self.refused("the start of the window ended with 3")
 
 

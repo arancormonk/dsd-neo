@@ -58,7 +58,13 @@ if [[ ! -d "$lib_dir" ]]; then
 fi
 
 list_deps() {
-  "$otool_bin" -L "$1" | tail -n +2 | awk '{print $1}'
+  "$otool_bin" -L "$1" | sed -n -e '1d' -e 's/^[[:space:]]*//' -e 's/ (compatibility version .*)$//p'
+}
+
+# Whether otool reads a file. A loop over its output does not see it fail, and would take the file for one that loads
+# nothing from anywhere.
+readable() {
+  "$otool_bin" -L "$1" > /dev/null && "$otool_bin" -l "$1" > /dev/null
 }
 
 # The oldest macOS a Mach-O file runs on: LC_BUILD_VERSION's minos, or the
@@ -223,6 +229,10 @@ done < <(find "$lib_dir" -maxdepth 1 -type f -name '*.dylib' -print0)
 
 for file in "${macho_files[@]}"; do
   rel=${file#"$stage"/}
+  if ! readable "$file"; then
+    report_error "$rel cannot be read by otool"
+    continue
+  fi
   verify_code_signature "$file" "$rel"
 
   if [[ -n "$deployment_target" ]]; then
@@ -278,6 +288,10 @@ check_app_file() {
   local target=$2
   local rel=${file#"$stage"/}
   local built_for rpath dep
+  if ! readable "$file"; then
+    report_error "$rel cannot be read by otool"
+    return
+  fi
   verify_code_signature "$file" "$rel"
   built_for=$(min_os "$file")
   if [[ -n "$target" && "$built_for" != "$target" ]]; then
