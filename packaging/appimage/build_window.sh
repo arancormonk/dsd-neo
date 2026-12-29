@@ -69,6 +69,9 @@ while IFS= read -r file; do
   patchelf --force-rpath --set-rpath "$path" "$file"
 done < <(find "$stage/usr" -type f \( -name '*.so*' -o -name dsd-neo-gui \))
 check_bundled_usb_libs "$stage/usr/lib"
+# Both from the one pinned OpenSSL: a libssl of the system's would meet the libcrypto of the package.
+bundled_lib "$stage/usr/lib" libssl
+bundled_lib "$stage/usr/lib" libcrypto
 python3 tools/appimage_libraries.py collect --program window --libraries "$stage/usr/lib" --own "$DEPS" \
   --own "$kit/lib" --output "$OUT/window.json"
 mkdir "$APPIMAGE_TREE/usr/gui"
@@ -78,6 +81,12 @@ mv "$stage/usr/bin" "$stage/usr/lib" "$stage/usr/plugins" "$stage/usr/qml" "$APP
 glibc=$(find "$APPIMAGE_TREE/usr/gui" -type f \( -name '*.so*' -o -name dsd-neo-gui \) -exec objdump -T {} + |
   grep -oE 'GLIBC_[0-9.]+' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)
 [[ "$glibc" =~ ^2\.[0-9]+$ ]] || die "could not tell which glibc the window needs"
+# What README.md and README-linux.txt promise. This Ubuntu can have a newer one.
+case "$arch" in
+  x86_64) promised=35 ;;
+  aarch64) promised=38 ;;
+esac
+((${glibc#2.} <= promised)) || die "the window needs glibc $glibc, not 2.$promised or older"
 sed "s/@GLIBC_MINOR@/${glibc#2.}/" packaging/appimage/dsd-neo-gui.sh.in > "$APPIMAGE_TREE/usr/bin/dsd-neo-gui"
 chmod 0755 "$APPIMAGE_TREE/usr/bin/dsd-neo-gui"
 
@@ -108,5 +117,6 @@ ARCH="$arch" VERSION="$APPIMAGE_VERSION" \
   appimagetool --runtime-file /tmp/appimage-runtime "$APPIMAGE_TREE" "$file"
 cp "$written/Qt-SOURCE.txt" "$file.qt-source.txt"
 
-/work/packaging/appimage/check_package.sh "$file" "$kit" "$terminal_build" /tmp/appimage-runtime
+/work/packaging/appimage/check_package.sh "$file" "$kit" "$terminal_build" /tmp/appimage-runtime \
+  "$OUT/terminal.json" "$OUT/window.json"
 ccache -s
