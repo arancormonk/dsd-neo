@@ -108,6 +108,7 @@ class CheckWindowPackage(unittest.TestCase):
         # Beside Qt's files: the window's program and a library of dsd-neo's own.
         self.write(root / "bin/dsd-neo-gui", BUILD[system](b"the window"))
         self.write(root / "bin" / tool.LIBRARY[system].format("rtlsdr"), BUILD[system](b"a receiver"))
+        self.write(root / "lib/Headers" / self.gui(system), b"#include <QtGui/qaction.h>\n")  # as in a framework
         # A folder named like the design-time plugins', in which the kit has pictures and QML.
         self.write(root / "qml/QtQuick/Controls/designer/images/button.png", b"\x89PNG")
         return root
@@ -168,11 +169,35 @@ class CheckWindowPackage(unittest.TestCase):
         root = self.package("linux")
         self.write(root / "other/libQt6Gui.so.6.10.2", elf(b"older"))
         self.refused("linux", root, "other/libQt6Gui.so.6.10.2 is not the kit's file of that name")
+        # An empty file, and a link of that name to another library, count by their name.
+        for system in BUILD:
+            root = self.package(system)
+            (root / "lib" / self.gui(system)).write_bytes(b"")
+            with self.subTest(system=system, case="empty"):
+                self.refused(system, root, f"lib/{self.gui(system)} is not the kit's file of that name")
+        if os.name == "posix":
+            root = self.package("linux")
+            (root / "lib/libQt6Gui.so.6").unlink()
+            (root / "lib/libQt6Gui.so.6").symlink_to("libQt6Core.so.6")
+            self.refused("linux", root, "lib/libQt6Gui.so.6 is not the kit's file of that name")
+        # So does a plugin the kit lacks, from another Qt on the build machine.
+        root = self.package("linux")
+        self.write(root / "plugins/imageformats/libqtiff.so", elf(b"code", b"qt-project!\0"))
+        self.refused("linux", root, "plugins/imageformats/libqtiff.so is a Qt plugin that the kit does not have")
         for system, name in (("linux", "libQt5Core.so.5"), ("windows", "Qt5Core.dll"), ("macos", "QtWidgets")):
             root = self.package(system)
             self.write(root / "lib" / name, BUILD[system](b"no file of this kit"))
             with self.subTest(system=system, name=name):
                 self.refused(system, root, f"lib/{name} is a library of Qt that the kit does not have")
+
+    def test_a_file_without_its_end_is_refused(self):
+        # What is missing is not among the parts that are compared, so these are all there.
+        for system in BUILD:
+            root = self.package(system)
+            path = root / "lib" / self.gui(system)
+            path.write_bytes(path.read_bytes()[:-1])
+            with self.subTest(system=system):
+                self.refused(system, root, f"lib/{self.gui(system)} is not the kit's file of that name")
 
     def test_a_universal_file_may_be_thinned_but_all_alike(self):
         root = self.package("macos")
@@ -225,6 +250,13 @@ class CheckWindowPackage(unittest.TestCase):
                     self.write(root / place, BUILD[system](kind.encode()))
                     with self.subTest(system=system, place=place):
                         self.refused(system, root, f"{place} is a debugging or design-time plugin")
+        # Those of another Qt too, which the kit does not name.
+        for place in ("plugins/qmltooling/libqmldbg_quick3dprofiler.so", "lib/libqmldbg_other.so",
+                      "plugins/designer/libqquickwidget.so"):
+            root = self.package("linux")
+            self.write(root / place, elf(b"code"))
+            with self.subTest(place=place):
+                self.refused("linux", root, f"{place} is a debugging or design-time plugin")
         for place in ("plugins/platforms/qwindowsd.dll", "bin/Qt6Guid.dll", "bin/dsd-neo-gui.exe"):
             root = self.package("windows")
             self.write(root / place, pe(b"code", b"Qt6Cored.dll\0"))

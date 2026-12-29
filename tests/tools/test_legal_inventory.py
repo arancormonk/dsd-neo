@@ -228,7 +228,7 @@ class InventoryTests(unittest.TestCase):
                              ("Wayland protocols under", "Linux"), ("KDE application menu", "Linux"), ("XCB-XInput", "Linux"),
                              ("Cocoa platform plugin", "macOS"), ("Wintab", "Windows"), ("zlib", "Windows"),
                              ("libdbus-1 headers", "macOS, Windows"), ("OpenGL", "Android, Linux, Windows"),
-                             ("XConvertCase", "Linux"), ("Material Design Color Generator", "")):
+                             ("XConvertCase", "Linux"), ("Material Design Color Generator", ""), ("fasthash", "")):
             with self.subTest(section=start):
                 self.assertEqual([w for name, w in systems.items() if name.startswith(start)], [where])
         # The Linux kits' ICU, whole: its own terms and those of the parts it contains.

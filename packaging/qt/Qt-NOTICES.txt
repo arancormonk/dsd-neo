@@ -1328,6 +1328,8 @@ In: libQt6Gui. Licence: MIT-Khronos-old.
 Reproduces qtbase-everywhere-src-6.11.3/src/gui/opengl/LICENSE.KHRONOS.txt.
 ------------------------------------------------------------------------------
 
+qopenglext.h: Copyright (c) 2013-2018 The Khronos Group Inc.
+
 Copyright (c) 2013-2014 The Khronos Group Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a
@@ -1355,6 +1357,8 @@ Systems: Android, Linux, Windows.
 In: libQt6Gui. Licence: MIT (elected; offered as Apache-2.0 OR MIT).
 Reproduces qtbase-everywhere-src-6.11.3/src/gui/vulkan/LICENSE.txt.
 ------------------------------------------------------------------------------
+
+vk.xml: Copyright 2015-2025 The Khronos Group Inc.
 
 Copyright (c) 2015-2020 The Khronos Group Inc.
 
@@ -1916,8 +1920,13 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 43. libdbus-1 headers 1.13.12 (dbus_minimal_p.h: constants and types only)
 Systems: macOS, Windows.
 In: libQt6DBus. Licence: GPL-2.0-or-later (elected, used under version 3, LICENSE; offered as AFL-2.1 OR GPL-2.0-or-later).
-Reproduces qtbase-everywhere-src-6.11.3/src/dbus/LICENSE.LIBDBUS-1.txt up to the text of the Academic Free License.
+Copyright lines of qtbase-everywhere-src-6.11.3/src/dbus/dbus_minimal_p.h, followed by
+qtbase-everywhere-src-6.11.3/src/dbus/LICENSE.LIBDBUS-1.txt up to the text of the Academic Free License.
 ------------------------------------------------------------------------------
+
+Copyright (C) 2002, 2003  CodeFactory AB
+Copyright (C) 2002, 2003, 2004, 2005 Red Hat, Inc.
+Copyright (C) 2016 Intel Corporation.
 
 Copyright (C) 2002, 2003  CodeFactory AB
 Copyright (C) 2004, 2005 Red Hat, Inc.
@@ -2722,7 +2731,99 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-57. Further holders in the bundled third-party parts
+57. fasthash (in HarfBuzz's hb-algs.hh)
+In: libQt6Gui. Licence: MIT.
+Reproduces the notice in qtbase-everywhere-src-6.11.3/src/3rdparty/harfbuzz-ng/src/hb-algs.hh. Qt's metadata does not list it.
+------------------------------------------------------------------------------
+
+The MIT License
+
+Copyright (C) 2012 Zilong Tan (eric.zltan@gmail.com)
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+58. Credits inside Qt's own files
+In: the libraries named. Qt's metadata does not list them.
+The credits as the files in qtbase-everywhere-src-6.11.3/src give them, with the terms they name.
+------------------------------------------------------------------------------
+
+libQt6Network, network/kernel/qauthenticator.cpp: the NTLM message flags.
+  Copyright (c) 2004 Andrey Panin <pazke@donpac.ru>
+  This software is released under the MIT license.
+libQt6Network, network/kernel/qauthenticator.cpp: the Digest MD5 implementation.
+  Code taken from RFC 2617, Copyright (C) The Internet Society (1999). All Rights Reserved.
+libQt6Core on macOS, corelib/thread/qfutex_mac_p.h: two function declarations and the constants for them.
+  Copyright (c) 2015 Apple Inc. All rights reserved.
+  From bsd/sys/ulock.h of XNU 8792.81.2, which Apple publishes under the Apple Public Source License 2.0
+  (http://www.opensource.apple.com/apsl/).
+  https://github.com/apple-oss-distributions/xnu/blob/xnu-8792.81.2/bsd/sys/ulock.h
+libQt6Gui, gui/painting/qgrayraster_p.h (derived from ftgrays.h) and qrasterdefs_p.h (ftimage.h), under the FreeType
+project license of the section on FreeType:
+  Copyright 1996-2001 by David Turner, Robert Wilhelm, and Werner Lemberg.
+  Copyright 1996-2001, 2002, 2003, 2004 by David Turner, Robert Wilhelm, and Werner Lemberg.
+The gif image plugin, plugins/imageformats/gif/qgifhandler.cpp:
+  "The Graphics Interchange Format(c) is the Copyright property of CompuServe Incorporated. GIF(sm) is a Service Mark
+  property of CompuServe Incorporated."
+libQt6Core, corelib/tools/qhash.cpp:
+  Hashing for memory segments is based on the public domain MurmurHash2 by Austin Appleby.
+Linked into a program that uses Qt, under the BSD-3-Clause terms below: corelib/Qt6CoreResourceInit.in.cpp, and on
+Windows entrypoint/qtentrypoint_win.cpp.
+  Copyright (C) 2023 The Qt Company Ltd.
+  Copyright (C) 2019 The Qt Company Ltd.
+
+The MIT license:
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The BSD-3-Clause license:
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+59. Further holders in the bundled third-party parts
 In: the libraries the sections on these parts name, under the terms given there.
 Copyright lines of file headers in qtbase-everywhere-src-6.11.3/src/3rdparty that the parts' licence files do not repeat.
 ------------------------------------------------------------------------------

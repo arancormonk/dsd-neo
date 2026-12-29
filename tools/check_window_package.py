@@ -52,6 +52,9 @@ MODULES = ("QtQml", "QtQuick", "QtQuick/Window", "QtQuick/Templates", "QtQuick/C
            "QtQuick/Layouts", "Qt/labs/folderlistmodel")
 LIBRARY = {"linux": "lib{}.so", "macos": "lib{}.dylib", "windows": "{}.dll"}
 CORE_VERSION = re.compile(rb"Qt (\d+\.\d+\.\d+) \(")
+DEBUGGING_FILE = re.compile(r"(lib)?qmldbg_.*", re.IGNORECASE)
+# The mark of a Qt plugin, in every version of Qt since 5 (qplugin.h). dsd-neo has none of its own.
+PLUGIN_MARK = re.compile(rb"QTMETADATA !?|qt-project!\0")
 # A name only a library of Qt has: libQt6Gui.so.6, Qt6Gui.dll, QtGui, and Qt 5's.
 QT_NAME = re.compile(r"(lib)?Qt(\d|[A-Z]).*")
 # The parts of a file no deployment tool changes: its code, its constants, and what a plugin says of itself. windeployqt
@@ -65,12 +68,20 @@ def text_of(name):
     return name.split(b"\0")[0].decode("ascii", "replace")
 
 
+def whole(data, ranges):
+    """Refuse a file that ends before the parts it says it has, whichever of them are compared."""
+    if any(start + length > len(data) for start, length in ranges):
+        raise IndexError("the file is cut off")
+
+
 def elf_code(data):
     """The unchanging parts of a 64-bit ELF file, by processor."""
     machine, = struct.unpack_from("<H", data, 0x12)
     table, = struct.unpack_from("<Q", data, 0x28)
     size, count, names_at = struct.unpack_from("<HHH", data, 0x3A)
+    whole(data, [(table, size * count)])
     sections = [struct.unpack_from("<II8x8xQQ", data, table + i * size) for i in range(count)]
+    whole(data, [(start, length) for _, kind, start, length in sections if kind != 8])  # 8: takes no room in the file
     names = data[sections[names_at][2]:][:sections[names_at][3]]
     return {machine: {text_of(names[name:]): data[start:start + length] for name, _, start, length in sections}}
 
@@ -81,6 +92,7 @@ def macho_code(data):
         found = {}
         for i in range(struct.unpack_from(">I", data, 4)[0]):
             start, length = struct.unpack_from(">8xII", data, 8 + 20 * i)
+            whole(data, [(start, length)])
             found.update(macho_code(data[start:start + length]))
         return found
     processor, = struct.unpack_from("<I", data, 4)
@@ -89,6 +101,7 @@ def macho_code(data):
     for _ in range(commands):
         kind, length = struct.unpack_from("<II", data, at)
         if kind == 0x19:  # LC_SEGMENT_64
+            whole(data, [struct.unpack_from("<QQ", data, at + 40)])
             for i in range(struct.unpack_from("<I", data, at + 64)[0]):
                 name, segment, size, start = struct.unpack_from("<16s16s8xQI", data, at + 72 + 80 * i)
                 if text_of(segment) == "__TEXT" or text_of(name).startswith("."):
@@ -103,6 +116,7 @@ def pe_code(data):
     machine, count = struct.unpack_from("<HH", data, header + 4)
     table = header + 24 + struct.unpack_from("<H", data, header + 20)[0]
     sections = [struct.unpack_from("<8sI4xII", data, table + 40 * i) for i in range(count)]
+    whole(data, [(start, size) for _, _, size, start in sections])
     return {machine: {text_of(name): data[start:start + min(used, size)] for name, used, size, start in sections}}
 
 
@@ -193,17 +207,25 @@ def check_files(system, root, kit, core):
                 refused.add(plain_name(system, path))
     problems = []
     processors = set(code(core))
-    for path in native_files(root):
+    native = set(native_files(root))
+    # A file with a name of the kit's counts even when it is empty, and a link counts as the file it leads to. A macOS
+    # framework has a header with the name of its library.
+    named = {path for path in root.rglob("*")
+             if plain_name(system, path) in kits and path.is_file() and path.parent.name != "Headers"}
+    for path in sorted(native | named):
         name = path.relative_to(root).as_posix()
         known = kits.get(plain_name(system, path))
         # A debug build of Qt for Windows has names of its own, and what is built with it imports the debug Qt Core.
         if system == "windows" and b"qt6cored.dll" in path.read_bytes().lower():
             problems.append(f"{name} is of a debug build of Qt, or uses one")
-        elif plain_name(system, path) in refused:
+        elif plain_name(system, path) in refused or DEBUGGING_FILE.fullmatch(path.name) or (
+                path in native and path.parent.name.lower() in REFUSED):
             problems.append(f"{name} is a debugging or design-time plugin, which a release does not carry")
         elif known is None:
             if QT_NAME.fullmatch(path.name):
                 problems.append(f"{name} is a library of Qt that the kit does not have")
+            elif PLUGIN_MARK.search(path.read_bytes()):
+                problems.append(f"{name} is a Qt plugin that the kit does not have")
         elif not any(same_code(path, kit_file) for kit_file in known):
             problems.append(f"{name} is not the kit's file of that name")
         elif set(code(path)) != processors:
