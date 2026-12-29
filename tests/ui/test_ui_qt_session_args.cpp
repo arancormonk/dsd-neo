@@ -49,6 +49,7 @@
 #include "json_store.h"
 #include "recording_sessions.h"
 
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/platform/env.h>
@@ -65,6 +66,7 @@
 #include "test_ui_qt_session_args_structure.h"
 
 using dsd_qt::session_args_build;
+using dsd_qt::session_args_error_text;
 using dsd_qt::session_args_freq_valid;
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;

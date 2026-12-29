@@ -20,6 +20,7 @@
 #include <QVariantList>
 #include <QtGlobal>
 #include <algorithm>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/trunk_scan_lists.h>

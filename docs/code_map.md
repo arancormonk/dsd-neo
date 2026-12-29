@@ -10749,8 +10749,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   golden v4 record, rejects v3, and pins the headline rules.
 - Session plan: `src/app_control/session`, target `dsd-neo_session_plan`, namespace `dsd_session`. A library of its own
   under app-control, which links it publicly: what a start is made from and the rules for it, without Qt, the engine or a
-  receiver, so that the terminal can start a saved system as the window does. It holds the inputs and the text rules so
-  far, and no program calls it yet: the window's starts are still built by `src/ui/qt/session_args.cpp`.
+  receiver, so that the terminal can start a saved system as the window does. It holds the inputs, the text rules, the
+  rules for single fields and the sentences so far, and no program calls them yet: the window's starts are still built by
+  `src/ui/qt/session_args.cpp`.
   - `include/dsd-neo/app_control/session_input.h` (C++ only, standard library only): `SystemInput` and `ScanListInput`,
     one member per field of a saved system or a scan list as a start has resolved it. Each field is already read the way
     its rule reads it, and what the rules tell apart stays apart: left out and empty (`OptionalText`), a number and one
@@ -10761,12 +10762,26 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     white space only while `trim()` knows Unicode's, and `c_text()` leaves half of a surrogate pair out, as
     `QString::toUtf8()` does, while `typed_text()` makes it U+FFFD. `tenths()` rounds the exact value, which `printf()`
     does not on every platform. The target keeps IEEE semantics under fast-math.
+  - `include/dsd-neo/app_control/session_fields.h` (`receiver_fields.cpp`, `system_fields.cpp`): what a serial, an
+    endpoint, an Airspy setting, a frequency, a bandwidth, a key, a squelch or a radio setting may hold and what a start
+    makes of it. Letters change case in ASCII alone, plus U+FB00 in a hexadecimal key, which reads as "FF".
+  - `include/dsd-neo/app_control/session_message.h` (`session_message.cpp`): `SessionArgsError`, which `session_args.h`
+    takes from here, and the sentences, each a `MessageId` with arguments. `error_message()` gives a refusal's own
+    sentence, `message_text()` puts the arguments into a sentence, English or translated. A new value of either enum
+    needs its row there; static_asserts hold both tables.
+  - `src/ui/qt/session_args_bridge.cpp` and `session_args_next.h`: the same rules under the names and types the window
+    has, in `dsd_qt::next`. Only the differential test compiles them. They apply Qt's case mapping where a function
+    returns or measures mapped text.
   - `src/ui/qt/session_input_qt.{h,cpp}` fills the structs from the window's `QVariantMap`, each field by the expression
-    `session_args.cpp` uses, so every Qt version keeps its own answers. Only its test compiles it.
-  - A change to how `session_args.cpp` reads a field needs the same change there and in its test.
-  - Tests: `APP_CONTROL_SESSION_TEXT` (no Qt), `UI_QT_SESSION_INPUT` (every rule for every code unit and for random
-    texts, every field for each type of value, against Qt's own answers),
-    `HEADERS_PUBLIC_APP_CONTROL_SESSION_INPUT_CXX`.
+    `session_args.cpp` uses, so every Qt version keeps its own answers. Only tests compile it.
+  - A change to how `session_args.cpp` reads a field needs the same change there and in its test. A change to a rule or
+    a sentence of the window's that the library has too needs the same change in the library, or
+    `UI_QT_SESSION_ARGS_DIFFERENTIAL` fails.
+  - Tests: `APP_CONTROL_SESSION_TEXT` and `APP_CONTROL_SESSION_PLAN` (fixed examples, no Qt), `UI_QT_SESSION_INPUT`
+    (every text rule for every code unit and for random texts, every field for each type of value, against Qt's own
+    answers), `UI_QT_SESSION_ARGS_DIFFERENTIAL` (the same input to each rule of the window and to the library's; it also
+    fails when a sentence outside its list is never given, or a rule always answers the same),
+    `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,MESSAGE}_CXX`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`
 
 ## API

@@ -1819,11 +1819,23 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/position_view.h
   CXX
 )
-# What a saved system or a scan list gives a start. C++ only.
+# What a saved system or a scan list gives a start, the rules for its fields and the sentences of a refusal. C++ only.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_input_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_INPUT_CXX
   dsd-neo/app_control/session_input.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_session_fields_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SESSION_FIELDS_CXX
+  dsd-neo/app_control/session_fields.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_session_message_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SESSION_MESSAGE_CXX
+  dsd-neo/app_control/session_message.h
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
@@ -4952,6 +4964,20 @@ add_test(
     COMMAND dsd-neo_test_app_control_session_text
 )
 
+# Its field rules and sentences, through its public headers.
+add_executable(
+    dsd-neo_test_app_control_session_plan
+    ui/test_app_control_session_plan.cpp
+)
+target_link_libraries(
+    dsd-neo_test_app_control_session_plan
+    PRIVATE dsd-neo_session_plan
+)
+add_test(
+    NAME APP_CONTROL_SESSION_PLAN
+    COMMAND dsd-neo_test_app_control_session_plan
+)
+
 if(DSD_ENABLE_TERMINAL_UI)
     add_executable(
         dsd-neo_test_ui_ncurses_trunk_display_helpers
@@ -6764,6 +6790,48 @@ if(DSD_ENABLE_QT_UI)
     )
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_input)
     add_test(NAME UI_QT_SESSION_INPUT COMMAND dsd-neo_test_ui_qt_session_input)
+
+    # The session plan's rules against the ones a start uses: both in one program, the same input to each.
+    add_executable(
+        dsd-neo_test_ui_qt_session_args_differential
+        ui/test_ui_qt_session_args_differential.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_session_args_differential
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_session_args_differential
+        PRIVATE Qt6::Gui dsd-neo_session_plan dsd-neo_crypto dsd-neo_runtime
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_session_args_differential
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_session_args_differential
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_args_differential)
+    add_test(
+        NAME UI_QT_SESSION_ARGS_DIFFERENTIAL
+        COMMAND dsd-neo_test_ui_qt_session_args_differential
+    )
 
     # WP-S1: pure scan-list preservation and token screening.
     add_executable(

@@ -19,6 +19,9 @@
 
 namespace dsd_session {
 
+/** @brief Whether @p unit is white space, Unicode's blanks included (QChar::isSpace()). */
+bool is_blank(char16_t unit);
+
 /** @brief @p text without the white space around it, Unicode's blanks included (QString::trimmed()). */
 Text trim(const Text& text);
 

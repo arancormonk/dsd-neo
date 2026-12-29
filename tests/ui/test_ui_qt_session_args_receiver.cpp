@@ -25,6 +25,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <cstddef>
+#include <dsd-neo/app_control/session_message.h>
 #include <stdio.h>
 #include <utility>
 #include "app_prefs.h"

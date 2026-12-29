@@ -2,7 +2,14 @@
 # links this and not dsd-neo_app_control.
 add_library(dsd-neo_session_plan STATIC)
 
-target_sources(dsd-neo_session_plan PRIVATE text_rules.cpp)
+target_sources(
+    dsd-neo_session_plan
+    PRIVATE
+        receiver_fields.cpp
+        session_message.cpp
+        system_fields.cpp
+        text_rules.cpp
+)
 
 target_include_directories(
     dsd-neo_session_plan

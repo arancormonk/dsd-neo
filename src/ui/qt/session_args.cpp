@@ -42,6 +42,7 @@
 #include <Qt>
 #include <QtGlobal>
 
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -1351,7 +1352,7 @@ namespace {
 
 struct SessionArgsErrorText {
     SessionArgsError error;
-    const char* text;
+    const char* text = nullptr;
 };
 
 /* One row per SessionArgsError value, in the enum's order (None has no text), so a value is its row's index. */
@@ -2343,7 +2344,7 @@ shift_typed_runs(TypedRuns* runs, qsizetype at, qsizetype count) {
 SessionArgsField
 typed_field_at(const TypedRuns& runs, qsizetype at, int* position) {
     const struct {
-        const TypedRuns::Run* run;
+        const TypedRuns::Run* run = nullptr;
         SessionArgsField field;
     } fields[] = {{&runs.system, SessionArgsField::SystemExtras},
                   {&runs.app, SessionArgsField::AppExtras},
@@ -2904,7 +2905,7 @@ QString
 session_args_error_code(SessionArgsError error) {
     static const struct {
         SessionArgsError error;
-        const char* category;
+        const char* category = nullptr;
     } k_categories[] = {
         {SessionArgsError::Frequency, "frequency"},
         {SessionArgsError::Ppm, "ppm"},

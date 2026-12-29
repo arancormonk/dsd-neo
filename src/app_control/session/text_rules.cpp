@@ -26,13 +26,6 @@ is_ascii_blank(char16_t unit) {
     return unit == u' ' || (unit >= u'\t' && unit <= u'\r');
 }
 
-/* QChar::isSpace(). */
-bool
-is_blank(char16_t unit) {
-    return is_ascii_blank(unit) || unit == 0x85 || unit == 0xA0 || unit == 0x1680 || (unit >= 0x2000 && unit <= 0x200A)
-           || unit == 0x2028 || unit == 0x2029 || unit == 0x202F || unit == 0x205F || unit == 0x3000;
-}
-
 bool
 is_digit(char16_t unit) {
     return unit >= u'0' && unit <= u'9';
@@ -110,6 +103,12 @@ written(int value, unsigned base) {
 }
 
 } // namespace
+
+bool
+is_blank(char16_t unit) {
+    return is_ascii_blank(unit) || unit == 0x85 || unit == 0xA0 || unit == 0x1680 || (unit >= 0x2000 && unit <= 0x200A)
+           || unit == 0x2028 || unit == 0x2029 || unit == 0x202F || unit == 0x205F || unit == 0x3000;
+}
 
 Text
 trim(const Text& text) {

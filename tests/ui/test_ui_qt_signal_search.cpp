@@ -50,6 +50,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/app_control/signal_search_rows.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
