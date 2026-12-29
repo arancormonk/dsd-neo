@@ -79,7 +79,9 @@ def elf_code(data):
     machine, = struct.unpack_from("<H", data, 0x12)
     table, = struct.unpack_from("<Q", data, 0x28)
     size, count, names_at = struct.unpack_from("<HHH", data, 0x3A)
-    whole(data, [(table, size * count)])
+    segments, = struct.unpack_from("<Q", data, 0x20)
+    whole(data, [(table, size * count)] + [struct.unpack_from("<8xQ16xQ", data, segments + 56 * i)
+                                          for i in range(struct.unpack_from("<H", data, 0x38)[0])])
     sections = [struct.unpack_from("<II8x8xQQ", data, table + i * size) for i in range(count)]
     whole(data, [(start, length) for _, kind, start, length in sections if kind != 8])  # 8: takes no room in the file
     names = data[sections[names_at][2]:][:sections[names_at][3]]
@@ -115,6 +117,9 @@ def pe_code(data):
     header, = struct.unpack_from("<I", data, 0x3C)
     machine, count = struct.unpack_from("<HH", data, header + 4)
     table = header + 24 + struct.unpack_from("<H", data, header + 20)[0]
+    # Where a signed file says its signature is, after everything else (the fifth data directory of a 64-bit file).
+    if table >= header + 24 + 112 + 5 * 8:
+        whole(data, [struct.unpack_from("<II", data, header + 24 + 112 + 4 * 8)])
     sections = [struct.unpack_from("<8sI4xII", data, table + 40 * i) for i in range(count)]
     whole(data, [(start, size) for _, _, size, start in sections])
     return {machine: {text_of(name): data[start:start + min(used, size)] for name, used, size, start in sections}}
@@ -219,7 +224,7 @@ def check_files(system, root, kit, core):
         if system == "windows" and b"qt6cored.dll" in path.read_bytes().lower():
             problems.append(f"{name} is of a debug build of Qt, or uses one")
         elif plain_name(system, path) in refused or DEBUGGING_FILE.fullmatch(path.name) or (
-                path in native and path.parent.name.lower() in REFUSED):
+                path in native and path.parent != root and path.parent.name.lower() in REFUSED):
             problems.append(f"{name} is a debugging or design-time plugin, which a release does not carry")
         elif known is None:
             if QT_NAME.fullmatch(path.name):

@@ -2045,7 +2045,7 @@ DEALINGS IN THE SOFTWARE.
 Systems: Linux.
 In: libQt6WaylandClient. Licence: HPND-sell-variant.
 Copyright lines of the protocol files in qtbase-everywhere-src-6.11.3/src/3rdparty/wayland, whose text is the one in
-qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/text-input/v2/HPND_LICENSE.txt (Qt's metadata gives MIT for two of them).
+qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/text-input/v2/HPND_LICENSE.txt (their qt_attribution.json files give MIT for two of them).
 ------------------------------------------------------------------------------
 
 qt-text-input-method-unstable-v1.xml:
@@ -2122,7 +2122,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 47. KDE application menu protocol (appmenu.xml)
 Systems: Linux.
 In: libQt6WaylandClient. Licence: LGPL-2.1-or-later (used under version 3, licenses/LGPL-3.0-only.txt).
-Copyright and licence lines of qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/appmenu/appmenu.xml. Qt's metadata does not list it.
+Copyright and licence lines of qtbase-everywhere-src-6.11.3/src/3rdparty/wayland/protocols/appmenu/appmenu.xml. No qt_attribution.json file of Qt's lists it.
 ------------------------------------------------------------------------------
 
 SPDX-FileCopyrightText: 2017 David Edmundson
@@ -2167,7 +2167,7 @@ prior written authorization from the authors.
 49. XConvertCase from libxkbcommon (qxkbcommon_3rdparty.cpp)
 Systems: Linux.
 In: libQt6Gui. Licence: MIT-open-group AND MIT.
-Reproduces the notices of qtbase-everywhere-src-6.11.3/src/gui/platform/unix/qxkbcommon_3rdparty.cpp. Qt's metadata does not list it.
+Reproduces the notices of qtbase-everywhere-src-6.11.3/src/gui/platform/unix/qxkbcommon_3rdparty.cpp. No qt_attribution.json file of Qt's lists it.
 ------------------------------------------------------------------------------
 
 Copyright 1985, 1987, 1990, 1998  The Open Group
@@ -2346,7 +2346,7 @@ the FAQ for more information on the distribution of modified source versions.
 55. Material Design Color Generator (lightness values in qquickmaterialstyle.cpp)
 In: libQt6QuickControls2Material. Licence: MIT.
 Reproduces the notice in qtdeclarative-everywhere-src-6.11.3/src/quickcontrols/material/qquickmaterialstyle.cpp.
-Qt's metadata does not list it.
+No qt_attribution.json file of Qt's lists it.
 ------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -2733,7 +2733,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ==============================================================================
 57. fasthash (in HarfBuzz's hb-algs.hh)
 In: libQt6Gui. Licence: MIT.
-Reproduces the notice in qtbase-everywhere-src-6.11.3/src/3rdparty/harfbuzz-ng/src/hb-algs.hh. Qt's metadata does not list it.
+Reproduces the notice in qtbase-everywhere-src-6.11.3/src/3rdparty/harfbuzz-ng/src/hb-algs.hh. No qt_attribution.json file of Qt's lists it.
 ------------------------------------------------------------------------------
 
 The MIT License
@@ -2762,7 +2762,7 @@ SOFTWARE.
 
 ==============================================================================
 58. Credits inside Qt's own files
-In: the libraries named. Qt's metadata does not list them.
+In: the libraries named. Qt's qt_attribution.json files do not list them.
 The credits as the files in qtbase-everywhere-src-6.11.3/src give them, with the terms they name.
 ------------------------------------------------------------------------------
 

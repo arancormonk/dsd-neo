@@ -199,6 +199,16 @@ class CheckWindowPackage(unittest.TestCase):
             with self.subTest(system=system):
                 self.refused(system, root, f"lib/{self.gui(system)} is not the kit's file of that name")
 
+    def test_the_folder_a_package_is_in_does_not_matter(self):
+        root = self.package("windows")
+        moved = root.parent / "designer"
+        root.rename(moved)
+        for path in [path for path in (moved / "lib").iterdir() if path.is_file()]:
+            path.rename(moved / path.name)
+        (moved / "lib").joinpath(self.core("windows")).write_bytes((moved / self.core("windows")).read_bytes())
+        result = self.run_tool("windows", moved)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_universal_file_may_be_thinned_but_all_alike(self):
         root = self.package("macos")
         arm = PROCESSORS["macos"][1]
