@@ -19,6 +19,7 @@
 #ifdef USE_CURL
 #include <curl/curlver.h>
 #if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef DSD_CURL_COMMON_TEST_HOOKS

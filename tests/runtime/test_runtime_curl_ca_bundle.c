@@ -12,6 +12,8 @@
 #include "curl_common.h"
 #include "test_support.h"
 
+#include <curl/curl.h>
+#include <curl/curlver.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <stdio.h>

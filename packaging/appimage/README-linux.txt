@@ -15,6 +15,8 @@ Use
 - An RTL-SDR dongle needs the usual USB permissions (udev rules). SoapySDR's device modules are the system's: AppRun adds
   their usual folders to SOAPY_SDR_PLUGIN_PATH, after the ones named there already.
 - No FUSE on the system: APPIMAGE_EXTRACT_AND_RUN=1 ./dsd-neo-linux-*.AppImage
+  The AppImage's own runtime then waits for DSD-neo as another process. Ctrl+C ends both; a kill of the runtime alone
+  leaves DSD-neo running.
 
 Layout
 - usr/bin/dsd-neo, usr/lib    the terminal program and its libraries, built on Ubuntu 20.04.
