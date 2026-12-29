@@ -188,11 +188,18 @@ enum class MessageId {
     CheckAirspySettings,
     KeyP25Aes,
     KeyNxdnAes,
-    AirspyRange
+    AirspyRange,
+    ReceiverChosenDecode,
+    ReceiverChosenExtras,
+    ReceiverChosenAppExtras,
+    CaptureNeedsRadio,
+    CaptureExtras,
+    CaptureAppExtras,
+    CaptureDecodeMode
 };
 
 /* The last MessageId value, which holds the table of sentences to the enum as SessionArgsErrorLast does its own. */
-constexpr MessageId MessageIdLast = MessageId::AirspyRange;
+constexpr MessageId MessageIdLast = MessageId::CaptureDecodeMode;
 
 /** A sentence and what its %1, %2 and so on stand for. */
 struct Message {

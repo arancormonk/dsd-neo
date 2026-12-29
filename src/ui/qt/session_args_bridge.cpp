@@ -24,11 +24,13 @@
 #include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "app_receiver.h"
+#include "session_args.h"
 #include "session_input_qt.h"
 
 namespace dsd_qt::next {
@@ -235,6 +237,92 @@ is_iq_capture_name(const QString& path) {
     return dsd_session::iq_capture_name(to_text(path));
 }
 
+bool
+session_args_extra_safe(const QString& tokens) {
+    return dsd_session::extra_safe(to_text(tokens));
+}
+
+bool
+session_args_scan_extra_safe(const QString& tokens) {
+    return dsd_session::scan_extra_safe(to_text(tokens));
+}
+
+bool
+session_args_extra_incomplete(const QString& tokens) {
+    return dsd_session::extra_incomplete(to_text(tokens));
+}
+
+dsd_session::SessionArgsError
+session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool noStorage) {
+    return dsd_session::recording_extra_error(to_text(tokens), recordCalls, noStorage);
+}
+
+dsd_session::SessionArgsError
+session_args_window_extra_error(const QString& tokens) {
+    return dsd_session::window_extra_error(to_text(tokens));
+}
+
+dsd_session::SessionArgsError
+session_args_capture_extra_error(const QString& tokens) {
+    return dsd_session::capture_extra_error(to_text(tokens));
+}
+
+bool
+session_args_extra_sets_pause_hold(const QString& tokens) {
+    return dsd_session::extra_sets_pause_hold(to_text(tokens));
+}
+
+bool
+session_args_extra_sets_preroll(const QString& tokens) {
+    return dsd_session::extra_sets_preroll(to_text(tokens));
+}
+
+QString
+session_args_scan_extras(const QString& extraArgs) {
+    return to_qstring(dsd_session::scan_extras(to_text(extraArgs)));
+}
+
+QVariantMap
+session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
+    using dsd_session::MessageId;
+    const MessageId conflict =
+        dsd_session::receiver_option_conflict(system_input(system), to_text(kind), to_text(prefs.extraArgs));
+    if (conflict == MessageId::None) {
+        return {};
+    }
+    const char* field = conflict == MessageId::ReceiverChosenDecode   ? "decodeFlag"
+                        : conflict == MessageId::ReceiverChosenExtras ? "extraArgs"
+                                                                      : "appExtraArgs";
+    return {{QStringLiteral("field"), QString::fromLatin1(field)}, {QStringLiteral("message"), shown({conflict, {}})}};
+}
+
+dsd_session::SessionArgsError
+override_field_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    return dsd_session::app_receiver_options_error(system_input(system), to_text(prefs.extraArgs));
+}
+
+QString
+session_args_capture_route_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    // The window's own, until the plan applies the app receiver too.
+    const QVariantMap effective = session_args_apply_app_receiver(system, prefs.appReceiver);
+    return shown({dsd_session::capture_route_error(system_input(effective), to_text(prefs.extraArgs)), {}});
+}
+
+QStringList
+session_args_recording_decode_flags() {
+    QStringList flags;
+    for (const dsd_session::Text& flag : dsd_session::capture_decode_flags()) {
+        flags.append(to_qstring(flag));
+    }
+    return flags;
+}
+
+int
+session_args_effective_bandwidth_khz(const QString& decodeFlag, const QString& sourceType, int systemKhz,
+                                     int prefsKhz) {
+    return dsd_session::effective_bandwidth_khz(to_text(decodeFlag), to_text(sourceType), systemKhz, prefsKhz);
+}
+
 QString
 session_args_error_text(dsd_session::SessionArgsError error) {
     return shown(dsd_session::error_message(error));
@@ -243,6 +331,17 @@ session_args_error_text(dsd_session::SessionArgsError error) {
 QString
 session_args_error_code(dsd_session::SessionArgsError error) {
     return QString::fromLatin1(dsd_session::error_code(error));
+}
+
+QString
+am_bandwidth_error(const QString& sourceType, int systemKhz, int prefsKhz) {
+    return session_args_error_text(dsd_session::am_bandwidth_error(to_text(sourceType), systemKhz, prefsKhz));
+}
+
+QString
+tetra_rate_error(const QString& decodeFlag, const QString& sourceType, int systemKhz, int prefsKhz) {
+    return session_args_error_text(
+        dsd_session::tetra_rate_error(to_text(decodeFlag), to_text(sourceType), systemKhz, prefsKhz));
 }
 
 } // namespace dsd_qt::next

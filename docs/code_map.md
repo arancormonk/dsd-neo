@@ -10750,8 +10750,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 - Session plan: `src/app_control/session`, target `dsd-neo_session_plan`, namespace `dsd_session`. A library of its own
   under app-control, which links it publicly: what a start is made from and the rules for it, without Qt, the engine or a
   receiver, so that the terminal can start a saved system as the window does. It holds the inputs, the text rules, the
-  rules for single fields and the sentences so far, and no program calls them yet: the window's starts are still built by
-  `src/ui/qt/session_args.cpp`.
+  rules for single fields and for typed options, and the sentences so far, and no program calls them yet: the window's
+  starts are still built by `src/ui/qt/session_args.cpp`.
   - `include/dsd-neo/app_control/session_input.h` (C++ only, standard library only): `SystemInput` and `ScanListInput`,
     one member per field of a saved system or a scan list as a start has resolved it. Each field is already read the way
     its rule reads it, and what the rules tell apart stays apart: left out and empty (`OptionalText`), a number and one
@@ -10765,6 +10765,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   - `include/dsd-neo/app_control/session_fields.h` (`receiver_fields.cpp`, `system_fields.cpp`): what a serial, an
     endpoint, an Airspy setting, a frequency, a bandwidth, a key, a squelch or a radio setting may hold and what a start
     makes of it. Letters change case in ASCII alone, plus U+FB00 in a hexadecimal key, which reads as "FF".
+  - `include/dsd-neo/app_control/session_plan.h` (`extra_gates.cpp`): what the decode flag and the extra options of a
+    system and of the app may hold, whether they choose the receiver, whether a start can record I/Q, and the bandwidth a
+    decode flag needs. The private `option_walk.{h,cpp}` reads options as the decoder does, by the parser's own tables.
+    Its three readings stop at different words, which the table at the top of `option_walk.h` gives: keep them apart.
   - `include/dsd-neo/app_control/session_message.h` (`session_message.cpp`): `SessionArgsError`, which `session_args.h`
     takes from here, and the sentences, each a `MessageId` with arguments. `error_message()` gives a refusal's own
     sentence, `message_text()` puts the arguments into a sentence, English or translated. A new value of either enum
@@ -10781,7 +10785,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     (every text rule for every code unit and for random texts, every field for each type of value, against Qt's own
     answers), `UI_QT_SESSION_ARGS_DIFFERENTIAL` (the same input to each rule of the window and to the library's; it also
     fails when a sentence outside its list is never given, or a rule always answers the same),
-    `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,MESSAGE}_CXX`.
+    `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,PLAN,MESSAGE}_CXX`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`
 
 ## API

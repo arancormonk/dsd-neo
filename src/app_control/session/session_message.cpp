@@ -117,6 +117,15 @@ constexpr MessageRow kMessages[] = {
     /* %1: what asks for the frequency, and the frequency. */
     {MessageId::AirspyRange,
      "%1 is outside the 24 to 1700 MHz an Airspy tunes. Choose another receiver, or a frequency in that range."},
+    {MessageId::ReceiverChosenDecode, "This site's decode options choose the receiver. Edit the site to change it."},
+    {MessageId::ReceiverChosenExtras, "This site's extra options choose the receiver. Edit the site to change it."},
+    {MessageId::ReceiverChosenAppExtras,
+     "The extra options in Settings choose the receiver. Remove them there to change it here."},
+    {MessageId::CaptureNeedsRadio, "Record I/Q needs a system on an RTL-SDR, rtl_tcp or Airspy receiver."},
+    {MessageId::CaptureExtras, "To record I/Q, clear this system's Extra decoder arguments (Edit, then Advanced)."},
+    {MessageId::CaptureAppExtras, "To record I/Q, clear the Extra decoder arguments in Settings."},
+    {MessageId::CaptureDecodeMode,
+     "To record I/Q, choose one of the decode modes for this system (Edit, then Decode)."},
 };
 
 struct ErrorRow {

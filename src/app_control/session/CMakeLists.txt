@@ -5,6 +5,8 @@ add_library(dsd-neo_session_plan STATIC)
 target_sources(
     dsd-neo_session_plan
     PRIVATE
+        extra_gates.cpp
+        option_walk.cpp
         receiver_fields.cpp
         session_message.cpp
         system_fields.cpp
