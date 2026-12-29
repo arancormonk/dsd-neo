@@ -240,7 +240,7 @@ test_missing_value_wording(void) {
         const char* option;
         const char* tail;
     } cases[] = {
-        {"--frontend", "requires a value (none|terminal|native)"},
+        {"--frontend", "requires a value (none|terminal|gui|native)"},
         {"--iq-capture-format", "requires a value (cu8|cf32|auto)"},
         {"--symbol-capture-format", "requires a value (soft|legacy)"},
         {"--iq-replay-rate", "requires a value (fast|realtime)"},

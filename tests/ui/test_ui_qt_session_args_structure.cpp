@@ -123,6 +123,9 @@ test_refused_fields(void) {
         {"a key profile reference starting with '-' in the source's arguments", "--key-profile-ref=-x", "", "",
          SessionArgsField::SystemExtras,
          "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"},
+        /* the desktop window's option: refused before the app takes a receiver for a start that cannot be one */
+        {"the desktop window in the source's arguments", "-F --frontend=gui", "", "", SessionArgsField::SystemExtras,
+         "--frontend gui opens the desktop window and takes no other options"},
         /* issue #1043: a profile with no config to read it from, a name no section can have, and a validation of
            another file than the profile's, each named by its place in the field; before, the first did nothing and
            the others started the decoder */

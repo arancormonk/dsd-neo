@@ -167,6 +167,9 @@ typedef enum {
                                              config path the profile loads from is, or that config the default one */
     DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG,   /**< the config path the start loads is DSD_NEO_CONFIG's, and it is longer than
                                              a start keeps (1023 bytes; index 0) */
+    /* Values, appended: */
+    DSD_CLI_ARGV_WINDOW_NOT_ALONE, /**< `--frontend gui`, which dsd-neo takes only as the whole command line, before the
+                                        parser: it opens the desktop window, a program with settings of its own */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -243,7 +246,8 @@ int dsd_cli_format_quote_note(int argc, char** argv, const dsd_cli_argv_check* c
  * by a line that also holds a bad one); and every --key-profile-ref, either form (DSD_CLI_ARGV_BAD_REFERENCE: the
  * grammar of <dsd-neo/runtime/key_profile_ref.h>, "" refused); and every --profile (DSD_CLI_ARGV_BAD_PROFILE_NAME: a
  * name no [profile.NAME] section can have, longer than 55 bytes, ending in ASCII white space, or holding ']' or a line
- * feed; issue #1043). The walk goes on past a refused value, so whichever of the first refused value
+ * feed; issue #1043); and `--frontend gui` in either form (DSD_CLI_ARGV_WINDOW_NOT_ALONE: dsd-neo opens the desktop
+ * window for it before it gets here, when nothing else is on the line). The walk goes on past a refused value, so whichever of the first refused value
  * and the first unpaired setting comes first in the line is reported; a structural refusal comes before both. Nothing
  * else: any other number, a choice, any other key or another long option's empty value is the parser's to refuse, so
  * DSD_CLI_ARGV_OK does not mean the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value

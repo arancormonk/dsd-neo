@@ -412,7 +412,7 @@ class Contents(unittest.TestCase):
     def test_the_entry_opens_the_window(self):
         entry = dict(line.split("=", 1) for line in (PACKAGING / "dsd-neo.desktop").read_text(encoding="utf-8").splitlines()
                      if "=" in line)
-        self.assertEqual((entry["Exec"], entry["Terminal"], entry["Icon"]), ("dsd-neo --gui", "false", "dsd-neo"))
+        self.assertEqual((entry["Exec"], entry["Terminal"], entry["Icon"]), ("dsd-neo --frontend gui", "false", "dsd-neo"))
         # But for the program's path it is the entry of an installation.
         installed = dict(line.split("=", 1) for line in
                          (ROOT / "apps/dsd-gui/dsd-neo.desktop.in").read_text(encoding="utf-8").splitlines() if "=" in line)

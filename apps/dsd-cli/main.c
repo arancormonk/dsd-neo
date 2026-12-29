@@ -52,24 +52,21 @@ read_variable(const char* name, char* buf, size_t size) {
 }
 
 /* Open the desktop window where this start asks for one and this session shows it. Whether that was all: *exit_rc then
- * holds what to exit with. Otherwise the command line goes on, with *argc cut to a start without arguments if need be. */
+ * holds what to exit with. Otherwise the command line goes on. */
 static int
-start_was_the_windows(int* argc, char** argv, int* exit_rc) {
+start_was_the_windows(int argc, char** argv, int* exit_rc) {
     char config[32];
     char no_bootstrap[32];
     char api_port[DSD_ENV_PATH_MAX]; // as much as the command line reads of it
     dsd_launch_facts facts;
-    facts.argc = *argc;
-    facts.first_argument = *argc > 1 ? argv[1] : NULL;
+    facts.argc = argc;
+    facts.first_argument = argc > 1 ? argv[1] : NULL;
+    facts.second_argument = argc > 2 ? argv[2] : NULL;
     facts.config = read_variable("DSD_NEO_CONFIG", config, sizeof config);
     facts.no_bootstrap = read_variable("DSD_NEO_NO_BOOTSTRAP", no_bootstrap, sizeof no_bootstrap);
     facts.api_port = read_variable("DSD_NEO_API_PORT", api_port, sizeof api_port);
     const dsd_launch_choice choice = dsd_launch_choose(&facts);
     if (choice == DSD_LAUNCH_TERMINAL) {
-        return 0;
-    }
-    if (choice == DSD_LAUNCH_TERMINAL_ASKED) {
-        *argc = 1;
         return 0;
     }
     const char* why = NULL;
@@ -84,7 +81,7 @@ start_was_the_windows(int* argc, char** argv, int* exit_rc) {
             break;
     }
     if (choice == DSD_LAUNCH_WINDOW_ASKED) {
-        DSD_FPRINTF(stderr, "dsd-neo --gui: %s.\n", why != NULL ? why : "no window");
+        DSD_FPRINTF(stderr, "dsd-neo --frontend gui: %s.\n", why != NULL ? why : "no window");
         *exit_rc = 1;
         return 1;
     }
@@ -167,5 +164,5 @@ run_command_line(int argc, char** argv) {
 int
 main(int argc, char** argv) {
     int window_rc = 0;
-    return start_was_the_windows(&argc, argv, &window_rc) ? window_rc : run_command_line(argc, argv);
+    return start_was_the_windows(argc, argv, &window_rc) ? window_rc : run_command_line(argc, argv);
 }

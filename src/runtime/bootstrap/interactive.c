@@ -539,7 +539,7 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
         return 0;
     }
 
-    LOG_INFO("NOTICE: No CLI arguments detected — starting interactive setup.\n");
+    LOG_INFO("NOTICE: Starting interactive setup.\n");
     LOG_INFO("NOTICE: Press Enter to accept defaults in [brackets].\n");
 
     int src = interactive_choose_input_source();

@@ -87,7 +87,7 @@ says "Usage: dsd-neo"
 run "$decodes" "no arguments, no display" "${appimage[@]}"
 says "$decoding"
 says_not "window"
-run 1 "--gui, no display" "${appimage[@]}" --gui
+run 1 "--frontend gui, no display" "${appimage[@]}" --frontend gui
 says "this session shows no windows"
 
 if [[ "$mode" == terminal ]]; then
@@ -96,10 +96,10 @@ if [[ "$mode" == terminal ]]; then
   says "the window of this AppImage needs glibc"
   says "$fallback"
   says "$decoding"
-  run 1 "--gui" "${appimage[@]}" --gui
+  run 1 "--frontend gui" "${appimage[@]}" --frontend gui
   says "the window of this AppImage needs glibc"
   says_not "$fallback"
-  run "$decodes" "--console" "${appimage[@]}" --console
+  run "$decodes" "--frontend none" "${appimage[@]}" --frontend none
   says "$decoding"
   says_not "window"
   exit 0
@@ -161,13 +161,13 @@ run 0 "the self-test" "$root/usr/bin/dsd-neo-gui" --self-test
 says "drawn on platform 'xcb'"
 # A Qt of this system's is not to be looked at, whatever the variables of its desktop say.
 open_window "no arguments" env QT_PLUGIN_PATH=/usr/lib/qt6/plugins QML2_IMPORT_PATH=/usr/lib/qt6/qml "${appimage[@]}"
-open_window "--gui" "${appimage[@]}" --gui
+open_window "--frontend gui" "${appimage[@]}" --frontend gui
 # Nor is one in the user's library or QML plugin path. A window that finds one of these files does not open.
 mkdir other-qt
 echo "not a library" | tee other-qt/libQt6Core.so.6 > other-qt/libqtquickcontrols2plugin.so
-open_window "another Qt in LD_LIBRARY_PATH" env LD_LIBRARY_PATH="$HOME/other-qt" "${appimage[@]}" --gui
-open_window "another Qt in QML_PLUGIN_PATH" env QML_PLUGIN_PATH="$HOME/other-qt" "${appimage[@]}" --gui
-run "$decodes" "--console" "${appimage[@]}" --console
+open_window "another Qt in LD_LIBRARY_PATH" env LD_LIBRARY_PATH="$HOME/other-qt" "${appimage[@]}" --frontend gui
+open_window "another Qt in QML_PLUGIN_PATH" env QML_PLUGIN_PATH="$HOME/other-qt" "${appimage[@]}" --frontend gui
+run "$decodes" "--frontend none" "${appimage[@]}" --frontend none
 says "$decoding"
 says_not "window"
 unset DISPLAY

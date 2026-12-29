@@ -9693,7 +9693,7 @@ test_enum_options_checked_per_occurrence(void) {
             DSD_PARSE_ERROR,
             -1,
             -1,
-            "Invalid --frontend value (expected none|terminal|native)",
+            "Invalid --frontend value (expected none|terminal|gui|native)",
         },
         {
             "--frontend",
@@ -9703,10 +9703,12 @@ test_enum_options_checked_per_occurrence(void) {
             DSD_PARSE_ERROR,
             -1,
             -1,
-            "Invalid --frontend value (expected none|terminal|native)",
+            "Invalid --frontend value (expected none|terminal|gui|native)",
         },
+        {"--frontend=gui", "--frontend", "none", NULL, DSD_PARSE_ERROR, -1, -1,
+         "--frontend gui opens the desktop window and takes no other options"},
         {"--frontend=", NULL, NULL, NULL, DSD_PARSE_ERROR, -1, -1,
-         "Invalid --frontend value (expected none|terminal|native)"},
+         "Invalid --frontend value (expected none|terminal|gui|native)"},
     };
 
     int test_rc = 0;
@@ -9825,7 +9827,7 @@ test_rejected_long_option_value_not_echoed(void) {
         {{"--frontend", "--rdio-api-key=SENTINELKEY", "--frontend", "none"},
          "--rdio-api-key takes its value as the next argument, not after '='"},
         {{"--frontend=SENTINELVALUE", "--frontend", "none", NULL},
-         "Invalid --frontend value (expected none|terminal|native)"},
+         "Invalid --frontend value (expected none|terminal|gui|native)"},
         {{"--rdio-system-id", "--rdio-api-key=SENTINELKEY", "--rdio-system-id", "7"},
          "--rdio-api-key takes its value as the next argument, not after '='"},
         {{"--rdio-analog-system-id", "SENTINEL9", NULL, NULL},

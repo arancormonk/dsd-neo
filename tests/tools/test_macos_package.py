@@ -363,9 +363,11 @@ class TestDmg(Workplace):
         write(folder / "dsd-neo.sh", "#!/bin/sh", 'exec "${0%/*}/bin/dsd-neo" "$@"', executable=True)
         shutil.copy(ROOT / "packaging/macos/dsd-neo-gui.sh", write(folder / "bin/dsd-neo-gui"))
         (folder / "bin/dsd-neo-gui").chmod(0o755)
-        write(folder / "bin/dsd-neo", "#!/bin/sh", '[ "$1" = -h ] && exit 0', '"${0%/*}/dsd-neo-gui" --launched=3 &',
+        write(folder / "bin/dsd-neo", "#!/bin/sh", '[ "$1" = -h ] && exit 0',
+              '[ $# -eq 0 ] || { [ $# -eq 2 ] && [ "$1" = --frontend ] && [ "$2" = gui ]; } || exit 2',
+              '"${0%/*}/dsd-neo-gui" --launched=3 &',
               "child=$!", "trap 'kill -TERM $child' TERM", "wait $child", "code=$?",
-              "kill -0 $child 2> /dev/null && { wait $child; code=$?; }", '[ "$1" = --gui ] && exit 1', "exit $code",
+              "kill -0 $child 2> /dev/null && { wait $child; code=$?; }", '[ $# -eq 2 ] && exit 1', "exit $code",
               executable=True)
         self.window(folder)
 

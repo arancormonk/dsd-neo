@@ -4,7 +4,7 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
 
 ## Cheatsheet
 
-- Help: `dsd-neo -h` | UI/logs: `--frontend terminal` (`-N` alias), `-Z` | List devices: `-O`
+- Help: `dsd-neo -h` | UI/logs: `--frontend terminal` (`-N` alias), `--frontend gui` (the desktop window), `-Z` | List devices: `-O`
 - Inputs: `-i pulse | file.wav | rtl[:...] | rtltcp[:...] | soapy[:args[:freq[:gain[:ppm[:bw[:sql[:vol]]]]]]] | tcp[:host[:port]] | udp[:bind_addr[:port]] | m17udp[:bind_addr[:port]] | -`
 - Outputs: `-o pulse | null | udp[:host[:port]] | m17udp[:host[:port]] | -`
 - Record/Logs/Debug: `-6 file.wav`, `-w file.wav`, `-P`, `-7 ./calls`, `--wav-journal calls.jsonl`, `--record-unknown-only`, `--analog-record-max-gap-ms 2000`, `--analog-record-preroll-ms 200`, `-d ./mbe`, `-J events.log`, `--frame-log frames.log`, `--p25-sm-log p25-sm.log`, `-L lrrp.log`, `-Q dsp.bin`, `-c symbols.bin`, `-r *.mbe`, `--dmr-debug-burst`, `--dmr-debug-unsynced`
@@ -46,25 +46,29 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
 ### The Window Or The Terminal
 
 A `dsd-neo` that comes with the desktop window (`dsd-neo-gui`, beside it) opens it when started with no arguments, which
-is also what a double-click does. With any argument it decodes in the terminal.
+is also what a double-click does. `--frontend` chooses one of them:
 
-- `dsd-neo --gui` opens the window, or says why it cannot and exits with 1.
-- `dsd-neo --console` starts in the terminal, as no arguments do without a window.
-- Each works as the only argument.
+- `dsd-neo --frontend gui` opens the window, or says why it cannot and exits with 1. It takes no other options: the
+  window has settings of its own.
+- `--frontend terminal` (`-N`) and `--frontend none` decode in the terminal, with the full-screen display and without it.
+- `dsd-neo --interactive-setup` asks the first-run questions in the terminal, also when a config is loaded.
+
+With any other argument `dsd-neo` decodes in the terminal.
 
 A start without arguments stays in the terminal where the session shows no windows (over SSH without a display, a
 service), where the window cannot open, and where one of these is set, since they prepare a start in the terminal:
 `DSD_NEO_CONFIG`, `DSD_NEO_NO_BOOTSTRAP` (unless it is off) and `DSD_NEO_API_PORT` (unless it is 0). SSH with X
 forwarding shows windows, so the window opens. A script or service that runs `dsd-neo` alone in a graphical session
-should use `--console`.
+should use `--frontend none`, unless it sets `DSD_NEO_CONFIG`: the start then stays in the terminal by itself, and an added
+`--frontend` would replace the config's `frontend`, also in the file when the run saves it.
 
 `dsd-neo` waits for the window, passes Ctrl+C and a request to end on to it, and exits as it does. On Windows it ends as
 soon as the window is open. There is one window for each user: a second start brings it forward.
 
 ### First-Run Questions
 
-Tip: If you run in the terminal with no arguments and no config is loaded, `dsd-neo` starts the interactive setup (respects
-`DSD_NEO_NO_BOOTSTRAP`). When a config file is enabled and loads successfully, a no-arg run reuses it; use
+Tip: If a start with no arguments stays in the terminal and no config is loaded, `dsd-neo` starts the interactive setup
+(respects `DSD_NEO_NO_BOOTSTRAP`). When a config file is enabled and loads successfully, a no-arg run reuses it; use
 `--interactive-setup` to force the wizard. Its RTL-SDR question, `RTL device (index or serial)`, reads the answer as
 the device field of `-i rtl:<dev>:...` does (an index such as `0`, or a USB serial such as `00000001`; `serial=1090`
 for a serial that is a plain number), and asks again, saying what to enter, when the answer names neither. A channel
@@ -470,6 +474,9 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   While the UI runs it hides stderr (see `-Z` below); the errors logged meanwhile, such as a start failure of a short
   run (a `-r` file that cannot open) or an `--api` port already taken, are shown once when it closes, under
   `NOTICE: Messages written while the terminal UI hid the console:`.
+- `--frontend none` Decode without a display, printing to the console (the default).
+- `--frontend gui` Open the desktop window (see [The Window Or The Terminal](#the-window-or-the-terminal)). With any other
+  option beside it the command line is refused before anything runs. A config's `frontend` key does not take it.
 - `--frontend native` remains accepted and maps to headless mode. The retired native provider was a non-rendering
   scaffold; this keeps existing invocations working without restoring its provider/threading layer.
 - `-Z` Log MBE/PDU payloads to stderr (verbose), including encrypted P25 voice frames when media is gated, the raw
@@ -594,7 +601,10 @@ Notes:
 
 Windows console runs:
 
-- A no-argument run still starts the interactive setup when no config is loaded.
+- `dsd-neo.exe --interactive-setup` asks the first-run questions in the console. A no-argument run opens the desktop
+  window where it can ([The Window Or The Terminal](#the-window-or-the-terminal)); one that stays in the console asks
+  them when no config is loaded and `DSD_NEO_NO_BOOTSTRAP` is not on.
+- The questions need a console for input and output; with either redirected, the start goes on without them.
 - For a console debug run, pass explicit CLI arguments, for example:
   `dsd-neo.exe -fs -i tcp --dmr-debug-burst`.
 - To suppress the interactive setup in `cmd.exe`, run `set DSD_NEO_NO_BOOTSTRAP=1` before starting `dsd-neo.exe`.

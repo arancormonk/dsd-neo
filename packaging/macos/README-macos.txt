@@ -21,7 +21,8 @@ Usage
 5) For the command line, run inside the copied folder from Terminal:
    ./dsd-neo.sh -h
    Without options, ./dsd-neo.sh opens the window while DSD-neo.app is in the
-   folder; ./dsd-neo.sh --console stays in the terminal.
+   folder; ./dsd-neo.sh --interactive-setup asks the first-run questions in the
+   terminal instead.
 
 The first start
 Apple has not checked this software: it is signed without an Apple developer

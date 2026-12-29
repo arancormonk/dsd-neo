@@ -133,8 +133,8 @@ radio control and an interactive display.
 
 ## Quick Start
 
-Running `dsd-neo --console` in a terminal starts an interactive setup that asks for your input, mode, trunking,
-output and display (unless a config file is loaded). With a download, use `./dsd-neo-linux-*.AppImage`,
+Running `dsd-neo --interactive-setup` in a terminal asks for your input, mode, trunking, output and display, then starts
+decoding. With a download, use `./dsd-neo-linux-*.AppImage`,
 `./dsd-neo.sh` or `bin\dsd-neo.exe` in place of `dsd-neo`. A few common starting points (`--frontend terminal` opens
 the full-screen display):
 
