@@ -41,7 +41,13 @@ case "$mode" in
     done < "$file"
     ;;
   -l)
-    n=0
+    # llvm-otool says this of any other file, and ends with success.
+    if grep -qx "no object file" "$file"; then
+      echo "$file: is not an object file"
+      exit 0
+    fi
+    printf 'Load command 0\n      cmd LC_SEGMENT_64\n'
+    n=1
     while read -r kind value; do
       case "$kind" in
         rpath)
@@ -266,6 +272,7 @@ class CheckMacosPortableDeps(unittest.TestCase):
                 (["dep @loader_path/../../../../lib/libusb-1.0.0.dylib"], "loads @loader_path/../../../../lib/libusb"),
                 (["dep /opt/homebrew/lib/libz.1.dylib"], "loads /opt/homebrew/lib/libz.1.dylib"),
                 (["rpath @loader_path/../../../../lib"], "leads out of the app: @loader_path/../../../../lib"),
+                (["rpath @loader_path/../../Frameworks not there"], "leads out of the app: @loader_path/../../Frameworks not"),
                 (["rpath /Users/runner/qt/lib"], "leads out of the app: /Users/runner/qt/lib")):
             with self.subTest(lines=lines):
                 shutil.rmtree(self.work / "kit", ignore_errors=True)
@@ -279,11 +286,16 @@ class CheckMacosPortableDeps(unittest.TestCase):
         for rel in ("DSD-neo.app/Contents/PlugIns/platforms/libqcocoa.dylib", "bin/dsd-neo"):
             path = self.stage / rel
             good = path.read_bytes()
-            for mode in ("-L", "-l"):
-                path.write_bytes(good + f"dep /opt/homebrew/lib/libz.1.dylib\nunreadable {mode}\n".encode())
-                with self.subTest(file=rel, mode=mode):
+            for line in ("unreadable -L", "unreadable -l", "no object file"):
+                path.write_bytes(good + f"dep /opt/homebrew/lib/libz.1.dylib\n{line}\n".encode())
+                with self.subTest(file=rel, line=line):
                     self.refused(f"{rel} cannot be read by otool")
             path.write_bytes(good)
+
+    def test_a_library_inside_a_framework_is_refused(self):
+        self.app()
+        self.write("DSD-neo.app/Contents/Frameworks/QtCore.framework/Versions/A/Libraries/libz.1.dylib", "minos 27.0")
+        self.refused("QtCore.framework/Versions/A/Libraries/libz.1.dylib is a library inside a framework")
 
     def test_the_apps_signature_covers_all_of_it(self):
         self.app()

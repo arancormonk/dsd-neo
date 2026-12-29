@@ -30,6 +30,8 @@ FAKES = {
         if ["unreadable", mode] in lines:
             sys.exit("malformed object")
         print(name + ":")
+        if mode == "-l":
+            print("Load command 0\\n      cmd LC_SEGMENT_64")
         for kind, value in lines:
             if mode == "-L" and kind in ("id", "dep"):
                 print(f"\\t{value} (compatibility version 1.0.0, current version 1.0.0)")
@@ -178,6 +180,24 @@ class BundleLibraries(Workplace):
                 self.library(self.vcpkg, "libz.1.dylib", f"unreadable {mode}")
                 self.assertNotEqual(self.bundle(*lines)[1].returncode, 0)
 
+    def test_a_library_counts_by_its_real_place(self):
+        # A link in vcpkg's folder to the build machine's own library, and one program's library under another's name.
+        lines = self.build_trees()
+        other = write(self.work / "homebrew/lib/libz.1.dylib", "id x", "archs arm64")
+        (self.vcpkg / "lib/libz.1.dylib").unlink()
+        (self.vcpkg / "lib/libz.1.dylib").symlink_to(other)
+        self.assertIn(f"loads {other}, outside", self.bundle(*lines)[1].stderr)
+        shutil.rmtree(self.work / "package")
+        (self.vcpkg / "lib/libz.1.dylib").unlink()
+        self.library(self.vcpkg, "libz.1.3.dylib")
+        (self.vcpkg / "lib/libz.1.dylib").symlink_to("libz.1.3.dylib")
+        self.passed(self.bundle(*lines)[1])
+        shutil.rmtree(self.work / "package")
+        second = self.library(self.deps, "libz.1.dylib")
+        _, result = self.bundle(*lines, f"dep {second}")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"but the libz.1.dylib here is {second}", result.stderr)
+
     def test_a_library_of_the_build_machine_is_refused(self):
         lines = self.build_trees()
         other = write(self.work / "homebrew/lib/libintl.8.dylib", "id x", "archs arm64")
@@ -319,8 +339,23 @@ class TestDmg(Workplace):
             if sys.argv[1] == "attach":
                 shutil.copytree(sys.argv[2], sys.argv[-1], symlinks=True, dirs_exist_ok=True)
             """)
-        fake(self.work / "fakes/sleep", "import time; time.sleep(0.1)")
-        fake(self.work / "fakes/osascript", "print(os.environ.get('FAKE_WINDOWS', '1'))")
+        fake(self.work / "fakes/sleep", "import time; time.sleep(0.2)")
+        # A window is there once its stand-in is ready to be asked to end.
+        fake(self.work / "fakes/osascript", f"""
+            ready = os.path.exists({str(self.work)!r} + "/ready-" + sys.argv[-1])
+            print(os.environ.get("FAKE_WINDOWS", "1") if ready else "0")
+            """)
+        # macOS would list the libraries of the stand-in's Python as well.
+        fake(self.work / "fakes/env", """
+            names = {"DYLD_PRINT_LIBRARIES": "FAKE_PRINT_LIBRARIES"}
+            environment, rest = {}, sys.argv[2:]
+            while "=" in rest[0]:
+                name, value = rest.pop(0).split("=", 1)
+                environment[names.get(name, name)] = value
+            if sys.argv[1] != "-i":
+                sys.exit(2)
+            os.execve(rest[0], rest, environment)
+            """)
         write(self.work / "fakes/open", "#!/bin/sh", '[ "$1 $2 $4 $7 $8" = "-n --stdout --stderr --args --self-test" ] || exit 2',
               'exec env -i PATH=/usr/bin:/bin "$6/Contents/MacOS/dsd-neo-gui" --self-test > "$3"', executable=True)
         self.image = self.work / "image"
@@ -335,12 +370,11 @@ class TestDmg(Workplace):
         self.window(folder)
 
     def window(self, folder, loaded="{app}/Frameworks/QtGui.framework/Versions/A/QtGui", asked=0):
-        # Not a script for /bin/sh: macOS takes DYLD_PRINT_LIBRARIES from its own programs.
         fake(folder / "DSD-neo.app/Contents/MacOS/dsd-neo-gui", f"""
             import signal, time
             app = os.path.dirname(os.path.dirname(sys.argv[0]))
             if sys.argv[1:] == ["--self-test"]:
-                if "DYLD_PRINT_LIBRARIES" in os.environ:
+                if "FAKE_PRINT_LIBRARIES" in os.environ:
                     for path in (app + "/Frameworks/QtCore.framework/Versions/A/QtCore", "/usr/lib/libSystem.B.dylib",
                                  {loaded!r}.replace("{{app}}", app)):
                         print("dyld[12]: <4C4C4400-5555-3144> " + path, file=sys.stderr)
@@ -349,6 +383,7 @@ class TestDmg(Workplace):
                 print("self-test: drawn on platform 'cocoa', graphics API 5, 1000x700")
                 sys.exit(0)
             signal.signal(signal.SIGTERM, lambda *_: sys.exit({asked}))
+            open({str(self.work)!r} + "/ready-" + str(os.getpid()), "w", encoding="utf-8").close()
             while True:
                 time.sleep(0.1)
             """)

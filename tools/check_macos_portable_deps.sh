@@ -57,34 +57,44 @@ if [[ ! -d "$lib_dir" ]]; then
   exit 2
 fi
 
-list_deps() {
-  "$otool_bin" -L "$1" | sed -n -e '1d' -e 's/^[[:space:]]*//' -e 's/ (compatibility version .*)$//p'
+# What otool says of each file is read once, kept here, and used only when it is of a Mach-O file: a loop over a
+# program's output does not see the program fail, and would take the file for one that loads nothing from anywhere.
+# llvm-otool even ends with success on a file that is none.
+listings=$(mktemp -d)
+trap 'rm -rf "$listings"' EXIT
+listing_of() {
+  printf '%s/%s\n' "$listings" "$(printf '%s' "$1" | cksum | tr ' ' '-')"
 }
 
-# Whether otool reads a file. A loop over its output does not see it fail, and would take the file for one that loads
-# nothing from anywhere.
 readable() {
-  "$otool_bin" -L "$1" > /dev/null && "$otool_bin" -l "$1" > /dev/null
+  local kept
+  kept=$(listing_of "$1")
+  [[ -f "$kept.ok" ]] && return 0
+  "$otool_bin" -L "$1" > "$kept.libraries" && "$otool_bin" -l "$1" > "$kept.commands" &&
+    grep -q '^Load command ' "$kept.commands" && : > "$kept.ok"
+}
+
+list_deps() {
+  sed -n -e '1d' -e 's/^[[:space:]]*//' -e 's/ (compatibility version .*)$//p' "$(listing_of "$1").libraries"
 }
 
 # The oldest macOS a Mach-O file runs on: LC_BUILD_VERSION's minos, or the
-# version of an older LC_VERSION_MIN_MACOSX. awk reads to the end: leaving at
-# the first match would end otool with SIGPIPE, which pipefail reports.
+# version of an older LC_VERSION_MIN_MACOSX.
 min_os() {
-  "$otool_bin" -l "$1" | awk '
+  awk '
     /cmd LC_BUILD_VERSION/ { build = 1; legacy = 0; next }
     /cmd LC_VERSION_MIN_MACOSX/ { legacy = 1; build = 0; next }
     /cmd / { build = 0; legacy = 0 }
     !found && build && /^[[:space:]]*minos / { print $2; found = 1 }
     !found && legacy && /^[[:space:]]*version / { print $2; found = 1 }
-  '
+  ' "$(listing_of "$1").commands"
 }
 
 list_rpaths() {
-  "$otool_bin" -l "$1" | awk '
+  awk '
     /cmd LC_RPATH/ { in_rpath = 1; next }
-    in_rpath && /^[[:space:]]*path / { print $2; in_rpath = 0 }
-  '
+    in_rpath && /^[[:space:]]*path / { sub(/^[[:space:]]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print; in_rpath = 0 }
+  ' "$(listing_of "$1").commands"
 }
 
 # The folder a path of a load command in the app's file names, links and ../ resolved: nothing when it is not in the app.
@@ -115,6 +125,7 @@ app_has() {
     return
   fi
   for owner in "$file" "$app/Contents/MacOS/dsd-neo-gui"; do
+    readable "$owner" || continue
     while IFS= read -r rpath; do
       folder=$(app_folder "$owner" "$(dirname "${rpath%/}/${dep#@rpath/}")")
       if [[ -n "$folder" && -f "$folder/$name" ]]; then
@@ -319,7 +330,8 @@ elif [[ -d "$app" ]]; then
   app_real=$(cd -P "$app" && pwd)
   qt_target=""
   if [[ -n "$qt_kit" ]]; then
-    qt_target=$(min_os "$qt_kit/lib/QtCore.framework/Versions/A/QtCore")
+    core="$qt_kit/lib/QtCore.framework/Versions/A/QtCore"
+    readable "$core" && qt_target=$(min_os "$core")
     if [[ -z "$qt_target" ]]; then
       echo "The Qt kit $qt_kit does not say what macOS it is for." >&2
       exit 2
@@ -343,6 +355,9 @@ elif [[ -d "$app" ]]; then
   while IFS= read -r file; do
     check_app_file "$file" "$qt_target"
   done < <(find "$app/Contents/PlugIns" -type f -name '*.dylib')
+  while IFS= read -r file; do
+    report_error "${file#"$stage"/} is a library inside a framework, which Qt's do not have"
+  done < <(find "$app/Contents/Frameworks" -mindepth 2 -type f -name '*.dylib')
   if [[ "$(uname -s)" == Darwin ]] && ! codesign --verify --deep --strict --verbose=2 "$app" > /dev/null 2>&1; then
     report_error "DSD-neo.app has an invalid code signature"
   fi
@@ -352,9 +367,8 @@ elif [[ -d "$app" ]]; then
 fi
 
 if [[ -f "$manifest" ]]; then
-  manifest_expected=$(mktemp)
-  manifest_actual=$(mktemp)
-  trap 'rm -f "$manifest_expected" "$manifest_actual"' EXIT
+  manifest_expected="$listings/expected"
+  manifest_actual="$listings/actual"
   sort -f "$manifest" > "$manifest_expected"
   find "$lib_dir" -maxdepth 1 -type f -name '*.dylib' -exec basename {} \; | sort -f > "$manifest_actual"
   if ! diff -u "$manifest_expected" "$manifest_actual" >&2; then

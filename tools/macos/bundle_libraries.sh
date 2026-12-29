@@ -22,7 +22,13 @@ program=$1
 libraries=$2
 program_rpath=$3
 shift 3
-sources=("$@")
+sources=()
+for folder in "$@"; do
+  sources+=("$(realpath "$folder")")
+done
+# Which file each library in the folder is copied from: "<name> <file>", one per line.
+taken=$(mktemp)
+trap 'rm -f "$taken"' EXIT
 program_dir=$(cd "$(dirname "$program")" && pwd)
 mkdir -p "$libraries"
 
@@ -38,16 +44,15 @@ list_deps() {
   otool -L "$1" | sed -n -e '1d' -e 's/^[[:space:]]*//' -e 's/ (compatibility version .*)$//p'
 }
 
-# What a program loads that is neither macOS's nor, with --leave-qt, Qt's.
+# What a program loads that is neither macOS's nor, with --leave-qt, Qt's. Fails when otool does.
 bundled_deps() {
-  local dep
-  while IFS= read -r dep; do
+  list_deps "$1" | while IFS= read -r dep; do
     case "$dep" in
       /usr/lib/* | /System/*) continue ;;
-      */Qt*.framework/*) [[ "$leave_qt" -eq 1 ]] && continue ;;
+      */Qt*.framework/*) if [[ "$leave_qt" -eq 1 ]]; then continue; fi ;;
     esac
     printf '%s\n' "$dep"
-  done < <(list_deps "$1")
+  done
 }
 
 resolve_rpath_dep() {
@@ -69,8 +74,7 @@ resolve_rpath_dep() {
     fi
   done < <(list_rpaths "$file")
 
-  # A vcpkg dylib loads its neighbours through @loader_path, which for the copy is the library folder, where they may
-  # not be yet: look in the trees the build linked against.
+  # A program may name a library by @rpath and no folder: look in the trees the build linked against.
   for folder in "${sources[@]}"; do
     if [[ -f "$folder/$suffix" ]]; then
       printf '%s\n' "$folder/$suffix"
@@ -96,20 +100,30 @@ resolve_dep() {
   [[ -f "$path" ]] && printf '%s\n' "$path"
 }
 
-# Copy what a file loads and the folder lacks.
+# The file the library of a name is copied from, if any.
+taken_from() {
+  local name file
+  while read -r name file; do
+    if [[ "$name" == "$1" ]]; then
+      printf '%s\n' "$file"
+    fi
+  done < "$taken"
+}
+
+# Copy what a file loads and is not copied yet. The folder has one library of a name, so two files may not mean different
+# ones by it.
 collect_deps() {
   local file=$1
-  local dep name resolved folder allowed
-  # Read once to see that it can be: a failure in the loop's input would pass for a file that loads nothing.
-  otool -L "$file" > /dev/null
-  otool -l "$file" > /dev/null
+  local deps dep name resolved folder allowed known
+  deps=$(bundled_deps "$file")
   while IFS= read -r dep; do
+    [[ -n "$dep" ]] || continue
     name=$(basename "$dep")
-    [[ -f "$libraries/$name" ]] && continue
     if ! resolved=$(resolve_dep "$file" "$dep"); then
       echo "ERROR: cannot resolve $dep, which $file loads" >&2
       exit 1
     fi
+    resolved=$(realpath "$resolved") # a link can lead out of the folder it is in
     allowed=0
     for folder in "${sources[@]}"; do
       case "$resolved" in
@@ -120,27 +134,31 @@ collect_deps() {
       echo "ERROR: $file loads $resolved, outside ${sources[*]}" >&2
       exit 1
     fi
-    cp -f "$resolved" "$libraries/$name"
-  done < <(bundled_deps "$file")
-}
-
-count_libraries() {
-  find "$libraries" -mindepth 1 -maxdepth 1 -type f -name '*.dylib' | wc -l
+    known=$(taken_from "$name")
+    if [[ -z "$known" ]]; then
+      cp -f "$resolved" "$libraries/$name"
+      printf '%s %s\n' "$name" "$resolved" >> "$taken"
+    elif [[ "$known" != "$resolved" ]]; then
+      echo "ERROR: $file loads $resolved, but the $name here is $known" >&2
+      exit 1
+    fi
+  done <<< "$deps"
 }
 
 collect_deps "$program"
-# What a copied library loads in its turn, until a round copies nothing.
-before=-1
-while [[ "$before" -ne "$(count_libraries)" ]]; do
-  before=$(count_libraries)
-  for library in "$libraries"/*.dylib; do
-    [[ -f "$library" ]] || continue
-    collect_deps "$library"
-  done
+# What each of these loads in its turn, those this adds included: asked of the file it was copied from, which finds its
+# neighbours where it was built.
+looked=0
+while [[ "$looked" -lt "$(wc -l < "$taken")" ]]; do
+  looked=$((looked + 1))
+  read -r _ library < <(sed -n "${looked}p" "$taken")
+  collect_deps "$library"
 done
 
 add_rpath() {
-  if ! grep -Fxq -- "$2" < <(list_rpaths "$1"); then
+  local rpaths
+  rpaths=$(list_rpaths "$1")
+  if ! grep -Fxq -- "$2" <<< "$rpaths"; then
     install_name_tool -add_rpath "$2" "$1"
   fi
 }
@@ -148,18 +166,20 @@ add_rpath() {
 # Load what the folder has as @rpath/<name>, and look for it nowhere on the build machine.
 rewire() {
   local file=$1
-  local dep name rpath
+  local deps rpaths dep name rpath
+  deps=$(bundled_deps "$file")
+  rpaths=$(list_rpaths "$file")
   while IFS= read -r dep; do
     name=$(basename "$dep")
-    if [[ -f "$libraries/$name" && "$dep" != "@rpath/$name" ]]; then
+    if [[ -n "$dep" && -f "$libraries/$name" && "$dep" != "@rpath/$name" ]]; then
       install_name_tool -change "$dep" "@rpath/$name" "$file"
     fi
-  done < <(bundled_deps "$file")
+  done <<< "$deps"
   while IFS= read -r rpath; do
     case "$rpath" in
       /*) install_name_tool -delete_rpath "$rpath" "$file" ;;
     esac
-  done < <(list_rpaths "$file")
+  done <<< "$rpaths"
 }
 
 add_rpath "$program" "$program_rpath"
