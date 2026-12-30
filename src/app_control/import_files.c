@@ -1048,9 +1048,10 @@ import_note_number(const char* name, void* user) {
     if (strncmp(rest, " (", 2U) == 0) {
         /* Only as an import writes it: "(1)" and "(02)" are names somebody else gave. */
         char written[32];
-        number = strtoul(rest + 2, NULL, 10);
+        char* end = NULL;
+        number = strtoul(rest + 2, &end, 10);
         const int size = DSD_SNPRINTF(written, sizeof written, " (%lu)", number);
-        if (number < 2UL || size <= 0 || strncmp(rest, written, (size_t)size) != 0) {
+        if (end == rest + 2 || number < 2UL || size <= 0 || strncmp(rest, written, (size_t)size) != 0) {
             return 0;
         }
         rest += size;
