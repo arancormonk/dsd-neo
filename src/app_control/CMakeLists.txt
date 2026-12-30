@@ -1,4 +1,5 @@
 add_subdirectory(session)
+add_subdirectory(library)
 
 add_library(dsd-neo_app_control STATIC)
 
