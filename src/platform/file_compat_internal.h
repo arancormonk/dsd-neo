@@ -6,6 +6,7 @@
 #ifndef DSD_NEO_SRC_PLATFORM_FILE_COMPAT_INTERNAL_H
 #define DSD_NEO_SRC_PLATFORM_FILE_COMPAT_INTERNAL_H
 
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 
 #if !DSD_PLATFORM_WIN_NATIVE
@@ -21,6 +22,9 @@ int dsd_rename_noreplace_by_link(const char* from, const char* to, int* out_sour
  * that deletes the claim before the rename can still be replaced. On a failed rename the claim is removed again.
  */
 int dsd_rename_noreplace_by_reservation(const char* from, const char* to);
+
+/* dsd_move_to_free() on a file system without a rename that spares what is there. */
+int dsd_move_to_free_by_link(const char* from, const char* to, dsd_path_type type);
 
 /* Whether the descriptor @p fd is open on a regular file: 0 when it is, -1 with errno otherwise (EINVAL for anything
  * else, the system's errno when it cannot be read). In file_identity_posix.c, built with 64-bit time as well as the

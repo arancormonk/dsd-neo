@@ -53,6 +53,7 @@ target_sources(
     PRIVATE
         audio_concealment.c
         c_numeric.cpp
+        dir_tree.c
         env.c
         file_lock.c
         file_object.c

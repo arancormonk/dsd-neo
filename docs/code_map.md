@@ -2610,6 +2610,12 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
     EBUSY; never better than "not synced" there, which has no folder sync). Nothing uses it yet. Tests:
     `PLATFORM_FILE_REPLACE_*`, `PLATFORM_SHARED_FILE_SEAMS`
+  - Moves without a sync, and whole folders: `dsd_move_over()` renames over what is there, `dsd_move_to_free()` a file or a
+    folder only to where nothing is, for a caller that moves many and syncs each folder once. The second never makes an empty
+    file first, as the last fall-back of `dsd_rename_noreplace()` does: without a rename that spares what is there and
+    without hard links it is ENOTSUP. `src/platform/dir_tree.c` has `dsd_remove_tree()` and `dsd_sync_tree()` for a
+    folder with all in it, over `dsd_dir_list()` and `dsd_dir_list_folders()`; no link is followed. Nothing uses
+    them yet. Test: `PLATFORM_FILE_COMPAT`
   - A readable file: `dsd_path_is_readable_file()` follows links and opens nothing for reading, so a FIFO at the name
     cannot hold it up: `stat()` and `access()` on POSIX (in `file_identity_posix.c`, for the 64-bit time), on Windows
     `CreateFileW()` for the attributes alone, where every file there is counts as readable, as `QFileInfo` has it. Too

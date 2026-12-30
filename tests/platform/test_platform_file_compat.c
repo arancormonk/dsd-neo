@@ -1659,6 +1659,76 @@ expect_move_helpers_across_directories(void) {
     return ok ? 0 : 1;
 }
 
+/* The moves that sync nothing, @p to_free being dsd_move_to_free() or its fallback: a file or a whole folder only to where
+   nothing is, a file over what is there, and each other kind of source refused. The names are no ASCII. */
+static int
+expect_moves_in(const char* dir, int (*to_free)(const char* from, const char* to, dsd_path_type type)) {
+    enum { size = 128 };
+
+    static const char* const k_names[] = {"/f", "/g", "/\xC3\xA4 folder", "/moved", "/full", "/moved/in", "/full/in"};
+    char at[sizeof k_names / sizeof k_names[0]][size];
+    char inside[size];
+    for (size_t i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {
+        DSD_SNPRINTF(at[i], size, "%s%s", dir, k_names[i]);
+    }
+    const char* f = at[0];
+    const char* g = at[1];
+    const char* folder = at[2];
+    const char* moved = at[3];
+    const char* full = at[4];
+    DSD_SNPRINTF(inside, sizeof inside, "%s/in", folder);
+    int ok = dsd_mkdir(dir, 0700) == 0 && dsd_mkdir(folder, 0700) == 0 && dsd_mkdir(full, 0700) == 0;
+    ok = ok && write_text_file(f, "f") == 0 && write_text_file(g, "g") == 0 && write_text_file(inside, "in") == 0
+         && write_text_file(at[6], "full") == 0;
+    ok = ok && to_free(f, g, DSD_PATH_TYPE_FILE) == -1 && errno == EEXIST && file_text_is(f, "f")
+         && file_text_is(g, "g");
+    ok = ok && dsd_move_over(f, g) == 0 && file_text_is(g, "f") && !dsd_path_exists_nofollow(f);
+    ok = ok && to_free(g, f, DSD_PATH_TYPE_FILE) == 0 && file_text_is(f, "f") && !dsd_path_exists_nofollow(g);
+    ok = ok && to_free(folder, full, DSD_PATH_TYPE_DIR) == -1 && errno == EEXIST && file_text_is(at[6], "full");
+    ok = ok && to_free(folder, moved, DSD_PATH_TYPE_DIR) == 0 && file_text_is(at[5], "in")
+         && !dsd_path_exists_nofollow(folder);
+    ok = ok && dsd_move_over(moved, f) == -1 && errno == EISDIR;
+    ok = ok && dsd_move_to_free(moved, g, DSD_PATH_TYPE_FILE) == -1 && errno == EISDIR;
+    ok = ok && dsd_move_to_free(f, g, DSD_PATH_TYPE_DIR) == -1 && errno == ENOTDIR && !dsd_path_exists_nofollow(g);
+    ok = ok && dsd_move_to_free("", g, DSD_PATH_TYPE_FILE) == -1 && errno == EINVAL;
+    ok = ok && dsd_move_to_free(f, NULL, DSD_PATH_TYPE_FILE) == -1 && errno == EINVAL;
+    ok = ok && file_text_is(f, "f") && file_text_is(at[5], "in");
+    ok = dsd_remove_tree(dir) == 0 && ok;
+    return ok && !dsd_path_exists_nofollow(dir) ? 0 : 1;
+}
+
+static int
+expect_moves_without_sync(void) {
+    int rc = expect_moves_in("dsd_neo_moves", dsd_move_to_free);
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= expect_moves_in("dsd_neo_moves", dsd_move_to_free_by_link);
+#endif
+    return rc;
+}
+
+/* The folders of a folder, by their names; all of it synced; all of it removed, but for what a link there leads to. */
+static int
+expect_trees(void) {
+    const char* const root = "dsd_neo_tree";
+    dir_list_probe probe = {"\xC3\xA4", 0, 0};
+    int ok = dsd_mkdir(root, 0700) == 0 && dsd_mkdir("dsd_neo_tree/\xC3\xA4", 0700) == 0;
+    ok = ok && dsd_mkdir("dsd_neo_tree/b", 0700) == 0 && dsd_mkdir("dsd_neo_tree/b/c", 0700) == 0;
+    ok = ok && write_text_file("dsd_neo_tree/file", "1") == 0 && write_text_file("dsd_neo_tree/b/c/file", "2") == 0;
+    ok = ok && dsd_dir_list_folders(root, dir_list_probe_entry, &probe) == 0 && probe.seen_want == 1
+         && probe.seen_other == 1;
+    ok = ok && dsd_sync_tree(root) == 0 && file_text_is("dsd_neo_tree/b/c/file", "2");
+    ok = ok && dsd_sync_tree("dsd_neo_tree/none") == -1 && dsd_remove_tree("dsd_neo_tree/none") == -1;
+#if !DSD_PLATFORM_WIN_NATIVE
+    ok = ok && dsd_mkdir("dsd_neo_tree_other", 0700) == 0 && write_text_file("dsd_neo_tree_other/file", "3") == 0;
+    ok = ok && symlink("../../dsd_neo_tree_other", "dsd_neo_tree/b/link") == 0;
+    ok = ok && dsd_remove_tree(root) == -1 && file_text_is("dsd_neo_tree_other/file", "3");
+    ok = unlink("dsd_neo_tree/b/link") == 0 && ok;
+    ok = dsd_remove_tree("dsd_neo_tree_other") == 0 && ok;
+#endif
+    ok = dsd_remove_tree(root) == 0 && ok;
+    return ok && !dsd_path_exists_nofollow(root) ? 0 : 1;
+}
+
 #if DSD_PLATFORM_WIN_NATIVE
 #ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
 #define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
@@ -2903,6 +2973,8 @@ main(void) {
     rc |= expect_non_ascii_dir_helpers();
     rc |= expect_rename_noreplace_utf8_names();
     rc |= expect_move_helpers_across_directories();
+    rc |= expect_moves_without_sync();
+    rc |= expect_trees();
     rc |= expect_path_exists_nofollow();
     rc |= expect_path_same_file();
     rc |= expect_readable_file();
