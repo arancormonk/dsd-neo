@@ -3461,7 +3461,15 @@ test_file_paths_answer() {
                ask(answer, &paths) && paths == QStringList{"/data/copy.wav", "/data/three.wav"});
         expect("file paths: store blocked", block_systems_store());
         expect("file paths: a removal that cannot be saved", !model.remove(0));
+        two.insert("filePath", "/data/four.wav");
+        expect("file paths: an edit that cannot be saved", !model.update(1, two));
+        expect("file paths: stays named, since nobody can tell",
+               ask(answer, &paths) && paths == QStringList{"/data/copy.wav", "/data/three.wav", "/data/four.wav"});
         expect("file paths: store unblocked", unblock_systems_store());
+        two.insert("filePath", "/data/three.wav");
+        two.insert("name", "Two");
+        expect("file paths: the next edit settles it",
+               model.update(1, two) && ask(answer, &paths) && paths.size() == 2);
         expect("file paths: changes nothing", ask(answer, &paths) && paths.size() == 2);
         expect("file paths: removed", model.remove(0));
         expect("file paths: as removed", ask(answer, &paths) && paths == QStringList{"/data/three.wav"});

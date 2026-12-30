@@ -660,6 +660,9 @@ class SavedSystemsModel : public QAbstractListModel {
     void releaseReplayIfUnused(const QString& path);
     /** Give filePathsAnswer() the rows' file paths as they are now. */
     void shareFilePaths();
+    /** Add those of @p rows, about to be saved, so that no moment is left in which the store names a file and the answer
+     *  does not. After a save that failed they stay until the next change: it may have been made all the same. */
+    void reserveFilePaths(const QList<Row>& rows) const;
 
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;

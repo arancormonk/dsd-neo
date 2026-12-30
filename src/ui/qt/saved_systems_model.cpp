@@ -2305,6 +2305,16 @@ SavedSystemsModel::shareFilePaths() {
     m_sharedFilePaths->known = m_storeLoaded;
 }
 
+void
+SavedSystemsModel::reserveFilePaths(const QList<Row>& rows) const {
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    for (const Row& row : rows) {
+        if (!row.filePath.isEmpty() && !m_sharedFilePaths->paths.contains(row.filePath)) {
+            m_sharedFilePaths->paths.append(row.filePath);
+        }
+    }
+}
+
 SavedSystemsModel::FilePathsAnswer
 SavedSystemsModel::filePathsAnswer() const {
     return [shared = m_sharedFilePaths](QStringList* paths) {
@@ -2454,6 +2464,7 @@ SavedSystemsModel::saveRows(const QList<Row>& rows) const {
     for (const Row& row : rows) {
         array.append(storedForm(row));
     }
+    reserveFilePaths(rows);
     return json_store_save_array(QLatin1String(kStoreFileName), array);
 }
 

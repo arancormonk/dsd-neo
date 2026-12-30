@@ -602,6 +602,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
         /* What a removal brings the total down to. */
         qint64 target = 0;
         qint64 total = 0;
+        /* What was played when it was counted (playedFiles()). */
+        QStringList played;
         /* The roots the total counts. */
         QList<bool> rootAvailable;
         /* Before the files were looked at, the ids to look at; after, the recordings the limit may remove. */
@@ -831,17 +833,18 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
 
     /* The files the limit leaves whatever their age, told by the file and, where one cannot be asked about, by text. */
     struct KeptFiles {
+        /* As playedFiles() gave them. */
+        QStringList played;
         QStringList paths;
         QList<dsd_file_object_t> objects;
 
         bool has(const QString& path) const;
     };
 
-    /* What the saved systems and the session play now; false when the systems' files are not known. Looks at each file, so
-     * it is asked without the store's lock. */
-    bool keptFiles(KeptFiles* kept) const;
-    /* Whether the limit may remove the recording at @p path as of now (keptFiles()). */
-    bool limitMayRemove(const QString& path) const;
+    /* What the saved systems and the session play now; false when the systems' files are not known. */
+    bool playedFiles(QStringList* played) const;
+    /* See which files @p kept's played ones are. It asks the storage about each, so without the store's lock. */
+    static void lookAtKept(KeptFiles* kept);
     /* The player, an export or a save holds @p path. */
     bool heldLocked(const QString& path) const;
     void noteDeleteFailure(DeleteCause cause, const QString& error);
@@ -858,7 +861,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     static void listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
                              const KeptFiles* kept, LimitUsage* usage);
     /* Remove @p usage's candidates in order until its total is down to its target; true when a root marked away
-     * meanwhile means it must be counted again. */
+     * meanwhile, or another file that is played, means it must be counted again. */
     bool removeForLimit(LimitUsage* usage, Pass* pass, int* removed, bool* held);
     /* removeForLimit() found another file, of @p found bytes (-1: none seen), at @p candidate's name: it stays. */
     void skipChangedForLimit(const LimitCandidate& candidate, qint64 found, LimitUsage* usage, Pass* pass);

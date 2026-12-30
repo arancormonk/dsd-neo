@@ -25153,21 +25153,24 @@ Qt Quick frontend (`src/ui/qt`):
     root, so each of them is checked again right before each removal (after its holds are asked), wherever the
     recording is: one found gone is marked away, the total is summed again over the roots still there, and only then is
     it decided whether anything needs to go, so nothing goes for usage that no longer counts.
-    What the limit never takes (`keptFiles()`, asked on the worker as it counts and again right before each removal,
-    outside the store's lock): the files saved systems play (`filePath`; on the desktop a File source plays the picked
+    What the limit never takes (`playedFiles()`, asked on the worker as it counts and again right before each removal;
+    another answer than at the count has it all counted again, and `lookAtKept()` asks the storage once a count): the files saved systems play (`filePath`; on the desktop a File source plays the picked
     file where it is, so it can be a recording) and what a session plays (`holdInput()`, said by
     `SessionArgsBuilder::buildForStart()` before `beginSession()`; let go with the session's folder, so also when its
     system was edited or removed meanwhile, and a limit that waited for it runs then). `setNamedFiles()` gets
     `SavedSystemsModel::filePathsAnswer()` in `wire_recordings()` before `start()`, so it holds from the first pass on: a
     function any thread may call, reading a copy of the paths the model takes at every change of its rows. It answers
-    false when `saved_systems.json` could not be read (`storeLoaded()`), and the limit then removes nothing in that run.
+    false when `saved_systems.json` could not be read (`storeLoaded()`), and the limit then removes nothing in that run. The
+    paths of a save are in it before the store is written (`reserveFilePaths()`).
     Files are compared as files (`dsd_path_object()`: a link, another spelling), by text where one cannot be asked
     about. Kept files count towards the usage; when they alone are over the 95% the limit comes down to, nothing goes
     for their sake and the rest is held to the limit by itself, so the usage can stay over the limit, which the screens
     show as it is, with no line saying why. Decided limits: a system saved between that last question and the unlink is
-    not seen; an `-i` in extra options is not read; a delete the user asks for goes through; a system letting a recording
+    not seen; a link that is changed while a session plays through it is looked up as it is then; what a start that
+    never ran was to play stays until the next session ends, as its folder does; an `-i` in extra options is not read; a delete the user asks for goes through; a system letting a recording
     go starts no pass. Tests: `test_limit_keeps_what_a_saved_system_plays`, `test_limit_compares_the_files_systems_play`,
     `test_limit_keeps_a_systems_file_from_the_first_pass`, `test_limit_leaves_the_rest_when_kept_files_fill_it`,
+    `test_limit_counts_again_when_a_system_is_saved`,
     `test_limit_keeps_what_the_session_plays`, `test_limit_runs_as_a_sessions_hold_ends`, `UI_QT_PERSISTENCE`
     (`test_file_paths_answer`), `UI_QT_SESSION_ARGS`. Decided limit: the
     journaled start is on the decode clock, so the recordings of an I/Q replay of an old capture are the oldest and go
@@ -26860,8 +26863,8 @@ Qt Quick frontend (`src/ui/qt`):
   skipping every `newTalkgroupListPath()` name still reserved, then `dsd_rename_noreplace`, the next name on
   `EEXIST`) before `saveRows`, which on failure removes it again; a replace rechecks the row's path, in-memory revision
   and type (else `stale`), saves the index with the new counts first and then moves the copy over the stored path
-  (`dsd_replace_file_with_temp`), putting the old index back if the move fails (both failing keeps the new rows in
-  memory and answers `save` with a detail). The move takes the managed-file lock (`ManagedFileLock`, see "Replacing a
+  (`dsd_replace_file_with_temp`), putting the old index back if the move fails (both failing keeps the old rows in
+  memory, which the next save writes, and answers `save` with a detail). The move takes the managed-file lock (`ManagedFileLock`, see "Replacing a
   library file in place" below), so it never lands between the decoder's check of the session's group file and its
   rewrite. A `replacePath` no row holds any more is refused at once with `changed` ("That file changed while you were
   picking. Try again.", issue #829), one held by a row of another type with `path`. Replacing a `trunkTargets` row is
@@ -27846,12 +27849,14 @@ Qt Quick frontend (`src/ui/qt`):
   can tell whether the file moved (`untold`), since it may be the user's own by then. A failed save of the systems
   refuses nothing: the update stands, its result carries `sitesKept`, and `ImportsScreen.qml` (`addSitesKept()`) says
   on its notice line, whatever the reload of a running session says, that the systems still show their site and are to
-  be added again to clear it (an edit does so only when it moves the tuning); an untold one's detail says it. A
-  program killed between the move and the hook leaves the same: the file marked as the user's own, so no refresh is
-  offered, and systems that show the site until an edit of their tuning or files. Decided limit: no start tries again,
-  since a system naming a user's own file can have its site rightly (its key list, or a talkgroup list saved from a
-  session: `attachGroupList()`), and nothing stored tells the two apart (`test_user_replace_lets_go_after_the_move`,
-  `tst_imports_live_reload.qml`). Bundle replaces (channel maps, target lists) take the same path.
+  be removed and added again to clear it (an edit does so only when it moves the tuning); an untold one's detail says
+  it. A program killed between the move and the hook leaves the same: the file marked as the user's own, so no refresh
+  is offered, and systems that show the site until an edit of their tuning or files. Decided limits: when the move and
+  the index's way back both fail and no save follows before the end, the next start reads the file as the user's own;
+  and no start tries again, since a system naming a user's own file can have its site rightly (its key list, or a
+  talkgroup list saved from a session: `attachGroupList()`), and nothing stored tells the two apart
+  (`test_user_replace_lets_go_after_the_move`, `tst_imports_live_reload.qml`). Bundle replaces (channel maps, target
+  lists) take the same path.
   `ImportsScreen.qml` then calls `reloadIfInUse()` for a `group` or `chan` row whenever a session runs,
   after an update (not a new import, a cancel or an unusable file) and after a refresh: it posts
   `CommandBridge::reloadGroupList(path)` / `reloadChannelMap(path)`, and the decoder reloads the file only if it is

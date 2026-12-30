@@ -3321,6 +3321,42 @@ test_limit_leaves_the_rest_when_kept_files_fill_it(void) {
                && s.store.usedBytes() == 2000000 && s.store.removedByLimit() == 1);
 }
 
+/* A system that is saved while the limit removes can make what stays more than the limit by itself. That is counted
+ * again, and the others do not go for its sake. */
+void
+test_limit_counts_again_when_a_system_is_saved(void) {
+    Roots roots;
+    QStringList named;
+    std::mutex answers;
+    QString folder;
+    Store s(roots.list(), false);
+    s.store.setNamedFiles([&](QStringList* paths) {
+        const std::lock_guard<std::mutex> lock(answers);
+        *paths = named;
+        return true;
+    });
+    s.store.setRemoveForTest([&](const QString& path, QString* error) {
+        const std::lock_guard<std::mutex> lock(answers);
+        named.append(folder + QStringLiteral("/k3.wav"));
+        *error = QStringLiteral("refused");
+        return QFile::remove(path);
+    });
+    s.start();
+    folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+    s.store.endSession();
+    record_five(folder);
+    s.pass();
+    {
+        const std::lock_guard<std::mutex> lock(answers);
+        named = {folder + QStringLiteral("/k0.wav"), folder + QStringLiteral("/k1.wav")};
+    }
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("one goes, and the last stays once three are played", left_of_five(folder) == QLatin1String("0134")
+                                                                     && s.store.usedBytes() == 1600000
+                                                                     && s.store.removedByLimit() == 1);
+}
+
 /* What a session plays stays while it starts and runs, whatever becomes of its saved system meanwhile, and is the
  * limit's again once it ended. */
 void
@@ -7427,6 +7463,7 @@ main(int argc, char** argv) {
     test_limit_compares_the_files_systems_play();
     test_limit_keeps_a_systems_file_from_the_first_pass();
     test_limit_leaves_the_rest_when_kept_files_fill_it();
+    test_limit_counts_again_when_a_system_is_saved();
     test_limit_keeps_what_the_session_plays();
     test_limit_runs_as_a_sessions_hold_ends();
     test_search_key_parse_and_compaction();

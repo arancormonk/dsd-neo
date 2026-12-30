@@ -2055,16 +2055,18 @@ RecordingStore::KeptFiles::has(const QString& path) const {
 }
 
 bool
-RecordingStore::keptFiles(KeptFiles* kept) const {
-    QStringList played;
-    if (m_namedFiles && !m_namedFiles(&played)) {
+RecordingStore::playedFiles(QStringList* played) const {
+    if (m_namedFiles && !m_namedFiles(played)) {
         return false;
     }
-    {
-        const std::lock_guard<std::mutex> lock(m_mutex);
-        played += m_inputs + m_unprovenInputs;
-    }
-    for (const QString& file : std::as_const(played)) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    *played += m_inputs + m_unprovenInputs;
+    return true;
+}
+
+void
+RecordingStore::lookAtKept(KeptFiles* kept) {
+    for (const QString& file : std::as_const(kept->played)) {
         // The file itself, which a link or another form of the path names as well.
         dsd_file_object_t object{};
         if (dsd_path_object(platform_path(file).constData(), &object) == 0) {
@@ -2072,13 +2074,6 @@ RecordingStore::keptFiles(KeptFiles* kept) const {
         }
         kept->paths.append(clean_absolute(file));
     }
-    return true;
-}
-
-bool
-RecordingStore::limitMayRemove(const QString& path) const {
-    KeptFiles kept;
-    return keptFiles(&kept) && !kept.has(path);
 }
 
 bool
@@ -2182,8 +2177,12 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
         usage->total += counts(entry) ? entry.bytes : 0;
     }
     KeptFiles kept;
-    if (usage->total <= usage->limit || !keptFiles(&kept)) {
+    if (usage->total <= usage->limit || !playedFiles(&kept.played)) {
         return false; // nothing to remove, or no telling what must stay: the next publish asks again
+    }
+    usage->played = kept.played;
+    if (looked) {
+        lookAtKept(&kept);
     }
     listForLimit(entries, counts, looked ? &kept : nullptr, usage);
     return !looked || usage->total > usage->limit;
@@ -2237,9 +2236,15 @@ RecordingStore::removeForLimit(LimitUsage* usage, Pass* pass, int* removed, bool
         if (usage->total <= usage->target) {
             break;
         }
-        // Asked again for each, since a system can have been saved, or a session started, since the count.
-        if (!limitMayRemove(candidate.path)) {
-            continue;
+        // Asked again for each: a system can have been saved, or a session started, since the count, which is then made
+        // again, since what stays can have become more than the limit by itself. The files are looked at once a count: a
+        // system's can lie on a drive that takes long to say that it is not there.
+        QStringList played;
+        if (m_stopping || !playedFiles(&played)) {
+            return false;
+        }
+        if (played != usage->played) {
+            return true;
         }
         // Every root the total counts is checked again right before the unlink (deleteEntry()): one found gone
         // holds this removal, wherever the recording is.
@@ -2298,8 +2303,8 @@ RecordingStore::enforceLimit(Pass* pass) {
     bool held = false;
     bool over = false;
     bool looked = false;
-    // A root found gone during the run took its recordings out of the usage: the total is summed again over the roots
-    // still there, and only then is it decided whether anything needs to go.
+    // A root found gone during the run took its recordings out of the usage, and a system saved during it can have made
+    // others stay: the total is summed again, and only then is it decided whether anything needs to go.
     for (bool recount = true; recount;) {
         held = false;
         over = false;
