@@ -1771,6 +1771,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_name
+  HEADERS_PUBLIC_RUNTIME_IMPORT_NAME
+  dsd-neo/runtime/import_name.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_name_cxx
+  HEADERS_PUBLIC_RUNTIME_IMPORT_NAME_CXX
+  dsd-neo/runtime/import_name.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_import_record
   HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD
   dsd-neo/runtime/import_record.h
