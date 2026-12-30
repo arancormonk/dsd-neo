@@ -923,11 +923,40 @@ act_result(const char* dir, int (*act)(const char*, const char*), const char* te
 }
 
 static const char k_kept_group[] = "id,mode,name\n100,B,Edited by hand\n";
+static const char k_kept_chan[] = "channel(dec), freq(Hz)\n1,851012500\n";
 static const char k_kept_side[] = "kind = group\nsid = 6673\nsite_ids = 11\n";
+
+/* The last file in a folder that is a sidecar kept aside, by its name. */
+static int
+find_kept_side(const char* name, void* user) {
+    static const char k_begin[] = "Fire group.csv.rr.";
+    if (strncmp(name, k_begin, strlen(k_begin)) == 0) {
+        DSD_SNPRINTF((char*)user, 128U, "%s", name);
+    }
+    return 0;
+}
+
+/* The earlier group list was not put back: the sidecar it had is beside it, and not over the file that is there. Takes the
+   kept one away. */
+static int
+expect_side_kept(const char* dir, const install_case* ic) {
+    char name[128] = "";
+    char path[DSD_TEST_PATH_MAX];
+    int rc = expect_int("kept sidecar: walked", dsd_dir_list(dir, find_kept_side, name), 0);
+    (void)dsd_test_path_join(path, sizeof path, dir, name);
+    rc |= expect_int("kept sidecar: what it held", file_is(path, k_kept_side), 1);
+    rc |= expect_int("kept sidecar: not put back", file_is(ic->side[0], k_kept_side), 0);
+    if (name[0] != '\0') {
+        (void)remove(path);
+    }
+    return rc;
+}
 
 /* An install that fails at its last step, over an earlier import of the group list alone, while @p act is done to the
    file of @p path (@p text once installed) just before it is put back: that file stays, what the path held before is in
-   the kept one, both are named, and every other path is as it was. */
+   the kept one, both are named, and every other path is as it was, but for the sidecar of a changed CSV: someone's own bytes
+   have none. The last step moves a CSV, which is then the one of the other half: a path of the channel map, where nothing
+   was (@p held NULL), is installed first. */
 static int
 undo_keeps_a_changed_file(const char* dir, const char* tag, const char* path, const char* text, const char* held,
                           int (*act)(const char*, const char*)) {
@@ -938,6 +967,11 @@ undo_keeps_a_changed_file(const char* dir, const char* tag, const char* path, co
     static char error[4096];
     static dsd_app_import_left left;
     install_case_init(&ic, dir);
+    if (held == NULL) {
+        const dsd_app_import_file group = ic.files[0];
+        ic.files[0] = ic.files[1];
+        ic.files[1] = group;
+    }
     rc |= expect_int(tag, write_file(ic.csv[0], k_kept_group) | write_file(ic.side[0], k_kept_side), 0);
     rc |= expect_int(tag, act_result(dir, act, text, want, sizeof want), 0);
     stop_at(DSD_APP_IMPORT_STOP_UNDO, path, 1, act);
@@ -950,7 +984,8 @@ undo_keeps_a_changed_file(const char* dir, const char* tag, const char* path, co
     rc |= expect_int("undo: the file was changed", g_plan.fired, 1);
     rc |= expect_int("undo: the changed file is there", read_bytes(path, got, sizeof got) >= 0, 1);
     rc |= expect_str(tag, got, want);
-    rc |= expect_int("undo: one path is reported", (int)left.count, 1);
+    const int list_changed = strcmp(path, ic.csv[0]) == 0;
+    rc |= expect_int("undo: the path is reported, and the list's sidecar", (int)left.count, 1 + list_changed);
     rc |= expect_str("undo: the path", left.path, path);
     rc |= expect_int("undo: the log names it", strstr(error, path) != NULL, 1);
     if (held != NULL) {
@@ -961,13 +996,14 @@ undo_keeps_a_changed_file(const char* dir, const char* tag, const char* path, co
     } else {
         rc |= expect_str("undo: nothing was kept", left.kept, "");
     }
-    if (strcmp(path, ic.csv[0]) != 0) {
+    if (list_changed) {
+        rc |= expect_side_kept(dir, &ic);
+        rc |= expect_int("undo: the changed list has no sidecar", exists(ic.side[0]), 0);
+    } else {
         rc |= expect_int("undo: the group list is back", file_is(ic.csv[0], k_kept_group), 1);
+        rc |= expect_int("undo: its sidecar is back", file_is(ic.side[0], k_kept_side), strcmp(path, ic.side[0]) != 0);
     }
-    if (strcmp(path, ic.side[0]) != 0) {
-        rc |= expect_int("undo: its sidecar is back", file_is(ic.side[0], k_kept_side), 1);
-    }
-    rc |= expect_int("undo: nothing else", entries(dir), (held != NULL) ? 2 : 3);
+    rc |= expect_int("undo: nothing else", entries(dir), (held == NULL) ? 3 : (list_changed ? 1 : 2));
     install_case_remove(&ic);
     return rc;
 }
@@ -976,11 +1012,14 @@ static int
 test_undo_touches_only_what_was_installed(const char* dir) {
     int rc = 0;
     static install_case ic;
-    static char side_text[1024];
+    static char side_text[2][1024];
     install_case_init(&ic, dir);
-    rc |= expect_int("undo: a sidecar's text", dsd_app_import_provenance_write(ic.csv[0], &ic.prov[0]), 0);
-    rc |= expect_int("undo: a sidecar's text read", read_bytes(ic.side[0], side_text, sizeof side_text) > 0, 1);
-    (void)remove(ic.side[0]);
+    for (int i = 0; i < 2; i++) {
+        rc |= expect_int("undo: a sidecar's text", dsd_app_import_provenance_write(ic.csv[i], &ic.prov[i]), 0);
+        rc |=
+            expect_int("undo: a sidecar's text read", read_bytes(ic.side[i], side_text[i], sizeof side_text[i]) > 0, 1);
+        (void)remove(ic.side[i]);
+    }
 
     static const struct {
         const char* tag;
@@ -995,10 +1034,11 @@ test_undo_touches_only_what_was_installed(const char* dir) {
         for (int copies = 0; copies < 2; copies++) {
             dsd_app_import_without_links_for_test(copies);
             rc |= undo_keeps_a_changed_file(dir, k_acts[i].tag, ic.csv[0], k_new_group, k_kept_group, k_acts[i].act);
-            rc |= undo_keeps_a_changed_file(dir, k_acts[i].tag, ic.side[0], side_text, k_kept_side, k_acts[i].act);
+            rc |= undo_keeps_a_changed_file(dir, k_acts[i].tag, ic.side[0], side_text[0], k_kept_side, k_acts[i].act);
         }
         dsd_app_import_without_links_for_test(0);
         rc |= undo_keeps_a_changed_file(dir, k_acts[i].tag, ic.csv[1], k_new_chan, NULL, k_acts[i].act);
+        rc |= undo_keeps_a_changed_file(dir, k_acts[i].tag, ic.side[1], side_text[1], NULL, k_acts[i].act);
     }
     return rc;
 }
@@ -1137,10 +1177,12 @@ test_rename_reported_as_failed(const char* dir) {
         rc |= expect_int("failed over another file: failed", dsd_app_import_install(ic.files, 2U, &left), -1);
         rc |= expect_int("failed over another file: made", g_plan.fired, 1);
         rc |= expect_int("failed over another file: theirs stays", file_is(ic.csv[0], "mine\n"), 1);
-        rc |= expect_int("failed over another file: reported", (int)left.count, 1);
+        rc |= expect_int("failed over another file: reported", (int)left.count, 2);
         rc |= expect_int("failed over another file: the kept one", file_is(left.kept, k_kept_group), 1);
-        rc |= expect_int("failed over another file: nothing else", entries(dir), 3);
+        rc |= expect_int("failed over another file: no sidecar of theirs", exists(ic.side[0]), 0);
         (void)remove(left.kept);
+        rc |= expect_side_kept(dir, &ic);
+        rc |= expect_int("failed over another file: nothing else", entries(dir), 1);
         install_case_remove(&ic);
     }
     dsd_app_import_without_links_for_test(0);
@@ -1173,10 +1215,154 @@ test_rename_reported_as_failed(const char* dir) {
     return rc;
 }
 
+/* What a program killed at any stop of an install would leave: each CSV that is there with its record. */
+static const install_case* g_recorded;
+static int g_recorded_stops;
+static int g_unrecorded; /* CSVs seen without one: no list shows such a file, and no import takes its name again */
+
+static void
+count_unrecorded(dsd_app_import_stop stop, const char* from, const char* to) {
+    (void)from;
+    (void)to;
+    if (stop != DSD_APP_IMPORT_STOP_RENAME && stop != DSD_APP_IMPORT_STOP_UNDO) {
+        return;
+    }
+    g_recorded_stops++;
+    for (int i = 0; i < 2; i++) {
+        g_unrecorded += exists(g_recorded->csv[i]) && !exists(g_recorded->side[i]);
+    }
+}
+
+static int
+test_a_csv_is_never_without_its_record(const char* dir) {
+    int rc = 0;
+    static install_case ic;
+    static const char k_other[] = "kind = group\nsid = 7\nsite_ids = 3\n";
+    g_recorded = &ic;
+    for (int had_group = 0; had_group < 2; had_group++) {
+        for (int step = 8; step <= 12; step++) { /* each of the four moves fails, and none */
+            char tag[64];
+            DSD_SNPRINTF(tag, sizeof tag, "recorded: over %d, step %d", had_group, step);
+            install_case_init(&ic, dir);
+            rc |= expect_int(tag, had_group ? seed_import(&ic, 0, k_kept_group) : 0, 0);
+            g_recorded_stops = 0;
+            g_unrecorded = 0;
+            dsd_app_import_stop_for_test(count_unrecorded);
+            dsd_app_import_fail_step_for_test(step);
+            rc |= expect_int(tag, dsd_app_import_install(ic.files, 2U, NULL), step < 12 ? -1 : 0);
+            dsd_app_import_fail_step_for_test(-1);
+            dsd_app_import_stop_for_test(NULL);
+            rc |= expect_int(tag, step == 8 || g_recorded_stops > 0, 1);
+            rc |= expect_int(tag, g_unrecorded, 0);
+            install_case_remove(&ic);
+        }
+    }
+    g_recorded = NULL;
+    /* What the kill does leave, a record alone, takes no name, whosever it is. */
+    install_case_init(&ic, dir);
+    rc |= expect_int("record alone: seeded", write_file(ic.side[0], k_other), 0);
+    rc |= expect_int("record alone: installed", dsd_app_import_install(ic.files, 2U, NULL), 0);
+    rc |= expect_int("record alone: nothing else", entries(dir), 4);
+    install_case_remove(&ic);
+    return rc;
+}
+
 /* An earlier import's two halves, whole. */
 static int
 seed_both(const install_case* ic) {
-    return seed_import(ic, 0, k_kept_group) | seed_import(ic, 1, "1,851012500\n");
+    return seed_import(ic, 0, k_kept_group) | seed_import(ic, 1, k_kept_chan);
+}
+
+typedef struct {
+    size_t count;
+    char names[16][128];
+} folder_names;
+
+static int
+note_name(const char* name, void* user) {
+    folder_names* all = (folder_names*)user;
+    if (all->count < sizeof all->names / sizeof all->names[0]) {
+        DSD_SNPRINTF(all->names[all->count++], sizeof all->names[0], "%s", name);
+    }
+    return 0;
+}
+
+static void
+empty_folder(const char* dir) {
+    static folder_names all;
+    char path[DSD_TEST_PATH_MAX];
+    all.count = 0U;
+    (void)dsd_dir_list(dir, note_name, &all);
+    for (size_t i = 0; i < all.count; i++) {
+        (void)dsd_test_path_join(path, sizeof path, dir, all.names[i]);
+        (void)remove(path);
+    }
+}
+
+/* Whether every CSV that is there has the sidecar it should: an import's its own, someone's own file none; and no sidecar
+   is there alone. */
+static int
+expect_sidecars_fit(const char* tag, const install_case* ic) {
+    static const char* const olds[2] = {k_kept_group, k_kept_chan};
+    int rc = 0;
+    for (int i = 0; i < 2; i++) {
+        const int import = file_is(ic->csv[i], ic->files[i].text) || file_is(ic->csv[i], olds[i]);
+        rc |= expect_int(tag, exists(ic->side[i]), import);
+        rc |= expect_int(tag, file_is(ic->side[i], k_kept_side), file_is(ic->csv[i], olds[i]));
+    }
+    return rc;
+}
+
+/* Every move that can fail, over nothing and over an earlier import, while nothing else happens and while someone puts a
+   file of theirs at one of the paths just before it is undone. */
+static int
+test_what_a_failed_install_leaves_has_its_own_record(const char* dir) {
+    int rc = 0;
+    static install_case ic;
+    for (int over = 0; over < 2; over++) {
+        for (int step = 8; step < 12; step++) {
+            for (int theirs = 0; theirs < 3; theirs++) { /* the list's path, the map's, none */
+                char tag[64];
+                DSD_SNPRINTF(tag, sizeof tag, "own record: over %d, step %d, theirs %d", over, step, theirs);
+                install_case_init(&ic, dir);
+                rc |= expect_int(tag, over ? seed_both(&ic) : 0, 0);
+                stop_at(DSD_APP_IMPORT_STOP_UNDO, theirs < 2 ? ic.csv[theirs] : "", 1, act_replace);
+                dsd_app_import_fail_step_for_test(step);
+                rc |= expect_int(tag, dsd_app_import_install(ic.files, 2U, NULL), -1);
+                dsd_app_import_fail_step_for_test(-1);
+                dsd_app_import_stop_for_test(NULL);
+                rc |= expect_int(tag, g_plan.fired, theirs == 0 && step >= 10);
+                rc |= expect_int(tag, file_is(ic.csv[0], "mine\n"), g_plan.fired);
+                rc |= expect_sidecars_fit(tag, &ic);
+                empty_folder(dir);
+            }
+        }
+    }
+    /* A list that will not go again stays an import, which the browser can delete. */
+    install_case_init(&ic, dir);
+    stick(ic.csv[0], -1);
+    dsd_app_import_fail_step_for_test(11);
+    static dsd_app_import_left left;
+    rc |= expect_int("will not go: failed", dsd_app_import_install(ic.files, 2U, &left), -1);
+    dsd_app_import_fail_step_for_test(-1);
+    stick(NULL, 0);
+    rc |= expect_int("will not go: it is there", file_is(ic.csv[0], k_new_group), 1);
+    rc |= expect_int("will not go: with its sidecar", exists(ic.side[0]), 1);
+    rc |= expect_int("will not go: reported", (int)left.count, 1);
+    rc |= expect_str("will not go: by its path", left.path, ic.csv[0]);
+    rc |= expect_int("will not go: nothing else", entries(dir), 2);
+    install_case_remove(&ic);
+    /* A sidecar that was there alone does not end up beside the file someone else put at the name meanwhile. */
+    install_case_init(&ic, dir);
+    rc |= expect_int("left alone: seeded", write_file(ic.side[1], k_kept_side), 0);
+    stop_at(DSD_APP_IMPORT_STOP_RENAME, ic.csv[1], 1, act_take_name);
+    rc |= expect_int("left alone: refused", dsd_app_import_install(ic.files, 2U, &left), -1);
+    dsd_app_import_stop_for_test(NULL);
+    rc |= expect_int("left alone: theirs stays", file_is(ic.csv[1], "mine\n"), 1);
+    rc |= expect_int("left alone: nothing to report", (int)left.count, 0);
+    rc |= expect_int("left alone: and has no sidecar", entries(dir), 1);
+    install_case_remove(&ic);
+    return rc;
 }
 
 /* A file saved over while the files before it are moved in is not replaced, and those are put back. */
@@ -1247,17 +1433,19 @@ test_a_move_that_cannot_be_told(const char* dir) {
             g_unseen = NULL;
             rc |= expect_int("untold: moved", g_plan.fired, 1);
             rc |= expect_int("untold: the file stays", exists(ic.csv[half]), 1);
-            rc |= expect_int("untold: one is reported", (int)left.count, 1);
+            rc |= expect_int("untold: it is reported, and the list's sidecar", (int)left.count, half == 0 ? 2 : 1);
+            rc |= expect_int("untold: it has no sidecar", exists(ic.side[half]), 0);
             rc |= expect_int("untold: as that, unless the kept one is certain", left.untold, half);
             rc |= expect_str("untold: by its path", left.path, ic.csv[half]);
             if (half == 0) {
                 rc |= expect_int("untold: the kept one", file_is(left.kept, k_kept_group), 1);
                 (void)remove(left.kept);
+                rc |= expect_side_kept(dir, &ic);
             } else {
                 rc |= expect_str("untold: nothing was kept", left.kept, "");
                 rc |= expect_int("untold: the group list is back", file_is(ic.csv[0], k_kept_group), 1);
             }
-            rc |= expect_int("untold: nothing else", entries(dir), half == 0 ? 2 : 3);
+            rc |= expect_int("untold: nothing else", entries(dir), half == 0 ? 1 : 3);
             install_case_remove(&ic);
         }
     }
@@ -1293,13 +1481,15 @@ test_undo_knows_the_kept_file(const char* dir) {
         rc |= expect_int("kept replaced: made", g_plan.fired, 1);
         rc |= expect_int("kept replaced: nothing is overwritten", file_is(ic.csv[0], k_new_group), 1);
         rc |= expect_int("kept replaced: theirs stays", file_is(left.kept, "mine\n"), 1);
-        rc |= expect_int("kept replaced: reported", (int)left.count, 1);
+        rc |= expect_int("kept replaced: reported", (int)left.count, 2);
         rc |= expect_int("kept replaced: as not to be told", left.untold, 1);
         rc |=
             expect_int("kept replaced: the log names both",
                        strstr(error, ic.csv[0]) != NULL && left.kept[0] != '\0' && strstr(error, left.kept) != NULL, 1);
-        rc |= expect_int("kept replaced: nothing else", entries(dir), 3);
+        rc |= expect_int("kept replaced: the import's list keeps its own sidecar", exists(ic.side[0]), 1);
         (void)remove(left.kept);
+        rc |= expect_side_kept(dir, &ic);
+        rc |= expect_int("kept replaced: nothing else", entries(dir), 2);
         install_case_remove(&ic);
     }
     dsd_app_import_without_links_for_test(0);
@@ -1312,8 +1502,9 @@ test_undo_knows_the_kept_file(const char* dir) {
     rc |= expect_int("kept damaged: failed", dsd_app_import_install(ic.files, 2U, &left), -1);
     rc |= expect_int("kept damaged: made", g_plan.fired, 1);
     rc |= expect_int("kept damaged: nothing is overwritten", file_is(ic.csv[0], k_new_group), 1);
-    rc |= expect_int("kept damaged: reported", (int)left.count == 1 && left.untold && exists(left.kept), 1);
+    rc |= expect_int("kept damaged: reported", (int)left.count == 2 && left.untold && exists(left.kept), 1);
     (void)remove(left.kept);
+    rc |= expect_side_kept(dir, &ic);
     install_case_remove(&ic);
     dsd_app_import_without_links_for_test(0);
 
@@ -1325,10 +1516,11 @@ test_undo_knows_the_kept_file(const char* dir) {
     rc |= expect_int("restore untold: failed", dsd_app_import_install(ic.files, 2U, &left), -1);
     g_unseen = NULL;
     rc |= expect_int("restore untold: made", g_plan.fired, 1);
-    rc |= expect_int("restore untold: reported", (int)left.count == 1 && left.untold, 1);
+    rc |= expect_int("restore untold: reported", (int)left.count == 2 && left.untold, 1);
     rc |= expect_str("restore untold: the path", left.path, ic.csv[0]);
     rc |= expect_str("restore untold: nothing else to look at", left.kept, "");
     rc |= expect_int("restore untold: it was put back", file_is(ic.csv[0], k_kept_group), 1);
+    rc |= expect_side_kept(dir, &ic);
     rc |= expect_int("restore untold: nothing else", entries(dir), 2);
     install_case_remove(&ic);
 
@@ -1336,8 +1528,8 @@ test_undo_knows_the_kept_file(const char* dir) {
     install_case_init(&ic, dir);
     rc |= expect_int("freed name: seeded", seed_import(&ic, 0, k_kept_group), 0);
     g_next_at = DSD_APP_IMPORT_STOP_UNDO;
-    g_next = ic.csv[0];
-    stop_at(DSD_APP_IMPORT_STOP_RENAME, ic.side[0], 2, act_rename_then_take);
+    g_next = ic.side[0];
+    stop_at(DSD_APP_IMPORT_STOP_RENAME, ic.csv[0], 2, act_rename_then_take);
     dsd_app_import_fail_step_for_test(11);
     rc |= expect_int("freed name: failed", dsd_app_import_install(ic.files, 2U, &left), -1);
     dsd_app_import_fail_step_for_test(-1);
@@ -1346,8 +1538,8 @@ test_undo_knows_the_kept_file(const char* dir) {
     rc |= expect_int("freed name: of a kept file", file_is(g_other, "mine\n"), 1);
     (void)remove(g_other);
     g_next_at = DSD_APP_IMPORT_STOP_RENAME;
-    g_next = ic.side[0];
-    stop_at(DSD_APP_IMPORT_STOP_RENAME, ic.csv[0], 1, act_rename_then_take);
+    g_next = ic.csv[0];
+    stop_at(DSD_APP_IMPORT_STOP_RENAME, ic.side[0], 1, act_rename_then_take);
     rc |= expect_int("freed name: installed", dsd_app_import_install(ic.files, 2U, &left), 0);
     rc |= expect_int("freed name: taken again", g_plan.fired, 1);
     rc |= expect_int("freed name: of a staged file", file_is(g_other, "mine\n"), 1);
@@ -1386,9 +1578,10 @@ test_undo_knows_the_kept_file(const char* dir) {
         rc |= expect_int("link to the kept: failed", dsd_app_import_install(ic.files, 2U, &left), -1);
         dsd_app_import_fail_step_for_test(-1);
         rc |= expect_int("link to the kept: made", g_plan.fired, 1);
-        rc |= expect_int("link to the kept: reported", (int)left.count, 1);
+        rc |= expect_int("link to the kept: reported", (int)left.count, 2);
         rc |= expect_int("link to the kept: the kept file stays", file_is(left.kept, k_kept_group), 1);
         (void)remove(left.kept);
+        rc |= expect_side_kept(dir, &ic);
         install_case_remove(&ic);
     }
 #endif
@@ -1744,6 +1937,8 @@ main(void) {
     rc |= test_identity_is_of_the_file_at_the_path(dir);
     rc |= test_rename_reported_as_failed(dir);
     rc |= test_a_later_file_changed_during_the_moves(dir);
+    rc |= test_a_csv_is_never_without_its_record(dir);
+    rc |= test_what_a_failed_install_leaves_has_its_own_record(dir);
     rc |= test_a_move_that_cannot_be_told(dir);
     rc |= test_undo_knows_the_kept_file(dir);
     rc |= test_remove_in_order(dir);

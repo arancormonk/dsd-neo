@@ -10536,13 +10536,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   walked or stopped, 1 missing, the first-run state, -1 unreadable), `dsd_app_imports_dir_create()` makes the imports
   directory, `dsd_app_import_remove()` deletes a CSV and, only once it is gone, its `.rr` sidecar (its
   `dsd_app_import_removal` says what stayed), `dsd_app_import_install()` puts an
-  import's CSVs and sidecars in place, all or none: staged through synced private temp siblings, what each path held
+  import's CSVs and sidecars in place, all or none, each sidecar moved in before its CSV and taken out after it (a kill in
+  between leaves a sidecar alone, never a CSV no list shows): staged through synced private temp siblings, what each path held
   kept aside (a hard link, or a copy where there are none), and every path put back when a step fails (a path another import or a hand-made file holds by then is refused under the
-  lock; one whose file is no longer the one kept aside is refused right before its own move, and the earlier moves are undone). Putting back touches only what is still the installed file
+  lock; one whose file is no longer the one kept aside is refused before the first move, and again right before its own, and
+  the earlier moves are undone). Putting back touches only what is still the installed file
   (file object, size, time and digest, noted before the lock but for a CSV's digest, which is taken when an install has
   failed), and puts back only what is still the kept file, told by one look at its object, size and time
   (`dsd_path_file_mark()`), as every question about it is; anything else stays beside the kept file, and the log and
-  `dsd_app_import_left` name both, which the wizard shows.
+  `dsd_app_import_left` name both, which the wizard shows. A CSV and its sidecar are undone together
+  (`import_pair_roll_back()`): the import's own CSV that will not go keeps its new sidecar, so it stays listed, and one that
+  someone else put or wrote there is left with none, the old sidecar kept aside, since a refresh would overwrite it.
   A move reported as failed counts as done only when the path has the staged file by those same marks (a network folder can
   report one that happened as failed). One that cannot be told is reported as that: `untold` of an install, -4 of a refresh,
   `untold` in the window's results. In the window `StagedFile`

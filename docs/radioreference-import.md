@@ -636,13 +636,16 @@ overwritten.
 
 An import's files are put in place together. If one of them cannot be written, the others are put back as they were, so
 a re-import that fails leaves the files you had, your edits included. A symbolic link in place of a stored file is not
-replaced: the import says the files could not be written.
+replaced: the import says the files could not be written. Each sidecar goes in before its CSV, so a dsd-neo that is
+killed in the middle of an import leaves every CSV listed, and importing again uses the same names.
 
 Putting back touches only what the import itself wrote. A file that something else changed or replaced in that moment (an
 editor, another program) is left as it is, and what the path held before stays beside it, under the same name with
 `.bak.1` (or another number) or `.tmp.` and six characters at its end. The import then names both: "The import files could not
 be written. `<file>` was not put back: what it held before is in `<kept file>`." Compare the two, keep the one you want
-under the CSV's name, and delete the other. The log has the full paths; the terminal UI shows it when it closes. A stored
+under the CSV's name, and delete the other. The sidecar goes with the file it describes: a CSV that something else changed
+is yours from then on, in no list and never overwritten, and the stored file's sidecar stays beside it (`<file>.rr.bak.1`);
+give it the name `<file>.rr` again when you keep the stored file. The log has the full paths; the terminal UI shows it when it closes. A stored
 file that changes while an import is about to replace it stops the import too: it stays, and the others are put back.
 
 On a network folder a file can be replaced and the system still report a failure. When nothing shows which it was, an

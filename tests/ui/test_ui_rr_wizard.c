@@ -3345,7 +3345,8 @@ kept_names_cb(const char* name, void* user) {
     return 0;
 }
 
-/* The user is told which file a failed import could not put back, and which one has what it held. */
+/* The user is told which file a failed import could not put back, and which one has what it held. The list's sidecar is
+ * not put back over the bytes someone wrote, so it is the one more of the message. */
 static void
 failed_reimport_names_what_it_left(const char* scratch, int files) {
     static const char k_edited[] = "id,mode,name\n100,B,Edited by hand\n";
@@ -3368,13 +3369,17 @@ failed_reimport_names_what_it_left(const char* scratch, int files) {
 
     DSD_MEMSET(&kept, 0, sizeof kept);
     expect("left behind: walked", dsd_dir_list(scratch, kept_names_cb, &kept) == 0);
-    expect_ll("left behind: the kept files", (long long)kept.count, files);
-    /* A sidecar is undone before its list, so of the two it is the one named. */
-    const char* suffix = (files == 1) ? " group.csv" : " group.csv.rr";
-    const int named = strstr(kept.names[0], ".rr.") != NULL ? files == 1 : files != 1;
-    (void)DSD_SNPRINTF(want, sizeof want,
-                       "The import files could not be written. %s%s was not put back: what it held before is in %s.%s",
-                       again.stem, suffix, kept.names[named], (files == 1) ? "" : " (1 more: see the log.)");
+    expect_ll("left behind: the kept files", (long long)kept.count, 2);
+    dsd_stat_t st;
+    (void)DSD_SNPRINTF(want, sizeof want, "%s.rr", again.group_path);
+    expect("left behind: the changed list is no import's", files == 2 || dsd_stat_path(want, &st) != 0);
+    /* A list is undone before its sidecar, so of the two it is the one named. */
+    const int named = strstr(kept.names[0], ".rr.") != NULL ? 1 : 0;
+    (void)DSD_SNPRINTF(
+        want, sizeof want,
+        "The import files could not be written. %s group.csv was not put back: what it held before is in "
+        "%s. (1 more: see the log.)",
+        again.stem, kept.names[named]);
     expect("left behind: the message", strcmp(rr_wizard_core_error_text(again.c.core), want) == 0);
     for (int i = 0; i < kept.count && i < 2; i++) {
         char path[DSD_TEST_PATH_MAX];
@@ -3440,28 +3445,33 @@ test_failed_import_says_whose_file_is_left(void) {
     dsd_app_import_stop_for_test(NULL);
     DSD_MEMSET(&kept, 0, sizeof kept);
     expect("whose: walked", dsd_dir_list(scratch, kept_names_cb, &kept) == 0);
-    expect_ll("whose: one kept file", (long long)kept.count, 1);
-    (void)DSD_SNPRINTF(want, sizeof want, "%s group.csv may or may not have been replaced: look at it and at %s.",
-                       ic.stem, kept.names[0]);
+    expect_ll("whose: the kept list and its sidecar", (long long)kept.count, 2);
+    const int named = strstr(kept.names[0], ".rr.") != NULL ? 1 : 0;
+    (void)DSD_SNPRINTF(want, sizeof want,
+                       "%s group.csv may or may not have been replaced: look at it and at %s. (1 more: see the log.)",
+                       ic.stem, kept.names[named]);
     expect("whose: the kept one was changed", strcmp(rr_wizard_core_error_text(ic.c.core), want) == 0);
-    expect("whose: kept path", dsd_test_path_join(path, sizeof path, scratch, kept.names[0]) == 0);
-    expect("whose: it is still there", remove(path) == 0);
+    for (int i = 0; i < 2; i++) {
+        expect("whose: kept path", dsd_test_path_join(path, sizeof path, scratch, kept.names[i]) == 0);
+        expect("whose: it is still there", remove(path) == 0);
+    }
     imp_case_close(&ic);
 }
 
 static void
 test_failed_reimport_names_what_it_left(void) {
     static imp_case first;
-    if (!imp_case_open(&first)) {
-        return;
+    for (int files = 1; files <= 2; files++) {
+        if (!imp_case_open(&first)) {
+            return;
+        }
+        expect("left behind: first import", rr_wizard_core_import_now(first.c.core) == 0);
+        imp_case_close_keep_files(&first);
+        failed_reimport_names_what_it_left(first.scratch, files);
+        imp_remove_pair(&first, " group.csv");
+        imp_remove_pair(&first, " chan.csv");
+        expect_scratch_removed(first.scratch);
     }
-    expect("left behind: first import", rr_wizard_core_import_now(first.c.core) == 0);
-    imp_case_close_keep_files(&first);
-    failed_reimport_names_what_it_left(first.scratch, 1);
-    failed_reimport_names_what_it_left(first.scratch, 2);
-    imp_remove_pair(&first, " group.csv");
-    imp_remove_pair(&first, " chan.csv");
-    expect_scratch_removed(first.scratch);
 }
 
 /* A file edited while its refresh fetches (by hand, or by the running session's

@@ -461,61 +461,109 @@ import_left_add(dsd_app_import_left* left, import_slot* slot, int untold) {
     slot->backup[0] = '\0'; /* the user's to recover */
 }
 
+/* What a path has once the move into it is undone. */
+typedef enum {
+    IMPORT_UNDONE = 0, /* what the install found there */
+    IMPORT_OURS_LEFT,  /* the import's own file, which would not go */
+    IMPORT_THEIRS,     /* what someone else put or wrote there, or may have */
+} import_undo;
+
 /* Undo the move into @p slot's path where nothing was. */
-static void
+static import_undo
 import_slot_take_out(import_slot* slot, dsd_app_import_left* left) {
-    if (slot->taken || dsd_path_exists_nofollow(slot->final_path) == 0) {
-        return;
+    if (dsd_path_exists_nofollow(slot->final_path) == 0) {
+        return IMPORT_UNDONE;
+    }
+    if (slot->taken) {
+        return IMPORT_THEIRS;
     }
     const int ours = slot->installed && import_slot_arrived(slot);
-    if (!ours || import_file_remove(slot->final_path) != 0) {
-        import_left_add(left, slot, !ours);
+    if (ours && import_file_remove(slot->final_path) == 0) {
+        return IMPORT_UNDONE;
     }
+    import_left_add(left, slot, !ours);
+    return ours ? IMPORT_OURS_LEFT : IMPORT_THEIRS;
 }
 
 /* Undo the move over the file @p slot kept aside: only the installed file is replaced, and only by the kept one. */
-static void
+static import_undo
 import_slot_put_back(import_slot* slot, dsd_app_import_left* left) {
     const int ours = slot->installed && import_slot_arrived(slot);
     if (!ours && import_path_is(slot->final_path, &slot->kept)) {
-        return; /* the move did not happen */
+        return IMPORT_UNDONE; /* the move did not happen */
     }
     if (ours && import_path_is(slot->backup, &slot->aside)) {
         IMPORT_STOP(DSD_APP_IMPORT_STOP_RENAME, slot->backup, slot->final_path);
         if (dsd_replace_file_with_temp(slot->backup, slot->final_path) == 0
             || import_path_is(slot->final_path, &slot->aside)) {
             slot->backup[0] = '\0';
-            return;
+            return IMPORT_UNDONE;
         }
     }
     import_left_add(left, slot, !import_path_is(slot->backup, &slot->aside));
+    return ours ? IMPORT_OURS_LEFT : IMPORT_THEIRS;
 }
 
-/* Put every path a move was begun for back as it was. */
+static import_undo
+import_slot_undo(import_slot* slot, dsd_app_import_left* left) {
+    if (!slot->tried) {
+        /* Not reached. Nothing was there, and by now someone's file may be. */
+        const int appeared = slot->backup[0] == '\0' && dsd_path_exists_nofollow(slot->final_path) != 0;
+        return appeared ? IMPORT_THEIRS : IMPORT_UNDONE;
+    }
+    IMPORT_STOP(DSD_APP_IMPORT_STOP_UNDO, slot->final_path, slot->backup);
+    return (slot->backup[0] == '\0') ? import_slot_take_out(slot, left) : import_slot_put_back(slot, left);
+}
+
+/* Undo a CSV and then its sidecar, which has to be the one of the file that is there: an import's file with none is in no
+   list, and someone's own file with one would pass for an import, to be replaced by the next refresh. */
+static void
+import_pair_roll_back(import_slot* side, import_slot* csv, dsd_app_import_left* left) {
+    const int held = csv->backup[0] != '\0';
+    const import_undo csv_has = import_slot_undo(csv, left);
+    if (!side->tried) {
+        return;
+    }
+    if (csv_has == IMPORT_UNDONE) {
+        (void)import_slot_undo(side, left);
+        return;
+    }
+    if (csv_has == IMPORT_THEIRS) {
+        IMPORT_STOP(DSD_APP_IMPORT_STOP_UNDO, side->final_path, side->backup);
+        (void)import_slot_take_out(side, left);
+    }
+    /* The sidecar of the file that was kept aside stays beside it. One that had no CSV before goes. */
+    if (held && side->backup[0] != '\0') {
+        import_left_add(left, side, 0);
+    }
+}
+
+/* Put every path a move was begun for back as it was. The slots are pairs, a sidecar before its CSV. */
 static void
 import_slots_roll_back(import_slot* slots, size_t count, dsd_app_import_left* left) {
-    for (size_t i = count; i-- > 0U;) {
-        if (!slots[i].tried) {
-            continue;
-        }
-        IMPORT_STOP(DSD_APP_IMPORT_STOP_UNDO, slots[i].final_path, slots[i].backup);
-        if (slots[i].backup[0] == '\0') {
-            import_slot_take_out(&slots[i], left);
-        } else {
-            import_slot_put_back(&slots[i], left);
-        }
+    for (size_t i = count / 2U; i-- > 0U;) {
+        import_pair_roll_back(&slots[2U * i], &slots[(2U * i) + 1U], left);
     }
+}
+
+/* Whether @p slot's path still has the file that was kept of it, or nothing was. Told by size and time: an edit of the same
+   length within one tick of the file system's clock is missed. Comparing the bytes would read every file twice while the
+   decoder waits. */
+static int
+import_slot_unchanged(import_slot* slot) {
+    errno = 0;
+    if (slot->backup[0] == '\0' || import_path_is(slot->final_path, &slot->kept)) {
+        return 1;
+    }
+    slot->tried = errno == ELOOP; /* a link may lead to the kept file, which then has to stay */
+    return 0;
 }
 
 /* Move @p slot's staged file to its path. Where nothing was, nothing may be: a file another program put there since is not
    replaced, as nothing of it was kept. Nor is one saved over since it was kept. */
 static int
 import_slot_move_in(import_slot* slot) {
-    /* Told by size and time: an edit of the same length within one tick of the file system's clock is missed. Comparing the
-       bytes would read every file twice while the decoder waits. */
-    errno = 0;
-    if (slot->backup[0] != '\0' && !import_path_is(slot->final_path, &slot->kept)) {
-        slot->tried = errno == ELOOP; /* a link may lead to the kept file, which then has to stay */
+    if (!import_slot_unchanged(slot)) {
         return -1;
     }
     int left = 0; /* the staged name is still there too: the clean-up's to remove */
@@ -553,6 +601,13 @@ import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_
        still finds nothing kept for its path, and is not replaced. */
     for (size_t i = 0; i < count / 2U; i++) {
         if (dsd_app_import_path_conflicts(files[i].path, files[i].prov->sid, files[i].prov->site_ids)) {
+            return -1;
+        }
+    }
+    /* All of them before the first move: a list someone saved meanwhile is refused with its sidecar untouched. */
+    for (size_t i = 0; i < count; i++) {
+        if (!import_slot_unchanged(&slots[i])) {
+            import_slots_roll_back(slots, count, left);
             return -1;
         }
     }
@@ -602,7 +657,9 @@ dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_i
     const char* paths[DSD_APP_IMPORT_INSTALL_MAX] = {NULL};
     for (size_t i = 0; rc == 0 && i < count; i++) {
         paths[i] = files[i].path;
-        rc = import_stage_file(&files[i], &slots[2U * i], &slots[(2U * i) + 1U]);
+        /* The sidecar's slot first: it is moved in before its CSV and taken out after it. A program killed in between
+           leaves a sidecar alone, which takes no name, never a CSV that no list shows. */
+        rc = import_stage_file(&files[i], &slots[(2U * i) + 1U], &slots[2U * i]);
     }
     dsd_file_lock* claim = NULL;
     if (rc == 0 && import_claim(paths, count, &claim) != 0) {

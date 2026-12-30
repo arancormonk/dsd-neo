@@ -99,13 +99,15 @@ typedef struct {
  * Every file is first written through a private temp sibling, synced (binary: the generator's '\n' stays '\n' on
  * Windows). Then, under the managed-file lock (<dsd-neo/core/managed_file.h>), so it never lands inside the decoder's
  * check and rewrite of the same group list, what each path holds is kept aside and the new files are moved in. When
- * any step fails, every path is put back as it was: a re-import that fails leaves the import it would have replaced. A path
+ * any step fails, every path is put back as it was: a re-import that fails leaves the import it would have replaced. A
+ * sidecar goes in before its CSV and is put back after it, so a program killed in between leaves no CSV without one. A path
  * that holds anything but a regular file (a link, a folder), that dsd_app_import_path_conflicts() with the file's
  * sidecar, or whose file changed since it was kept aside, is such a failure. The paths name different files.
  *
  * Putting back touches only what is still the installed file: the same file object, size, time and content. A file someone
  * edited or put there meanwhile stays, and so does the kept one of what the path held before; the log and @p left name
- * both, as they do when putting back fails.
+ * both, as they do when putting back fails. The sidecar that is there afterwards is the CSV's: someone else's bytes have
+ * none, and what the sidecar's path held is kept beside them; an installed CSV that will not go keeps its own.
  * @param left Optional. Receives what a failure could not put back; zero-filled otherwise.
  * @return 0 when all are in place; DSD_APP_IMPORT_NOT_NOW, with nothing changed; -1 when not, with nothing changed but
  * what @p left says (also for a NULL @p files, a
@@ -149,7 +151,7 @@ int dsd_app_import_replace_checked(const char* path, const char* text, size_t le
 /**
  * @brief Make a step of the next dsd_app_import_install() calls fail: -1 (the default) none, n >= 0 the (n+1)-th. The
  * steps of an install of N files, in order: CSV and sidecar staged for each (2N), what each path holds kept aside (2N),
- * each moved in (2N).
+ * each moved in, a sidecar before its CSV (2N).
  */
 void dsd_app_import_fail_step_for_test(int n);
 
