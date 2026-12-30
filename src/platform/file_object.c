@@ -30,20 +30,22 @@ dsd_file_mark_same(const dsd_file_mark_t* a, const dsd_file_mark_t* b) {
 
 int
 dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
-    dsd_file_mark_t mark;
-    const int rc = dsd_path_file_mark(path, out ? &mark : NULL);
-    if (out) {
-        *out = mark.identity;
+    if (out == NULL) {
+        return dsd_path_file_mark(path, NULL);
     }
+    dsd_file_mark_t mark;
+    const int rc = dsd_path_file_mark(path, &mark);
+    *out = mark.identity;
     return rc;
 }
 
 int
 dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out) {
-    dsd_file_mark_t mark;
-    const int rc = dsd_file_stream_mark(fp, out ? &mark : NULL);
-    if (out) {
-        *out = mark.identity;
+    if (out == NULL) {
+        return dsd_file_stream_mark(fp, NULL);
     }
+    dsd_file_mark_t mark;
+    const int rc = dsd_file_stream_mark(fp, &mark);
+    *out = mark.identity;
     return rc;
 }
