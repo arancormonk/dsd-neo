@@ -11,7 +11,6 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,23 +29,26 @@ void tidy_host_fail_open(const char* end, int error);
 void tidy_host_before_open(const char* end, void (*hook)(void));
 /** Paths that end in @p end cannot be removed, with @p error; NULL: all can. */
 void tidy_host_fail_remove(const char* end, int error);
-/** What is at paths that end in @p end cannot be told, with @p error; NULL: all can. */
+/** What is at paths that end in @p end cannot be told, with @p error; NULL: all can. In the same way what a name is of,
+ * a file by its size and time, and the names in a folder, of which some were given by then. */
 void tidy_host_fail_object(const char* end, int error);
+void tidy_host_fail_type(const char* end, int error);
+void tidy_host_fail_mark(const char* end, int error);
+void tidy_host_fail_list(const char* end, int error);
 /** The upload asks this for each file: whether it is uploaded. It is asked last before the looks at a file that is
  * about to go, so a case changes that file here. NULL: none is. */
 void tidy_host_uploads(int (*holds)(const char* path));
-/** The time of day, in seconds since the Unix epoch; 0: the real one. The other clock stands still, and is @p seconds
- * further from now on. */
-void tidy_host_now(int64_t seconds);
-void tidy_host_later(uint64_t seconds);
+/** The clock stands still, and is @p ms further from now on; -1: it is the real one. */
+void tidy_host_later(int64_t ms);
 
-/* dsd_fopen_existing_regular_file(), dsd_remove_file(), dsd_path_object(), dsd_rdio_upload_holds(), dsd_realtime_time()
-   and dsd_realtime_mono_ns() as the code under test calls them. */
+/* What the code under test calls in the place of the functions that tests/CMakeLists.txt names. */
 FILE* test_open(const char* path, const char* mode);
 int test_remove(const char* path);
 int test_path_object(const char* path, dsd_file_object_t* out);
+int test_path_type(const char* path, dsd_path_type* out_type);
+int test_path_mark(const char* path, dsd_file_mark_t* out);
+int test_list_all(const char* dir, dsd_dir_list_cb cb, void* user);
 int test_upload_holds(const char* path);
-time_t test_time(void);
 uint64_t test_mono_ns(void);
 
 #ifdef __cplusplus

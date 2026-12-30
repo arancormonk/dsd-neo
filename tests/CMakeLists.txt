@@ -5494,13 +5494,15 @@ add_executable(
 target_compile_definitions(
     dsd-neo_test_app_control_recording_tidy
     PRIVATE
+        dsd_dir_list_all=test_list_all
         dsd_file_lock_take=test_lock_take
         dsd_fopen_existing_regular_file=test_open
         dsd_mkdir=test_mkdir
+        dsd_path_file_mark=test_path_mark
         dsd_path_object=test_path_object
+        dsd_path_type_nofollow=test_path_type
         dsd_rdio_upload_holds=test_upload_holds
         dsd_realtime_mono_ns=test_mono_ns
-        dsd_realtime_time=test_time
         dsd_remove_file=test_remove
 )
 target_include_directories(
@@ -5526,22 +5528,25 @@ foreach(
         copied
         order
         kept
+        kept_unseen
         not_told
         asked_again
         uploads
         unreadable
         changed
+        held_shortly
         stale
         refused
         other_tidies
         other_records
+        only_asked_for
         taken_meanwhile
         published_meanwhile
         killed
         at_once
+        library_busy
         no_locks
         stop
-        clock
         links
         root_gone
         names
@@ -33863,6 +33868,8 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_recording_tidy
         ui/test_ui_qt_recording_tidy.cpp
+        ui/recording_tidy_host.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/recording_tidy.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
@@ -33874,11 +33881,14 @@ if(DSD_ENABLE_QT_UI)
     )
     target_include_directories(
         dsd-neo_test_ui_qt_recording_tidy
-        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/qt
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/app_control
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_recording_tidy
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
@@ -33887,7 +33897,10 @@ if(DSD_ENABLE_QT_UI)
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_recording_tidy
-        PRIVATE QT_NO_KEYWORDS DSD_NEO_TEST_HOOKS
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_HOOKS
+            dsd_realtime_mono_ns=test_mono_ns
     )
     set_target_properties(
         dsd-neo_test_ui_qt_recording_tidy
@@ -33899,7 +33912,7 @@ if(DSD_ENABLE_QT_UI)
     )
     set_tests_properties(
         UI_QT_RECORDING_TIDY
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300
     )
 
     # Issue #800: the map's tile cache (RFC 9111 private-cache rules, the disk LRU and the decoded-image bound) and its

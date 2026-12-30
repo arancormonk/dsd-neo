@@ -29,12 +29,16 @@
 #undef dsd_fopen_existing_regular_file
 #undef dsd_remove_file
 #undef dsd_path_object
-#undef dsd_realtime_time
+#undef dsd_path_type_nofollow
+#undef dsd_path_file_mark
+#undef dsd_dir_list_all
 #undef dsd_realtime_mono_ns
 FILE* dsd_fopen_existing_regular_file(const char* path, const char* mode);
 int dsd_remove_file(const char* path);
 int dsd_path_object(const char* path, dsd_file_object_t* out);
-time_t dsd_realtime_time(void);
+int dsd_path_type_nofollow(const char* path, dsd_path_type* out_type);
+int dsd_path_file_mark(const char* path, dsd_file_mark_t* out);
+int dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user);
 uint64_t dsd_realtime_mono_ns(void);
 
 /* A step that fails for some paths. */
@@ -46,11 +50,13 @@ typedef struct {
 static failing g_open;
 static failing g_remove;
 static failing g_object;
+static failing g_type;
+static failing g_mark;
+static failing g_list;
 static failing g_hooked;
 static void (*g_before_open)(void);
 static int (*g_uploads)(const char* path);
-static int64_t g_now;
-static uint64_t g_later;
+static int64_t g_later_ms;
 
 void
 tidy_host_share(const char* config) {
@@ -139,18 +145,28 @@ tidy_host_fail_object(const char* end, int error) {
 }
 
 void
+tidy_host_fail_type(const char* end, int error) {
+    set_failing(&g_type, end, error);
+}
+
+void
+tidy_host_fail_mark(const char* end, int error) {
+    set_failing(&g_mark, end, error);
+}
+
+void
+tidy_host_fail_list(const char* end, int error) {
+    set_failing(&g_list, end, error);
+}
+
+void
 tidy_host_uploads(int (*holds)(const char* path)) {
     g_uploads = holds;
 }
 
 void
-tidy_host_now(int64_t seconds) {
-    g_now = seconds;
-}
-
-void
-tidy_host_later(uint64_t seconds) {
-    g_later = seconds * UINT64_C(1000000000);
+tidy_host_later(int64_t ms) {
+    g_later_ms = ms;
 }
 
 FILE*
@@ -174,22 +190,36 @@ test_path_object(const char* path, dsd_file_object_t* out) {
 }
 
 int
+test_path_type(const char* path, dsd_path_type* out_type) {
+    return fails(&g_type, path) ? -1 : dsd_path_type_nofollow(path, out_type);
+}
+
+int
+test_path_mark(const char* path, dsd_file_mark_t* out) {
+    return fails(&g_mark, path) ? -1 : dsd_path_file_mark(path, out);
+}
+
+int
+test_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
+    const int rc = dsd_dir_list_all(dir, cb, user);
+    return fails(&g_list, dir) ? -1 : rc;
+}
+
+int
 test_upload_holds(const char* path) {
     return g_uploads != NULL ? g_uploads(path) : 0;
 }
 
-time_t
-test_time(void) {
-    return g_now != 0 ? (time_t)g_now : dsd_realtime_time();
-}
-
-/* It stands still, so that no case depends on how long anything takes, and an hour ahead of the real one: what the code
-   under test waits for has to come before it gives up. */
+/* An hour ahead of the real one while it stands still: what the code under test waits for has to come before it gives
+   up, however slow the machine is. */
 uint64_t
 test_mono_ns(void) {
     static uint64_t start_ns;
+    if (g_later_ms < 0) {
+        return dsd_realtime_mono_ns();
+    }
     if (start_ns == 0U) {
         start_ns = dsd_realtime_mono_ns() + UINT64_C(3600000000000);
     }
-    return start_ns + g_later;
+    return start_ns + ((uint64_t)g_later_ms * 1000000U);
 }

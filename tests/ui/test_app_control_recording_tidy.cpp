@@ -45,7 +45,7 @@ using Answer = dsd_app_tidy_answer;
 /* When everything here happens. */
 constexpr std::int64_t kNow = 1790000000;
 constexpr const char* kSystem = "0a0b0c0d-0000-4000-8000-000000000001";
-constexpr const char* kOldTemp = "TEMP_20260921_010203_00000000000000AA_1.wav";
+constexpr const char* kOldTemp = "TEMP_20260921_010203_00000000000000AA_1";
 
 int run(int argc, char** argv);
 std::string g_word; /* the second program's last argument */
@@ -60,6 +60,12 @@ root() {
 std::string
 at(const std::string& name) {
     return root() + "/" + name;
+}
+
+/* The recording @p name, which is given without its ending everywhere here. */
+std::string
+wav(const std::string& name) {
+    return at(name) + ".wav";
 }
 
 std::string
@@ -112,8 +118,8 @@ journal(const std::string& folder, const std::string& text) {
 /* The recording @p file of 1,000 bytes in @p folder, which began @p age seconds ago. */
 void
 record(const std::string& folder, const std::string& file, std::int64_t age, std::size_t size = 1000) {
-    put_file(at(folder) + "/" + file, size, kNow - age);
-    journal(folder, line_of(std::to_string(std::hash<std::string>()(folder + "/" + file)), file, kNow - age));
+    put_file(wav(folder + "/" + file), size, kNow - age);
+    journal(folder, line_of(std::to_string(std::hash<std::string>()(folder + "/" + file)), file + ".wav", kNow - age));
 }
 
 /* "1" to "5" in @p folder, "1" the oldest, 1,000 seconds apart, the last one two hours old. */
@@ -152,6 +158,11 @@ left(const std::string& folder) {
                                           || name == "recordings.lock";
                                }),
                 names.end());
+    for (std::string& name : names) {
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".wav") == 0) {
+            name.resize(name.size() - 4);
+        }
+    }
     return joined(&names);
 }
 
@@ -193,7 +204,6 @@ begin() {
     make_dir(std::string(host_dir()) + "/data");
     make_dir(root());
     make_library();
-    tidy_host_now(kNow);
 }
 
 void
@@ -314,32 +324,61 @@ case_counted() {
     }() + "_7";
     make("A");
     make_dir(at("A/sub"));
-    for (const char* const file : {"plain", "sub/inner", "twice", "again", "late", "torn", "v2", "other-type", "no-id",
-                                   "Zo\xC3\xAB \xF0\x9F\x93\xBB", "unnamed.wav", "plain.json", "blank", "start"}) {
+    for (const char* const file : {"plain.wav",
+                                   "sub/inner.WAV",
+                                   "twice.wav",
+                                   "again.wav",
+                                   "late.wav",
+                                   "torn.wav",
+                                   "v2.wav",
+                                   "discarded.wav",
+                                   "no-id.wAv",
+                                   "Zo\xC3\xAB \xF0\x9F\x93\xBB.wav",
+                                   "unnamed.wav",
+                                   "plain.wav.json",
+                                   "wav",
+                                   "start.wav",
+                                   "other.mp3",
+                                   "TEMP_20260921_010203_00000000000000AA_1.wav",
+                                   "TEMP_20260921_010203_00000000000000AA_12",
+                                   "TEMP_20260921_010203_00000000000000AA_.wav",
+                                   "TEMP_20260921_010203_00000000000000aa_5",
+                                   "TEMP_2026092_010203_00000000000000AA_1",
+                                   "TEMP_20260921_010203_00000000000000AA_1.mp3",
+                                   "TEMP_20260921_010203_00000000000000AA_1_2",
+                                   "temp_20260921_010203_00000000000000AA_6"}) {
         put_file(at("A/") + file, 1000, kNow - 9000);
     }
-    put_file(at("outside"), 1000, kNow - 9000);
-    for (const std::string& temp :
-         {std::string(kOldTemp), std::string("TEMP_20260921_010203_00000000000000AA_12"), own, own + "8.wav",
-          std::string("TEMP_20260921_010203_00000000000000AA_.wav"),
-          std::string("TEMP_20260921_010203_00000000000000aa_5"), std::string("TEMP_2026092_010203_00000000000000AA_1"),
-          std::string("TEMP_20260921_010203_00000000000000AA_1.mp3"),
-          std::string("TEMP_20260921_010203_00000000000000AA_1_2"),
-          std::string("temp_20260921_010203_00000000000000AA_6")}) {
-        put_file(at("A/") + temp, 1000, kNow - 9000);
+    put_file(at("A/") + own, 1000, kNow - 9000);
+    put_file(at("A/") + own + "8.wav", 1000, kNow - 9000);
+    put_file(wav("outside"), 1000, kNow - 9000);
+    std::string lines;
+    int id = 0;
+    for (const std::string& file :
+         {std::string("plain.wav"), std::string("sub/inner.WAV"), std::string("never-there.wav"),
+          std::string("Zo\xC3\xAB \\ud83d\\udcfb.wav"), std::string("late.wav"), std::string("again.wav"),
+          /* Not in the folder, no file, or not named as a recording is: */
+          std::string("../outside.wav"), std::string("./start.wav"), std::string("sub//inner.WAV"), wav("outside"),
+          std::string("sub\\\\inner.WAV"), std::string("C:start.wav"), std::string("sub"), std::string(),
+          std::string("start.wav\\u0000"), std::string("start\\ud83d.wav"), std::string("wav"), std::string(".wav"),
+          std::string("other.mp3"), own + "8.wav", std::string("recordings.jsonl"), std::string("folder.json"),
+          std::string("recordings.lock")}) {
+        id++;
+        lines += line_of(std::to_string(id), file, 1) + (id % 4 == 0 ? "not json\n\n" : "");
     }
-    journal("A", line_of("1", "plain", 1) + "not json\n" + line_of("2", "sub/inner", 1) + "\n"
-                     + line_of("3", "never-there", 1) + line_of("4", "twice", 1) + line_of("4", "again", 1)
-                     + line_of("22", "again", 2) + line_of("5", "../outside", 1) + line_of("6", "./start", 1)
-                     + line_of("7", "sub//inner", 1) + line_of("8", at("outside"), 1) + line_of("9", "sub\\\\inner", 1)
-                     + line_of("10", "C:start", 1) + line_of("11", "", 1) + line_of("12", "sub", 1)
-                     + line_of("13", "start\\u0000", 1) + line_of("14", "start\\ud83d", 1) + line_of("15", own, 1)
-                     + R"({"v":2,"type":"publish","id":"16","file":"v2","start":1})" + "\n"
-                     + R"({"v":1,"type":"discard","id":"17","file":"other-type","start":1})" + "\n"
-                     + R"({"v":1.0,"type":"publish","id":null,"file":"no-id","start":"x"})" + "\n"
-                     + R"({"v":1,"type":"publish","id":"18","file":7})" + "\n" + std::string(std::size_t{3} << 20, 'x')
-                     + "\n" + line_of("19", "Zo\xC3\xAB \\ud83d\\udcfb", 1) + line_of("20", "late", 1)
-                     + R"({"v":1,"type":"publish","id":"21","file":"torn","start":1})");
+    /* The last line of an id counts, however long it is. */
+    lines += line_of("a", "twice.wav", 1);
+    lines += std::string(std::size_t{3} << 20, ' ') + line_of("a", "again.wav", 2);
+    lines += R"({"v":2,"type":"publish","id":"b","file":"v2.wav","start":1})"
+             "\n";
+    lines += R"({"v":1,"type":"discard","id":"c","file":"discarded.wav","start":1})"
+             "\n";
+    lines += R"({"v":1.0,"type":"publish","id":null,"file":"no-id.wAv","start":"x"})"
+             "\n";
+    lines += R"({"v":1,"type":"publish","id":"d","file":7})"
+             "\n";
+    lines += R"({"v":1,"type":"publish","id":"e","file":"torn.wav","start":1})";
+    journal("A", lines);
     /* Folders that are nobody's. */
     int number = 0;
     for (const char* const json : {"", "{", "[]", "{}", R"({"uid":7})", R"({"uid":""})", R"({"uid":"u","x":1e999})"}) {
@@ -348,28 +387,24 @@ case_counted() {
         if (*json != '\0') {
             put_text(at(folder) + "/folder.json", json);
         }
-        put_file(at(folder) + "/x", 1000, 1);
-        journal(folder, line_of("n" + std::to_string(number), "x", 1));
+        record(folder, "x", 9000);
     }
     make_dir(at("nobody 8"));
     make_dir(at("nobody 8/folder.json"));
-    put_file(at("nobody 8/x"), 1000, 1);
-    journal("nobody 8", line_of("n8", "x", 1));
+    record("nobody 8", "x", 9000);
     make("nobody 9");
     put_text(at("nobody 9/folder.json"), std::string(70000, ' '), "ab");
-    put_file(at("nobody 9/x"), 1000, 1);
-    journal("nobody 9", line_of("n9", "x", 1));
+    record("nobody 9", "x", 9000);
     make("no journal");
-    put_file(at("no journal/x"), 1000, 1);
+    put_file(wav("no journal/x"), 1000, 1);
 
-    /* Nine count: eight that may go, and one of the two that this program has unfinished, which its journal names. */
-    tidy(9000, DSD_APP_TIDY_DONE, 0);
-    tidy(8999, DSD_APP_TIDY_DONE, 1);
+    tidy(8000, DSD_APP_TIDY_DONE, 0);
+    tidy(7999, DSD_APP_TIDY_DONE, 1);
     tidy(1, DSD_APP_TIDY_DONE, 7);
     CHECK(left("A/sub").empty() && is_there(at("A/sub"))); /* an empty folder stays */
     Names stay = {own,
-                  own + "8.wav",
-                  "TEMP_20260921_010203_00000000000000AA_.wav",
+                  own + "8",
+                  "TEMP_20260921_010203_00000000000000AA_",
                   "TEMP_20260921_010203_00000000000000aa_5",
                   "TEMP_2026092_010203_00000000000000AA_1",
                   "TEMP_20260921_010203_00000000000000AA_1.mp3",
@@ -378,13 +413,15 @@ case_counted() {
                   "twice",
                   "torn",
                   "v2",
-                  "other-type",
-                  "unnamed.wav",
-                  "plain.json",
-                  "blank",
-                  "start"};
+                  "discarded",
+                  "unnamed",
+                  "plain.wav.json",
+                  "wav",
+                  "start",
+                  "other.mp3"};
     CHECK(left("A") == joined(&stay));
-    CHECK(is_there(at("outside")) && is_there(at("A/recordings.jsonl")));
+    CHECK(is_there(wav("outside")) && is_there(at("A/recordings.jsonl")) && is_there(at("A/recordings.lock")));
+    CHECK(is_there(at("A") + "/folder.json"));
     for (int i = 1; i <= 9; ++i) {
         CHECK(left("nobody " + std::to_string(i)) == "x");
     }
@@ -400,9 +437,9 @@ case_copied() {
     make("A");
     make("B");
     for (const char* const folder : {"A", "B"}) {
-        put_file(at(folder) + "/1", 1000, 1);
-        put_file(at(folder) + "/2", 1000, 1);
-        journal(folder, line_of("x-1", "1", 1) + line_of("x-2", "2", 2));
+        put_file(wav(std::string(folder) + "/1"), 1000, 1);
+        put_file(wav(std::string(folder) + "/2"), 1000, 1);
+        journal(folder, line_of("x-1", "1.wav", 1) + line_of("x-2", "2.wav", 2));
     }
     tidy(2000, DSD_APP_TIDY_DONE, 0);
     tidy(1999, DSD_APP_TIDY_DONE, 1);
@@ -454,20 +491,20 @@ case_kept() {
     const std::string elsewhere = std::string(host_dir()) + "/elsewhere";
     make_dir(elsewhere);
     const std::string link = elsewhere + "/link";
-    const bool linked = host_link(at("A/1").c_str(), link.c_str(), 0) != 0;
+    const bool linked = host_link(wav("A/1").c_str(), link.c_str(), 0) != 0;
     const std::string hard = elsewhere + "/hard";
-    const Names forms = {at("A/1"), root() + "/../Call recordings/A/./1", linked ? link : at("A/1"), hard};
+    const Names forms = {wav("A/1"), root() + "/../Call recordings/A/./1.wav", linked ? link : wav("A/1"), hard};
     for (const std::string& form : forms) {
         for (const bool by_system : {true, false}) {
             start_empty();
             make("A");
             record_five("A");
             (void)dsd_remove_file(hard.c_str());
-            if (form == hard && dsd_hard_link(at("A/1").c_str(), hard.c_str()) != 0) {
+            if (form == hard && dsd_hard_link(wav("A/1").c_str(), hard.c_str()) != 0) {
                 continue; /* a file system without them */
             }
             save_systems(by_system ? system_playing(form) : "[]");
-            g_played = by_system ? Names({at("A/none"), "", elsewhere}) : Names({"none", form});
+            g_played = by_system ? Names({wav("A/none"), "", elsewhere}) : Names({"none", form});
             tidy(2100, DSD_APP_TIDY_DONE, 4);
             CHECK(left("A") == "1"); /* it counts: with it nothing more fits into 1,995 */
             g_played.clear();
@@ -481,23 +518,38 @@ case_kept() {
     make("A");
     record_five("A");
     save_systems("[]");
-    /* Nobody can tell which file it is: its name counts, as it is written and as it leads there. */
-    tidy_host_fail_object("/1", EIO);
-    for (const std::string& form : {at("A/1"), root() + "/../Call recordings/A/./1"}) {
-        g_played = {form};
-        tidy(4999, DSD_APP_TIDY_DONE, 1);
-        CHECK(is_there(at("A/1")));
-        record("A", "6", 7000);
-    }
-    tidy_host_fail_object(nullptr, 0);
-    start_empty();
+    /* What stays now is more than the limit by itself, and will not be for ever: the others keep it on their own. */
+    g_played = {wav("A/1"), wav("A/2"), wav("A/3")};
+    tidy(2100, DSD_APP_TIDY_HELD_BACK, 0);
+    tidy(1999, DSD_APP_TIDY_HELD_BACK, 1);
+    CHECK(left("A") == "1 2 3 5");
+    g_played.clear();
+    save_systems(system_playing(wav("A/1")));
+    tidy(500, DSD_APP_TIDY_DONE, 3); /* what a saved system plays stays for good */
+    CHECK(left("A") == "1");
+    return 0;
+}
+
+/* A file that is played, under a name that cannot be looked at, can be any of them. */
+int
+case_kept_unseen() {
+    begin();
+    share();
     make("A");
     record_five("A");
-    /* More than the limit stays: the others keep it by themselves. */
-    g_played = {at("A/1"), at("A/2"), at("A/3")};
-    tidy(2100, DSD_APP_TIDY_DONE, 0);
-    tidy(1999, DSD_APP_TIDY_DONE, 1);
-    CHECK(left("A") == "1 2 3 5");
+    dsd_neo_log_set_tap(keep_log, nullptr);
+    const std::string alias = std::string(host_dir()) + "/alias.wav";
+    for (const bool by_system : {true, false}) {
+        g_log.clear();
+        save_systems(by_system ? system_playing(alias) : "[]");
+        g_played = by_system ? Names() : Names({alias});
+        tidy_host_fail_object("/alias.wav", EIO);
+        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+        CHECK(times_logged(alias) == 1);
+        tidy_host_fail_object(nullptr, 0);
+        tidy(by_system ? 4999 : 1000, DSD_APP_TIDY_DONE, by_system ? 1 : 4); /* it is not there */
+    }
     return 0;
 }
 
@@ -545,14 +597,30 @@ case_asked_again() {
         /* 1: the count; 2: before the first goes; 3: before the second, which plays by then. */
         g_when_asked = [by_system]() {
             if (g_asked == 2 && by_system) {
-                save_systems(system_playing(at("A/2")));
+                save_systems(system_playing(wav("A/2")));
             } else if (g_asked == 3 && !by_system) {
-                g_played = {at("A/2")};
+                g_played = {wav("A/2")};
             }
         };
         tidy(3000, DSD_APP_TIDY_DONE, 3);
         CHECK(left("A") == "2 5");
     }
+    /* A start that comes as late as while the uploads are asked for. */
+    g_when_asked = nullptr;
+    start_empty();
+    save_systems("[]");
+    g_played.clear();
+    make("A");
+    record_five("A");
+    g_uploads = [](const std::string& path) {
+        if (path == wav("A/2")) {
+            g_played = {path};
+        }
+        return false;
+    };
+    tidy(3000, DSD_APP_TIDY_DONE, 3);
+    CHECK(left("A") == "2 5");
+    g_uploads = nullptr;
     /* It has become more than the limit by itself: the others are within it, and none of them goes any more. */
     start_empty();
     save_systems("[]");
@@ -561,10 +629,10 @@ case_asked_again() {
     record_five("A");
     g_when_asked = []() {
         if (g_asked == 3) {
-            g_played = {at("A/2"), at("A/3"), at("A/4")};
+            g_played = {wav("A/2"), wav("A/3"), wav("A/4")};
         }
     };
-    tidy(2100, DSD_APP_TIDY_DONE, 1);
+    tidy(2100, DSD_APP_TIDY_HELD_BACK, 1);
     CHECK(left("A") == "2 3 4 5");
     /* Nobody can tell any more. */
     g_when_asked = []() { g_can_tell = g_asked < 3; };
@@ -588,8 +656,8 @@ case_uploads() {
     share();
     make("A");
     record_five("A");
-    put_file(at("A/") + kOldTemp, 1000, kNow - 90000);
-    g_uploads = [](const std::string& path) { return path == at("A/1") || path == at("A/") + kOldTemp; };
+    put_file(wav(std::string("A/") + kOldTemp), 1000, kNow - 90000);
+    g_uploads = [](const std::string& path) { return path == wav("A/1") || path == wav(std::string("A/") + kOldTemp); };
     tidy(3300, DSD_APP_TIDY_DONE, 3); /* these two count, and "5" is all that fits beside them */
     CHECK(left("A") == std::string("1 5 ") + kOldTemp);
     tidy(2100, DSD_APP_TIDY_HELD_BACK, 0); /* they are over the limit; the last is within it */
@@ -609,21 +677,37 @@ case_unreadable() {
     make("B");
     record_five("A");
     record("B", "x", 90000);
+    make_dir(at("B/sub"));
+    record("B", "sub/y", 80000);
     dsd_neo_log_set_tap(keep_log, nullptr);
-    for (const char* const file : {"B/recordings.jsonl", "B/folder.json"}) {
+    put_file(wav(std::string("B/") + kOldTemp), 1000, kNow);
+
+    const struct {
+        void (*fail)(const char* end, int error);
+        const char* end;
+        std::string logged;
+    } rows[] = {{tidy_host_fail_open, "B/recordings.jsonl", at("B/recordings.jsonl")},
+                {tidy_host_fail_open, "B/folder.json", at("B/folder.json")},
+                {tidy_host_fail_list, "Call recordings", root()},
+                {tidy_host_fail_type, "recordings/B", at("B")},
+                {tidy_host_fail_list, "recordings/B", at("B")},
+                {tidy_host_fail_type, "B/sub", wav("B/sub/y")},
+                {tidy_host_fail_mark, "B/x.wav", wav("B/x")},
+                {tidy_host_fail_mark, "AA_1.wav", wav(std::string("B/") + kOldTemp)}};
+
+    for (const auto& row : rows) {
         g_log.clear();
-        tidy_host_fail_open(file, EACCES);
-        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
-        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
-        tidy(100000, DSD_APP_TIDY_HELD_BACK, 0); /* nobody can tell how much there is */
-        CHECK(times_logged(at(file)) == 1);
-        tidy_host_fail_open(nullptr, 0);
-        tidy(100000, DSD_APP_TIDY_DONE, 0);
-        tidy_host_fail_open(file, EIO);
-        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
-        CHECK(times_logged(at(file)) == 2); /* it could be read in between */
-        tidy_host_fail_open(nullptr, 0);
+        for (const int times : {1, 2}) {
+            row.fail(row.end, EACCES);
+            tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+            tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+            tidy(100000, DSD_APP_TIDY_HELD_BACK, 0); /* nobody can tell how much there is */
+            CHECK(times_logged(row.logged + ": ") == times);
+            row.fail(nullptr, 0);
+            tidy(100000, DSD_APP_TIDY_DONE, 0); /* it can be read again, and is said again the next time */
+        }
     }
+    host_remove(wav(std::string("B/") + kOldTemp).c_str());
     /* Something else is at the journal's name. */
     CHECK(dsd_remove_file((at("B") + "/recordings.jsonl").c_str()) == 0);
     make_dir(at("B/recordings.jsonl"));
@@ -644,7 +728,7 @@ void
 change_first(const std::function<void()>& change) {
     g_changed = false;
     g_uploads = [change](const std::string& path) {
-        if (!g_changed && path == at("A/1")) {
+        if (!g_changed && path == wav("A/1")) {
             g_changed = true;
             change();
         }
@@ -669,29 +753,43 @@ case_changed() {
         CHECK(left("A") == expected);
     };
     /* Somebody works on it: it stays, counts as it is now, and the next go. */
-    again([]() { put_file(at("A/1"), 1000, kNow); }, "1 4 5");
-    again([]() { put_text(at("A/1"), "more", "ab"); }, "1 4 5");
+    again([]() { put_file(wav("A/1"), 1000, kNow); }, "1 4 5");
+    again([]() { put_text(wav("A/1"), "more", "ab"); }, "1 4 5");
+    again(
+        []() { /* another one, of the same size and time */
+               const std::string other = std::string(host_dir()) + "/other";
+               put_file(other, 1000, kNow - 11200);
+               CHECK(dsd_replace_file_with_temp(other.c_str(), wav("A/1").c_str()) == 0);
+        },
+        "1 4 5");
     /* Removed by hand, and others with it: what is left is within the limit. */
-    again([]() { CHECK(dsd_remove_file(at("A/1").c_str()) == 0); }, "2 3 4 5");
+    again([]() { CHECK(dsd_remove_file(wav("A/1").c_str()) == 0); }, "2 3 4 5");
     again(
         []() {
-            CHECK(dsd_remove_file(at("A/1").c_str()) == 0);
-            CHECK(dsd_remove_file(at("A/4").c_str()) == 0);
+            CHECK(dsd_remove_file(wav("A/1").c_str()) == 0);
+            CHECK(dsd_remove_file(wav("A/4").c_str()) == 0);
         },
         "2 3 5");
     /* It is a folder by now, which is not looked into. */
     again(
         []() {
-            CHECK(dsd_remove_file(at("A/1").c_str()) == 0);
-            make_dir(at("A/1"));
-            put_text(at("A/1/x"), "x");
+            CHECK(dsd_remove_file(wav("A/1").c_str()) == 0);
+            make_dir(wav("A/1"));
+            put_text(wav("A/1") + "/x", "x");
         },
         "2 3 4 5");
-    CHECK(is_there(at("A/1/x")));
+    CHECK(is_there(wav("A/1") + "/x"));
+    /* It is all there is, and too much: it can go the next time. */
+    start_empty();
+    make("A");
+    record("A", "1", 9000);
+    change_first([]() { put_text(wav("A/1"), "more", "ab"); });
+    tidy(500, DSD_APP_TIDY_HELD_BACK, 0);
+    tidy(500, DSD_APP_TIDY_DONE, 1);
     /* The folder is the user's own now. */
     again(
         []() {
-            CHECK(dsd_remove_file((at("A") + "/folder.json").c_str()) == 0 && dsd_remove_file(at("A/1").c_str()) == 0);
+            CHECK(dsd_remove_file((at("A") + "/folder.json").c_str()) == 0 && dsd_remove_file(wav("A/1").c_str()) == 0);
         },
         "2 3 4 5");
     return 0;
@@ -708,13 +806,44 @@ case_stale() {
     g_stop = []() {
         if (g_asked == 1) {
             g_stop = nullptr;
-            CHECK(dsd_remove_file(at("A/3").c_str()) == 0 && dsd_remove_file(at("A/4").c_str()) == 0);
-            tidy_host_later(3600);
+            CHECK(dsd_remove_file(wav("A/3").c_str()) == 0 && dsd_remove_file(wav("A/4").c_str()) == 0);
+            tidy_host_later(3600000);
         }
         return false;
     };
     tidy(4200, DSD_APP_TIDY_DONE, 0);
     CHECK(left("A") == "1 2 5");
+    return 0;
+}
+
+/* A folder is held for removals right after each other in it, but not for long. */
+int
+case_held_shortly() {
+    begin();
+    share();
+    static int asked;
+    for (const int later : {0, 40, 60}) {
+        static int ms;
+        ms = later;
+        start_empty();
+        make("A");
+        record_five("A");
+        tidy_host_later(0);
+        asked = 0;
+        g_uploads = [](const std::string& path) {
+            if (path == wav("A/1")) {
+                tidy_host_later(ms);
+                host_before_lock([]() { asked++; });
+            }
+            return false;
+        };
+        tidy(4000, DSD_APP_TIDY_DONE, 2);
+        CHECK(asked == (later > 50 ? 1 : 0));
+        host_before_lock(nullptr);
+        dsd_app_recording_hold* hold = nullptr; /* and is free after that */
+        CHECK(dsd_app_recording_folder_hold(at("A").c_str(), &hold) == DSD_APP_RECORDING_LOCKED);
+        dsd_app_recording_hold_release(&hold);
+    }
     return 0;
 }
 
@@ -725,11 +854,11 @@ case_refused() {
     make("A");
     record_five("A");
     dsd_neo_log_set_tap(keep_log, nullptr);
-    tidy_host_fail_remove("/1", EACCES);
+    tidy_host_fail_remove("/1.wav", EACCES);
     tidy(4000, DSD_APP_TIDY_DONE, 2);
-    CHECK(left("A") == "1 4 5" && times_logged(at("A/1")) == 1);
+    CHECK(left("A") == "1 4 5" && times_logged(wav("A/1")) == 1);
     tidy(2100, DSD_APP_TIDY_DONE, 2);
-    CHECK(left("A") == "1" && times_logged(at("A/1")) == 1);
+    CHECK(left("A") == "1" && times_logged(wav("A/1")) == 1);
     tidy(500, DSD_APP_TIDY_HELD_BACK, 0);
     tidy_host_fail_remove(nullptr, 0);
     tidy(500, DSD_APP_TIDY_DONE, 1);
@@ -801,66 +930,106 @@ case_other_records() {
     make("B");
     dsd_test_process* const second = start_second("record");
     share();
-    /* B: two old ones, one that is an hour old to the second, one that is not yet, and one from a clock that is ahead.
-       */
-    record("B", "old1", 9000);
-    record("B", "old2", 8000);
-    record("B", "hour", 3600);
-    record("B", "young", 3599);
-    record("B", "ahead", -500);
-    put_file(at("B/") + kOldTemp, 1000, kNow - 90000);
-    record("A", "young", 3700);
-    record("A", "newest", 10);
+    record("B", "old", 900000);
+    record("B", "young", 10);
+    put_file(wav(std::string("B/") + kOldTemp), 1000, kNow - 90000);
+    record("A", "1", 3700);
+    record("A", "2", 5);
     set_mark("begin");
     await_mark("records");
     CHECK(dsd_app_recording_folder_held_here(at("B").c_str()) == 0);
-    /* The unfinished one does not count, so these are 7,000. */
-    tidy(7000, DSD_APP_TIDY_DONE, 0);
-    tidy(6999, DSD_APP_TIDY_DONE, 1);
-    CHECK(left("B") == std::string(kOldTemp) + " ahead hour old2 young");
-    tidy(1, DSD_APP_TIDY_DONE, 4); /* what stays is over the limit by itself: the others keep it on their own */
-    CHECK(left("A").empty() && left("B") == std::string(kOldTemp) + " ahead young");
+    /* Nothing goes from its folder, however old, and what is unfinished there does not count. */
+    const std::string theirs = std::string(kOldTemp) + " old young";
+    tidy(4000, DSD_APP_TIDY_DONE, 0);
+    tidy(3999, DSD_APP_TIDY_DONE, 1);
+    CHECK(left("A") == "2" && left("B") == theirs);
+    tidy(1, DSD_APP_TIDY_HELD_BACK, 1); /* there is still too much, until that program is through */
+    CHECK(left("A").empty() && left("B") == theirs);
     set_mark("let-go");
     await_mark("free");
-    tidy(2999, DSD_APP_TIDY_DONE, 1); /* nobody has it: the unfinished one counts, and is the oldest */
-    CHECK(left("B") == "ahead young");
-    /* A session of this program has it: that is asked for each file by itself. */
+    tidy(2999, DSD_APP_TIDY_DONE, 1); /* nobody has it: the unfinished one counts */
+    CHECK(left("B") == std::string(kOldTemp) + " young");
+    /* A session of this program has it. */
     dsd_app_recording_hold* hold = nullptr;
     CHECK(dsd_app_recording_folder_hold(at("B").c_str(), &hold) == DSD_APP_RECORDING_LOCKED);
     CHECK(dsd_app_recording_folder_held_here(at("B").c_str()) == 1);
-    put_file(at("B/") + kOldTemp, 1000, kNow - 90000);
-    tidy(1, DSD_APP_TIDY_DONE, 3);
+    tidy(1, DSD_APP_TIDY_DONE, 2);
     CHECK(left("B").empty());
     CHECK(dsd_app_recording_folder_held_here(at("B").c_str()) == 1); /* and it has it still */
+    dsd_app_recording_hold_release(&hold);
+    CHECK(dsd_app_recording_folder_held_here(at("B").c_str()) == 0);
+    set_mark("end");
+    CHECK(dsd_test_process_wait(second) == 0);
+    return 0;
+}
+
+/* A start of this program only asks for the folder that another one has, or has it without a lock. */
+int
+case_only_asked_for() {
+    begin();
+    make("B");
+    dsd_test_process* const second = start_second("record");
+    share();
+    record("B", "1", 10);
+    record("B", "2", 5);
+    set_mark("begin");
+    await_mark("records");
+    static int asked;
+    host_before_lock([]() {
+        asked++;
+        CHECK(dsd_app_recording_folder_held_here(at("B").c_str()) == 0);
+        tidy(1500, DSD_APP_TIDY_HELD_BACK, 0);
+    });
+    dsd_app_recording_hold* hold = nullptr;
+    CHECK(dsd_app_recording_folder_hold(at("B").c_str(), &hold) == DSD_APP_RECORDING_BUSY && asked == 1);
+    CHECK(left("B") == "1 2");
+    set_mark("let-go");
+    await_mark("free");
+    host_fail_locks(ENOTSUP);
+    CHECK(dsd_app_recording_folder(root().c_str(), "saved", kSystem, "Site A", &hold) == DSD_APP_RECORDING_UNLOCKED);
+    host_fail_locks(0);
+    CHECK(dsd_app_recording_hold_path(hold) == at("B"));
+    CHECK(dsd_app_recording_folder_held_here(at("B").c_str()) == 0);
+    tidy(1500, DSD_APP_TIDY_HELD_BACK, 0);
+    CHECK(left("B") == "1 2");
     dsd_app_recording_hold_release(&hold);
     set_mark("end");
     CHECK(dsd_test_process_wait(second) == 0);
     return 0;
 }
 
-/* Another program takes the folder after what is unfinished in it was counted, and before it goes. */
+/* Another program takes the folder after it was counted, and before anything goes: finished ones or an unfinished one.
+   */
 int
 case_taken_meanwhile() {
     begin();
-    make("B");
-    dsd_test_process* const second = start_second("record");
-    share();
-    put_file(at("B/") + kOldTemp, 1000, kNow - 90000);
-    record("B", "old", 9000);
-    record("B", "young", 10);
-    g_stop = []() {
-        if (g_asked == 1) {
-            g_stop = nullptr;
-            set_mark("begin");
-            await_mark("records");
+    for (const bool unfinished : {false, true}) {
+        start_empty();
+        make("B");
+        dsd_test_process* const second = start_second("record");
+        if (!unfinished) {
+            share();
         }
-        return false;
-    };
-    tidy(1500, DSD_APP_TIDY_DONE, 1);
-    CHECK(left("B") == std::string(kOldTemp) + " young");
-    set_mark("let-go");
-    set_mark("end");
-    CHECK(dsd_test_process_wait(second) == 0);
+        record("B", "1", 10);
+        record("B", "2", 5);
+        if (unfinished) {
+            put_file(wav(std::string("B/") + kOldTemp), 1000, kNow - 90000);
+        }
+        g_stop = []() {
+            if (g_asked == 1) {
+                g_stop = nullptr;
+                set_mark("begin");
+                await_mark("records");
+            }
+            return false;
+        };
+        tidy(1500, DSD_APP_TIDY_HELD_BACK, 0);
+        CHECK(left("B") == (unfinished ? "1 2 " + std::string(kOldTemp) : std::string("1 2")));
+        set_mark("let-go");
+        set_mark("end");
+        CHECK(dsd_test_process_wait(second) == 0);
+        dsd_test_mark_clear(host_dir(), "free");
+    }
     return 0;
 }
 
@@ -876,8 +1045,8 @@ case_published_meanwhile() {
         set_mark("begin");
         await_mark("records");
     });
-    tidy(1, DSD_APP_TIDY_DONE, 1);
-    CHECK(left("B") == "new");
+    tidy(1, DSD_APP_TIDY_HELD_BACK, 0);
+    CHECK(left("B") == "new old");
     set_mark("let-go");
     set_mark("end");
     CHECK(dsd_test_process_wait(second) == 0);
@@ -919,7 +1088,6 @@ check_many_left() {
 int
 part_stop() {
     share();
-    tidy_host_now(kNow);
     g_uploads = [](const std::string& /*path*/) {
         static int number = 0;
         if (std::to_string(++number) == g_word) {
@@ -946,13 +1114,16 @@ case_killed() {
     return 0;
 }
 
-/* Passes of two programs at once: together they remove what one would. */
+/* Passes of two programs at once, the first one inside of the other: together they remove what one would. */
 int
 part_at_once() {
     share();
-    tidy_host_now(kNow);
-    set_mark("ready");
-    CHECK(dsd_test_mark_await(host_dir(), "go") == 0);
+    g_uploads = [](const std::string& /*path*/) {
+        g_uploads = nullptr;
+        set_mark("inside");
+        await_mark("go");
+        return false;
+    };
     std::size_t removed = 0;
     for (int round = 0; round < 50; ++round) {
         const Pass pass(kManyLimit);
@@ -969,7 +1140,8 @@ case_at_once() {
     record_many();
     dsd_test_process* const second = start_second("at-once");
     share();
-    await_mark("ready");
+    await_mark("inside");
+    tidy(kManyLimit, DSD_APP_TIDY_SKIPPED, 0);
     set_mark("go");
     std::size_t removed = 0;
     for (int round = 0; round < 50; ++round) {
@@ -989,13 +1161,49 @@ case_at_once() {
     return 0;
 }
 
+/* It has the lock of the library from "holds" to "let-go", as a program that saves a system. */
+int
+part_hold_library() {
+    dsd_file_lock* lock = nullptr;
+    await_mark("begin");
+    CHECK(dsd_file_lock_take((config() + "/library.lock").c_str(), 0, 0, &lock) == DSD_FILE_LOCK_OK);
+    set_mark("holds");
+    await_mark("let-go");
+    dsd_file_lock_release(lock);
+    return 0;
+}
+
+/* The saved systems cannot be asked now: a moment is waited for them, and no longer. */
+int
+case_library_busy() {
+    begin();
+    make("A");
+    record_five("A");
+    dsd_test_process* const second = start_second("hold-library");
+    share();
+    set_mark("begin");
+    await_mark("holds");
+    tidy_host_later(-1);
+    const uint64_t began = dsd_time_monotonic_ns();
+    tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+    const uint64_t waited = dsd_time_monotonic_ns() - began;
+    CHECK(waited >= 200000000U && waited < 30000000000U);
+    tidy(5000, DSD_APP_TIDY_DONE, 0); /* nobody has to be asked */
+    set_mark("let-go");
+    CHECK(dsd_test_process_wait(second) == 0);
+    await_free(config() + "/library.lock");
+    tidy_host_later(0);
+    tidy(1000, DSD_APP_TIDY_DONE, 5);
+    return 0;
+}
+
 int
 case_no_locks() {
     begin();
     share();
     make("A");
     record_five("A");
-    put_file(at("A/") + kOldTemp, 1000, kNow - 90000);
+    put_file(wav(std::string("A/") + kOldTemp), 1000, kNow - 90000);
     dsd_file_lock* lock = nullptr;
     host_fail_locks(ENOTSUP);
     tidy(1000, DSD_APP_TIDY_NO_LOCKS, 0);
@@ -1009,12 +1217,10 @@ case_no_locks() {
         static int fails;
         fails = error;
         host_before_lock([]() { host_before_lock([]() { host_fail_locks(fails); }); });
-        record("A", "young" + std::to_string(error), 10);
-        tidy(1, DSD_APP_TIDY_DONE, error == ENOTSUP ? 5 : 0);
+        tidy(1, DSD_APP_TIDY_HELD_BACK, 0);
         host_fail_locks(0);
     }
-    Names stay = {kOldTemp, "young" + std::to_string(ENOTSUP), "young" + std::to_string(EACCES)};
-    CHECK(left("A") == joined(&stay));
+    CHECK(left("A") == std::string("1 2 3 4 5 ") + kOldTemp);
     return 0;
 }
 
@@ -1046,34 +1252,22 @@ case_stop() {
     make("B");
     std::string lines;
     for (int i = 0; i < 1000; ++i) {
-        lines += line_of("b" + std::to_string(i), "none" + std::to_string(i), 1);
+        lines += line_of("b" + std::to_string(i), "none" + std::to_string(i) + ".wav", 1);
     }
     journal("B", lines);
     stops_at = 0;
     asked = 0;
     tidy(1000, DSD_APP_TIDY_DONE, 0);
     CHECK(asked >= 2 + 1000 / 64);
-    return 0;
-}
-
-/* The time of day counts only for how old a recording in another program's folder is. */
-int
-case_clock() {
-    begin();
-    share();
-    for (const std::int64_t now : {std::int64_t{1}, kNow - 100000000, kNow + 100000000}) {
-        start_empty();
-        make("A");
-        record_five("A");
-        put_file(at("A/") + kOldTemp, 1000, 1);
-        tidy_host_now(now);
-        tidy(3000, DSD_APP_TIDY_DONE, 4);
-        CHECK(left("A") == "4 5");
-        dsd_file_lock* other = nullptr; /* whose, nobody can see */
-        CHECK(dsd_file_lock_take((at("A") + "/recordings.lock").c_str(), 0, 0, &other) == DSD_FILE_LOCK_OK);
-        tidy(1, DSD_APP_TIDY_DONE, now > kNow ? 2 : 0);
-        dsd_file_lock_release(other);
+    /* And of many unfinished ones, which are listed and then looked at. */
+    make("C");
+    for (int i = 0; i < 400; ++i) {
+        put_file(at("C/TEMP_20260921_010203_00000000000000AA_") + std::to_string(i), 1, kNow);
     }
+    const int before = asked;
+    asked = 0;
+    tidy(1000, DSD_APP_TIDY_DONE, 0);
+    CHECK(asked >= before + 2 * (400 / 64));
     return 0;
 }
 
@@ -1090,26 +1284,26 @@ case_links() {
     make_dir(elsewhere);
     make_dir(elsewhere + "/deep");
     make_dir(at("A/real"));
-    for (const std::string& file : {elsewhere + "/x", elsewhere + "/deep/x", at("A/x"), at("A/real/x")}) {
+    for (const std::string& file : {elsewhere + "/x.wav", elsewhere + "/deep/x.wav", wav("A/x"), wav("A/real/x")}) {
         put_file(file, 1000, kNow - 9000);
     }
     /* A recording, a folder on the way to one, and the owner's folder. */
-    CHECK(host_link((elsewhere + "/x").c_str(), at("A/linked").c_str(), 0) == 1);
-    CHECK(host_link((elsewhere + "/x").c_str(), (at("A/") + kOldTemp).c_str(), 0) == 1);
+    CHECK(host_link((elsewhere + "/x.wav").c_str(), wav("A/linked").c_str(), 0) == 1);
+    CHECK(host_link((elsewhere + "/x.wav").c_str(), (wav(std::string("A/") + kOldTemp)).c_str(), 0) == 1);
     CHECK(host_link((elsewhere + "/deep").c_str(), at("A/deep").c_str(), 1) == 1);
     CHECK(host_link(at("A").c_str(), at("B").c_str(), 1) == 1);
-    journal("A",
-            line_of("1", "linked", 1) + line_of("2", "deep/x", 1) + line_of("3", "x", 1) + line_of("4", "real/x", 2));
+    journal("A", line_of("1", "linked.wav", 1) + line_of("2", "deep/x.wav", 1) + line_of("3", "x.wav", 1)
+                     + line_of("4", "real/x.wav", 2));
     tidy(2000, DSD_APP_TIDY_DONE, 0);
     tidy(1999, DSD_APP_TIDY_DONE, 1);
-    CHECK(!is_there(at("A/x")) && is_there(at("A/real/x")));
+    CHECK(!is_there(wav("A/x")) && is_there(wav("A/real/x")));
     /* The user may have the whole root elsewhere. */
-    save_systems(system_playing(link + "/A/real/x"));
-    CHECK(Pass(1, link).answer == DSD_APP_TIDY_DONE && is_there(at("A/real/x")));
+    save_systems(system_playing(link + "/A/real/x.wav"));
+    CHECK(Pass(1, link).answer == DSD_APP_TIDY_DONE && is_there(wav("A/real/x")));
     save_systems("[]");
     const Pass through(1, link);
-    CHECK(through.answer == DSD_APP_TIDY_DONE && through.removed == 1 && !is_there(at("A/real/x")));
-    CHECK(is_there(elsewhere + "/x") && is_there(elsewhere + "/deep/x") && is_there(at("A/linked")));
+    CHECK(through.answer == DSD_APP_TIDY_DONE && through.removed == 1 && !is_there(wav("A/real/x")));
+    CHECK(is_there(elsewhere + "/x.wav") && is_there(elsewhere + "/deep/x.wav") && is_there(wav("A/linked")));
     /* A link takes a place right before the removal: of the file, of a folder on the way, of the owner's folder. */
     for (const char* const place : {"A/1", "A/real", "A"}) {
         static std::string from;
@@ -1120,15 +1314,15 @@ case_links() {
         make_dir(at("A/real"));
         record("A", "1", 9000);
         record("A", "real/2", 9500);
-        from = at(place);
-        to = elsewhere + (std::strcmp(place, "A") == 0 ? "/deep" : "/x");
+        from = std::strcmp(place, "A/1") == 0 ? wav(place) : at(place);
+        to = elsewhere + "/x.wav";
         const bool folder = std::strcmp(place, "A/1") != 0;
         if (folder) { /* what lies there has the same names, sizes and times */
             host_remove((elsewhere + "/deep").c_str());
             make_dir(elsewhere + "/deep");
             make_dir(elsewhere + "/deep/real");
-            for (const char* const same : {"/deep/1", "/deep/2", "/deep/real/2"}) {
-                put_file(elsewhere + same, 1000, kNow - (std::strcmp(same, "/deep/1") == 0 ? 9000 : 9500));
+            for (const char* const same : {"/deep/1.wav", "/deep/2.wav", "/deep/real/2.wav"}) {
+                put_file(elsewhere + same, 1000, kNow - (std::strcmp(same, "/deep/1.wav") == 0 ? 9000 : 9500));
             }
             to = elsewhere + "/deep";
         }
@@ -1142,10 +1336,12 @@ case_links() {
         };
         CHECK(Pass(1).answer == DSD_APP_TIDY_DONE);
         CHECK(swapped || DSD_PLATFORM_WIN_NATIVE); /* which moves no folder with an open file in it */
-        CHECK(is_there(elsewhere + "/x"));
+        dsd_path_type type = DSD_PATH_TYPE_OTHER;  /* the link itself is still there as well */
+        CHECK(!swapped || (dsd_path_type_nofollow(from.c_str(), &type) == 1 && type == DSD_PATH_TYPE_LINK));
+        CHECK(is_there(elsewhere + "/x.wav"));
         CHECK(!folder
-              || (is_there(elsewhere + "/deep/1") && is_there(elsewhere + "/deep/2")
-                  && is_there(elsewhere + "/deep/real/2")));
+              || (is_there(elsewhere + "/deep/1.wav") && is_there(elsewhere + "/deep/2.wav")
+                  && is_there(elsewhere + "/deep/real/2.wav")));
         host_remove((std::string(host_dir()) + "/moved").c_str());
     }
     g_uploads = nullptr;
@@ -1235,20 +1431,26 @@ case_names() {
 #endif
     make(name);
     std::string path;
-    while (at(name).size() + path.size() + 60 < most) {
+    while (at(name).size() + path.size() + 64 < most) {
         path += (path.empty() ? "" : "/") + std::string(50, 'd');
         make_dir(at(name) + "/" + path);
     }
-    path += "/" + std::string(most - at(name).size() - path.size() - 2, 'f');
+    path += "/" + std::string(most - at(name).size() - path.size() - 2 - 4, 'f'); /* and ".wav" */
     record(name, path, 9000);
-    record(name, "\xF0\x9F\x93\xBB 1.wav", 8000);
+    record(name, "\xF0\x9F\x93\xBB 1", 8000);
     record(name, "b", 7000);
-    CHECK(at(name + "/" + path).size() == most);
+    CHECK(wav(name + "/" + path).size() == most);
     save_systems(system_playing(at(name) + "/\xF0\x9F\x93\xBB 1.wav"));
     tidy(2999, DSD_APP_TIDY_DONE, 1);
-    CHECK(!is_there(at(name + "/" + path)));
+    CHECK(!is_there(wav(name + "/" + path)));
     tidy(1500, DSD_APP_TIDY_DONE, 1);
-    CHECK(left(name) == "\xF0\x9F\x93\xBB 1.wav");
+    CHECK(left(name) == "\xF0\x9F\x93\xBB 1");
+    /* One that begins with a byte order mark, which is part of its name. */
+    const std::string marked = "\xEF\xBB\xBFZ (marked)";
+    make(marked);
+    record(marked, "1", 9000);
+    tidy(1500, DSD_APP_TIDY_DONE, 1);
+    CHECK(left(marked).empty());
 #if defined(__linux__)
     /* The window sees no name that is no UTF-8. */
     save_systems("[]");
@@ -1281,7 +1483,7 @@ case_arguments() {
     /* Without the functions, and with a separator at the end. */
     const std::string spelled = root() + "//";
     request.root = spelled.c_str();
-    save_systems(system_playing(at("A/1")));
+    save_systems(system_playing(wav("A/1")));
     CHECK(dsd_app_recording_tidy(&request, nullptr) == DSD_APP_TIDY_DONE && left("A") == "1");
     return 0;
 }
@@ -1331,22 +1533,25 @@ const Named kCases[] = {
     {"copied", case_copied},
     {"order", case_order},
     {"kept", case_kept},
+    {"kept_unseen", case_kept_unseen},
     {"not_told", case_not_told},
     {"asked_again", case_asked_again},
     {"uploads", case_uploads},
     {"unreadable", case_unreadable},
     {"changed", case_changed},
+    {"held_shortly", case_held_shortly},
     {"stale", case_stale},
     {"refused", case_refused},
     {"other_tidies", case_other_tidies},
     {"other_records", case_other_records},
+    {"only_asked_for", case_only_asked_for},
     {"taken_meanwhile", case_taken_meanwhile},
     {"published_meanwhile", case_published_meanwhile},
     {"killed", case_killed},
     {"at_once", case_at_once},
+    {"library_busy", case_library_busy},
     {"no_locks", case_no_locks},
     {"stop", case_stop},
-    {"clock", case_clock},
     {"links", case_links},
     {"root_gone", case_root_gone},
     {"names", case_names},
@@ -1355,10 +1560,8 @@ const Named kCases[] = {
 };
 
 const Named kParts[] = {
-    {"hold-lock", part_hold_lock},
-    {"record", part_record},
-    {"stop", part_stop},
-    {"at-once", part_at_once},
+    {"hold-lock", part_hold_lock}, {"record", part_record},   {"hold-library", part_hold_library},
+    {"stop", part_stop},           {"at-once", part_at_once},
 };
 
 /* Runs @p test in a new temporary folder. */

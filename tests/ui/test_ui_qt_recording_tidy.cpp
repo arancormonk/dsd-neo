@@ -4,7 +4,8 @@
  */
 
 /* The storage limit of programs without Qt (dsd-neo/app_control/recording_tidy.h) against the window's recording store:
- * the same made-up folders twice, one for each, and the same files left in both. */
+ * the same made-up folders twice, one for each, and the same files left in both. The clock by which a count grows old
+ * stands still: how long this takes changes nothing. */
 
 #include <QByteArray>
 #include <QChar>
@@ -30,7 +31,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dsd-neo/app_control/recording_tidy.h>
-#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/wav_journal.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -39,6 +39,7 @@
 
 #include "platform_path.h"
 #include "recording_store.h"
+#include "recording_tidy_host.h"
 
 using dsd_qt::platform_path;
 using dsd_qt::RecordingStore;
@@ -177,8 +178,8 @@ class Folders {
                                  QStringLiteral("./1.wav"),
                                  QStringLiteral("C:1.wav"),
                                  QString::fromUtf8("\xE4\xB8\xAD \xF0\x9F\x93\xBB.wav"),
-                                 QStringLiteral("no.sub"),
-                                 QStringLiteral("two words")};
+                                 QStringLiteral("no.sub.wav"),
+                                 QStringLiteral("two words.WAV")};
 };
 
 /* The files below @p root with their sizes, but for the lock files, and the journals, which the window rewrites. */
@@ -247,8 +248,7 @@ test_same_deletions(const QString& dir) {
     CHECK(dsd_mkdir(platform_path(dir + QStringLiteral("/config")).constData(), 0700) == 0);
     CHECK(dsd_mkdir(platform_path(library).constData(), 0700) == 0);
     write(library + QStringLiteral("/mark"), "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
-    CHECK(dsd_managed_share(platform_path(dir + QStringLiteral("/config")).constData(), "terminal program")
-          == DSD_MANAGED_SHARED);
+    tidy_host_share(platform_path(dir + QStringLiteral("/config")).constData());
     int removed_in_all = 0;
     int without = 0;
     for (quint32 number = 1; number <= 30; ++number) {
@@ -288,8 +288,10 @@ test_same_deletions(const QString& dir) {
 int
 main(int argc, char** argv) {
     const QGuiApplication app(argc, argv);
-    const QTemporaryDir dir;
+    QTemporaryDir dir;
     CHECK(dir.isValid());
     test_same_deletions(dir.path());
+    tidy_host_leave(platform_path(dir.path() + QStringLiteral("/config")).constData());
+    CHECK(dir.remove());
     return 0;
 }
