@@ -17,9 +17,9 @@
  *
  * The store owns deletion and its safety (indexed regular files inside a known root, no symlinks, re-checked right
  * before the unlink; never a file the rdio uploader, the player or an export holds; never this process's own temp
- * files), the storage limit (oldest first down to 95%, never a file a saved system plays: setNamedFiles()), the
- * free-space warning and journal compaction (only of a folder no session is using). History rows ask it which
- * recordings their fragments have (CallRecordingProvider), and it tells them when that changes
+ * files), the storage limit (oldest first, by path within one second, down to 95%, never a file a saved system plays:
+ * setNamedFiles()), the free-space warning and journal compaction (only of a folder no session is using). History rows
+ * ask it which recordings their fragments have (CallRecordingProvider), and it tells them when that changes
  * (recordingFragmentsChanged()). Signal search asks it which recordings a detection has (recordingsForDetection(),
  * issue #809), and re-reads them when `revision` moves.
  */
@@ -593,7 +593,6 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
         QString path;
         qint64 bytes = 0;
         qint64 start = 0;
-        quint64 order = 0U;
     };
 
     /* What the limit counts: its usage of the roots it counts, and the recordings in it. */

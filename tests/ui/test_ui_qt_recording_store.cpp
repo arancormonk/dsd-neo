@@ -3321,6 +3321,55 @@ test_limit_leaves_the_rest_when_kept_files_fill_it(void) {
                && s.store.usedBytes() == 2000000 && s.store.removedByLimit() == 1);
 }
 
+/* Recordings that began in the same second go in the order of their paths, whatever order the journals and the folders
+ * were read in: a program without this index then chooses the same ones. The time comes first. */
+void
+test_limit_takes_equal_times_by_path(void) {
+    Roots roots;
+    Store s(roots.list());
+    const QString later = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+    s.store.endSession();
+    const QString first = s.store.beginSession(QStringLiteral("saved"), kUidB, QStringLiteral("Adams"));
+    s.store.endSession();
+    s.pass();
+    // Published in the reverse of the order of the names, one folder after the other. The two names outside ASCII are in
+    // the order of their bytes, which is not the one of their UTF-16 units.
+    const QString wide = QString::fromUtf8("\xEF\xBC\xA1.wav");
+    const QString symbol = QString::fromUtf8("\xF0\x9F\x93\xBB.wav");
+    const QStringList names = {symbol, wide, QStringLiteral("b.wav"), QStringLiteral("a.wav")};
+    int number = 0;
+    for (const QString& folder : {later, first}) {
+        for (const QString& name : names) {
+            record(folder, QStringLiteral("00000000000000B2-%1").arg(number), name, 1754716000, 1000 + number, 400000);
+            number++;
+        }
+        s.pass();
+    }
+    record(first, QStringLiteral("00000000000000B2-8"), QStringLiteral("0.wav"), 1754716001, 1008, 400000);
+    record(later, QStringLiteral("00000000000000B2-9"), QStringLiteral("z.wav"), 1754715999, 1009, 400000);
+    s.pass();
+
+    // Each limit lets one more go: 95% of 3 MB holds seven of these, of 2 MB four, of 1 MB two.
+    const auto left = [&](const QString& folder, const QString& name) {
+        return QFileInfo::exists(folder + QLatin1Char('/') + name);
+    };
+    s.store.setLimitMb(3);
+    s.pass();
+    expect("the oldest goes first, then the first paths of the next second",
+           s.store.usedBytes() == 2800000 && !left(later, QStringLiteral("z.wav"))
+               && !left(first, QStringLiteral("a.wav")) && !left(first, QStringLiteral("b.wav")) && left(first, wide));
+    s.store.setLimitMb(2);
+    s.pass();
+    expect("then the names outside ASCII by their bytes, and the next folder",
+           s.store.usedBytes() == 1600000 && !left(first, wide) && !left(first, symbol)
+               && !left(later, QStringLiteral("a.wav")) && left(later, QStringLiteral("b.wav")));
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("and what began last stays, whatever its name",
+           s.store.usedBytes() == 800000 && !left(later, QStringLiteral("b.wav")) && !left(later, wide)
+               && left(later, symbol) && left(first, QStringLiteral("0.wav")));
+}
+
 /* A system that is saved while the limit removes can make what stays more than the limit by itself. That is counted
  * again, and the others do not go for its sake. */
 void
@@ -7463,6 +7512,7 @@ main(int argc, char** argv) {
     test_limit_compares_the_files_systems_play();
     test_limit_keeps_a_systems_file_from_the_first_pass();
     test_limit_leaves_the_rest_when_kept_files_fill_it();
+    test_limit_takes_equal_times_by_path();
     test_limit_counts_again_when_a_system_is_saved();
     test_limit_keeps_what_the_session_plays();
     test_limit_runs_as_a_sessions_hold_ends();

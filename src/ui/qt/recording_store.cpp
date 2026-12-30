@@ -82,6 +82,18 @@ same_path(const QString& a, const QString& b) {
     return QString::compare(a, b, kPathCase) == 0;
 }
 
+/* The order of two paths by the bytes of their UTF-8, in which other programs hold them: that of their UTF-16, but with
+ * the characters that take two units last. Negative when @p a comes first. */
+int
+compare_path_bytes(const QString& a, const QString& b) {
+    const auto differ = std::mismatch(a.cbegin(), a.cend(), b.cbegin(), b.cend());
+    if (differ.first == a.cend() || differ.second == b.cend()) {
+        return static_cast<int>(differ.second == b.cend()) - static_cast<int>(differ.first == a.cend());
+    }
+    const auto place = [](QChar c) { return int{c.unicode()} + (c.isSurrogate() ? 0x10000 : 0); };
+    return place(*differ.first) - place(*differ.second);
+}
+
 /* Leading and trailing spaces and dots: Windows and FAT drop trailing ones, and a leading dot hides a folder. */
 void
 trim_name(QString* name) {
@@ -2206,7 +2218,7 @@ RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::fu
         } else if (kept->has(entry.path)) {
             keptBytes += entry.bytes;
         } else {
-            usage->candidates.append({entry.id, entry.path, entry.bytes, entry.start, entry.order});
+            usage->candidates.append({entry.id, entry.path, entry.bytes, entry.start});
         }
     }
     if (keptBytes > usage->target) {
@@ -2326,10 +2338,11 @@ RecordingStore::enforceLimit(Pass* pass) {
             recount = true;
             continue;
         }
-        // Oldest first (an unfinished recording by its file's time).
+        // Oldest first (an unfinished recording by its file's time), those of one second by the bytes of their paths: the
+        // index's own order is not the same after another start, nor known to another program.
         std::sort(usage.candidates.begin(), usage.candidates.end(),
                   [](const LimitCandidate& a, const LimitCandidate& b) {
-                      return a.start != b.start ? a.start < b.start : a.order < b.order;
+                      return a.start != b.start ? a.start < b.start : compare_path_bytes(a.path, b.path) < 0;
                   });
         recount = removeForLimit(&usage, pass, &removed, &held);
         over = usage.total > usage.target;

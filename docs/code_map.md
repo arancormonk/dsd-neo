@@ -25233,7 +25233,9 @@ Qt Quick frontend (`src/ui/qt`):
     adopting a folder of older recordings) ends the walk (`DeleteResult::Stale`), and the limit runs again once the
     store is settled (`test_limit_walk_stops_when_its_count_goes_stale`):
     over the limit, the oldest by journaled start (an unfinished one by its file time) go, skipping held files, until
-    the total is at 95%; a file already gone is taken off the total without counting as removed. A total over the
+    the total is at 95%; those of one second go in the byte order of their paths, not in the index's, which depends on
+    when a journal or a folder was read (`test_limit_takes_equal_times_by_path`); a file already gone is taken off the
+    total without counting as removed. A total over the
     limit is first checked against the disk: every file it counts is looked at as `recheckRecordings()` looks (on the
     worker, only when over), so one deleted behind the store's back (over USB, by a file manager) leaves the index
     (kept and away when its root went), and the total is summed again before anything goes. When the held files
