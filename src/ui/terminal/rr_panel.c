@@ -438,8 +438,8 @@ rr_browse_say_pending(void) {
                g_rr_panel.deleting.name);
 }
 
-/* Ask the decoder's thread to delete what the user was asked about (DSD_APP_CMD_IMPORT_DELETE): only there it is known what
-   the session uses. Its message says how it went, over the menu or on the main screen. */
+/* Ask the decoder's thread to delete what the user was asked about (DSD_APP_CMD_IMPORT_DELETE): only there it is known
+   what the session uses. Its message says how it went, over the menu or on the main screen. */
 static void
 rr_browse_delete(const RrBrowseCtx* ctx) {
     if (g_rr_panel.deleting.request != 0U) {

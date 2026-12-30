@@ -216,12 +216,13 @@ const dsd_rr_import_plan* rr_wizard_core_plan(const RrWizardCore* w);
 
 /**
  * @brief Whether the plan's blocked_reason is the session's refusal
- *        (rr_wizard_core_apply_block_reason()) rather than the planner's.
+ *        (rr_wizard_core_apply_block_reason()) or too little memory rather than
+ *        the planner's.
  *
- * The session can change under an unchanged plan (a trunk scan stops, the DSP
- * bandwidth is set), so a presenter hands Enter to rr_wizard_core_import_now()
- * on such a plan, which asks the session again, and refuses a planner's block
- * itself.
+ * Both can change under an unchanged plan (a trunk scan stops, the DSP bandwidth
+ * is set), so a presenter hands Enter to rr_wizard_core_import_now() on such a
+ * plan, which asks the session and builds the plan again, and refuses a
+ * planner's block itself.
  */
 int rr_wizard_core_session_blocked(const RrWizardCore* w);
 
@@ -238,8 +239,9 @@ int rr_wizard_core_session_blocked(const RrWizardCore* w);
  * site. It is resolved once for the pair: a path already owned by anything else
  * takes a " (2)", " (3)"... suffix, and running out of numbers is refused
  * outright rather than overwriting anything. A re-import of the same system AND
- * the same sites overwrites its own files in place, which is what keeps a
- * [trunking] group_in_file reference pointing at the refreshed list.
+ * the same sites overwrites its own files in place, whatever their number, which
+ * is what keeps a [trunking] group_in_file reference pointing at the refreshed
+ * list.
  *
  * On success the core STAYS on RR_STEP_SYSTEM with its selection released, so
  * the next site of the same system is one keypress away rather than another
@@ -255,10 +257,12 @@ int rr_wizard_core_session_blocked(const RrWizardCore* w);
  * A plan with no file to write (a TETRA system with no usable talkgroups)
  * resolves no imports folder and no stem; it is only applied.
  *
- * A half RadioReference lists nothing for any more, which an earlier import of
- * the same site stored, stays in use: the session is asked about it and gets
- * it, its sidecar takes over how the system is started, and the status line
- * says so. Not for a conventional list, whose channel map is the list itself.
+ * A half RadioReference has nothing usable for any more, which an earlier
+ * import of the same site stored, stays in use: the session is asked about it
+ * and gets it, its sidecar takes over how the system is started, and the status
+ * line says so. Not for a conventional list, whose channel map is the list
+ * itself. One that cannot stay in use keeps its name to itself: the import takes
+ * another, or the browser would load both together.
  *
  * @return 0 when every file landed AND the apply was accepted, -1 otherwise.
  *         On -1 the core is at RR_STEP_ERROR and rr_wizard_core_error_text()

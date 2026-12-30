@@ -9371,6 +9371,7 @@ if(DSD_HAS_EXPAT)
         dsd-neo_test_ui_rr_wizard
         ui/test_ui_rr_wizard.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/rr_wizard_core.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/rr_library.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rr_import_apply.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rr_apply_verdict.c
         ${PROJECT_SOURCE_DIR}/src/app_control/next_start_check.c

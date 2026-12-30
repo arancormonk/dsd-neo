@@ -81,8 +81,8 @@ install_pair(const char* group, const char* chan) {
         DSD_SNPRINTF(prov[i].kind, sizeof prov[i].kind, "%s", i == 0 ? "group" : "chan");
     }
     const char* paths[2] = {in_dir("imports" SEP "site group.csv"), in_dir("imports" SEP "site chan.csv")};
-    const dsd_app_import_file files[2] = {{paths[0], group, strlen(group), &prov[0], 0},
-                                          {paths[1], chan, strlen(chan), &prov[1], 0}};
+    const dsd_app_import_file files[2] = {{paths[0], group, strlen(group), &prov[0], NULL},
+                                          {paths[1], chan, strlen(chan), &prov[1], NULL}};
     dsd_app_import_left left;
     return dsd_app_import_install(files, 2U, &left);
 }

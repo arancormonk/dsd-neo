@@ -498,8 +498,8 @@ void* dsd_engine_trunk_scan_active_dmr_ctx(void);
  * throwaway options, so this is the only place the path survives for protocol code to name.
  */
 const char* dsd_engine_trunk_scan_active_chan_csv(const dsd_state* state);
-/** @brief Whether a target of the scan, on air or not and paused or not, has the file @p path as its channel map or its own
- * group list, however either is spelled. Asks the file system for each; decoder thread, for a command. */
+/** @brief Whether a target of the scan, on air or not and paused or not, has the file @p path as its channel map or its
+ * own group list, however either is spelled. Asks the file system for each; decoder thread, for a command. */
 int dsd_engine_trunk_scan_uses_file(const dsd_state* state, const char* path);
 /**
  * @brief Report decoded conventional activity so the active target keeps its park.

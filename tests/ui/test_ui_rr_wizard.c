@@ -11,6 +11,7 @@
  * core's curses-free seam.
  */
 
+#include "rr_library.h"
 #include "rr_wizard_core.h"
 #include "test_support.h"
 
@@ -2363,6 +2364,37 @@ test_import_now_takes_the_next_free_number(void) {
     imp_case_close(&ic);
 }
 
+/* The same site again replaces its own files, whatever number they have: a lower one that is free by now is not taken.
+   */
+static void
+test_reimport_finds_its_own_number(void) {
+    static imp_case ic;
+    char path[DSD_TEST_PATH_MAX];
+    char tenth[DSD_TEST_PATH_MAX];
+    if (!imp_case_open(&ic)) {
+        return;
+    }
+    seed_names(&ic, 9);
+    expect("own number: imported", rr_wizard_core_import_now(ic.c.core) == 0);
+    (void)DSD_SNPRINTF(tenth, sizeof(tenth), "%s", rr_wizard_core_last_group_path(ic.c.core));
+    wiz_case_close(&ic.c);
+    expect("own number: a lower one is free",
+           numbered_group_path(&ic, path, sizeof(path), 3) == 0 && remove(path) == 0);
+    char scratch[DSD_TEST_PATH_MAX];
+    (void)DSD_SNPRINTF(scratch, sizeof(scratch), "%s", ic.scratch);
+    if (imp_case_open_in(&ic, scratch)) {
+        expect("own number: imported again", rr_wizard_core_import_now(ic.c.core) == 0);
+        expect("own number: in place", strcmp(rr_wizard_core_last_group_path(ic.c.core), tenth) == 0);
+        dsd_stat_t st;
+        expect("own number: the free one stays free", dsd_stat_path(path, &st) != 0);
+    }
+    expect("own number: name put back", write_text_file(path, "", 0U) == 0);
+    remove_names(&ic, 9);
+    imp_remove_pair(&ic, " (10) group.csv");
+    imp_remove_pair(&ic, " (10) chan.csv");
+    imp_case_close(&ic);
+}
+
 static void
 test_import_now_hard_collision(void) {
     static imp_case ic;
@@ -3624,6 +3656,19 @@ half_age_record(const char* path) {
     expect("half: record aged", dsd_rr_provenance_write(path, &prov) == 0);
 }
 
+/* The row of the Imported Systems browser that has the talkgroup list @p group_path, the folder read anew. */
+static const RrLibrarySystem*
+browser_row_of(RrLibrary* lib, const char* dir, const char* group_path) {
+    expect("browser: read", rr_library_scan(lib, dir) >= 0);
+    for (int i = 0; i < lib->count; i++) {
+        if (lib->systems[i].has_group && strcmp(lib->systems[i].group_path, group_path) == 0) {
+            return &lib->systems[i];
+        }
+    }
+    expect("browser: the import has a row", 0);
+    return NULL;
+}
+
 /*
  * The same site imported again, for which RadioReference lists one half no more: the session gets the half that is
  * stored, as the Imported Systems browser gives it, and is asked about it first. The stored file stays as it is. Its
@@ -3659,7 +3704,7 @@ run_kept_half(int channels) {
         const dsd_rr_system_info* info = rr_wizard_core_system(hc.c.core);
         char want[160];
         (void)DSD_SNPRINTF(want, sizeof(want),
-                           "Imported %.18s. Its earlier %s stays in use: RadioReference lists none now.",
+                           "Imported %.18s. Its earlier %s is kept: RadioReference has no usable one now.",
                            info != NULL ? info->name : "", channels ? "talkgroup list" : "channel map");
         expect("kept: the name is cut", info != NULL && strlen(info->name) > 18U);
         expect("kept: the message", strcmp(hc.c.h.last_status, want) == 0);
@@ -3667,6 +3712,11 @@ run_kept_half(int channels) {
             DSD_FPRINTF(stderr, "  got \"%s\"\n", hc.c.h.last_status);
         }
         expect_ll("kept: no temp left behind", (long long)count_temp_files(hc.scratch), 0);
+        static RrLibrary lib;
+        const RrLibrarySystem* row = browser_row_of(&lib, hc.scratch, hc.group_path);
+        expect_ll("kept: one row in the browser", lib.count, 1);
+        expect("kept: with both, and started as the session was",
+               row != NULL && row->has_chan && (long long)row->recipe.tune_hz == tune_hz);
     }
     sentinel_free();
     half_case_close(&hc);
@@ -3710,7 +3760,29 @@ test_import_asks_the_session_about_the_kept_half(void) {
     half_case_close(&hc);
 }
 
-/* What is there but not a half of this import, or does not load, is left alone, and nothing is said of it. */
+/* Another protocol in the record of @p path, and no frequency with it when @p no_frequency is set: a key nobody knows.
+   */
+static void
+half_set_protocol(const char* path, const dsd_rr_provenance* first, int no_frequency) {
+    dsd_rr_provenance prov = *first;
+    char side[DSD_TEST_PATH_MAX + 8];
+    char* text = NULL;
+    prov.recipe.protocol = DSD_RR_PROTO_P25;
+    expect("fits: protocol set", dsd_rr_provenance_write(path, &prov) == 0);
+    (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", path);
+    if (no_frequency && read_whole_file_text(side, &text) == 0) {
+        char* key = strstr(text, "tune_hz");
+        expect("fits: frequency there", key != NULL);
+        if (key != NULL) {
+            *key = 'x';
+        }
+        expect("fits: frequency taken out", write_text_file(side, text, strlen(text)) == 0);
+    }
+    free(text);
+}
+
+/* What is there but not a half of this import, or does not load, is left alone, and nothing is said of it. The new half
+ * does not get its name, or the browser would load both together. */
 static void
 test_import_keeps_only_a_half_that_fits(void) {
     static const char k_map[] = "channel(dec), freq(Hz)\n1,851012500\n";
@@ -3720,36 +3792,54 @@ test_import_keeps_only_a_half_that_fits(void) {
         const char* what;
         const char* kind;
         const char* text;
-        int p25;
+        int p25; /* another protocol: 1, and with no frequency: 2 */
         int keeps;
     } k_cases[] = {
         {"fits: a map that loads", "chan", k_map, 0, 1},
         {"fits: a map with no rows", "chan", k_no_rows, 0, 0},
         {"fits: another kind", "group", k_map, 0, 0},
         {"fits: another kind of system", "chan", k_map, 1, 0},
+        {"fits: the same with no frequency", "chan", k_map, 2, 0},
     };
 
     static half_case hc;
+    static RrLibrary lib;
     if (!half_case_open(&hc)) {
         return;
+    }
+    char second[DSD_TEST_PATH_MAX];
+    char side[DSD_TEST_PATH_MAX + 8];
+    (void)DSD_SNPRINTF(second, sizeof(second), "%s", hc.group_path);
+    char* end = strstr(second, " group.csv");
+    expect("fits: its name", end != NULL);
+    if (end != NULL) {
+        (void)DSD_SNPRINTF(end, sizeof(second) - (size_t)(end - second), "%s", " (2) group.csv");
     }
     dsd_rr_provenance first;
     expect("fits: record read", dsd_rr_provenance_read(hc.chan_path, &first) == 0);
     for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
         dsd_rr_provenance prov = first;
         (void)DSD_SNPRINTF(prov.kind, sizeof(prov.kind), "%s", k_cases[i].kind);
-        prov.recipe.protocol = k_cases[i].p25 ? DSD_RR_PROTO_P25 : first.recipe.protocol;
         expect(k_cases[i].what, dsd_rr_provenance_write(hc.chan_path, &prov) == 0);
+        if (k_cases[i].p25) {
+            half_set_protocol(hc.chan_path, &first, k_cases[i].p25 == 2);
+        }
         expect(k_cases[i].what, write_text_file(hc.chan_path, k_cases[i].text, strlen(k_cases[i].text)) == 0);
         if (half_case_again(&hc, 0, 1)) {
             expect(k_cases[i].what, rr_wizard_core_import_now(hc.c.core) == 0);
             expect_ll(k_cases[i].what, g_hook_apply_payload.has_chan, k_cases[i].keeps);
-            expect_ll(k_cases[i].what, g_hook_apply_payload.has_group, 1);
-            expect(k_cases[i].what, (strstr(hc.c.h.last_status, "stays in use") != NULL) == (k_cases[i].keeps != 0));
+            expect(k_cases[i].what,
+                   strcmp(g_hook_apply_payload.group_path, k_cases[i].keeps ? hc.group_path : second) == 0);
+            expect(k_cases[i].what, (strstr(hc.c.h.last_status, "is kept") != NULL) == (k_cases[i].keeps != 0));
             expect_file_matches(k_cases[i].what, hc.chan_path, k_cases[i].text, strlen(k_cases[i].text));
+            const RrLibrarySystem* row = browser_row_of(&lib, hc.scratch, g_hook_apply_payload.group_path);
+            expect(k_cases[i].what, row != NULL && row->has_chan == k_cases[i].keeps);
         }
         wiz_case_close(&hc.c);
     }
+    (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", second);
+    (void)remove(side);
+    (void)remove(second);
     half_case_close(&hc);
 }
 
@@ -3773,7 +3863,8 @@ test_import_with_neither_half_changes_nothing(void) {
     half_case_close(&hc);
 }
 
-/* Too little memory for the talkgroup list is not "RadioReference lists none": the import waits. */
+/* Too little memory for the talkgroup list is not "RadioReference has none": the import waits, for another Enter alone.
+   */
 static void
 test_import_waits_for_a_list_that_could_not_be_made(void) {
     static half_case hc;
@@ -3795,7 +3886,10 @@ test_import_waits_for_a_list_that_could_not_be_made(void) {
         rr_wizard_core_cycle_option(hc.c.core, 0);
         expect("no memory: nothing is imported", rr_wizard_core_import_now(hc.c.core) == -1);
         expect_ll("no memory: nor applied", g_hook_apply_count, 0);
+        expect("no memory: the panel hands Enter on", rr_wizard_core_session_blocked(hc.c.core) == 1);
         g_group_csv_fails = 0;
+        expect("no memory: the next Enter imports", rr_wizard_core_import_now(hc.c.core) == 0);
+        expect("no memory: with the list", g_hook_apply_payload.has_group == 1U);
     }
     sentinel_free();
     half_case_close(&hc);
@@ -3807,6 +3901,7 @@ test_import_of_a_repeater_keeps_no_earlier_list(void) {
     static wiz_case c;
     char scratch[DSD_TEST_PATH_MAX];
     char chan[DSD_TEST_PATH_MAX];
+    char first_list[DSD_TEST_PATH_MAX] = "";
     char side[DSD_TEST_PATH_MAX + 8];
     static const char k_map[] = "channel(dec), freq(Hz)\n1,460012500\n2,460025000\n";
     if (dsd_test_mkdtemp(scratch, sizeof(scratch), "dsdneo_rr_rep") == NULL || !wiz_case_open(&c)) {
@@ -3831,6 +3926,7 @@ test_import_of_a_repeater_keeps_no_earlier_list(void) {
         dsd_rr_recipe_from_plan(plan, &prov.recipe);
         expect("repeater: imported", rr_wizard_core_import_now(c.core) == 0);
         (void)DSD_SNPRINTF(chan, sizeof(chan), "%s", rr_wizard_core_last_group_path(c.core));
+        (void)DSD_SNPRINTF(first_list, sizeof(first_list), "%s", chan);
         char* end = strstr(chan, " group.csv");
         expect("repeater: its name", end != NULL);
         if (end != NULL) {
@@ -3840,7 +3936,10 @@ test_import_of_a_repeater_keeps_no_earlier_list(void) {
             rr_wizard_core_toggle_site(c.core, 0);
             expect("repeater: imported again", rr_wizard_core_import_now(c.core) == 0);
             expect_ll("repeater: no map for the session", g_hook_apply_payload.has_chan, 0);
-            expect("repeater: said as ever", strstr(c.h.last_status, "stays in use") == NULL);
+            expect("repeater: said as ever", strstr(c.h.last_status, "is kept") == NULL);
+            static RrLibrary lib;
+            const RrLibrarySystem* row = browser_row_of(&lib, scratch, g_hook_apply_payload.group_path);
+            expect("repeater: nor for the browser", row != NULL && !row->has_chan && row->has_group);
             (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", chan);
             (void)remove(side);
             (void)remove(chan);
@@ -3848,6 +3947,9 @@ test_import_of_a_repeater_keeps_no_earlier_list(void) {
         (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", rr_wizard_core_last_group_path(c.core));
         (void)remove(side);
         (void)remove(rr_wizard_core_last_group_path(c.core));
+        (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", first_list);
+        (void)remove(side);
+        (void)remove(first_list);
     }
     wiz_case_close(&c);
     expect_scratch_removed(scratch);
@@ -4422,6 +4524,7 @@ main(void) {
     test_import_now_never_overwrites_a_handmade_file();
     test_import_now_stem_is_pair_atomic();
     test_import_now_takes_the_next_free_number();
+    test_reimport_finds_its_own_number();
     test_import_now_hard_collision();
     test_trunk_scan_blocks_the_preview();
     test_import_now_rechecks_the_session_gate();

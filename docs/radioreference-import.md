@@ -631,12 +631,14 @@ of several repeaters is named `<N> repeaters` rather than for a place. An import
 RadioReference ID is never taken as a re-import of a file already there (another repeater with no ID would
 record the same sites), so it gets a name of its own.
 
-RadioReference can stop listing one half of a site you imported before: an EDACS system with no channel numbers any
-more, for one. The file of the earlier import then stays in use beside the new one, in the session as in the browser,
-and the status line says so: "Imported `<system>`. Its earlier channel map stays in use: RadioReference lists none now."
-(or "talkgroup list"). That file is not changed; its sidecar takes over how the system is started. It has to be of the
-same system, sites and protocol and still load, and a conventional list keeps none, since its channel map is the list
-itself. When RadioReference lists neither half, nothing stored changes and the session gets no file.
+RadioReference can have nothing usable any more for one half of a site you imported before: an EDACS system with no
+channel numbers now, for one. The file of the earlier import is then kept beside the new one, for the session as in the
+browser, and the status line says so: "Imported `<system>`. Its earlier channel map is kept: RadioReference has no
+usable one now." (or "talkgroup list"). That file is not changed; its sidecar takes over how the system is started. It
+has to be of the same system, sites and protocol and still load, and a conventional list keeps none, since its channel
+map is the list itself. A stored half that cannot be kept stays under its name, and the new import takes another one, so
+that the browser does not load the two together. When RadioReference has neither half, nothing stored changes and the
+session gets no file.
 
 A channel map that records more sites than a refresh
 can match (341) is refused a refresh rather than rebuilt from part of them.
@@ -644,7 +646,8 @@ can match (341) is refused a refresh rather than rebuilt from part of them.
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
 out of the name. Anything else already holding a candidate name — another system, or a file of your own
 — pushes the import onto ` (2)`, ` (3)` and so on, up to ` (9999)` before it refuses; both halves of one
-import always share a name. A file with no readable sidecar is treated as yours and is never
+import always share a name. The same site again replaces its own files whatever their number, also when a lower one is
+free by now. A file with no readable sidecar is treated as yours and is never
 overwritten.
 
 An import's files are put in place together. If one of them cannot be written, the others are put back as they were, so
@@ -656,10 +659,12 @@ Putting back touches only what the import itself wrote. A file that something el
 editor, another program) is left as it is, and what the path held before stays beside it, under the same name with
 `.bak.1` (or another number) or `.tmp.` and six characters at its end. The import then names both: "The import files could not
 be written. `<file>` was not put back: what it held before is in `<kept file>`." Compare the two, keep the one you want
-under the CSV's name, and delete the other. The sidecar goes with the file it describes: a CSV that something else changed
-is yours from then on, in no list and never overwritten, and the stored file's sidecar stays beside it (`<file>.rr.bak.1`);
-give it the name `<file>.rr` again when you keep the stored file. The log has the full paths; the terminal UI shows it when it closes. A stored
-file that changes while an import is about to replace it stops the import too: it stays, and the others are put back.
+under the CSV's name, and delete the other. The sidecar goes with the file it describes: a CSV that something else
+changed is yours from then on, in no list and never overwritten, and the stored file's sidecar stays beside it
+(`<file>.rr.bak.1`); give it the name `<file>.rr` again when you keep the stored file. The log has the full paths; the
+terminal UI shows it when it closes. A stored file that changes while an import is about to replace it stops the import
+too: it stays, and the others are put back. A change is told by the file's size and time, so one of the same length
+within one tick of the file system's clock is missed.
 
 On a network folder a file can be replaced and the system still report a failure. When nothing shows which it was, an
 import, a refresh and the app say that the file "may or may not have been replaced" and name what to look at.

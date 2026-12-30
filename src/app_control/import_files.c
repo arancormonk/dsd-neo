@@ -134,8 +134,8 @@ dsd_app_import_remove(const char* csv_path) {
     return removal;
 }
 
-/* Longest name in a message about a deletion, in bytes: with it, and with the short one where files are named, the whole
-   fits the menu's two status rows. */
+/* Longest name in a message about a deletion, in bytes: with it, and with the short one where files are named, the
+   whole fits the menu's two status rows. */
 #define IMPORT_DELETE_NAME_MAX       28
 #define IMPORT_DELETE_SHORT_NAME_MAX 18
 
@@ -186,7 +186,8 @@ import_half_changed(const dsd_app_import_delete_half* half) {
     return import_changed_since(half->path, &half->csv) || import_changed_since(side, &half->sidecar);
 }
 
-/* The file a removal left, "" for none. A CSV that stayed keeps its sidecar, and with it its row, to be deleted again. */
+/* The file a removal left, "" for none. A CSV that stayed keeps its sidecar, and with it its row, to be deleted again.
+   */
 static const char*
 import_leftover(dsd_app_import_removal removal, const char* csv, const char* sidecar) {
     switch (removal) {
@@ -402,6 +403,7 @@ typedef struct {
     int tried;                                 /* the move in was begun, */
     int installed;                             /* and put the staged file at the path, */
     int taken;                                 /* or found the path in use by someone else's */
+    int stays;                                 /* a CSV that is not written: it only has to be @c kept still */
 } import_slot;
 
 #define IMPORT_SLOTS_MAX ((size_t)2U * DSD_APP_IMPORT_INSTALL_MAX)
@@ -414,8 +416,9 @@ import_stage_file(const dsd_app_import_file* file, import_slot* csv, import_slot
     if (n <= 0 || n >= DSD_APP_IMPORT_PATH_MAX || m <= 0 || (size_t)m >= sizeof side->final_path) {
         return -1; /* a shortened path would name a different file */
     }
-    if (file->record_only) {
-        csv->final_path[0] = '\0'; /* no slot: nothing is written for it */
+    if (file->stays != NULL) {
+        csv->stays = 1;
+        csv->kept = file->stays->csv;
     } else {
         csv->text = file->text;
         csv->len = file->len;
@@ -511,7 +514,7 @@ import_slot_link_aside(import_slot* slot) {
    nothing included, since it could not be put back. */
 static int
 import_slot_back_up(import_slot* slot) {
-    if (slot->final_path[0] == '\0') {
+    if (slot->stays) {
         return 0;
     }
     if (import_step_fails()) {
@@ -581,8 +584,10 @@ import_slot_take_out(import_slot* slot, dsd_app_import_left* left) {
     if (ours && import_file_remove(slot->final_path) == 0) {
         return IMPORT_UNDONE;
     }
-    import_left_add(left, slot, !ours);
-    return ours ? IMPORT_OURS_LEFT : IMPORT_THEIRS;
+    /* Looked at again: a removal can work and be reported as failed, and someone's file be there by now. */
+    const int still = ours && import_slot_arrived(slot);
+    import_left_add(left, slot, !still);
+    return still ? IMPORT_OURS_LEFT : IMPORT_THEIRS;
 }
 
 /* Undo the move over the file @p slot kept aside: only the installed file is replaced, and only by the kept one. */
@@ -601,28 +606,42 @@ import_slot_put_back(import_slot* slot, dsd_app_import_left* left) {
         }
     }
     import_left_add(left, slot, !import_path_is(slot->backup, &slot->aside));
-    return ours ? IMPORT_OURS_LEFT : IMPORT_THEIRS;
+    return (ours && import_slot_arrived(slot)) ? IMPORT_OURS_LEFT : IMPORT_THEIRS; /* as in import_slot_take_out() */
+}
+
+/* Look at @p slot's path, which no move was begun for: it has what the install found there, or by now someone's file.
+   What was kept of it is not thrown away then. */
+static import_undo
+import_slot_not_reached(import_slot* slot, dsd_app_import_left* left) {
+    if (slot->stays || slot->backup[0] != '\0') {
+        if (import_path_is(slot->final_path, &slot->kept)) {
+            return IMPORT_UNDONE;
+        }
+        if (!slot->stays) {
+            import_left_add(left, slot, !import_path_is(slot->backup, &slot->aside));
+        }
+        return IMPORT_THEIRS;
+    }
+    return dsd_path_exists_nofollow(slot->final_path) == 0 ? IMPORT_UNDONE : IMPORT_THEIRS;
 }
 
 static import_undo
 import_slot_undo(import_slot* slot, dsd_app_import_left* left) {
-    if (slot->final_path[0] == '\0') {
-        return IMPORT_UNDONE;
-    }
     if (!slot->tried) {
-        /* Not reached. Nothing was there, and by now someone's file may be. */
-        const int appeared = slot->backup[0] == '\0' && dsd_path_exists_nofollow(slot->final_path) != 0;
-        return appeared ? IMPORT_THEIRS : IMPORT_UNDONE;
+        return import_slot_not_reached(slot, left);
     }
     IMPORT_STOP(DSD_APP_IMPORT_STOP_UNDO, slot->final_path, slot->backup);
     return (slot->backup[0] == '\0') ? import_slot_take_out(slot, left) : import_slot_put_back(slot, left);
 }
 
-/* Undo a CSV and then its sidecar, which has to be the one of the file that is there: an import's file with none is in no
-   list, and someone's own file with one would pass for an import, to be replaced by the next refresh. */
+/* Undo a CSV and then its sidecar, which has to be the one of the file that is there: an import's file with none is in
+   no list, and someone's own file with one would pass for an import, to be replaced by the next refresh. */
 static void
 import_pair_roll_back(import_slot* side, import_slot* csv, dsd_app_import_left* left) {
-    const int held = csv->backup[0] != '\0';
+    const int held = csv->stays || csv->backup[0] != '\0';
+    if (!side->tried && !csv->tried) {
+        return; /* the pair is as it was found, or as someone made it since */
+    }
     const import_undo csv_has = import_slot_undo(csv, left);
     if (!side->tried) {
         return;
@@ -649,13 +668,19 @@ import_slots_roll_back(import_slot* slots, size_t count, dsd_app_import_left* le
     }
 }
 
-/* Whether @p slot's path still has the file that was kept of it, or nothing was. Told by size and time: an edit of the same
-   length within one tick of the file system's clock is missed. Comparing the bytes would read every file twice while the
-   decoder waits. */
+/* Whether @p slot's path still has the file that was kept of it, or nothing where nothing was. Told by size and time:
+   an edit of the same length within one tick of the file system's clock is missed. Comparing the bytes would read every
+   file twice while the decoder waits. */
 static int
 import_slot_unchanged(import_slot* slot) {
+    if (slot->stays) {
+        return import_path_is(slot->final_path, &slot->kept);
+    }
+    if (slot->backup[0] == '\0') {
+        return dsd_path_exists_nofollow(slot->final_path) == 0;
+    }
     errno = 0;
-    if (slot->backup[0] == '\0' || import_path_is(slot->final_path, &slot->kept)) {
+    if (import_path_is(slot->final_path, &slot->kept)) {
         return 1;
     }
     slot->tried = errno == ELOOP; /* a link may lead to the kept file, which then has to stay */
@@ -666,7 +691,7 @@ import_slot_unchanged(import_slot* slot) {
    replaced, as nothing of it was kept. Nor is one saved over since it was kept. */
 static int
 import_slot_move_in(import_slot* slot) {
-    if (slot->final_path[0] == '\0') {
+    if (slot->stays) {
         return 0;
     }
     if (import_step_fails() || !import_slot_unchanged(slot)) {
@@ -707,7 +732,7 @@ import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_
        still finds nothing kept for its path, and is not replaced. */
     for (size_t i = 0; i < count / 2U; i++) {
         if (dsd_app_import_path_conflicts(files[i].path, files[i].prov->sid, files[i].prov->site_ids)
-            || (files[i].record_only && dsd_path_exists_nofollow(files[i].path) != 1)) {
+            || (files[i].stays != NULL && !dsd_file_mark_same(&slots[2U * i].kept, &files[i].stays->sidecar))) {
             return -1;
         }
     }
@@ -719,7 +744,8 @@ import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_
         }
     }
     for (size_t i = 0; i < count; i++) {
-        if (import_slot_move_in(&slots[i]) != 0) {
+        /* A sidecar goes in only while its CSV, the next slot, is as it was found: someone's own file gets none. */
+        if ((i % 2U == 0U && !import_slot_unchanged(&slots[i + 1U])) || import_slot_move_in(&slots[i]) != 0) {
             import_slots_roll_back(slots, count, left);
             return -1;
         }
@@ -734,7 +760,7 @@ import_files_complete(const dsd_app_import_file* files, size_t count) {
         return 0;
     }
     for (size_t i = 0; i < count; i++) {
-        if (files[i].path == NULL || files[i].path[0] == '\0' || (files[i].text == NULL && !files[i].record_only)
+        if (files[i].path == NULL || files[i].path[0] == '\0' || (files[i].text == NULL && files[i].stays == NULL)
             || files[i].prov == NULL) {
             return 0;
         }
@@ -868,8 +894,8 @@ import_swap_in(const char* tmp, const char* path, const char* text, size_t len, 
     return rc;
 }
 
-/* Whether the CSV @p path loads as a channel map (@p is_chan) or a group list with something in it. "accepted > 0", not only
-   that it validates: a header-only channel map does cleanly with zero accepted rows, because chan_import_stats()
+/* Whether the CSV @p path loads as a channel map (@p is_chan) or a group list with something in it. "accepted > 0", not
+   only that it validates: a header-only channel map does cleanly with zero accepted rows, because chan_import_stats()
    (src/core/file/dsd_import.c) skips row 1 as the label line. dsd_csv_validate_*_file() allocate their own throwaway
    state. */
 static int
@@ -921,9 +947,9 @@ dsd_app_import_provenance_write(const char* csv_path, const dsd_rr_provenance* p
     return dsd_rr_provenance_write(csv_path, prov);
 }
 
-/* Same system AND same sites: a re-import of this very file, which overwrites in place so a config reference keeps pointing
-   at it. Only a list that names every site proves that: one holding a site with no id (0) is the same for any id-less
-   repeater in that place, so it gets a file of its own. */
+/* Same system AND same sites: a re-import of this very file, which overwrites in place so a config reference keeps
+   pointing at it. Only a list that names every site proves that: one holding a site with no id (0) is the same for any
+   id-less repeater in that place, so it gets a file of its own. */
 static int
 import_is_of(const dsd_rr_provenance* prov, int sid, const char* site_ids) {
     return prov->sid == sid && site_ids != NULL && dsd_rr_site_ids_complete(site_ids, NULL)
@@ -944,12 +970,84 @@ dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids) {
     return !import_is_of(&prov, sid, site_ids);
 }
 
-int
-dsd_app_import_half_usable(const char* path, const char* kind, int sid, const char* site_ids, dsd_rr_protocol protocol,
-                           dsd_rr_provenance* out) {
-    if (dsd_app_import_provenance_read(path, out) != 0 || kind == NULL || strcmp(out->kind, kind) != 0
-        || !import_is_of(out, sid, site_ids) || (out->recipe.present && out->recipe.protocol != protocol)) {
+/* Look which files the CSV @p path and its sidecar are. */
+static void
+import_marks_read(const char* path, dsd_app_import_marks* marks) {
+    char side[DSD_APP_IMPORT_PATH_MAX + 4];
+    const int n = DSD_SNPRINTF(side, sizeof side, "%s.rr", path);
+    DSD_MEMSET(marks, 0, sizeof *marks);
+    if (n > 0 && (size_t)n < sizeof side) {
+        (void)dsd_path_file_mark(path, &marks->csv);
+        (void)dsd_path_file_mark(side, &marks->sidecar);
+    }
+}
+
+/* dsd_app_import_half_usable() with the managed-file lock held. */
+static int
+import_half_fits(const char* path, const char* kind, int sid, const char* site_ids, dsd_rr_protocol protocol,
+                 dsd_rr_provenance* out, dsd_app_import_marks* marks) {
+    dsd_app_import_marks after;
+    import_marks_read(path, marks);
+    /* The protocol is there also in a sidecar whose settings are not usable for want of a frequency. */
+    if (dsd_app_import_provenance_read(path, out) != 0 || strcmp(out->kind, kind) != 0
+        || !import_is_of(out, sid, site_ids)
+        || (out->recipe.protocol != DSD_RR_PROTO_UNSUPPORTED && out->recipe.protocol != protocol)
+        || !import_has_rows(path, strcmp(kind, "chan") == 0)) {
         return 0;
     }
-    return import_has_rows(path, strcmp(kind, "chan") == 0);
+    import_marks_read(path, &after);
+    return dsd_file_mark_same(&marks->csv, &after.csv) && dsd_file_mark_same(&marks->sidecar, &after.sidecar);
+}
+
+int
+dsd_app_import_half_usable(const char* path, const char* kind, int sid, const char* site_ids, dsd_rr_protocol protocol,
+                           dsd_rr_provenance* out, dsd_app_import_marks* marks) {
+    if (dsd_path_exists_nofollow(path) == 0) {
+        return 0;
+    }
+    /* On Windows a file open for reading cannot be replaced, and the decoder's save of it would fail. */
+    dsd_managed_file_lock();
+    const int fits = import_half_fits(path, kind, sid, site_ids, protocol, out, marks);
+    dsd_managed_file_unlock();
+    return fits ? 1 : -1;
+}
+
+typedef struct {
+    const char* base;
+    unsigned char* taken;
+    size_t count;
+    int files; /* how many have a number that counts */
+} import_numbers_ctx;
+
+/* dsd_dir_list() callback: note the number of "<base>[ (n)] group.csv" and "... chan.csv". */
+static int
+import_note_number(const char* name, void* user) {
+    import_numbers_ctx* ctx = (import_numbers_ctx*)user;
+    const size_t len = strlen(ctx->base);
+    unsigned long number = 1UL;
+    if (strncmp(name, ctx->base, len) != 0) {
+        return 0;
+    }
+    const char* rest = name + len;
+    if (strncmp(rest, " (", 2U) == 0) {
+        char* end = NULL;
+        number = strtoul(rest + 2, &end, 10);
+        if (end == rest + 2 || *end != ')') {
+            return 0;
+        }
+        rest = end + 1;
+    }
+    if ((strcmp(rest, " group.csv") == 0 || strcmp(rest, " chan.csv") == 0) && number < ctx->count) {
+        ctx->taken[number] = 1U;
+        ctx->files++;
+    }
+    return 0;
+}
+
+int
+dsd_app_import_numbers_taken(const char* dir, const char* base, unsigned char* taken, size_t count) {
+    import_numbers_ctx ctx = {base, taken, count, 0};
+    DSD_MEMSET(taken, 0, count);
+    (void)dsd_dir_list(dir, import_note_number, &ctx);
+    return ctx.files;
 }

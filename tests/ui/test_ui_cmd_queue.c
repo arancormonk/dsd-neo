@@ -32933,8 +32933,8 @@ expect_delete_in_use(const char* tag, dsd_opts* opts, dsd_state* state, stored_i
     return rc | expect_int(tag, stored_import_files(si), 4);
 }
 
-/* A stored import goes only when the session uses neither half: the lists in force, however their paths are spelled, what
-   a queued command loads first, the list a row's own stands over, and those of rows that are not on air. */
+/* A stored import goes only when the session uses neither half: the lists in force, however their paths are spelled,
+   what a queued command loads first, the list a row's own stands over, and those of rows that are not on air. */
 static int
 test_import_delete_refuses_what_the_session_uses(void) {
     static dsd_opts opts;

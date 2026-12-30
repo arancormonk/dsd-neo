@@ -984,8 +984,8 @@ expect_status(const char* want) {
     }
 }
 
-/* What the decoder's thread does with the request, once the browser and all it held are gone; its message is what the menu
-   shows. */
+/* What the decoder's thread does with the request, once the browser and all it held are gone; its message is what the
+   menu shows. */
 static void
 decoder_deletes(void) {
     char text[DSD_APP_IMPORT_DELETE_TEXT_MAX];
@@ -1178,20 +1178,22 @@ fits_two_rows(const char* text, int width) {
     return consumed == strlen(line);
 }
 
-/* The longest sentences with a name as long as they take: in the menu at its narrowest, 45 columns, and the panel's, 58. */
+/* The longest sentences with a name as long as they take: in the menu at its narrowest, 45 columns, and the panel's,
+   58. */
 static void
 test_the_long_sentences_fit(void) {
     assert(fits_two_rows("This session uses Metro Public Safet. Choose another system first, then delete it.", 45));
     assert(fits_two_rows("Deleting Metro Public Safet is pending: the decoder has not answered yet.", 45));
     assert(fits_two_rows("The decoder dropped the request; Metro Public Safet was not deleted.", 45));
     assert(fits_two_rows("The decoder is not accepting commands; nothing was deleted.", 45));
+    assert(fits_two_rows(
+        "Imported Metro Public Safet. Its earlier talkgroup list is kept: RadioReference has no usable one "
+        "now.",
+        58));
     assert(
-        fits_two_rows("Imported Metro Public Safet. Its earlier talkgroup list stays in use: RadioReference lists none "
+        fits_two_rows("Imported Metro Public Safet. Its earlier channel map is kept: RadioReference has no usable one "
                       "now.",
                       58));
-    assert(fits_two_rows("Imported Metro Public Safet. Its earlier channel map stays in use: RadioReference lists none "
-                         "now.",
-                         58));
 }
 
 /* One scratch directory for the process: the config path is resolved once. */

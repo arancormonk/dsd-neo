@@ -326,8 +326,8 @@ struct RrWizardCore {
 
     dsd_rr_import_plan plan;
     int plan_valid;
-    /* 1 while the plan's blocked_reason is the session's refusal, not the
-     * planner's: a change of session can lift it without a rebuild by the user. */
+    /* 1 while the plan's blocked_reason is the session's refusal, or too little
+     * memory, not the planner's: it can lift without a change by the user. */
     int session_blocked;
 
     /* Stage 8: what the last import wrote, or kept of an earlier one (kept_half: "channel map" or "talkgroup list"). */
@@ -1822,22 +1822,22 @@ rr_plan_rebuild(RrWizardCore* w) {
        blocked_reason - a combination rr_panel_plan_line() falls through to the
        success formatting, so the preview would read as a valid plan that Enter
        then refuses with "Nothing to import yet." Say what happened instead. */
-    if (dsd_rr_import_plan_build(&w->info, w->sites.items, w->sites.count, w->selected, w->selected_count, NULL, 0U,
-                                 &w->options, &w->plan)
-        != 0) {
-        (void)DSD_SNPRINTF(w->plan.blocked_reason, sizeof w->plan.blocked_reason, "%s", k_msg_out_of_memory);
-    }
-    /* A list that could not be made is not one RadioReference has nothing for: an import would go ahead without it. */
-    if (rr_plan_splice_group(w) != 0 || no_group_list) {
-        w->plan.ok = 0;
-        w->plan.awaiting_selection = 0; /* a refusal, not a question */
-        (void)DSD_SNPRINTF(w->plan.blocked_reason, sizeof w->plan.blocked_reason, "%s", k_msg_out_of_memory);
-    }
+    const int no_plan = dsd_rr_import_plan_build(&w->info, w->sites.items, w->sites.count, w->selected,
+                                                 w->selected_count, NULL, 0U, &w->options, &w->plan)
+                        != 0;
+    const int no_copy = rr_plan_splice_group(w) != 0;
     w->plan_valid = 1;
     /* Before the notify, never after: the redraw it triggers must already see
      * the blocked plan. */
     w->session_blocked = 0;
-    rr_core_apply_session_gate(w);
+    if (no_plan || no_group_list || no_copy) {
+        /* A list that could not be made is not one RadioReference has nothing for, so no import goes ahead without it.
+           The
+         * next Enter tries again, as after a refusal of the session. */
+        rr_core_block_plan(w, k_msg_out_of_memory);
+    } else {
+        rr_core_apply_session_gate(w);
+    }
     rr_core_panel_changed(w);
 }
 
@@ -2601,7 +2601,7 @@ rr_import_fail_left(RrWizardCore* w, const dsd_app_import_left* left) {
 /**
  * @brief Describe one half of the import for dsd_app_import_install().
  *
- * RadioReference can list nothing for a half any more that an earlier import of
+ * RadioReference can have nothing for a half any more that an earlier import of
  * the same site stored (@p text NULL). The Imported Systems browser still loads
  * that file, so the session gets it as well, unchanged. Its sidecar takes over
  * how the system is started, since either half can be the one the browser reads
@@ -2613,16 +2613,17 @@ rr_import_fail_left(RrWizardCore* w, const dsd_app_import_left* left) {
  */
 static size_t
 rr_import_half(const RrWizardCore* w, const char* kind, const char* text, size_t len, const char* path,
-               dsd_rr_provenance* prov, dsd_app_import_file* file) {
+               dsd_rr_provenance* prov, dsd_app_import_marks* marks, dsd_app_import_file* file) {
     if (text != NULL) {
         rr_import_fill_provenance(w, kind, prov);
     } else if (w->info.conventional
-               || !dsd_app_import_half_usable(path, kind, w->sid, w->plan.site_ids, w->plan.protocol, prov)) {
+               || dsd_app_import_half_usable(path, kind, w->sid, w->plan.site_ids, w->plan.protocol, prov, marks)
+                      != 1) {
         return 0;
     } else {
         dsd_rr_recipe_from_plan(&w->plan, &prov->recipe);
     }
-    *file = (dsd_app_import_file){path, text, len, prov, text == NULL};
+    *file = (dsd_app_import_file){path, text, len, prov, text == NULL ? marks : NULL};
     return 1U;
 }
 
@@ -2641,10 +2642,11 @@ static int
 rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan_path) {
     dsd_rr_provenance prov[DSD_APP_IMPORT_INSTALL_MAX];
     dsd_app_import_file files[DSD_APP_IMPORT_INSTALL_MAX];
-    const size_t has_group =
-        rr_import_half(w, "group", w->plan.group_csv_text, w->plan.group_csv_len, group_path, &prov[0], &files[0]);
+    dsd_app_import_marks marks;
+    const size_t has_group = rr_import_half(w, "group", w->plan.group_csv_text, w->plan.group_csv_len, group_path,
+                                            &prov[0], &marks, &files[0]);
     const size_t has_chan = rr_import_half(w, "chan", w->plan.chan_csv_text, w->plan.chan_csv_len, chan_path,
-                                           &prov[has_group], &files[has_group]);
+                                           &prov[has_group], &marks, &files[has_group]);
     const size_t count = has_group + has_chan;
     char reason[256];
     reason[0] = '\0';
@@ -2686,8 +2688,9 @@ rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan
  * @brief Hand the written pair to the presenter's apply hook.
  *
  * Note the argument order of dsd_app_rr_fill_apply_payload(): chan first, group
- * second. A half this import did not write is passed as NULL, which the mapper
- * treats like "" - has_chan/has_group stay 0 and the path string stays empty.
+ * second. A half this import neither wrote nor kept of an earlier one is passed
+ * as NULL, which the mapper treats like "" - has_chan/has_group stay 0 and the
+ * path string stays empty.
  * The presenter posts DSD_APP_CMD_RR_APPLY_IMPORT, so a return > 0 is QUEUED or
  * COALESCED and -1 is REJECTED (a full queue).
  */
@@ -2724,15 +2727,16 @@ rr_import_stem_paths(const char* dir, const char* stem, char* group_out, size_t 
  * long system name eat the site, and the site is the half that tells two stored
  * imports of one system apart.
  */
-#define RR_STEM_NAME_BUDGET  40
-#define RR_STEM_SITE_BUDGET  24
+#define RR_STEM_NAME_BUDGET 40
+#define RR_STEM_SITE_BUDGET 24
 
 /* Bytes of the system's name in the message about a half that is kept, as RR_STATUS_SHORT_NAME_MAX (rr_panel.c). */
-#define RR_KEPT_NAME_MAX     18
+#define RR_KEPT_NAME_MAX    18
 
-/* Stems tried before an import gives up: the bare stem, then " (2)".." (9999)". Every pair of repeaters of one network
- * has the same name. */
-#define RR_STEM_MAX_ATTEMPTS 9999
+/* The last number of a stem: the bare one is number 1, then " (2)".." (9999)". Every pair of repeaters of one network
+   has
+ * the same name. */
+#define RR_STEM_NUMBER_MAX  9999
 
 /**
  * @brief Compose "<system> - <site>", or "<system>" when the site names nothing.
@@ -2767,6 +2771,41 @@ rr_import_compose_stem(const char* system_name, const char* site_label, char* ou
 }
 
 /**
+ * @brief Whether one half of the import can have the name @p path.
+ *
+ * A half the plan has text for goes there when nothing or this same import is
+ * there; another site of the same system is another stored import, never
+ * overwritten. For one it has none for, a stored file has to be one that stays
+ * in use (rr_import_half()): the browser joins the two halves of a name, so one
+ * that does not would be loaded with the new half later.
+ */
+static int
+rr_import_half_fits(const RrWizardCore* w, const char* kind, const char* text, const char* path) {
+    if (text != NULL) {
+        return !dsd_app_import_path_conflicts(path, w->sid, w->plan.site_ids);
+    }
+    dsd_rr_provenance prov;
+    dsd_app_import_marks marks;
+    const int usable =
+        dsd_app_import_half_usable(path, kind, w->sid, w->plan.site_ids, w->plan.protocol, &prov, &marks);
+    return usable == 0 || (usable == 1 && !w->info.conventional);
+}
+
+/** @brief Compose the stem of @p base with @p number and say whether the PAIR can have it. */
+static int
+rr_import_number_fits(const RrWizardCore* w, const char* dir, const char* base, int number, char* stem,
+                      size_t stem_sz) {
+    char group_path[RR_WIZ_PATH_MAX];
+    char chan_path[RR_WIZ_PATH_MAX];
+    const int n =
+        (number == 1) ? DSD_SNPRINTF(stem, stem_sz, "%s", base) : DSD_SNPRINTF(stem, stem_sz, "%s (%d)", base, number);
+    return n >= 0 && (size_t)n < stem_sz
+           && rr_import_stem_paths(dir, stem, group_path, sizeof(group_path), chan_path, sizeof(chan_path)) == 0
+           && rr_import_half_fits(w, "group", w->plan.group_csv_text, group_path)
+           && rr_import_half_fits(w, "chan", w->plan.chan_csv_text, chan_path);
+}
+
+/**
  * @brief Resolve the file stem for the whole PAIR, before anything is written.
  *
  * An import is a pair, and dsd_rr_generate_chan_csv() legitimately produces no
@@ -2774,36 +2813,30 @@ rr_import_compose_stem(const char* system_name, const char* site_label, char* ou
  * two stems - or silently overwrite another system's unsuffixed half. Both
  * candidate paths are therefore checked whichever halves this import will write.
  *
- * The bare "<system> - <site>" stem is tried first, then the same stem with a
- * " (2)", " (3)"... suffix. The numbers are needed even within one system: two
- * sites can carry the same description, and two different conventional
- * selections of the same size both label as "<N> repeaters". Running out of
- * numbers is a hard error - never an overwrite.
+ * The folder is listed once. The names that are taken are asked first, whatever
+ * their number: one of them can hold this same import, which is replaced in
+ * place. Then the lowest free one of "<system> - <site>", " (2)", " (3)"... is
+ * taken. The numbers are needed even within one system: two sites can carry the
+ * same description, and two different conventional selections of the same size
+ * both label as "<N> repeaters". Running out of numbers is a hard error - never
+ * an overwrite.
  *
  * @return 0 on success, -1 when the caller should report k_rr_err_name_taken.
  */
 static int
 rr_import_resolve_stem(const RrWizardCore* w, const char* dir, char* stem, size_t stem_sz) {
     char base[160];
+    unsigned char taken[RR_STEM_NUMBER_MAX + 1];
     if (rr_import_compose_stem(w->info.name, w->plan.site_label, base, sizeof(base)) == 0U) {
         return -1;
     }
-
-    char group_path[RR_WIZ_PATH_MAX];
-    char chan_path[RR_WIZ_PATH_MAX];
-    for (int attempt = 1; attempt <= RR_STEM_MAX_ATTEMPTS; attempt++) {
-        const int n = (attempt == 1) ? DSD_SNPRINTF(stem, stem_sz, "%s", base)
-                                     : DSD_SNPRINTF(stem, stem_sz, "%s (%d)", base, attempt);
-        if (n < 0 || (size_t)n >= stem_sz) {
-            return -1;
-        }
-        if (rr_import_stem_paths(dir, stem, group_path, sizeof(group_path), chan_path, sizeof(chan_path)) != 0) {
-            return -1;
-        }
-        /* A path holding another site of the same system is another stored import: never overwritten. */
-        if (dsd_app_import_path_conflicts(group_path, w->sid, w->plan.site_ids) == 0
-            && dsd_app_import_path_conflicts(chan_path, w->sid, w->plan.site_ids) == 0) {
-            return 0;
+    (void)dsd_app_import_numbers_taken(dir, base, taken, sizeof(taken));
+    for (int free_ones = 0; free_ones < 2; free_ones++) {
+        for (int number = 1; number <= RR_STEM_NUMBER_MAX; number++) {
+            /* A free one is asked too: the folder can know a name by another spelling than the listing gives. */
+            if (taken[number] == (free_ones ? 0U : 1U) && rr_import_number_fits(w, dir, base, number, stem, stem_sz)) {
+                return 0;
+            }
         }
     }
     return -1;
@@ -2930,7 +2963,7 @@ rr_import_land_back_on_the_site_list(RrWizardCore* w) {
         /* By the system, whose record this is about, and cut so that the sentence fits the two status rows of the
          * smallest panel. */
         (void)DSD_SNPRINTF(text, sizeof(text),
-                           "Imported %.*s. Its earlier %s stays in use: RadioReference lists none now.",
+                           "Imported %.*s. Its earlier %s is kept: RadioReference has no usable one now.",
                            RR_KEPT_NAME_MAX, w->info.name, w->kept_half);
     } else if (saved_any) {
         (void)DSD_SNPRINTF(text, sizeof(text), "Imported %s.", label);

@@ -9028,9 +9028,9 @@ apply_rr_account_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_comm
     return UI_CMD_APPLY_COMPLETED;
 }
 
-/* Delete a stored import (DSD_APP_CMD_IMPORT_DELETE). Here, on the decoder's thread, since only here it is known what the
-   session uses, and nothing it is about to load can come in between. A list that is deleted under a session is made again
-   by the next name it learns, with that one row and no sidecar. */
+/* Delete a stored import (DSD_APP_CMD_IMPORT_DELETE). Here, on the decoder's thread, since only here it is known what
+   the session uses, and nothing it is about to load can come in between. A list that is deleted under a session is made
+   again by the next name it learns, with that one row and no sidecar. */
 static int
 apply_import_delete(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     if (!opts || !state || c->n < sizeof(dsd_app_import_delete_payload)) {

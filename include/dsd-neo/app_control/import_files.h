@@ -78,7 +78,7 @@ typedef struct {
     dsd_file_mark_t sidecar;
 } dsd_app_import_delete_half;
 
-/** @brief A stored import to delete, by value: nothing in it points to its maker's memory (DSD_APP_CMD_IMPORT_DELETE). */
+/** @brief A stored import to delete (DSD_APP_CMD_IMPORT_DELETE), by value: no pointer to its maker's memory in it. */
 typedef struct {
     uint32_t request; /**< the sender's id for it, which its result carries (dsd_app_import_delete_result) */
     char name[128];   /**< what the user knows it by; the messages cut it to fit */
@@ -99,12 +99,19 @@ int dsd_app_import_delete_fill(const char* name, const char* group_path, const c
 #define DSD_APP_IMPORT_DELETE_TEXT_MAX 128
 
 /**
- * @brief Delete the import @p import with its sidecars (dsd_app_import_remove()), unless one of its files is another than
- * when the user was asked: both stay then. Whoever calls this knows that no session uses either.
+ * @brief Delete the import @p import with its sidecars (dsd_app_import_remove()), unless one of its files is another
+ * than when the user was asked: both stay then. Whoever calls this knows that no session uses either.
  * @param text Receives what was done, as a sentence that names what is still there.
  * @return 0 when nothing of it is left, -1 otherwise.
  */
 int dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, size_t text_size);
+
+/** @brief Which files a stored CSV and its sidecar were at one look, each zero-filled for none (dsd_path_file_mark()).
+ * An edit in place of the same length within one tick of the file system's clock does not show. */
+typedef struct {
+    dsd_file_mark_t csv;
+    dsd_file_mark_t sidecar;
+} dsd_app_import_marks;
 
 /** @brief One file of an import: @p len bytes of @p text for the CSV @p path, and the sidecar to write beside it. */
 typedef struct {
@@ -112,7 +119,9 @@ typedef struct {
     const char* text;
     size_t len;
     const dsd_rr_provenance* prov;
-    int record_only; /**< 1: the CSV is there and stays as it is, @c text is not read, and only its sidecar is written */
+    /** Not NULL: the CSV stays as it is, @c text is not read, and only its sidecar is written, if both files are still
+     * these. */
+    const dsd_app_import_marks* stays;
 } dsd_app_import_file;
 
 /** @brief Nothing was changed: another program uses the file or holds the lock. dsd_managed_refusal()
@@ -139,19 +148,20 @@ typedef struct {
  * Windows). Then, under the managed-file lock (<dsd-neo/core/managed_file.h>), so it never lands inside the decoder's
  * check and rewrite of the same group list, what each path holds is kept aside and the new files are moved in. When
  * any step fails, every path is put back as it was: a re-import that fails leaves the import it would have replaced. A
- * sidecar goes in before its CSV and is put back after it, so a program killed in between leaves no CSV without one. A path
- * that holds anything but a regular file (a link, a folder), that dsd_app_import_path_conflicts() with the file's
- * sidecar, or whose file changed since it was kept aside, is such a failure. The paths name different files.
+ * sidecar goes in before its CSV and is put back after it, so a program killed in between leaves no CSV without one. A
+ * path that holds anything but a regular file (a link, a folder), that dsd_app_import_path_conflicts() with the file's
+ * sidecar, or whose file changed since it was kept aside, is such a failure; a CSV is looked at once more right before
+ * its sidecar goes in. The paths name different files.
  *
  * Putting back touches only what is still the installed file: the same file object, size, time and content. A file someone
  * edited or put there meanwhile stays, and so does the kept one of what the path held before; the log and @p left name
- * both, as they do when putting back fails. The sidecar that is there afterwards is the CSV's: someone else's bytes have
- * none, and what the sidecar's path held is kept beside them; an installed CSV that will not go keeps its own.
+ * both, as they do when putting back fails. The sidecar that is there afterwards is the CSV's: someone else's bytes
+ * have none, and what the sidecar's path held is kept beside them; an installed CSV that will not go keeps its own.
  * @param left Optional. Receives what a failure could not put back; zero-filled otherwise.
  * @return 0 when all are in place; DSD_APP_IMPORT_NOT_NOW, with nothing changed; -1 when not, with nothing changed but
  * what @p left says (also for a NULL @p files, a
- * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, one with @c record_only that is
- * not there, or two of one path). A temp file that
+ * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, one that @c stays and
+ * is not what it was, or two of one path). A temp file that
  * could not be removed is named in the log.
  */
 int dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_import_left* left);
@@ -191,7 +201,7 @@ int dsd_app_import_replace_checked(const char* path, const char* text, size_t le
 /**
  * @brief Make a step of the next dsd_app_import_install() calls fail: -1 (the default) none, n >= 0 the (n+1)-th. The
  * steps of an install of N files, in order: CSV and sidecar staged for each (2N), what each path holds kept aside (2N),
- * each moved in, a sidecar before its CSV (2N). A file with @c record_only has no steps for its CSV.
+ * each moved in, a sidecar before its CSV (2N). A CSV that @c stays has none.
  */
 void dsd_app_import_fail_step_for_test(int n);
 
@@ -235,14 +245,24 @@ int dsd_app_import_provenance_write(const char* csv_path, const dsd_rr_provenanc
 int dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids);
 
 /**
- * @brief Whether the CSV at @p path can stay in use as the @p kind ("group" or "chan") of an import that has none itself:
- * its sidecar is of that kind, of this same import (as dsd_app_import_path_conflicts() tells it) and not of a system that
- * decodes as another protocol than @p protocol, and the file loads with at least one usable row.
+ * @brief Whether the CSV at @p path can stay in use as the @p kind ("group" or "chan") of an import that has none
+ * itself: its sidecar is of that kind, of this same import (as dsd_app_import_path_conflicts() tells it) and names no
+ * other protocol than @p protocol, and the file loads with at least one usable row. Holds the managed-file lock while
+ * it reads.
  * @param out Receives its sidecar.
- * @return 1 or 0.
+ * @param marks Receives what both files were, for dsd_app_import_file::stays.
+ * @return 1 when it can; 0 when no file is there; -1 when one is that cannot.
  */
 int dsd_app_import_half_usable(const char* path, const char* kind, int sid, const char* site_ids,
-                               dsd_rr_protocol protocol, dsd_rr_provenance* out);
+                               dsd_rr_protocol protocol, dsd_rr_provenance* out, dsd_app_import_marks* marks);
+
+/**
+ * @brief Find which numbers of the import name @p base are taken in the folder @p dir, by one walk through it.
+ * @param taken Entry n, below @p count, is set to 1 when "<base> (n) group.csv" or "<base> (n) chan.csv" is there,
+ *              entry 1 for the name without a number, and the others to 0. A folder that cannot be listed has none.
+ * @return How many such files there are.
+ */
+int dsd_app_import_numbers_taken(const char* dir, const char* base, unsigned char* taken, size_t count);
 
 #ifdef __cplusplus
 }

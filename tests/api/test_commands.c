@@ -90,8 +90,8 @@ header_command_ids(int* ids, size_t cap) {
             if (value == DSD_APP_CMD_DMR_CHANNEL_SET) {
                 continue;
             }
-            /* Deletes stored imports of the terminal's browser by path, as they were when it asked its user. An API client
-               is shown no imports, and does not delete files on this computer. */
+            /* Deletes stored imports of the terminal's browser by path, as they were when it asked its user. An API
+               client is shown no imports, and does not delete files on this computer. */
             if (value == DSD_APP_CMD_IMPORT_DELETE) {
                 continue;
             }
