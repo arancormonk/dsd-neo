@@ -159,6 +159,19 @@ static const row ROWS[] = {
      "",
      400,
      1},
+    {"held, and the rest is within the limit",
+     1000,
+     {COMES_TO(951, DSD_APP_LIMIT_HELD, -1), GOES("b", 980, 2)},
+     "a",
+     980,
+     1},
+    {"larger than any number",
+     1000,
+     {COMES_TO(600, DSD_APP_LIMIT_CHANGED, INT64_MAX), GOES("b", 600, 2)},
+     "ab",
+     INT64_MAX - 600,
+     0},
+    {"more than any number", 1000, {GOES("a", INT64_MAX, 1), GOES("b", 600, 2)}, "a", 0, 0},
     {"held, too much by itself", 1000, {COMES_TO(951, DSD_APP_LIMIT_HELD, -1), B_AND_C}, "a", 800, 1},
     {"refused, and still over", 1000, {COMES_TO(951, DSD_APP_LIMIT_FAILED, -1), B_AND_C}, "abc", 951, 0},
     {"smaller, and enough", 1000, {COMES_TO(400, DSD_APP_LIMIT_CHANGED, 150), B_AND_C}, "a", 950, 0},
@@ -208,7 +221,9 @@ test_exceeded(void) {
 
 static int
 path_order_in_one_second(void* user, uint32_t a, uint32_t b) {
-    expect("the paths are compared only where the time does not decide", (a == 1U || a == 3U) && (b == 1U || b == 3U));
+    /* A sort may compare one with itself. */
+    expect("the paths are compared only where the time does not decide",
+           a == b || ((a == 1U || a == 3U) && (b == 1U || b == 3U)));
     return path_order(user, a, b);
 }
 
@@ -264,7 +279,8 @@ draw_items(uint64_t* state, item* items, size_t* count) {
         total += one->bytes;
     }
     // From well below what they take to just above it, so the limit, its target and what stays meet often.
-    return total * (int64_t)drawn(state, 101U) / 100 + drawn(state, 5U) - 2;
+    const int64_t percent = drawn(state, 101U);
+    return total * percent / 100 + drawn(state, 5U) - 2;
 }
 
 static void

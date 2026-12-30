@@ -3356,18 +3356,15 @@ test_limit_takes_equal_times_by_path(void) {
     const auto left = [&](const QString& folder, const QString& name) {
         return QFileInfo::exists(folder + QLatin1Char('/') + name);
     };
-    s.store.setLimitMb(3);
-    s.pass();
+    s.limitQuietly(3);
     expect("the oldest goes first, then the first paths of the next second",
            s.store.usedBytes() == 2800000 && !left(later, QStringLiteral("z.wav"))
                && !left(first, QStringLiteral("a.wav")) && !left(first, QStringLiteral("b.wav")) && left(first, wide));
-    s.store.setLimitMb(2);
-    s.pass();
+    s.limitQuietly(2);
     expect("then the names outside ASCII by their bytes, and the next folder",
            s.store.usedBytes() == 1600000 && !left(first, wide) && !left(first, symbol)
                && !left(later, QStringLiteral("a.wav")) && left(later, QStringLiteral("b.wav")));
-    s.store.setLimitMb(1);
-    s.pass();
+    s.limitQuietly(1);
     expect("and what began last stays, whatever its name",
            s.store.usedBytes() == 800000 && !left(later, QStringLiteral("b.wav")) && !left(later, wide)
                && left(later, symbol) && left(first, QStringLiteral("0.wav")));
@@ -3407,6 +3404,53 @@ test_limit_counts_again_when_a_system_is_saved(void) {
     expect("one goes, and the last stays once three are played", left_of_five(folder) == QLatin1String("0134")
                                                                      && s.store.usedBytes() == 1600000
                                                                      && s.store.removedByLimit() == 1);
+}
+
+/* The player takes a recording, or lets one go, while the limit removes: it is counted again, and what goes is what would
+ * have gone had it been so from the start. */
+void
+test_limit_counts_again_when_a_hold_changes(void) {
+    for (const bool starts : {true, false}) {
+        Roots roots;
+        Store s(roots.list(), false);
+        QString folder;
+        // Asked before each removal, outside the store's lock: the time to do it is when one is gone.
+        std::atomic<int> gone{0};
+        s.store.setNamedFiles([&](QStringList*) {
+            int one = 1;
+            if (gone.compare_exchange_strong(one, 2)) {
+                s.store.setPlayingPath(starts ? folder + QStringLiteral("/k2.wav") : QString());
+            }
+            return true;
+        });
+        s.store.setRemoveForTest([&](const QString& path, QString* error) {
+            gone++;
+            *error = QStringLiteral("refused");
+            return QFile::remove(path);
+        });
+        s.start();
+        folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s.store.endSession();
+        const QList<qint64> sizes =
+            starts ? QList<qint64>{400000, 400000, 1200000} : QList<qint64>{800000, 100000, 100000, 100000, 100000};
+        for (int i = 0; i < sizes.size(); i++) {
+            record(folder, QStringLiteral("00000000000000C3-%1").arg(i), QStringLiteral("k%1.wav").arg(i),
+                   1754717000 + i * 10, 1100 + i, sizes.at(i));
+        }
+        s.pass();
+        if (!starts) {
+            s.store.setPlayingPath(folder + QStringLiteral("/k0.wav"));
+        }
+        s.limitQuietly(1);
+        if (starts) {
+            expect("the newest plays once the oldest is gone, and the next stays",
+                   left_of_five(folder) == QLatin1String("12") && s.store.usedBytes() == 1600000);
+            s.store.setPlayingPath(QString());
+        } else {
+            expect("the oldest is let go once the next is gone, and goes before the others",
+                   left_of_five(folder) == QLatin1String("234") && s.store.usedBytes() == 300000);
+        }
+    }
 }
 
 /* What a session plays stays while it starts and runs, whatever becomes of its saved system meanwhile, and is the
@@ -7517,6 +7561,7 @@ main(int argc, char** argv) {
     test_limit_leaves_the_rest_when_kept_files_fill_it();
     test_limit_takes_equal_times_by_path();
     test_limit_counts_again_when_a_system_is_saved();
+    test_limit_counts_again_when_a_hold_changes();
     test_limit_keeps_what_the_session_plays();
     test_limit_runs_as_a_sessions_hold_ends();
     test_search_key_parse_and_compaction();

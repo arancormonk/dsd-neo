@@ -2183,10 +2183,11 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
             m_folderCopyHook(folderTable.isSharedWith(m_folders));
         }
         usage->rootAvailable = m_rootAvailable;
-        for (auto held = m_holds.cbegin(); held != m_holds.cend(); ++held) {
-            usage->held.insert(held.key());
+        if (looked) {
+            usage->held = m_holds; // shared, and let go before the first removal
+            usage->playing = m_playing;
+            usage->holdsRevision = m_holdsRevision;
         }
-        usage->playing = m_playing;
     }
     // A recording whose name cannot be read is neither counted nor a candidate: the limit never removes it.
     const auto counts = [usage, &folderTable](const Entry& entry) {
@@ -2205,6 +2206,7 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
         lookAtKept(&kept);
     }
     listForLimit(entries, counts, looked ? &kept : nullptr, usage);
+    usage->held.clear();
     return true;
 }
 
@@ -2228,12 +2230,12 @@ RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::fu
         recording.start = entry.start; // an unfinished one's: its file's time
         recording.id = static_cast<uint32_t>(usage->candidates.size());
         recording.stays = kept->has(entry.path) ? 1U : 0U;
-        // Asked again right before a removal, by who holds it (unlinkRefusedLocked()).
-        recording.held = usage->held.contains(entry.path)
-                                 || (!usage->playing.isEmpty() && same_path(usage->playing, entry.path))
-                                 || m_uploadHolds(entry.path)
-                             ? 1U
-                             : 0U;
+        // What uploads is asked for right before its removal alone (unlinkRefusedLocked()): the uploader answers for one
+        // file at a time, and holds each only for moments.
+        recording.held =
+            usage->held.contains(entry.path) || (!usage->playing.isEmpty() && same_path(usage->playing, entry.path))
+                ? 1U
+                : 0U;
         usage->recordings.append(recording);
         if (recording.stays == 0U && recording.held == 0U) {
             usage->candidates.append({entry.id, entry.path});
@@ -2298,7 +2300,7 @@ RecordingStore::removeForLimit(const LimitUsage& usage, size_t going, dsd_app_li
         if (m_stopping || !playedFiles(&played)) {
             return false;
         }
-        if (played != usage.played) {
+        if (played != usage.played || holdsChanged(usage)) {
             return true;
         }
         const dsd_app_limit_recording& recording = usage.recordings.at(static_cast<qsizetype>(i));
@@ -2350,16 +2352,24 @@ RecordingStore::enforceLimit(Pass* pass) {
         }
         const size_t going = beginLimitWalk(&usage, &walk);
         recount = removeForLimit(usage, going, &walk, pass, &removed);
+        if (!recount && dsd_app_recording_limit_retry(&walk) != 0) {
+            // What is left over the target is held: a hold's release, or the next timed pass, tries again. One that was
+            // let go before this is said has asked for nothing, so it is counted again here.
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            recount = m_holdsRevision != usage.holdsRevision;
+            m_limitPending = m_limitPending || !recount;
+        }
     }
     if (removed > 0) {
         m_removedByLimit += removed;
         pass->dirty = true;
     }
-    if (dsd_app_recording_limit_retry(&walk) != 0) {
-        // What is left over the target is held: a hold's release, or the next timed pass, tries again.
-        const std::lock_guard<std::mutex> lock(m_mutex);
-        m_limitPending = true;
-    }
+}
+
+bool
+RecordingStore::holdsChanged(const LimitUsage& usage) const {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    return m_holdsRevision != usage.holdsRevision;
 }
 
 bool
@@ -3615,6 +3625,7 @@ RecordingStore::selectLocked(QList<const Entry*> entries) {
         selection = m_nextSelection++;
         for (const QString& path : std::as_const(paths)) {
             m_holds[path]++;
+            m_holdsRevision++;
         }
         // Transferable only from a whole index: one taken while storage is read (a share's hold) never is.
         m_selections.insert(selection,
@@ -3764,6 +3775,7 @@ RecordingStore::releaseSelection(int selection) {
             const auto hold = m_holds.find(path);
             if (hold != m_holds.end() && --hold.value() <= 0) {
                 m_holds.erase(hold);
+                m_holdsRevision++;
             }
         }
         if (paths.isEmpty() || (m_deleteQueue.isEmpty() && !m_limitPending)) {
@@ -3780,6 +3792,7 @@ RecordingStore::setPlayingPath(const QString& path) {
         const std::lock_guard<std::mutex> lock(m_mutex);
         const QString playing = path.isEmpty() ? QString() : clean_absolute(path);
         const bool released = !m_playing.isEmpty() && !same_path(m_playing, playing);
+        m_holdsRevision += m_playing != playing ? 1U : 0U;
         m_playing = playing;
         // A delete, or the limit, waiting on the file the player let go of runs now, not at the next timed pass.
         if (!released || (m_deleteQueue.isEmpty() && !m_limitPending)) {

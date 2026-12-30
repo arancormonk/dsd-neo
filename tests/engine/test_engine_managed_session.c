@@ -223,10 +223,11 @@ case_two_imports(void) {
         const char* const paths[2] = {in_dir("imports" SEP "site group.csv"), in_dir("imports" SEP "site chan.csv")};
         dsd_file_lock* claim = NULL;
         const uint64_t until_ms = dsd_realtime_mono_ms() + 120000U;
-        while (dsd_managed_claim(paths, 2U, &claim) != DSD_MANAGED_OK) {
-            assert(dsd_realtime_mono_ms() < until_ms);
+        dsd_managed_status claimed = dsd_managed_claim(paths, 2U, &claim);
+        while (claimed == DSD_MANAGED_BUSY && dsd_realtime_mono_ms() < until_ms) {
+            claimed = dsd_managed_claim(paths, 2U, &claim);
         }
-        assert(claim != NULL);
+        assert(claimed == DSD_MANAGED_OK && claim != NULL);
         assert(holds(paths[0], GROUPS) == holds(paths[1], CHANS));
         dsd_file_lock_release(claim);
     }

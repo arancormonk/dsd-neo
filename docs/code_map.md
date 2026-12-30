@@ -10564,7 +10564,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what each removal came to (gone, no
   recording any more, not readable, another size, held, refused), and `dsd_app_recording_limit_retry()` tells whether
   one that was held is the reason to try again. Asking again before each removal what has to stay, and beginning anew
-  when that or the storage changed, is the caller's part. Tests: `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes,
+  when that, what is held or the storage changed, is the caller's part. Tests: `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes,
   and 20,000 generated sets held to the answers of the window's earlier arithmetic),
   `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording store" below).
   `include/dsd-neo/app_control/config_files.h` and `src/app_control/config_files.c` (issue #672, B11/B18) are the user
@@ -25249,7 +25249,9 @@ Qt Quick frontend (`src/ui/qt`):
     counts is the shared rule's (`recording_limit.h`, App control), which the store asks in `beginLimitWalk()` and tells
     what each removal came to (`limitOutcome()`):
     over the limit, the oldest by journaled start (an unfinished one by its file time) go, but no held file, until
-    the total is at 95% (what is held counts as what stays: over the 95% by itself, it takes no other with it); those of one second go in the byte order of their paths, not in the index's, which depends on
+    the total is at 95% (what an export or the player holds counts as what
+    stays: over the 95% by itself, it takes no other with it. `m_holdsRevision` moves with every change of it, and the
+    limit counts again then; what uploads is found out at its own removal, `DSD_APP_LIMIT_HELD`); those of one second go in the byte order of their paths, not in the index's, which depends on
     when a journal or a folder was read (`test_limit_takes_equal_times_by_path`); a file already gone is taken off the
     total without counting as removed. A total over the
     limit is first checked against the disk: every file it counts is looked at as `recheckRecordings()` looks (on the

@@ -22,15 +22,30 @@ constexpr int64_t kElsewhereSeconds = 3600;
 bool
 stays(const dsd_app_limit_recording& recording, int64_t now) {
     return recording.stays != 0U || recording.held != 0U
-           || (recording.elsewhere != 0U && recording.written > now - kElsewhereSeconds);
+           || (recording.elsewhere != 0U
+               && recording.written > (now > INT64_MIN + kElsewhereSeconds ? now - kElsewhereSeconds : INT64_MIN));
+}
+
+int64_t
+sum(int64_t a, int64_t bytes) {
+    const int64_t b = std::max<int64_t>(bytes, 0);
+    return a > INT64_MAX - b ? INT64_MAX : a + b;
+}
+
+/* @p a without @p bytes, which are in it. */
+int64_t
+without(int64_t a, int64_t bytes) {
+    return a - std::min(a, std::max<int64_t>(bytes, 0));
 }
 
 /* What stays is over the target by itself: nothing else goes for its sake, and the others keep the limit on their own. */
 void
 set_aside(dsd_app_limit_walk* walk) {
     if (walk->aside == 0U && walk->kept > walk->target) {
-        walk->usage -= walk->kept;
+        walk->usage = without(walk->usage, walk->kept);
         walk->aside = 1U;
+        // The others keep the limit on their own, so nothing is left to do when they are within it.
+        walk->target = walk->usage <= walk->limit ? walk->usage : walk->target;
     }
 }
 
@@ -45,6 +60,7 @@ size_t
 dsd_app_recording_limit_begin(dsd_app_limit_walk* walk, int64_t limit, dsd_app_limit_recording* list, size_t count,
                               int64_t now, dsd_app_limit_path_order_fn path_order, void* user) {
     walk->usage = 0;
+    walk->limit = limit;
     // Down to 95%, so one more call does not start again.
     walk->target = limit / 100 * 95;
     walk->kept = 0;
@@ -52,10 +68,10 @@ dsd_app_recording_limit_begin(dsd_app_limit_walk* walk, int64_t limit, dsd_app_l
     walk->aside = 0U;
     size_t going = 0;
     for (size_t i = 0; i < count; i++) {
-        walk->usage += list[i].bytes;
+        walk->usage = sum(walk->usage, list[i].bytes);
         walk->held = list[i].held != 0U ? 1U : walk->held;
         if (stays(list[i], now)) {
-            walk->kept += list[i].bytes;
+            walk->kept = sum(walk->kept, list[i].bytes);
         } else {
             std::swap(list[going], list[i]);
             going++;
@@ -84,13 +100,15 @@ dsd_app_recording_limit_note(dsd_app_limit_walk* walk, const dsd_app_limit_recor
         case DSD_APP_LIMIT_REMOVED:
         case DSD_APP_LIMIT_GONE:
         case DSD_APP_LIMIT_NOT_RECORDING:
-        case DSD_APP_LIMIT_UNREADABLE: walk->usage -= recording->bytes; break;
-        case DSD_APP_LIMIT_CHANGED: walk->usage += found >= 0 ? found - recording->bytes : 0; break;
+        case DSD_APP_LIMIT_UNREADABLE: walk->usage = without(walk->usage, recording->bytes); break;
+        case DSD_APP_LIMIT_CHANGED:
+            walk->usage = found >= 0 ? sum(without(walk->usage, recording->bytes), found) : walk->usage;
+            break;
         case DSD_APP_LIMIT_HELD:
             // It stays for now, and counts as what does.
             walk->held = 1U;
-            walk->usage -= walk->aside != 0U ? recording->bytes : 0;
-            walk->kept += recording->bytes;
+            walk->usage = without(walk->usage, walk->aside != 0U ? recording->bytes : 0);
+            walk->kept = sum(walk->kept, recording->bytes);
             set_aside(walk);
             break;
         case DSD_APP_LIMIT_FAILED: break;

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /** @brief A recording that counts: one that can be looked at, on storage that is there. Times are seconds since the
- *  Unix epoch. */
+ *  Unix epoch. A size below 0 counts as 0, and sums end at the largest number there is. */
 typedef struct {
     int64_t bytes;
     int64_t start;     /**< when it began; for one that was never finished, its file's time */
@@ -67,6 +67,7 @@ typedef enum {
 typedef struct {
     int64_t usage;  /**< what counts now, without what stays when that is over @c target by itself (@c aside) */
     int64_t target; /**< what the usage comes down to */
+    int64_t limit;  /**< as it was given */
     int64_t kept;   /**< what stays, and what was held */
     uint8_t held;   /**< 1 = a recording was held */
     uint8_t aside;  /**< 1 = @c kept is not in @c usage */
