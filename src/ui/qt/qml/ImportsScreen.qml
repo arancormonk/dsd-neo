@@ -215,7 +215,7 @@ Item {
     // once the file is there; these could not be saved. The update stands, so
     // the line says what is left to do, under a problem it already reports.
     function addSitesKept() {
-        var kept = qsTr("The file was updated, but the systems that use it could not be saved. They still show their RadioReference site; edit them to change that.");
+        var kept = qsTr("The file was updated, but the systems that use it could not be saved. They still show their RadioReference site; to clear it, add them again.");
         notice = noticeIsProblem ? notice + "\n" + kept : kept;
         noticeIsProblem = true;
     }

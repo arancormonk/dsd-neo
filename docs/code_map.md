@@ -27846,11 +27846,11 @@ Qt Quick frontend (`src/ui/qt`):
   can tell whether the file moved (`untold`), since it may be the user's own by then. A failed save of the systems
   refuses nothing: the update stands, its result carries `sitesKept`, and `ImportsScreen.qml` (`addSitesKept()`) says
   on its notice line, whatever the reload of a running session says, that the systems still show their site and are to
-  be edited; an untold one's detail says it. A program killed between the move and the hook leaves the same: the file
-  marked as the user's own, so no refresh is offered, and systems that show the site until an edit of their tuning or
-  files. Decided limit: no start tries again, since a system naming a user's own file can have its site rightly (its
-  key list, or a talkgroup list saved from a session: `attachGroupList()`), and nothing stored tells the two apart
-  (`test_user_replace_lets_go_after_the_move`,
+  be added again to clear it (an edit does so only when it moves the tuning); an untold one's detail says it. A
+  program killed between the move and the hook leaves the same: the file marked as the user's own, so no refresh is
+  offered, and systems that show the site until an edit of their tuning or files. Decided limit: no start tries again,
+  since a system naming a user's own file can have its site rightly (its key list, or a talkgroup list saved from a
+  session: `attachGroupList()`), and nothing stored tells the two apart (`test_user_replace_lets_go_after_the_move`,
   `tst_imports_live_reload.qml`). Bundle replaces (channel maps, target lists) take the same path.
   `ImportsScreen.qml` then calls `reloadIfInUse()` for a `group` or `chan` row whenever a session runs,
   after an update (not a new import, a cancel or an unusable file) and after a refresh: it posts
