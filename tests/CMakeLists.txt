@@ -1695,6 +1695,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/scan_list_rows.h
   CXX
 )
+# The storage limit of the call recordings.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_recording_limit
+  HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT
+  dsd-neo/app_control/recording_limit.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_recording_limit_cxx
+  HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT_CXX
+  dsd-neo/app_control/recording_limit.h
+  CXX
+)
 # Issue #672: the config file reads and writes a frontend asks for.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_config_files
@@ -4952,6 +4965,21 @@ target_link_libraries(
 add_test(
     NAME APP_CONTROL_SCAN_LIST_ROWS
     COMMAND dsd-neo_test_app_control_scan_list_rows
+)
+
+# Which call recordings go when they take more than their storage limit, for every program that applies it.
+add_executable(
+    dsd-neo_test_app_control_recording_limit
+    ui/test_app_control_recording_limit.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/recording_limit.cpp
+)
+target_link_libraries(
+    dsd-neo_test_app_control_recording_limit
+    PRIVATE dsd-neo_core dsd-neo_runtime
+)
+add_test(
+    NAME APP_CONTROL_RECORDING_LIMIT
+    COMMAND dsd-neo_test_app_control_recording_limit
 )
 
 # Issue #672: the config file reads and writes the terminal menu asks app-control for, on real files.

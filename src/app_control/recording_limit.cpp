@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief Which call recordings go when they take more than their storage limit (recording_limit.h).
+ */
+
+#include <algorithm>
+#include <dsd-neo/app_control/recording_limit.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <utility>
+
+namespace {
+
+/* How long a recording stays in a folder another program holds: a call just made, or one that waits for its upload. */
+constexpr int64_t kElsewhereSeconds = 3600;
+
+bool
+stays(const dsd_app_limit_recording& recording, int64_t now) {
+    return recording.stays != 0U || (recording.elsewhere != 0U && recording.written > now - kElsewhereSeconds);
+}
+
+} // namespace
+
+int
+dsd_app_recording_limit_exceeded(int64_t limit, int64_t usage) {
+    return limit > 0 && usage > limit ? 1 : 0;
+}
+
+size_t
+dsd_app_recording_limit_begin(dsd_app_limit_walk* walk, int64_t limit, dsd_app_limit_recording* list, size_t count,
+                              int64_t now, dsd_app_limit_path_order_fn path_order, void* user) {
+    walk->usage = 0;
+    // Down to 95%, so one more call does not start again.
+    walk->target = limit / 100 * 95;
+    walk->held = 0U;
+    int64_t kept = 0;
+    size_t going = 0;
+    for (size_t i = 0; i < count; i++) {
+        walk->usage += list[i].bytes;
+        if (stays(list[i], now)) {
+            kept += list[i].bytes;
+        } else {
+            std::swap(list[going], list[i]);
+            going++;
+        }
+    }
+    if (kept > walk->target) {
+        // What stays is over it by itself: nothing else goes for its sake, and the others keep the limit on their own.
+        walk->usage -= kept;
+    }
+    if (dsd_app_recording_limit_exceeded(limit, walk->usage) == 0) {
+        return 0;
+    }
+    std::sort(list, list + going,
+              [path_order, user](const dsd_app_limit_recording& a, const dsd_app_limit_recording& b) {
+                  return a.start != b.start ? a.start < b.start : path_order(user, a.id, b.id) < 0;
+              });
+    return going;
+}
+
+int
+dsd_app_recording_limit_next(const dsd_app_limit_walk* walk) {
+    return walk->usage > walk->target ? 1 : 0;
+}
+
+void
+dsd_app_recording_limit_note(dsd_app_limit_walk* walk, const dsd_app_limit_recording* recording,
+                             dsd_app_limit_outcome outcome, int64_t found) {
+    switch (outcome) {
+        case DSD_APP_LIMIT_REMOVED:
+        case DSD_APP_LIMIT_GONE:
+        case DSD_APP_LIMIT_NOT_RECORDING:
+        case DSD_APP_LIMIT_UNREADABLE: walk->usage -= recording->bytes; break;
+        case DSD_APP_LIMIT_CHANGED: walk->usage += found >= 0 ? found - recording->bytes : 0; break;
+        case DSD_APP_LIMIT_HELD: walk->held = 1U; break;
+        case DSD_APP_LIMIT_FAILED: break;
+    }
+}
+
+int
+dsd_app_recording_limit_retry(const dsd_app_limit_walk* walk) {
+    return walk->held != 0U && walk->usage > walk->target ? 1 : 0;
+}

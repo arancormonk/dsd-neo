@@ -10553,6 +10553,19 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   waiting (`may_be_lost`); the mark stays across reads that cannot reach the newest while results keep coming, and
   the first read that drains ends the wait of each marked row still waiting, the row showing the view with no note.
   Tests: `APP_CONTROL_SCAN_LIST_ROWS`, `HEADERS_PUBLIC_APP_CONTROL_SCAN_LIST_ROWS[_CXX]`.
+  `include/dsd-neo/app_control/recording_limit.h` and `src/app_control/recording_limit.cpp` are the one rule for which
+  call recordings go when they take more than their storage limit: pure, no file and no clock, for every program that
+  applies the limit to the recordings folder. `dsd_app_recording_limit_begin()` takes the limit, the time and all
+  recordings that count, and puts those that may go at the front in their order: the oldest first, those of one second
+  by the bytes of their paths, for which the caller gives the comparison. A recording that `stays` counts, unless all
+  that stay are over the target (`limit / 100 * 95`) by themselves: then the others are held to the limit on their own.
+  One in a folder another program holds (`elsewhere`) stays until an hour after its file was written; no caller sets
+  that yet. The walk goes on while `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what
+  each removal came to (gone, no recording any more, not readable, another size, held, refused), and
+  `dsd_app_recording_limit_retry()` tells whether one that was held is the reason to try again. Asking again before each
+  removal what has to stay, and beginning anew when that or the storage changed, is the caller's part. Tests:
+  `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes, and 20,000 generated sets held to the answers of the window's
+  earlier arithmetic), `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`.
   `include/dsd-neo/app_control/config_files.h` and `src/app_control/config_files.c` (issue #672, B11/B18) are the user
   config file's reads and writes the terminal's Config menu asks for (with `import_files` below, so the terminal's menu
   callbacks and actions do no file I/O):
