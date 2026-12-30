@@ -603,6 +603,9 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
         QStringList played;
         /* The roots the total counts. */
         QList<bool> rootAvailable;
+        /* What an export's selection and the player held when it was counted. */
+        QSet<QString> held;
+        QString playing;
         /* Before the files were looked at, the ids to look at. */
         QStringList counted;
         /* After: every recording that counts, for the shared rule (recording_limit.h), and those it may choose from,
@@ -858,8 +861,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     bool countLimitUsage(bool looked, LimitUsage* usage);
     /* countLimitUsage()'s lists, of the @p entries it @p counts: the files to look at first, or with what the limit must
      * leave (@p kept) known the recordings for the shared rule. */
-    static void listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
-                             const KeptFiles* kept, LimitUsage* usage);
+    void listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
+                      const KeptFiles* kept, LimitUsage* usage) const;
     /* The shared rule's walk over @p usage's recordings: how many may go, at the front of them in their order. */
     static size_t beginLimitWalk(LimitUsage* usage, dsd_app_limit_walk* walk);
     /* Remove the first @p going of @p usage's recordings while @p walk says so; true when a root marked away meanwhile,

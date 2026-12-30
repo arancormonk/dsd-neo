@@ -21,8 +21,9 @@
  *         dsd_app_recording_limit_note(&walk, &list[i], outcome, found);
  *     }
  *
- * What a player, an export or an upload holds for a while is listed like any other and turns out DSD_APP_LIMIT_HELD: it
- * is passed over, and the next ones go in its place.
+ * What a player, an export or an upload holds for a while stays as well while it does, and the walk is worth trying again
+ * once it is let go (dsd_app_recording_limit_retry()). One that is held only since the list was made turns out
+ * DSD_APP_LIMIT_HELD.
  *
  * What only the caller can see stays its part. Before each removal it asks again what has to stay, and removes nothing
  * while it cannot tell. When that changed, or storage that was counted is away, it makes a new list and begins again:
@@ -47,6 +48,7 @@ typedef struct {
     int64_t written;   /**< when its file was last written; read only with @c elsewhere */
     uint32_t id;       /**< the caller's number for it, which comes back with it and names it to the path order */
     uint8_t stays;     /**< 1 = never goes: a saved system or a session plays it, or it is still being written */
+    uint8_t held;      /**< 1 = the player, an export or an upload holds it now: it stays until it is let go */
     uint8_t elsewhere; /**< 1 = another program holds its folder: it stays until it is an hour old by @c written */
 } dsd_app_limit_recording;
 
@@ -63,9 +65,11 @@ typedef enum {
 
 /** @brief Where a walk stands. */
 typedef struct {
-    int64_t usage;  /**< what counts now, without what stays when that is over @c target by itself */
+    int64_t usage;  /**< what counts now, without what stays when that is over @c target by itself (@c aside) */
     int64_t target; /**< what the usage comes down to */
+    int64_t kept;   /**< what stays, and what was held */
     uint8_t held;   /**< 1 = a recording was held */
+    uint8_t aside;  /**< 1 = @c kept is not in @c usage */
 } dsd_app_limit_walk;
 
 /**
@@ -94,7 +98,8 @@ int dsd_app_recording_limit_next(const dsd_app_limit_walk* walk);
 void dsd_app_recording_limit_note(dsd_app_limit_walk* walk, const dsd_app_limit_recording* recording,
                                   dsd_app_limit_outcome outcome, int64_t found);
 
-/** @brief Whether the walk ended over its target with a recording held: worth trying again once it is let go. */
+/** @brief Whether the walk ended with more than its target there and a recording held: worth trying again once it is let
+ *  go. */
 int dsd_app_recording_limit_retry(const dsd_app_limit_walk* walk);
 
 #ifdef __cplusplus

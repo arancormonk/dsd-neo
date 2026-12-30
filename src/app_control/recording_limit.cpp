@@ -21,7 +21,17 @@ constexpr int64_t kElsewhereSeconds = 3600;
 
 bool
 stays(const dsd_app_limit_recording& recording, int64_t now) {
-    return recording.stays != 0U || (recording.elsewhere != 0U && recording.written > now - kElsewhereSeconds);
+    return recording.stays != 0U || recording.held != 0U
+           || (recording.elsewhere != 0U && recording.written > now - kElsewhereSeconds);
+}
+
+/* What stays is over the target by itself: nothing else goes for its sake, and the others keep the limit on their own. */
+void
+set_aside(dsd_app_limit_walk* walk) {
+    if (walk->aside == 0U && walk->kept > walk->target) {
+        walk->usage -= walk->kept;
+        walk->aside = 1U;
+    }
 }
 
 } // namespace
@@ -37,22 +47,21 @@ dsd_app_recording_limit_begin(dsd_app_limit_walk* walk, int64_t limit, dsd_app_l
     walk->usage = 0;
     // Down to 95%, so one more call does not start again.
     walk->target = limit / 100 * 95;
+    walk->kept = 0;
     walk->held = 0U;
-    int64_t kept = 0;
+    walk->aside = 0U;
     size_t going = 0;
     for (size_t i = 0; i < count; i++) {
         walk->usage += list[i].bytes;
+        walk->held = list[i].held != 0U ? 1U : walk->held;
         if (stays(list[i], now)) {
-            kept += list[i].bytes;
+            walk->kept += list[i].bytes;
         } else {
             std::swap(list[going], list[i]);
             going++;
         }
     }
-    if (kept > walk->target) {
-        // What stays is over it by itself: nothing else goes for its sake, and the others keep the limit on their own.
-        walk->usage -= kept;
-    }
+    set_aside(walk);
     if (dsd_app_recording_limit_exceeded(limit, walk->usage) == 0) {
         return 0;
     }
@@ -77,12 +86,18 @@ dsd_app_recording_limit_note(dsd_app_limit_walk* walk, const dsd_app_limit_recor
         case DSD_APP_LIMIT_NOT_RECORDING:
         case DSD_APP_LIMIT_UNREADABLE: walk->usage -= recording->bytes; break;
         case DSD_APP_LIMIT_CHANGED: walk->usage += found >= 0 ? found - recording->bytes : 0; break;
-        case DSD_APP_LIMIT_HELD: walk->held = 1U; break;
+        case DSD_APP_LIMIT_HELD:
+            // It stays for now, and counts as what does.
+            walk->held = 1U;
+            walk->usage -= walk->aside != 0U ? recording->bytes : 0;
+            walk->kept += recording->bytes;
+            set_aside(walk);
+            break;
         case DSD_APP_LIMIT_FAILED: break;
     }
 }
 
 int
 dsd_app_recording_limit_retry(const dsd_app_limit_walk* walk) {
-    return walk->held != 0U && walk->usage > walk->target ? 1 : 0;
+    return walk->held != 0U && (walk->aside != 0U || walk->usage > walk->target) ? 1 : 0;
 }

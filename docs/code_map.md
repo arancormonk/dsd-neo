@@ -10557,16 +10557,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   call recordings go when they take more than their storage limit: pure, no file and no clock, for every program that
   applies the limit to the recordings folder. `dsd_app_recording_limit_begin()` takes the limit, the time and all
   recordings that count, and puts those that may go at the front in their order: the oldest first, those of one second
-  by the bytes of their paths, for which the caller gives the comparison. A recording that `stays` counts, unless all
-  that stay are over the target (`limit / 100 * 95`) by themselves: then the others are held to the limit on their own.
-  One in a folder another program holds (`elsewhere`) stays until an hour after its file was written; no caller sets
-  that yet. The walk goes on while `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what
-  each removal came to (gone, no recording any more, not readable, another size, held, refused), and
-  `dsd_app_recording_limit_retry()` tells whether one that was held is the reason to try again. Asking again before each
-  removal what has to stay, and beginning anew when that or the storage changed, is the caller's part. Tests:
-  `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes, and 20,000 generated sets held to the answers of the window's
-  earlier arithmetic), `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording
-  store" below).
+  by the bytes of their paths, for which the caller gives the comparison. A recording that `stays`, or is `held` for now
+  by the player, an export or an upload, counts, unless all that stay are over the target (`limit / 100 * 95`) by
+  themselves: then the others are held to the limit on their own. One in a folder another program holds (`elsewhere`)
+  stays until an hour after its file was written; no caller sets that yet. The walk goes on while
+  `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what each removal came to (gone, no
+  recording any more, not readable, another size, held, refused), and `dsd_app_recording_limit_retry()` tells whether
+  one that was held is the reason to try again. Asking again before each removal what has to stay, and beginning anew
+  when that or the storage changed, is the caller's part. Tests: `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes,
+  and 20,000 generated sets held to the answers of the window's earlier arithmetic),
+  `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording store" below).
   `include/dsd-neo/app_control/config_files.h` and `src/app_control/config_files.c` (issue #672, B11/B18) are the user
   config file's reads and writes the terminal's Config menu asks for (with `import_files` below, so the terminal's menu
   callbacks and actions do no file I/O):
@@ -25248,8 +25248,8 @@ Qt Quick frontend (`src/ui/qt`):
     store is settled (`test_limit_walk_stops_when_its_count_goes_stale`). Which recordings go, in which order and what
     counts is the shared rule's (`recording_limit.h`, App control), which the store asks in `beginLimitWalk()` and tells
     what each removal came to (`limitOutcome()`):
-    over the limit, the oldest by journaled start (an unfinished one by its file time) go, skipping held files, until
-    the total is at 95%; those of one second go in the byte order of their paths, not in the index's, which depends on
+    over the limit, the oldest by journaled start (an unfinished one by its file time) go, but no held file, until
+    the total is at 95% (what is held counts as what stays: over the 95% by itself, it takes no other with it); those of one second go in the byte order of their paths, not in the index's, which depends on
     when a journal or a folder was read (`test_limit_takes_equal_times_by_path`); a file already gone is taken off the
     total without counting as removed. A total over the
     limit is first checked against the disk: every file it counts is looked at as `recheckRecordings()` looks (on the

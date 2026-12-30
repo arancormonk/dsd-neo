@@ -39,6 +39,7 @@ typedef struct {
     uint8_t elsewhere;
     dsd_app_limit_outcome outcome;
     int64_t found;
+    uint8_t held;
 } item;
 
 /* What a walk came to: the numbers of the recordings it chose, in their order, and where it ended. */
@@ -67,6 +68,7 @@ walk_items(int64_t limit, item* items, size_t count, size_t first, answer* out) 
         list[i].written = items[from].written;
         list[i].id = (uint32_t)from;
         list[i].stays = items[from].stays;
+        list[i].held = items[from].held;
         list[i].elsewhere = items[from].elsewhere;
     }
     const size_t going = dsd_app_recording_limit_begin(&out->walk, limit, list, count, NOW, path_order, items);
@@ -88,10 +90,11 @@ typedef struct {
     int retry;
 } row;
 
-#define GOES(path, bytes, start)      {path, bytes, start, 0, 0U, 0U, DSD_APP_LIMIT_REMOVED, -1}
-#define STAYS(path, bytes, start)     {path, bytes, start, 0, 1U, 0U, DSD_APP_LIMIT_REMOVED, -1}
-#define WRITTEN(at, stays, elsewhere) {"a", 400, 1, at, stays, elsewhere, DSD_APP_LIMIT_REMOVED, -1}
-#define COMES_TO(bytes, what, found)  {"a", bytes, 1, 0, 0U, 0U, what, found}
+#define GOES(path, bytes, start)      {path, bytes, start, 0, 0U, 0U, DSD_APP_LIMIT_REMOVED, -1, 0U}
+#define STAYS(path, bytes, start)     {path, bytes, start, 0, 1U, 0U, DSD_APP_LIMIT_REMOVED, -1, 0U}
+#define WRITTEN(at, stays, elsewhere) {"a", 400, 1, at, stays, elsewhere, DSD_APP_LIMIT_REMOVED, -1, 0U}
+#define COMES_TO(bytes, what, found)  {"a", bytes, 1, 0, 0U, 0U, what, found, 0U}
+#define HELD(path, bytes, start)      {path, bytes, start, 0, 0U, 0U, DSD_APP_LIMIT_HELD, -1, 1U}
 #define B_AND_C                       GOES("b", 400, 2), GOES("c", 400, 3)
 
 static const row ROWS[] = {
@@ -142,7 +145,21 @@ static const row ROWS[] = {
     {"no recording", 1000, {COMES_TO(400, DSD_APP_LIMIT_NOT_RECORDING, -1), B_AND_C}, "a", 800, 0},
     {"not readable", 1000, {COMES_TO(400, DSD_APP_LIMIT_UNREADABLE, -1), B_AND_C}, "a", 800, 0},
     {"held", 1000, {COMES_TO(400, DSD_APP_LIMIT_HELD, -1), B_AND_C}, "ab", 800, 0},
-    {"held, and still over", 1000, {COMES_TO(951, DSD_APP_LIMIT_HELD, -1), B_AND_C}, "abc", 951, 1},
+    {"held, at the edge", 1000, {COMES_TO(950, DSD_APP_LIMIT_HELD, -1), B_AND_C}, "abc", 950, 0},
+    {"held before, the newest and too much by itself",
+     1000,
+     {GOES("a", 400, 1), GOES("b", 400, 2), HELD("c", 951, 3)},
+     "",
+     800,
+     1},
+    {"held before, and the others go", 1000, {HELD("a", 300, 1), GOES("b", 400, 2), GOES("c", 400, 3)}, "b", 700, 0},
+    {"held before, beside one that stays",
+     1000,
+     {STAYS("a", 500, 1), HELD("b", 451, 2), GOES("c", 400, 3)},
+     "",
+     400,
+     1},
+    {"held, too much by itself", 1000, {COMES_TO(951, DSD_APP_LIMIT_HELD, -1), B_AND_C}, "a", 800, 1},
     {"refused, and still over", 1000, {COMES_TO(951, DSD_APP_LIMIT_FAILED, -1), B_AND_C}, "abc", 951, 0},
     {"smaller, and enough", 1000, {COMES_TO(400, DSD_APP_LIMIT_CHANGED, 150), B_AND_C}, "a", 950, 0},
     {"smaller, not enough", 1000, {COMES_TO(400, DSD_APP_LIMIT_CHANGED, 151), B_AND_C}, "ab", 551, 0},
@@ -269,7 +286,8 @@ add_answer(uint64_t* sum, const answer* got) {
 }
 
 /* The answers for the generated sets are those the window gave with its own arithmetic and order, by their checksum:
- * what stayed for its age was handed to it as played, since it had no such rule. */
+ * what stayed for its age was handed to it as played, since it had no such rule. Left out are the sets in which what is
+ * held takes too much by itself: there the window went on to remove all others, for nothing. */
 static void
 test_answers_as_the_window_gave_them(void) {
     uint64_t state = 1U;
@@ -280,9 +298,11 @@ test_answers_as_the_window_gave_them(void) {
         const int64_t limit = draw_items(&state, items, &count);
         answer got;
         walk_items(limit, items, count, 0, &got);
-        add_answer(&sum, &got);
+        if (got.walk.held == 0U || got.walk.aside == 0U) {
+            add_answer(&sum, &got);
+        }
     }
-    if (sum != UINT64_C(0x7DCCA418EDADA315)) {
+    if (sum != UINT64_C(0x125E41AD7C4BFDF2)) {
         DSD_FPRINTF(stderr, "FAIL: the generated sets give %016" PRIX64 "\n", sum);
         failures++;
     }

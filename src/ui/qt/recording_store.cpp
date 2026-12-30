@@ -2183,6 +2183,10 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
             m_folderCopyHook(folderTable.isSharedWith(m_folders));
         }
         usage->rootAvailable = m_rootAvailable;
+        for (auto held = m_holds.cbegin(); held != m_holds.cend(); ++held) {
+            usage->held.insert(held.key());
+        }
+        usage->playing = m_playing;
     }
     // A recording whose name cannot be read is neither counted nor a candidate: the limit never removes it.
     const auto counts = [usage, &folderTable](const Entry& entry) {
@@ -2206,7 +2210,7 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
 
 void
 RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
-                             const KeptFiles* kept, LimitUsage* usage) {
+                             const KeptFiles* kept, LimitUsage* usage) const {
     if (kept != nullptr) {
         usage->recordings.reserve(entries.size());
         usage->candidates.reserve(entries.size());
@@ -2224,8 +2228,14 @@ RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::fu
         recording.start = entry.start; // an unfinished one's: its file's time
         recording.id = static_cast<uint32_t>(usage->candidates.size());
         recording.stays = kept->has(entry.path) ? 1U : 0U;
+        // Asked again right before a removal, by who holds it (unlinkRefusedLocked()).
+        recording.held = usage->held.contains(entry.path)
+                                 || (!usage->playing.isEmpty() && same_path(usage->playing, entry.path))
+                                 || m_uploadHolds(entry.path)
+                             ? 1U
+                             : 0U;
         usage->recordings.append(recording);
-        if (recording.stays == 0U) {
+        if (recording.stays == 0U && recording.held == 0U) {
             usage->candidates.append({entry.id, entry.path});
         }
     }
