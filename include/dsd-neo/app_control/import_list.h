@@ -8,11 +8,12 @@
  * @brief All imports of the programs that share their files, each with its record, and what an import may become of it.
  *
  * An import is a file with a record beside it (<dsd-neo/runtime/import_record.h>), right in `<config dir>/imports` or
- * in `imports/bundles/<id>`. It is found by its record, whatever its own name ends in. Not found are the names no import
- * can have (<dsd-neo/app_control/import_change.h>) and what is behind a link; `imports` can be one itself.
+ * in `imports/bundles/<id>`. It is found by its record, whatever its own name ends in. Not found are the names no
+ * import can have (<dsd-neo/app_control/import_change.h>) and what is behind a link; `imports` can be one itself.
  *
  * Paths are taken as they are spelled, never expanded, and are made from dsd_managed_config_dir(), so that a saved
- * system can name the same file in another way. Not for the thread that decodes: that waits for no disk.
+ * system can name the same file in another way. Not for the thread that decodes: that waits for no disk. It is refused
+ * where dsd_managed_is_decoding() knows it, with files that are shared (DSD_MANAGED_SHARED).
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_LIST_H_
@@ -33,7 +34,7 @@ typedef enum {
     DSD_APP_IMPORT_NO_RECORD,  /**< a file of the user's own, which nothing here replaces or removes, or none at all */
     DSD_APP_IMPORT_UNREADABLE, /**< there is a record, but it cannot be read or understood; or it can, and nobody can
                                     tell what the file is, or it is a link or a folder, or it is in a bundle that its
-                                    record does not name. To be shown as "cannot be read", with its name. */
+                                    record does not name, or may be. To be shown as "cannot be read", with its name. */
     DSD_APP_IMPORT_FILE_GONE,  /**< the record of an import whose file is certainly not there */
 } dsd_app_import_state;
 
@@ -95,8 +96,10 @@ typedef struct {
  * @brief dsd_app_import_put() of @p wanted at @p path, over the import @p there, NULL where nothing is.
  *
  * A bundle is the one its record names. One that is there keeps its name: an import that is replaced has to have it in
- * its new record too, or nobody would find the folder again. A record that names a new one makes the folder. The files
- * of a new bundle or revision go to dsd_app_import_bundle_dir().
+ * its new record too, or nobody would find the folder again. A record that names a new one makes the folder: the caller
+ * gives it an id that no record has, whose folder may be missing (dsd_app_import_list_read() knows them). The files of
+ * a new bundle or revision go to dsd_app_import_bundle_dir(). A bundle that stays is not compared at the commit: whoever
+ * changes it changes the record too, and that is.
  * @return As dsd_app_import_put(). TAKEN also when @p there cannot be read, FAILED also for a record that cannot be
  *         written or has another bundle.
  */
@@ -109,7 +112,8 @@ dsd_app_import_outcome dsd_app_import_put_record(dsd_app_import_change* change, 
  *
  * For who knows that nothing names a file of either any more: no saved system, scan list or profile, and no second
  * record the same bundle, as a copy made by hand has.
- * Also of one that is UNREADABLE. Then a bundle is only known, and goes, when the import lies in it.
+ * Also of one that is UNREADABLE. Then a bundle is only known, and goes, when the import lies in it. A record that was
+ * not understood is read again: when it is by now, or cannot be opened, it can name a bundle, and that is CHANGED.
  */
 dsd_app_import_outcome dsd_app_import_take_away_entry(dsd_app_import_change* change, const dsd_app_import_entry* entry);
 

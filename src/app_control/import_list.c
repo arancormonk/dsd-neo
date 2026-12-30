@@ -61,41 +61,54 @@ bundle_path(const char* id, char* out, size_t size) {
     return n > 0 && (size_t)n < size ? 0 : -1;
 }
 
-/* Which bundle @p path lies in, "" for one right in imports, in @p id[LIST_ID_MAX]. -1 when it is at neither place,
-   where no import is looked for. */
+/* Which bundle @p path lies in, "" for one right in imports, in @p id[LIST_ID_MAX]. 1 when it is at neither place,
+   where no import is looked for, -1 when nobody can tell. */
 static int
 bundle_around(const char* path, char* id) {
     char name[LIST_ROOM];
     id[0] = '\0';
-    if (dsd_managed_import_name(path, name, sizeof name) != DSD_MANAGED_IMPORT) {
-        return -1;
+    const dsd_managed_place place = dsd_managed_import_name(path, name, sizeof name);
+    if (place != DSD_MANAGED_IMPORT) {
+        return place == DSD_MANAGED_UNTOLD ? -1 : 1;
     }
     const size_t len = sizeof LIST_BUNDLES - 1U;
     if (strncmp(name, LIST_BUNDLES, len) != 0) {
-        return strchr(name + sizeof "imports", '/') == NULL ? 0 : -1;
+        return strchr(name + sizeof "imports", '/') == NULL ? 0 : 1;
     }
     const char* end = strchr(name + len, '/');
     if (end == NULL || end == name + len || strchr(end + 1, '/') != NULL || (size_t)(end - name) - len >= LIST_ID_MAX) {
-        return -1;
+        return 1;
     }
     DSD_SNPRINTF(id, LIST_ID_MAX, "%.*s", (int)((size_t)(end - name) - len), name + len);
     return 0;
 }
 
-/* Read the record @p path to @p out. 1 when it is understood, 0 when there is none, -1 when there is one that is not,
-   or may be. */
-static int
+typedef enum {
+    RECORD_NONE,
+    RECORD_READ,
+    RECORD_NOT_UNDERSTOOD,
+    RECORD_UNTOLD, /* it cannot be opened or read, or nobody can tell whether there is one */
+} record_look;
+
+/* Read the record @p path to @p out. */
+static record_look
 record_read(const char* path, dsd_app_import_entry* out) {
     FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
     if (fp == NULL) {
-        const int error = errno;
+        if (is_absent(errno)) {
+            return RECORD_NONE; /* one that comes now is another's, and is not seen */
+        }
         (void)dsd_path_file_mark(path, &out->seen.record);
-        return is_absent(error) ? 0 : -1;
+        return RECORD_UNTOLD;
     }
-    const int understood =
-        dsd_file_stream_mark(fp, &out->seen.record) == 0 && dsd_import_record_read_stream(fp, &out->record) == 0;
+    record_look look = RECORD_UNTOLD;
+    if (dsd_file_stream_mark(fp, &out->seen.record) == 0) {
+        look = dsd_import_record_read_stream(fp, &out->record) == 0 ? RECORD_READ
+               : ferror(fp)                                         ? RECORD_UNTOLD
+                                                                    : RECORD_NOT_UNDERSTOOD;
+    }
     (void)fclose(fp);
-    return understood ? 1 : -1;
+    return look;
 }
 
 /* dsd_app_import_read() of a file that lies in the bundle @p around, "" for none. */
@@ -110,7 +123,7 @@ entry_read(const char* path, const char* around, dsd_app_import_entry* out) {
         return;
     }
     DSD_SNPRINTF(beside, sizeof beside, "%s.rr", path);
-    const int record = record_read(beside, out);
+    const record_look record = record_read(beside, out);
     const int has_file = dsd_path_file_mark(path, &out->seen.file) == 0;
     const int gone = !has_file && is_absent(errno);
     const char* id = around[0] != '\0' ? around : out->record.bundle;
@@ -119,9 +132,9 @@ entry_read(const char* path, const char* around, dsd_app_import_entry* out) {
         && type == DSD_PATH_TYPE_DIR) {
         (void)dsd_path_object(beside, &out->seen.bundle);
     }
-    if (record == 0) {
+    if (record == RECORD_NONE) {
         out->state = DSD_APP_IMPORT_NO_RECORD;
-    } else if (record > 0 && strcmp(id, out->record.bundle) == 0 && (has_file || gone)) {
+    } else if (record == RECORD_READ && strcmp(id, out->record.bundle) == 0 && (has_file || gone)) {
         out->state = has_file ? DSD_APP_IMPORT_VALID : DSD_APP_IMPORT_FILE_GONE;
     }
 }
@@ -129,8 +142,11 @@ entry_read(const char* path, const char* around, dsd_app_import_entry* out) {
 dsd_app_import_state
 dsd_app_import_read(const char* path, dsd_app_import_entry* out) {
     char around[LIST_ID_MAX];
-    (void)bundle_around(path, around);
+    const int place = bundle_around(path, around);
     entry_read(path, around, out);
+    if (place < 0) {
+        out->state = DSD_APP_IMPORT_UNREADABLE; /* it can be in a bundle */
+    }
     return out->state;
 }
 
@@ -240,6 +256,16 @@ list_bundle(const char* name, void* user) {
     return walk->error != 0;
 }
 
+/* By the path, and of one path the most doubtful first: one that cannot be read, then one whose file is there. */
+static int
+path_order(const void* a, const void* b) {
+    const dsd_app_import_entry* one = (const dsd_app_import_entry*)a;
+    const dsd_app_import_entry* other = (const dsd_app_import_entry*)b;
+    const int order = strcmp(one->path, other->path);
+    const int doubt = (other->state == DSD_APP_IMPORT_UNREADABLE) - (one->state == DSD_APP_IMPORT_UNREADABLE);
+    return order != 0 ? order : doubt != 0 ? doubt : (int)one->state - (int)other->state;
+}
+
 /* Those that can be shown first, and each kind by its path. */
 static int
 entry_order(const void* a, const void* b) {
@@ -254,7 +280,7 @@ list_sort(dsd_app_import_list* list) {
     if (list->count == 0U) {
         return;
     }
-    qsort(list->entries, list->count, sizeof *list->entries, entry_order);
+    qsort(list->entries, list->count, sizeof *list->entries, path_order);
     /* A folder that knows "a.rr" and "a.RR" apart has both, and the first one was read for each. */
     size_t kept = 1;
     for (size_t i = 1; i < list->count; i++) {
@@ -266,6 +292,7 @@ list_sort(dsd_app_import_list* list) {
         }
     }
     list->count = kept;
+    qsort(list->entries, list->count, sizeof *list->entries, entry_order);
     while (list->count > 0U && list->entries[list->count - 1U].state == DSD_APP_IMPORT_FILE_GONE) {
         list->count--;
         list->gone++;
@@ -297,50 +324,45 @@ list_walk_all(list_walk* walk, char* dir, size_t size) {
 
 /* ---- records without their file ---- */
 
-/* Whether the record of @p entry may go: it names no bundle, or one that is certainly not there. */
+/* Whether the record of @p entry may go, for who holds the lock: its file is still not there, no session uses either,
+   and it names no bundle, or one that is certainly not there. */
 static int
-is_left_alone(const dsd_app_import_entry* entry) {
+may_go(const dsd_app_import_entry* entry) {
+    char record[LIST_ROOM];
     char dir[LIST_ROOM];
-    return entry->record.bundle[0] == '\0'
-           || (bundle_path(entry->record.bundle, dir, sizeof dir) == 0 && dsd_path_exists_nofollow(dir) == 0);
+    DSD_SNPRINTF(record, sizeof record, "%s.rr", entry->path);
+    const char* const paths[] = {entry->path, record};
+    return (entry->record.bundle[0] == '\0'
+            || (bundle_path(entry->record.bundle, dir, sizeof dir) == 0 && dsd_path_exists_nofollow(dir) == 0))
+           && dsd_path_exists_nofollow(entry->path) == 0 && !dsd_managed_in_use(paths, 2U);
 }
 
-/* Take away the records of those of the @p count imports @p gone that are left alone, all or none. A change does it,
-   which looks once more whether each file is still not there, and moves a record away before it removes it. */
-static int
-gone_take(const dsd_app_import_entry* gone, size_t count) {
+/* Take away the records of @p list without their file that may go. A change does it, which moves a record away before
+   it removes it. The lock is tried once: the next one who lists does it as well. */
+static void
+gone_remove(const dsd_app_import_list* list) {
+    dsd_file_lock* lock = NULL;
+    if (list->gone == 0U || !dsd_managed_take_slot(0U) || dsd_managed_lock(0, 0U, &lock) != DSD_MANAGED_OK) {
+        return;
+    }
     dsd_app_import_change* change = NULL;
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
-    for (size_t i = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && i < count; i++) {
-        if (is_left_alone(&gone[i])) {
+    size_t taken = 0;
+    for (size_t i = list->count;
+         outcome == DSD_APP_IMPORT_CHANGE_DONE && i < list->count + list->gone && taken < LIST_TAKES; i++) {
+        const dsd_app_import_entry* entry = &list->entries[i];
+        if (may_go(entry)) {
             change = change != NULL ? change : dsd_app_import_change_new();
-            outcome = change != NULL ? dsd_app_import_take_away(change, gone[i].path, &gone[i].seen, NULL)
-                                     : DSD_APP_IMPORT_CHANGE_NOT_NOW;
+            outcome = change != NULL ? dsd_app_import_take_away(change, entry->path, &entry->seen, NULL)
+                                     : DSD_APP_IMPORT_CHANGE_FAILED;
+            taken++;
         }
     }
-    dsd_file_lock* lock = NULL;
     if (change != NULL && outcome == DSD_APP_IMPORT_CHANGE_DONE) {
-        /* One try: the next one who lists does it as well. */
-        outcome = dsd_managed_lock(0, 0U, &lock) == DSD_MANAGED_OK ? dsd_app_import_commit_locked(change, NULL)
-                                                                   : DSD_APP_IMPORT_CHANGE_NOT_NOW;
+        (void)dsd_app_import_commit_locked(change, NULL);
     }
     dsd_file_lock_release(lock);
     dsd_app_import_change_free(change);
-    return outcome == DSD_APP_IMPORT_CHANGE_DONE ? 0 : -1;
-}
-
-static void
-gone_remove(const dsd_app_import_list* list) {
-    if (list->gone == 0U || dsd_managed_current_mode() != DSD_MANAGED_SHARED || !dsd_managed_has_slot()) {
-        return;
-    }
-    const dsd_app_import_entry* gone = &list->entries[list->count];
-    const size_t count = list->gone < LIST_TAKES ? list->gone : LIST_TAKES;
-    if (gone_take(gone, count) != 0 && count > 1U) {
-        for (size_t i = 0; i < count; i++) {
-            (void)gone_take(&gone[i], 1U); /* one that cannot go now does not keep the others */
-        }
-    }
 }
 
 dsd_app_imports_answer
@@ -401,8 +423,8 @@ bundle_trouble(const dsd_app_import_entry* there, int stays, const char* around,
                : NULL;
 }
 
-/* The folder to put in for @p record, in @p out[LIST_ROOM]: a new bundle, a revision in the one that @p stays, or "" for
-   none. 0; -1 when its path is too long. */
+/* The folder to put in for @p record, in @p out[LIST_ROOM]: a new bundle, a revision in the one that @p stays, or ""
+   for none. 0; -1 when its path is too long. */
 static int
 bundle_to_make(const dsd_import_record* record, int stays, const char* revision, char* out) {
     char below[LIST_ID_MAX * 2];
@@ -436,7 +458,7 @@ dsd_app_import_put_record(dsd_app_import_change* change, const char* path, const
     if (there != NULL && there->state == DSD_APP_IMPORT_UNREADABLE) {
         return change_refuse(change, path, "cannot be read, so nobody knows what it has", DSD_APP_IMPORT_CHANGE_TAKEN);
     }
-    if (bundle_around(path, around) != 0) {
+    if (bundle_around(path, around) != 0) { /* or nobody can tell */
         return change_refuse(change, path, "is not where an import is looked for", DSD_APP_IMPORT_CHANGE_FAILED);
     }
     const int stays = there != NULL && there->record.bundle[0] != '\0' && there->seen.bundle.kind != 0;
@@ -465,11 +487,27 @@ dsd_app_import_put_record(dsd_app_import_change* change, const char* path, const
     return dsd_app_import_put(change, path, &seen, &content);
 }
 
+/* Whether the record of @p entry is there and still not understood. The change sees whether it is the same one. */
+static int
+still_not_understood(const dsd_app_import_entry* entry) {
+    char record[LIST_ROOM];
+    dsd_app_import_entry now;
+    DSD_SNPRINTF(record, sizeof record, "%s.rr", entry->path);
+    return record_read(record, &now) == RECORD_NOT_UNDERSTOOD;
+}
+
 dsd_app_import_outcome
 dsd_app_import_take_away_entry(dsd_app_import_change* change, const dsd_app_import_entry* entry) {
     char around[LIST_ID_MAX];
     char bundle[LIST_ROOM];
-    (void)bundle_around(entry->path, around);
+    if (bundle_around(entry->path, around) < 0) {
+        return change_refuse(change, entry->path, "is where nobody can tell", DSD_APP_IMPORT_CHANGE_FAILED);
+    }
+    if (entry->state == DSD_APP_IMPORT_UNREADABLE && entry->record.rr.kind[0] == '\0' && !still_not_understood(entry)) {
+        /* It can name a bundle, which would be left behind. */
+        return change_refuse(change, entry->path, "may have a record that can be read by now",
+                             DSD_APP_IMPORT_CHANGE_CHANGED);
+    }
     const char* id = around[0] != '\0' ? around : entry->record.bundle;
     if (id[0] != '\0' && bundle_path(id, bundle, sizeof bundle) != 0) {
         return change_refuse(change, entry->path, "has too long a path", DSD_APP_IMPORT_CHANGE_FAILED);

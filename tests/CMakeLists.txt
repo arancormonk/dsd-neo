@@ -5537,6 +5537,11 @@ target_compile_definitions(
 )
 # Only these ask through the test where a path leads, and which names the file system has.
 set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
+    PROPERTIES
+        COMPILE_DEFINITIONS dsd_managed_import_name=test_managed_import_name
+)
+set_source_files_properties(
     ${PROJECT_SOURCE_DIR}/src/app_control/import_naming.c
     PROPERTIES
         COMPILE_DEFINITIONS
@@ -5563,6 +5568,12 @@ foreach(
         gone_beside
         gone_in_use
         gone_bundle
+        gone_most
+        gone_without_slot
+        doubles
+        newcomer
+        read_again
+        place_untold
         locked
         decoding
         unshared

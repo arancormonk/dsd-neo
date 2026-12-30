@@ -10716,14 +10716,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     replaced, and removed only when the user asks.
   - A folder that cannot be listed, also half way through, fails the whole list; nobody may clear or save anything then.
     An empty list needs a config folder that is there and `imports` that is certainly not.
-  - A record whose file is gone (FILE_GONE, so it was understood) is taken away by whoever lists next, through a change
-    with the lock held, tried once. That is what keeps it from describing a file somebody puts there later. Until then
-    it takes no name: a new import goes over it with a record of its own. A file that somebody puts there by hand before
-    any program has listed cannot be told from an edit of the old one, and is taken for it. A record whose bundle is
-    there stays for the library's removal, which knows who names a file in the bundle.
+  - A record whose file is gone (FILE_GONE, so it was understood) is taken away by whoever lists next. The lock is taken
+    alone, with one try, and busy ends it for this time; with it each record is looked at once more (its file, its
+    bundle, sessions), and all that may go go in one change. That is what keeps a record from describing a file somebody
+    puts there later. Until then it takes no name: a new import goes over it with a record of its own. A file that
+    somebody puts there by hand before any program has listed cannot be told from an edit of the old one, and is taken
+    for it. A record whose bundle is there stays for the library's removal, which knows who names a file in the bundle.
   - `dsd_app_import_put_record()` and `dsd_app_import_take_away_entry()` are the change's two functions with a record in
     place of a text. They hold what the change leaves to its caller: a replacement keeps the `<id>` of its bundle, a
-    bundle goes with its import, and an import is put only where the list finds it.
+    bundle goes with its import, and an import is put only where the list finds it. A record that was not understood is
+    read again before its import goes, since it can name a bundle.
   - Tests: `APP_CONTROL_IMPORT_LIST_*` (two real programs), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST[_CXX]`.
   `include/dsd-neo/app_control/import_naming.h` and `src/app_control/import_naming.c` find free names in `imports`: not
   a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out before.

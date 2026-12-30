@@ -9,10 +9,14 @@
 
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/runtime/import_record.h>
+#include <stddef.h>
 #include <stdio.h>
 
-/* What import_naming.c calls for dsd_path_exists_nofollow() and dsd_fopen_private() (tests/CMakeLists.txt). */
+/* What import_list.c calls for dsd_managed_import_name(), and import_naming.c for the other two (tests/CMakeLists.txt).
+ */
+dsd_managed_place test_managed_import_name(const char* path, char* name, size_t size);
 int test_path_exists_nofollow(const char* path);
 FILE* test_fopen_private(const char* path, const char* mode);
 
