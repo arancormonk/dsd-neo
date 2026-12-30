@@ -214,6 +214,8 @@ int dsd_managed_session_dir(char* out, size_t out_size);
  * DSD_MANAGED_STAGING_KEEP, when a program that has a slot starts and no other one has: that asks for slots, not for
  * programs. So the caller has one from before this until it is through (dsd_managed_take_slot()), and looks at the end
  * whether its files are still there: a session that ends and cannot publish that lets the slot go.
+ * Where `imports` is a link it has its DSD_MANAGED_STAGING_KEEP from the start: a program with another config folder
+ * can clean there, and does not know of this one. After a program that was stopped it stays then.
  * @return 0, or -1 with errno when it could not be made, or there is no slot (dsd_managed_refusal(), errno EBUSY).
  */
 int dsd_managed_staging_dir(char* out, size_t out_size);

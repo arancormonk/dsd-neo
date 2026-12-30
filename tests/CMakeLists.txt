@@ -5254,6 +5254,7 @@ target_compile_definitions(
         dsd_fsync=test_fsync
         dsd_fsync_parent_dir=test_fsync_parent_dir
         dsd_path_file_mark=test_path_file_mark
+        dsd_path_object=test_path_object
 )
 target_include_directories(
     dsd-neo_test_app_control_import_change
@@ -5310,10 +5311,17 @@ foreach(
         records_in_use_elsewhere
         changed_first
         staging_lost
-        aside_untold
         untold_bundles
         most_imports
         bundle_synced
+        links_on_the_way
+        bundle_look_fails
+        old_vanished
+        revision_undone
+        record_replaced
+        record_out_untold
+        newcomer_untold
+        kept_stays
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(

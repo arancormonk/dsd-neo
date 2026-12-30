@@ -10,8 +10,10 @@
  *
  * An import is a file below `<config dir>/imports` and its record beside it, "<file>.rr". It can have a bundle, a
  * folder with the files it names: a new one, `imports/bundles/<id>`, in which the import itself can lie, or a new
- * revision of one that is there, `imports/bundles/<id>/<rev>`. A record names the `<id>`, and one that replaces another
- * has to keep the `<id>` that names: nothing here looks for a bundle that no record names any more.
+ * revision of one that is there, `imports/bundles/<id>/<rev>`. `<id>` and `<rev>` are of ASCII letters, digits, "-",
+ * "_" and ".". A record names the `<id>`, and one that replaces another has to keep the `<id>` that names: nothing here
+ * looks for a bundle that no record names any more. Between `imports`, which can be a link itself, and a file or a
+ * bundle there are only real folders.
  *
  * Only when dsd_managed_current_mode() is DSD_MANAGED_SHARED. Everybody else uses <dsd-neo/app_control/import_files.h>,
  * which works as before and knows nothing of this.
@@ -25,10 +27,11 @@
  * - A record goes in before its bundle and file and leaves after them. A program that is stopped half way leaves whole
  *   files: a new record can be over the old file, or without one, and a bundle always has its record. What had been
  *   done by then stays done.
- * - A failure is undone at once, each file together with its record: what is at the place afterwards has the record
- *   that belongs to it, and a file that somebody else put there has none. If undoing fails too, dsd_app_import_left has
- *   to be looked at: somebody else's file has a record beside it when the new one could not be removed, and when a
- *   bundle, which must have one, is there.
+ * - A failure is undone at once. Then every place that was begun with is looked at once more. Is one not certain to be
+ *   as it was, nothing is thrown away: the change's folder in imports/.staging stays, with what was there before, and
+ *   dsd_app_import_left names the place and the folder.
+ * - A record from RadioReference is left only beside a file that is certain to be its import's. The user's own record
+ *   is put back beside any file, so that a bundle keeps the one that names it.
  * - The lock between the programs is held for the comparisons and renames, and the mutex of
  *   <dsd-neo/core/managed_file.h> for those of one import at a time. Files are written and copied with neither.
  * - A change holds a slot, but a session of this program that ends can lose it. If another program starts then and
@@ -90,9 +93,9 @@ dsd_app_import_change* dsd_app_import_change_new(void);
 /**
  * @brief Put the import @p path in, or over the one that @p seen is.
  *
- * A name that begins with a dot, or ends as a record's does, is refused, and so is a RadioReference record with a
- * bundle. No two imports of a change, nor their bundles, may be in one another's place, whatever the case of the
- * letters, and there are at most 4096.
+ * A name that begins with a dot, or ends as a record's does or in "." or a blank, is refused, and so is a
+ * RadioReference record with a bundle. No two imports of a change, nor their bundles, may be in one another's place,
+ * whatever the case of the letters, and there are at most 4096.
  * @return DONE when it is ready to go in. After anything else the change can only be freed.
  */
 dsd_app_import_outcome dsd_app_import_put(dsd_app_import_change* change, const char* path,
@@ -117,9 +120,9 @@ dsd_app_import_outcome dsd_app_import_take_away(dsd_app_import_change* change, c
  *
  * A record that cannot be removed after its file is gone is no failure: it names nothing, and goes with the next
  * change.
- * @param left Optional. After a failure, how many files, records and folders are not as they were, and the first of
- *             them; zero-filled otherwise. A file that came where nothing was, before anything was put there, is not
- *             counted: the answer is TAKEN then.
+ * @param left Optional. After a failure, how many files, records and folders are not certain to be as they were, the
+ *             first of them in @c path, and in @c kept the change's folder, which stays then. @c untold: one of them
+ *             could not be looked at. Zero-filled otherwise. Somebody else's file that came in between counts too.
  */
 dsd_app_import_outcome dsd_app_import_commit(dsd_app_import_change* change, dsd_app_import_left* left);
 
@@ -139,7 +142,6 @@ typedef enum {
     DSD_APP_IMPORT_STEP_LOCK,   /**< the lock between the programs asked for */
     DSD_APP_IMPORT_STEP_MOVE,   /**< something moved in or away */
     DSD_APP_IMPORT_STEP_BACK,   /**< the same undone */
-    DSD_APP_IMPORT_STEP_ASIDE,  /**< what cannot be put back named "<name>.bak.N" */
     DSD_APP_IMPORT_STEP_STAY,   /**< the change's folder marked to stay (DSD_MANAGED_STAGING_KEEP) */
     DSD_APP_IMPORT_STEP_REMOVE, /**< the change's folder removed */
 } dsd_app_import_step;

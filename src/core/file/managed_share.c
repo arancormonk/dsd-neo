@@ -775,6 +775,9 @@ dsd_managed_in_use(const char* const* paths, size_t count) {
 static dsd_managed_place
 managed_place(const char* path, managed_spelling spelling, char* name, size_t size) {
     managed_target target;
+    if (size == 0U) {
+        return DSD_MANAGED_UNTOLD;
+    }
     name[0] = '\0';
     if (s_mode == DSD_MANAGED_UNSHARED || !managed_target_of(path, spelling, &target) || target.root == ROOT_PROFILE) {
         return DSD_MANAGED_ELSEWHERE;
@@ -1599,6 +1602,23 @@ dsd_managed_staging_dir(char* out, size_t out_size) {
         return -1;
     }
     DSD_SNPRINTF(out, out_size, "%s", dir);
+    /* Where the imports are a link, a program with another config folder can clean, and does not know of this one. */
+    char imports[MANAGED_PATH_MAX];
+    if (managed_is_own_folder(imports, k_roots[ROOT_IMPORTS])) {
+        return 0;
+    }
+    DSD_SNPRINTF(below, sizeof below, "%c%s", MANAGED_SEPS[sizeof MANAGED_SEPS - 2U], DSD_MANAGED_STAGING_KEEP);
+    FILE* keep = NULL;
+    if (strlen(dir) + strlen(below) < sizeof dir) {
+        DSD_SNPRINTF(imports, sizeof imports, "%s%s", dir, below);
+        keep = dsd_fopen_private(imports, "wb");
+    }
+    if (keep == NULL || fclose(keep) != 0) {
+        const int error = errno;
+        (void)dsd_remove_tree(dir);
+        errno = error;
+        return -1;
+    }
     return 0;
 }
 

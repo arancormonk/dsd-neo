@@ -46,6 +46,8 @@ void dsd_managed_file_unlock(void);
 #undef dsd_fsync
 #undef dsd_fsync_parent_dir
 #undef dsd_path_file_mark
+#undef dsd_path_object
+int dsd_path_object(const char* path, dsd_file_object_t* out);
 int dsd_path_file_mark(const char* path, dsd_file_mark_t* out);
 int dsd_fsync(int fd);
 void dsd_fsync_parent_dir(const char* path);
@@ -55,6 +57,7 @@ void test_managed_file_unlock(void);
 int test_fsync(int fd);
 void test_fsync_parent_dir(const char* path);
 int test_path_file_mark(const char* path, dsd_file_mark_t* out);
+int test_path_object(const char* path, dsd_file_object_t* out);
 
 #define SECOND "--second"
 
@@ -152,12 +155,30 @@ int
 test_path_file_mark(const char* path, dsd_file_mark_t* out) {
     const int blind = g_blind_looks > 0;
     g_blind_looks -= blind;
-    if (blind || strcmp(path, g_blind_at) == 0) {
+    if (blind || same_place(path, g_blind_at)) {
         DSD_MEMSET(out, 0, sizeof *out);
         errno = EACCES;
         return -1;
     }
     return dsd_path_file_mark(path, out);
+}
+
+static int g_blind_folders;
+
+int
+test_path_object(const char* path, dsd_file_object_t* out) {
+    if (g_blind_folders > 0) {
+        g_blind_folders--;
+        DSD_MEMSET(out, 0, sizeof *out);
+        errno = EACCES;
+        return -1;
+    }
+    return dsd_path_object(path, out);
+}
+
+void
+fail_folder_looks(int count) {
+    g_blind_folders = count;
 }
 
 void
@@ -225,6 +246,23 @@ beside(const char* name) {
 const char*
 marks(void) {
     return g_marks;
+}
+
+int
+same_place(const char* path, const char* ours) {
+    if (strncmp(ours, g_dir, strlen(g_dir)) != 0) {
+        return 0;
+    }
+    const char* below = ours + strlen(g_dir); /* what is before that can be spelled in two ways */
+    const size_t len = strlen(path);
+    const size_t n = strlen(below);
+    size_t i = 0;
+    while (len >= n && i < n
+           && (path[len - n + i] == below[i] || (path[len - n + i] == '\\' && below[i] == '/')
+               || (path[len - n + i] == '/' && below[i] == '\\'))) {
+        i++;
+    }
+    return n > 0U && i == n;
 }
 
 void
@@ -558,8 +596,9 @@ try_put(const char* path, const char* record, const char* bundle) {
 static int
 case_names(void) {
     static const char* const k_refused[] = {
-        "imports/.csv",  "imports/.hidden.csv",  "imports/list.rr", "imports",      "imports/.staging/x",
-        "elsewhere.csv", "library/settings.csv", "imports/sub/",    "library.lock",
+        "imports/.csv",        "imports/.hidden.csv",  "imports/list.rr", "imports",        "imports/.staging/x",
+        "elsewhere.csv",       "library/settings.csv", "imports/a.csv.",  "imports/a.csv ", "imports/list.RR",
+        "imports/list.csv.Rr", "imports/sub/",         "library.lock",
     };
     /* They look like what a temporary file is called, and are none. */
     static const char* const k_taken[] = {"imports/fleet.old.tmp.ABC123",
@@ -572,6 +611,10 @@ case_names(void) {
     for (size_t i = 0; i < sizeof k_refused / sizeof k_refused[0]; i++) {
         assert(try_put(here(k_refused[i]), RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_FAILED);
     }
+#ifndef _WIN32
+    /* Windows takes the "." away before anybody sees it: there that is the place without it. */
+    assert(try_put(here("imports/sub./a.csv"), RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_FAILED);
+#endif
     assert(try_put("name-without-a-folder.csv", RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_FAILED);
     for (size_t i = 0; i < sizeof k_taken / sizeof k_taken[0]; i++) {
         assert(try_put(here(k_taken[i]), RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
@@ -597,6 +640,9 @@ case_names(void) {
     assert(dsd_managed_place_of(staging, 0) == DSD_MANAGED_OWN);
     assert(dsd_managed_claim(&staging, 1U, &claim) == DSD_MANAGED_REFUSED && claim == NULL);
     assert(dsd_managed_place_of(here("imports/.stagings"), 0) == DSD_MANAGED_IMPORT);
+    char name[] = "not touched";
+    assert(dsd_managed_import_name(here("imports/a.csv"), name, 0U) == DSD_MANAGED_UNTOLD);
+    assert(strcmp(name, "not touched") == 0);
     return 0;
 }
 
@@ -672,7 +718,10 @@ case_changed(void) {
                 assert(put_in(change, other, &none, "b\n", RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
                 dsd_app_import_outcome outcome = takes ? dsd_app_import_take_away(change, path, &seen, NULL)
                                                        : put_in(change, path, &seen, "new\n", RECORD_OWN, NULL);
-                assert(outcome == DSD_APP_IMPORT_CHANGE_DONE);
+                /* A record that is another already is seen when it is read. */
+                const int at_once = outcome == DSD_APP_IMPORT_CHANGE_CHANGED;
+                assert(outcome == DSD_APP_IMPORT_CHANGE_DONE
+                       || (at_once && !late && (what == MEANWHILE_RECORD || what == MEANWHILE_RECORD_GONE)));
                 if (late == 1) {
                     meanwhile_at(path, (meanwhile)what);
                 } else if (late == 2) {
@@ -681,7 +730,9 @@ case_changed(void) {
                 }
                 outcome = finish(change);
                 assert(outcome
-                       == (what == MEANWHILE_NOTHING ? DSD_APP_IMPORT_CHANGE_DONE : DSD_APP_IMPORT_CHANGE_CHANGED));
+                       == (what == MEANWHILE_NOTHING ? DSD_APP_IMPORT_CHANGE_DONE
+                           : at_once                 ? DSD_APP_IMPORT_CHANGE_FAILED
+                                                     : DSD_APP_IMPORT_CHANGE_CHANGED));
                 assert((what == MEANWHILE_NOTHING) == import_is(other, "b\n", RECORD_OWN));
                 assert(what != MEANWHILE_REPLACED || file_is(path, "ol2\n"));
                 assert(what != MEANWHILE_WRITTEN || file_is(path, "old\nmore\n"));
@@ -700,7 +751,7 @@ case_changed(void) {
 static dsd_app_import_fate
 come_between(dsd_app_import_step step, const char* from, const char* to) {
     (void)from;
-    if (step == DSD_APP_IMPORT_STEP_MOVE && strcmp(to, here("imports/a.csv")) == 0) {
+    if (step == DSD_APP_IMPORT_STEP_MOVE && same_place(to, here("imports/a.csv"))) {
         put(to, "mine\n");
     }
     return DSD_APP_IMPORT_STEP_GO;
@@ -712,8 +763,13 @@ case_taken(void) {
     const dsd_app_import_seen none = nothing_seen();
     share();
     dsd_app_import_change_steps_for_test(come_between);
-    assert(try_put(path, RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_TAKEN && import_is(path, "mine\n", NULL));
+    dsd_app_import_left left;
+    dsd_app_import_change* late = begun();
+    assert(put_in(late, path, &none, "x\n", RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+    assert(dsd_app_import_commit(late, &left) == DSD_APP_IMPORT_CHANGE_TAKEN && left.count == 1U);
     dsd_app_import_change_steps_for_test(NULL);
+    dsd_app_import_change_free(late);
+    assert(import_is(path, "mine\n", NULL) && dsd_remove_tree(here("imports/.staging")) == 0);
     clear_import(path);
     /* Something came where nothing was. */
     put(path, "mine\n");
@@ -1063,6 +1119,23 @@ case_clean_without_slot(void) {
     return 0;
 }
 
+/* The path of @p name in the folder of the one change that is not planted here, in @p out. Whether there is one. */
+static int
+find_staged(const char* name, void* out) {
+    if (strncmp(name, "01-", 3U) == 0) {
+        DSD_SNPRINTF((char*)out, DSD_TEST_PATH_MAX, "%s", name);
+    }
+    return 0;
+}
+
+static int
+staged_name(char* out, size_t size, const char* name) {
+    char change[DSD_TEST_PATH_MAX] = "";
+    assert(dsd_dir_list_all(here("imports/.staging"), find_staged, change) == 0);
+    DSD_SNPRINTF(out, size, "%s/%s/%s", here("imports/.staging"), change, name);
+    return change[0] != '\0';
+}
+
 /* The folder of the imports is a link: another config folder can have one to the same, with slots of its own. */
 static int
 case_clean_linked_imports(void) {
@@ -1073,6 +1146,12 @@ case_clean_linked_imports(void) {
     const int linked = dsd_test_make_link(beside("elsewhere"), here("imports"), 1);
     if (linked) {
         share();
+        /* What it makes there itself is kept from that other one, which can have no link and take it for its own. */
+        dsd_app_import_change* change = dsd_app_import_change_new();
+        char kept[DSD_TEST_PATH_MAX];
+        assert(change != NULL && staged_name(kept, sizeof kept, DSD_MANAGED_STAGING_KEEP) && is_there(kept));
+        dsd_app_import_change_free(change);
+        assert(!is_there(kept));
     }
     const int stays = is_there(beside("elsewhere/.staging/07-Ab3dE9"));
     managed_folder_empty(here("imports"));
@@ -1258,10 +1337,17 @@ static const named_case k_cases[] = {
     {"records_in_use_elsewhere", case_records_in_use_elsewhere},
     {"changed_first", case_changed_first},
     {"staging_lost", case_staging_lost},
-    {"aside_untold", case_aside_untold},
     {"untold_bundles", case_untold_bundles},
     {"most_imports", case_most_imports},
     {"bundle_synced", case_bundle_synced},
+    {"links_on_the_way", case_links_on_the_way},
+    {"bundle_look_fails", case_bundle_look_fails},
+    {"old_vanished", case_old_vanished},
+    {"revision_undone", case_revision_undone},
+    {"record_replaced", case_record_replaced},
+    {"record_out_untold", case_record_out_untold},
+    {"newcomer_untold", case_newcomer_untold},
+    {"kept_stays", case_kept_stays},
 };
 
 /* main(), and what a second process comes to. */

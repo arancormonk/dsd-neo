@@ -13,16 +13,21 @@
 #include <stdint.h>
 
 /* The records of a list from RadioReference, before and after a change, and of a file of the user's own. */
-#define RECORD_SYSTEM "kind = group\nsid = 7\nsite_ids =\nsystem_name = "
-#define RECORD_OLD    RECORD_SYSTEM "old\n"
-#define RECORD_NEW    RECORD_SYSTEM "new\n"
-#define RECORD_OWN    "kind = group\nsid = 0\nsite_ids =\nsystem_name =\nbundle = b1\n"
+#define RECORD_SYSTEM  "kind = group\nsid = 7\nsite_ids =\nsystem_name = "
+#define RECORD_OLD     RECORD_SYSTEM "old\n"
+#define RECORD_NEW     RECORD_SYSTEM "new\n"
+/* The one it had before. */
+#define RECORD_OWN_OLD "kind = group\nsid = 0\nsite_ids =\nsystem_name =\nbundle = b1\nrows = 1 0\n"
+#define RECORD_OWN     "kind = group\nsid = 0\nsite_ids =\nsystem_name =\nbundle = b1\n"
 
 /** The path of @p name, written with '/', in the config folder; good for the next 63 calls. */
 const char* here(const char* name);
 /** The path of @p name in the temporary folder, where the marks are. */
 const char* beside(const char* name);
 const char* marks(void);
+
+/** Whether @p path is @p ours, one of here()'s: the code names a place by the folders themselves, with one separator. */
+int same_place(const char* path, const char* ours);
 
 /** Writes the file @p path anew. */
 void put_file(const char* path, const char* text);
@@ -85,6 +90,8 @@ int lock_waits(void);
 
 /** Has the next @p count looks at a file fail, and each one at @p path, "" for none: nobody can tell what is there. */
 void fail_looks(int count, const char* path);
+/** Has the next @p count looks at which folder something is fail. */
+void fail_folder_looks(int count);
 
 /** How many files and folders were synced since the last call, and has the @p fail_at th from now on fail, 0 for none.
  * */
@@ -124,10 +131,17 @@ int case_records_in_use(void);
 int case_records_in_use_elsewhere(void);
 int case_changed_first(void);
 int case_staging_lost(void);
-int case_aside_untold(void);
 int case_untold_bundles(void);
 int case_most_imports(void);
 int case_bundle_synced(void);
+int case_links_on_the_way(void);
+int case_bundle_look_fails(void);
+int case_old_vanished(void);
+int case_revision_undone(void);
+int case_record_replaced(void);
+int case_record_out_untold(void);
+int case_newcomer_untold(void);
+int case_kept_stays(void);
 int faults_part(const char* part, const char* word);
 
 #endif /* DSD_NEO_TESTS_UI_IMPORT_CHANGE_CHECKS_H */

@@ -7,8 +7,9 @@
  * One change of any number of imports, all or none (<dsd-neo/app_control/import_change.h>).
  *
  * Each import has three places: its record, its bundle and its file. In the change's folder, for the import with the
- * number 12: what is to go to them, "12.rr", "12.d", "12", and what was there, "12.old.rr", "12.old.d", "12.old". A
- * file that is replaced has a second name or a copy there before anything is moved; what is taken away is moved there.
+ * number 12: what is to go to them, "12.rr", "12.d", "12", what was there, "12.old.rr", "12.old.d", "12.old", and what
+ * undoing a failure took out again, "12.out.rr", "12.out.d", "12.out". A file that is replaced has a second name or a
+ * copy there before anything is moved; what is taken away is moved there.
  */
 
 #include <dsd-neo/app_control/import_change.h>
@@ -42,45 +43,20 @@
 /* In the order in which they go in. */
 enum { PLACE_RECORD = 0, PLACE_BUNDLE, PLACE_FILE, PLACE_COUNT };
 
-typedef enum {
-    ACT_NONE = 0,
-    ACT_CHECK, /* it only has to be as it was seen */
-    ACT_NEW,   /* goes where nothing is */
-    ACT_OVER,  /* goes over what is there */
-    ACT_TAKE,  /* goes away */
-} place_act;
-
-typedef enum {
-    MOVE_NOT_DONE = 0,
-    MOVE_UNTOLD, /* reported as failed, and nobody can tell */
-    MOVE_DONE,
-} place_moved;
-
-/* What undoing a move came to. */
-typedef enum {
-    BACK_DONE = 0, /* as it was */
-    BACK_STAYS,    /* what was put in is still there */
-    BACK_OTHERS,   /* somebody else's is there */
-    BACK_GONE,     /* nothing is there */
-    BACK_UNTOLD,
-} place_back;
-
 typedef struct {
-    place_act act;
-    place_moved moved;
-    place_back back;
     dsd_file_mark_t old;    /* what was seen there; zero-filled: nothing. Of a folder only the object. */
-    dsd_file_mark_t staged; /* what goes there */
+    dsd_file_mark_t staged; /* what goes there; zero-filled: nothing, it is taken away */
     dsd_file_mark_t kept;   /* what "12.old" names: the same file as old, or a copy */
-    int stays;              /* that is somebody's only copy, and could not get another name */
+    int began;              /* its move worked, or nobody can tell */
 } import_place;
 
 typedef struct {
-    char path[PLACE_COUNT][CHANGE_PATH_MAX]; /* of the bundle "": none */
-    char name[CHANGE_PATH_MAX];              /* of the file, as dsd_managed_import_name() has it */
-    char bundle_name[CHANGE_PATH_MAX];
-    int takes; /* it is taken away, not put in */
-    int whole; /* it lies in its bundle, and goes with it in one move */
+    char path[PLACE_COUNT]
+             [CHANGE_PATH_MAX]; /* in the config folder, each folder by its own name; of the bundle "": none */
+    int takes;                  /* it is taken away, not put in */
+    int whole;                  /* it lies in its bundle, and goes with it in one move */
+    int old_rr;                 /* the record that is there has a system id: it is one from RadioReference */
+    int began;                  /* one of its places was */
     import_place at[PLACE_COUNT];
 } import_entry;
 
@@ -90,7 +66,7 @@ struct dsd_app_import_change {
     size_t count;
     size_t capacity;
     int broken;          /* an import could not be added, or a commit has failed or moved: it does nothing any more */
-    int keeps;           /* something in the folder stays */
+    int keeps;           /* the folder stays: something in it may be all there is of it */
     const char* trouble; /* the path at which the commit failed, and why: said once nothing is held any more */
     int error;
 };
@@ -144,76 +120,120 @@ folder_length(const char* path) {
     return len > 0U ? len - 1U : 0U;
 }
 
-/* The name in the change's folder of what goes to the place @p which of the import @p i, or, @p old, was there. */
+/* What of a place is in the change's folder. */
+typedef enum { PART_NEW, PART_OLD, PART_OUT } staged_part;
+
+/* The name in the change's folder of the part @p part of the place @p which of the import @p i. */
 static void
-staged_path(const dsd_app_import_change* change, size_t i, int which, int old, char* out) {
+staged_path(const dsd_app_import_change* change, size_t i, int which, staged_part part, char* out) {
     const import_entry* entry = &change->entries[i];
-    if (entry->whole && !old && which != PLACE_BUNDLE) {
+    if (entry->whole && part == PART_NEW && which != PLACE_BUNDLE) {
         DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%s%c%u.d%c%s", change->dir, CHANGE_SEPS[0], (unsigned)i, CHANGE_SEPS[0],
                      entry->path[which] + folder_length(entry->path[which]) + 1U);
         return;
     }
     static const char* const k_endings[PLACE_COUNT] = {".rr", ".d", ""};
-    DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%s%c%u%s%s", change->dir, CHANGE_SEPS[0], (unsigned)i, old ? ".old" : "",
+    static const char* const k_parts[] = {"", ".old", ".out"};
+    DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%s%c%u%s%s", change->dir, CHANGE_SEPS[0], (unsigned)i, k_parts[part],
                  k_endings[which]);
 }
 
-/* Copy @p len characters of @p path, a folder of it. */
 static void
-folder_path(const char* path, size_t len, char* out) {
-    DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%.*s", (int)len, path);
+bundles_folder(char* out) {
+    DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%s%cimports%cbundles", dsd_managed_config_dir(), CHANGE_SEPS[0],
+                 CHANGE_SEPS[0]);
 }
 
-/* Whether @p name is "imports/bundles/<id>", a bundle, or "imports/bundles/<id>/<rev>", a revision of one. */
+/* Whether @p name is "imports/bundles/<id>", a bundle, or "imports/bundles/<id>/<rev>", a revision of one. Both in
+   characters that no file system takes for others, but for the case of letters. */
 static int
 is_bundle_name(const char* name) {
+    static const char k_of[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
     const size_t len = sizeof CHANGE_BUNDLES - 1U;
     const char* id = name + len;
-    if (strncmp(name, CHANGE_BUNDLES, len) != 0 || *id == '\0') {
+    if (strncmp(name, CHANGE_BUNDLES, len) != 0 || *id == '\0' || *id == '.') {
         return 0;
     }
-    const char* rev = strchr(id, '/');
-    return rev == NULL || strchr(rev + 1, '/') == NULL;
+    const char* rev = id + strspn(id, k_of);
+    return *rev == '\0' || (*rev == '/' && rev[1] != '\0' && rev[1] != '.' && rev[1U + strspn(rev + 1, k_of)] == '\0');
 }
 
-/* Whether @p path can be an import's or, @p bundle, a bundle's, with its name in @p name[CHANGE_PATH_MAX]; @p put: a
-   new one's. The log says why not. */
+/* Whether a part of @p name ends in "." or a blank, which Windows leaves out: it would be the name of another file. Or
+   all of it as a record's does, in any case: the file system may not tell it from one. */
 static int
-path_fits(const char* path, int bundle, int put, char* name) {
-    const size_t len = path != NULL ? strlen(path) : 0U;
-    if (len == 0U || len + sizeof ".rr" > DSD_APP_IMPORT_PATH_MAX || strchr(CHANGE_SEPS, path[len - 1U]) != NULL) {
-        LOG_ERROR("Imports: a path without a name, or one that is too long\n");
-        return 0;
+has_bad_end(const char* name) {
+    for (const char* p = name + 1; *p != '\0'; p++) {
+        if ((p[0] == '.' || p[0] == ' ') && (p[1] == '/' || p[1] == '\0')) {
+            return 1;
+        }
     }
-    if (dsd_managed_import_name(path, name, CHANGE_PATH_MAX) != DSD_MANAGED_IMPORT || folder_length(path) == 0U
-        || (bundle && !is_bundle_name(name))) {
-        LOG_ERROR("Imports: %s is not %s\n", path, bundle ? "where a bundle can be" : "among the imports");
-        return 0;
-    }
-    /* Whatever the case of its letters: the file system may not tell it from a record. */
-    if ((put && strstr(name, "/.") != NULL) || (len > 3U && dsd_strncasecmp(path + len - 3U, ".rr", 3U) == 0)) {
-        LOG_ERROR("Imports: %s is a name that no import can have\n", path);
-        return 0;
-    }
-    return 1;
+    return dsd_strncasecmp(name + strlen(name) - 3U, ".rr", 3U) == 0;
 }
 
-/* Whether the names @p a and @p b are of one place, or of one in the other. Whatever the case of their letters. */
+/* Whether only real folders are between the imports, which may be a link themselves, and @p path, in the config folder:
+   1; 0 when one is a link or no folder; -1 with errno when it cannot be told. What is not there yet is no link. */
 static int
-names_overlap(const char* a, const char* b) {
+way_is_real(const char* path) {
+    char above[CHANGE_PATH_MAX];
+    dsd_path_type type = DSD_PATH_TYPE_DIR;
+    int there = 1;
+    const size_t end = folder_length(path);
+    for (size_t at = strlen(dsd_managed_config_dir()) + sizeof "/imports/"; there == 1 && at <= end; at++) {
+        if (at == end || strchr(CHANGE_SEPS, path[at]) != NULL) {
+            DSD_SNPRINTF(above, sizeof above, "%.*s", (int)at, path);
+            there = dsd_path_type_nofollow(above, &type);
+            if (there == 1 && type != DSD_PATH_TYPE_DIR) {
+                return 0;
+            }
+        }
+    }
+    return there < 0 ? -1 : 1;
+}
+
+/* Why nothing can be, or, @p put, be put, at @p path, whose name below the config folder is @p name; NULL: it can. */
+static const char*
+path_trouble(const char* path, const char* name, int put) {
+    if ((put && strstr(name, "/.") != NULL) || has_bad_end(name)) {
+        return "is a name that no import can have";
+    }
+    if (strlen(path) + sizeof ".rr" > DSD_APP_IMPORT_PATH_MAX) {
+        return "is a path that is too long";
+    }
+    return way_is_real(path) != 1 ? "is behind a link, or nobody can tell" : NULL;
+}
+
+/* Whether @p given can be an import's path or, @p bundle, a bundle's, with the path that it leads to in
+   @p path[CHANGE_PATH_MAX]; @p put: a new one's. The log says why not. */
+static int
+path_fits(const char* given, int bundle, int put, char* path) {
+    char name[CHANGE_PATH_MAX] = "";
+    const size_t len = given != NULL ? strlen(given) : 0U;
+    const char* why = "is not where one can be";
+    if (len > 0U && strchr(CHANGE_SEPS, given[len - 1U]) == NULL
+        && dsd_managed_import_name(given, name, sizeof name) == DSD_MANAGED_IMPORT
+        && (!bundle || is_bundle_name(name))) {
+        DSD_SNPRINTF(path, CHANGE_PATH_MAX, "%s/%s", dsd_managed_config_dir(), name);
+#ifdef _WIN32
+        for (char* p = path + strlen(dsd_managed_config_dir()); *p != '\0'; p++) {
+            *p = (char)(*p == '/' ? '\\' : *p);
+        }
+#endif
+        why = path_trouble(path, name, put);
+    }
+    if (why != NULL) {
+        LOG_ERROR("Imports: %s %s\n", len > 0U ? given : "nothing", why);
+    }
+    return why == NULL;
+}
+
+/* Whether the paths @p a and @p b, "" for none, are one place, or one in the other, whatever the case of letters. */
+static int
+paths_overlap(const char* a, const char* b) {
     const size_t len_a = strlen(a);
     const size_t len_b = strlen(b);
     const size_t len = len_a < len_b ? len_a : len_b;
     const char next = (len_a < len_b ? b : a)[len];
-    return dsd_strncasecmp(a, b, len) == 0 && (next == '\0' || next == '/');
-}
-
-/* Whether the place @p name, "" for none, touches one of @p entry. */
-static int
-entry_touches(const import_entry* entry, const char* name) {
-    return name[0] != '\0'
-           && (names_overlap(entry->name, name)
-               || (entry->bundle_name[0] != '\0' && names_overlap(entry->bundle_name, name)));
+    return len > 0U && dsd_strncasecmp(a, b, len) == 0 && (next == '\0' || strchr(CHANGE_SEPS, next) != NULL);
 }
 
 /* ---- what is there ---- */
@@ -295,31 +315,63 @@ change_trouble(dsd_app_import_change* change, const char* path, int error) {
     return DSD_APP_IMPORT_CHANGE_FAILED;
 }
 
+typedef enum {
+    NOW_UNTOLD,
+    NOW_SEEN,    /* what was there before, or nothing where nothing was */
+    NOW_NEW,     /* what was put in */
+    NOW_NOTHING, /* nothing where something was */
+    NOW_OTHER,   /* something else */
+} place_now;
+
+/* What is at the place @p which of @p entry now. */
+static place_now
+place_now_is(const import_entry* entry, int which) {
+    const import_place* place = &entry->at[which];
+    dsd_file_mark_t now;
+    const place_look look = entry->path[which][0] != '\0' ? look_at(entry->path[which], which, &now) : LOOK_NOTHING;
+    if (look == LOOK_UNTOLD) {
+        return NOW_UNTOLD;
+    }
+    if (look == LOOK_NOTHING) {
+        return is_something(&place->old) ? NOW_NOTHING : NOW_SEEN;
+    }
+    if (look == LOOK_THERE && (same_thing(which, &now, &place->old) || same_thing(which, &now, &place->kept))) {
+        return NOW_SEEN;
+    }
+    return look == LOOK_THERE && same_thing(which, &now, &place->staged) ? NOW_NEW : NOW_OTHER;
+}
+
 /* Whether the place @p which of the import @p i is as it was seen. */
 static dsd_app_import_outcome
 place_check(dsd_app_import_change* change, size_t i, int which) {
     const import_entry* entry = &change->entries[i];
-    const import_place* place = &entry->at[which];
-    dsd_file_mark_t now;
-    if (place->act == ACT_NONE) {
-        return DSD_APP_IMPORT_CHANGE_DONE;
-    }
-    const place_look look = look_at(entry->path[which], which, &now);
-    if (look == LOOK_UNTOLD) {
+    const place_now now = place_now_is(entry, which);
+    if (now == NOW_UNTOLD) {
         return change_trouble(change, entry->path[which], errno);
     }
-    if (!is_something(&place->old)) {
-        return look == LOOK_NOTHING ? DSD_APP_IMPORT_CHANGE_DONE
-               : entry->takes       ? DSD_APP_IMPORT_CHANGE_CHANGED
-                                    : DSD_APP_IMPORT_CHANGE_TAKEN;
-    }
-    return look == LOOK_THERE && same_thing(which, &now, &place->old) ? DSD_APP_IMPORT_CHANGE_DONE
-                                                                      : DSD_APP_IMPORT_CHANGE_CHANGED;
+    return now == NOW_SEEN                                       ? DSD_APP_IMPORT_CHANGE_DONE
+           : entry->takes || is_something(&entry->at[which].old) ? DSD_APP_IMPORT_CHANGE_CHANGED
+                                                                 : DSD_APP_IMPORT_CHANGE_TAKEN;
 }
 
+/* Whether the place @p which of @p entry has a move of its own. */
+static int
+place_moves(const import_entry* entry, int which) {
+    return entry->path[which][0] != '\0' && (!entry->whole || which == PLACE_BUNDLE)
+           && (!entry->takes || is_something(&entry->at[which].old));
+}
+
+/* Whether the import @p i is where it was given, and all of it as it was seen. */
 static dsd_app_import_outcome
 entry_check(dsd_app_import_change* change, size_t i) {
+    const import_entry* entry = &change->entries[i];
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
+    for (int which = PLACE_BUNDLE; outcome == DSD_APP_IMPORT_CHANGE_DONE && which < PLACE_COUNT; which++) {
+        const int real = entry->path[which][0] != '\0' ? way_is_real(entry->path[which]) : 1;
+        outcome = real == 1   ? DSD_APP_IMPORT_CHANGE_DONE
+                  : real == 0 ? DSD_APP_IMPORT_CHANGE_CHANGED
+                              : change_trouble(change, entry->path[which], errno);
+    }
     for (int which = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && which < PLACE_COUNT; which++) {
         outcome = place_check(change, i, which);
     }
@@ -346,31 +398,13 @@ dsd_app_import_change_new(void) {
     return change;
 }
 
-/* Remove what staged_path() names, if it is there. */
-static void
-staged_remove(const dsd_app_import_change* change, size_t i, int which, int old) {
-    char path[CHANGE_PATH_MAX];
-    staged_path(change, i, which, old, path);
-    (void)(which == PLACE_BUNDLE ? dsd_remove_tree(path) : dsd_remove_file(path));
-}
-
-/* Remove the change's folder, or, when something in it stays, all but that. */
+/* Remove the change's folder, unless it is kept. */
 static void
 change_discard(dsd_app_import_change* change) {
-    if (change->dir[0] == '\0') {
-        return;
-    }
-    if (!change->keeps && STEP(DSD_APP_IMPORT_STEP_REMOVE, change->dir, "", dsd_remove_tree(change->dir)) != 0
+    if (change->dir[0] != '\0' && !change->keeps
+        && STEP(DSD_APP_IMPORT_STEP_REMOVE, change->dir, "", dsd_remove_tree(change->dir)) != 0
         && dsd_path_exists_nofollow(change->dir) != 0) {
         LOG_WARN("WARNING: Imports: the temporary folder %s could not be removed: %s\n", change->dir, strerror(errno));
-    }
-    for (size_t i = 0; change->keeps && i < change->count; i++) {
-        for (int which = 0; which < PLACE_COUNT; which++) {
-            staged_remove(change, i, which, 0);
-            if (!change->entries[i].at[which].stays) {
-                staged_remove(change, i, which, 1);
-            }
-        }
     }
     change->dir[0] = '\0';
 }
@@ -409,16 +443,20 @@ change_grow(dsd_app_import_change* change) {
 /* Add the import @p path; NULL when it cannot be one, or touches the place of one that is there. */
 static import_entry*
 change_add(dsd_app_import_change* change, const char* path, const char* bundle, int takes) {
-    char name[CHANGE_PATH_MAX];
-    char bundle_name[CHANGE_PATH_MAX] = "";
-    if (change->broken || !path_fits(path, 0, !takes, name)
-        || (bundle != NULL && !path_fits(bundle, 1, !takes, bundle_name))) {
+    char there[CHANGE_PATH_MAX];
+    char with[CHANGE_PATH_MAX] = "";
+    if (change->broken || !path_fits(path, 0, !takes, there)
+        || (bundle != NULL && !path_fits(bundle, 1, !takes, with))) {
         return NULL;
     }
-    const int inside = bundle != NULL && names_overlap(name, bundle_name);
-    int fits = !inside || (strlen(name) > strlen(bundle_name) && folder_length(name) == strlen(bundle_name));
+    /* In its own bundle it is only by the very same name, and right in it. */
+    const size_t len = strlen(with);
+    const int whole = bundle != NULL && folder_length(there) == len && strncmp(there, with, len) == 0;
+    int fits = whole || !paths_overlap(there, with);
     for (size_t i = 0; fits && i < change->count; i++) {
-        fits = !entry_touches(&change->entries[i], name) && !entry_touches(&change->entries[i], bundle_name);
+        const import_entry* other = &change->entries[i];
+        fits = !paths_overlap(other->path[PLACE_FILE], there) && !paths_overlap(other->path[PLACE_FILE], with)
+               && !paths_overlap(other->path[PLACE_BUNDLE], there) && !paths_overlap(other->path[PLACE_BUNDLE], with);
     }
     if (!fits) {
         LOG_ERROR("Imports: %s or its bundle is in the place of another one\n", path);
@@ -426,31 +464,31 @@ change_add(dsd_app_import_change* change, const char* path, const char* bundle, 
     }
     import_entry* entry = change_grow(change);
     if (entry != NULL) {
-        DSD_SNPRINTF(entry->path[PLACE_RECORD], CHANGE_PATH_MAX, "%s.rr", path);
-        DSD_SNPRINTF(entry->path[PLACE_BUNDLE], CHANGE_PATH_MAX, "%s", bundle != NULL ? bundle : "");
-        DSD_SNPRINTF(entry->path[PLACE_FILE], CHANGE_PATH_MAX, "%s", path);
-        DSD_SNPRINTF(entry->name, sizeof entry->name, "%s", name);
-        DSD_SNPRINTF(entry->bundle_name, sizeof entry->bundle_name, "%s", bundle_name);
+        DSD_SNPRINTF(entry->path[PLACE_RECORD], CHANGE_PATH_MAX, "%s.rr", there);
+        DSD_SNPRINTF(entry->path[PLACE_BUNDLE], CHANGE_PATH_MAX, "%s", with);
+        DSD_SNPRINTF(entry->path[PLACE_FILE], CHANGE_PATH_MAX, "%s", there);
         entry->takes = takes;
-        entry->whole = inside;
+        entry->whole = whole;
     }
     return entry;
 }
 
-/* Write @p text to the new file @p path and sync it, so that a full disk says so now. */
+/* Write @p len bytes to the new file @p path, with the permissions @p mode, and sync it: a full disk says so then. */
 static int
-write_new(const char* path, const char* text, size_t len) {
+write_new(const char* path, const char* bytes, size_t len, int mode) {
     FILE* fp = dsd_fopen_private(path, "wbx");
     if (fp == NULL) {
         return -1;
     }
-    const int rc = fwrite(text, 1U, len, fp) == len && fflush(fp) == 0 && dsd_fsync(dsd_fileno(fp)) == 0 ? 0 : -1;
+    const int fd = dsd_fileno(fp);
+    const int written =
+        fwrite(bytes, 1U, len, fp) == len && fflush(fp) == 0 && dsd_fchmod(fd, mode) == 0 && dsd_fsync(fd) == 0;
     const int error = errno;
-    if (fclose(fp) != 0 && rc == 0) {
+    if (fclose(fp) != 0 && written) {
         return -1;
     }
     errno = error;
-    return rc;
+    return written ? 0 : -1;
 }
 
 /* Write the file and the record of the last import, and see what they are. 0, or -1 with the log saying why. */
@@ -459,13 +497,11 @@ entry_write(dsd_app_import_change* change, const dsd_app_import_content* content
     const size_t i = change->count - 1U;
     import_entry* entry = &change->entries[i];
     char path[CHANGE_PATH_MAX];
-    if (entry->bundle_name[0] != '\0') {
+    if (entry->path[PLACE_BUNDLE][0] != '\0') {
         /* The folder of all bundles is made if there is none. That of a bundle is there, or the move fails. */
-        if (folder_length(entry->bundle_name) + 1U == sizeof CHANGE_BUNDLES - 1U) {
-            folder_path(entry->path[PLACE_BUNDLE], folder_length(entry->path[PLACE_BUNDLE]), path);
-            (void)dsd_mkdir(path, 0700);
-        }
-        staged_path(change, i, PLACE_BUNDLE, 0, path);
+        bundles_folder(path);
+        (void)dsd_mkdir(path, 0700);
+        staged_path(change, i, PLACE_BUNDLE, PART_NEW, path);
         if (dsd_mkdir(path, 0700) != 0) {
             LOG_ERROR("Imports: %s cannot be made: %s\n", path, strerror(errno));
             return -1;
@@ -474,8 +510,8 @@ entry_write(dsd_app_import_change* change, const dsd_app_import_content* content
     for (int which = PLACE_RECORD; which < PLACE_COUNT; which++) {
         const char* text = which == PLACE_RECORD ? content->record : content->text;
         const size_t len = which == PLACE_RECORD ? strlen(text) : content->len;
-        staged_path(change, i, which, 0, path);
-        if (which != PLACE_BUNDLE && STEP(DSD_APP_IMPORT_STEP_WRITE, path, "", write_new(path, text, len)) != 0) {
+        staged_path(change, i, which, PART_NEW, path);
+        if (which != PLACE_BUNDLE && STEP(DSD_APP_IMPORT_STEP_WRITE, path, "", write_new(path, text, len, 0600)) != 0) {
             LOG_ERROR("Imports: what is to go to %s cannot be written: %s\n", entry->path[which], strerror(errno));
             return -1;
         }
@@ -506,117 +542,99 @@ record_read(const char* path, const dsd_file_mark_t* mark, dsd_rr_provenance* ou
 
 /* Whether the record of the last import may go where it is to, its own staged and @p seen the one there. */
 static dsd_app_import_outcome
-entry_record_fits(const dsd_app_import_change* change, const dsd_app_import_seen* seen) {
-    const import_entry* entry = &change->entries[change->count - 1U];
+entry_record_fits(dsd_app_import_change* change, const dsd_app_import_seen* seen) {
+    import_entry* entry = &change->entries[change->count - 1U];
     char staged[CHANGE_PATH_MAX];
     dsd_rr_provenance prov;
-    staged_path(change, change->count - 1U, PLACE_RECORD, 0, staged);
+    staged_path(change, change->count - 1U, PLACE_RECORD, PART_NEW, staged);
     if (record_read(staged, &entry->at[PLACE_RECORD].staged, &prov) != 0
-        || (prov.sid > 0 && entry->bundle_name[0] != '\0')) {
+        || (prov.sid > 0 && entry->path[PLACE_BUNDLE][0] != '\0')) {
         LOG_ERROR("Imports: the record for %s cannot be used\n", entry->path[PLACE_FILE]);
         return DSD_APP_IMPORT_CHANGE_FAILED;
     }
-    if (prov.sid <= 0 || !is_something(&seen->file)) {
+    const int new_rr = prov.sid > 0;
+    if (!is_something(&seen->record)) {
         return DSD_APP_IMPORT_CHANGE_DONE;
     }
-    /* The record goes in first, and must not be found over what is the user's own if this is stopped then. */
     const int there = record_read(entry->path[PLACE_RECORD], &seen->record, &prov);
-    return there < 0                    ? DSD_APP_IMPORT_CHANGE_CHANGED
-           : there == 0 && prov.sid > 0 ? DSD_APP_IMPORT_CHANGE_DONE
-                                        : DSD_APP_IMPORT_CHANGE_TAKEN;
+    entry->old_rr = there == 0 && prov.sid > 0;
+    /* The record goes in first, and must not be found over what is the user's own if this is stopped then. */
+    return there < 0                                               ? DSD_APP_IMPORT_CHANGE_CHANGED
+           : new_rr && !entry->old_rr && is_something(&seen->file) ? DSD_APP_IMPORT_CHANGE_TAKEN
+                                                                   : DSD_APP_IMPORT_CHANGE_DONE;
 }
 
-/* dsd_app_import_put() without what follows from its answer. */
+/* @p outcome, of adding an import: after anything but DONE the change is over. */
+static dsd_app_import_outcome
+change_added(dsd_app_import_change* change, dsd_app_import_outcome outcome) {
+    change->broken |= outcome != DSD_APP_IMPORT_CHANGE_DONE;
+    return outcome;
+}
+
 static dsd_app_import_outcome
 change_put(dsd_app_import_change* change, const char* path, const dsd_app_import_seen* seen,
            const dsd_app_import_content* content) {
     if (content->text == NULL || content->record == NULL) {
         return DSD_APP_IMPORT_CHANGE_FAILED;
     }
-    if (is_something(&seen->file) && !is_something(&seen->record)) {
-        return DSD_APP_IMPORT_CHANGE_TAKEN;
-    }
-    if (content->bundle != NULL && seen->bundle.kind != 0) {
+    if ((is_something(&seen->file) && !is_something(&seen->record))
+        || (content->bundle != NULL && seen->bundle.kind != 0)) {
         return DSD_APP_IMPORT_CHANGE_TAKEN;
     }
     import_entry* entry = change_add(change, path, content->bundle, 0);
     if (entry == NULL || (entry->whole && is_something(&seen->record))) {
         return DSD_APP_IMPORT_CHANGE_FAILED;
     }
-    entry->at[PLACE_BUNDLE].act = entry->bundle_name[0] != '\0' ? ACT_NEW : ACT_NONE;
-    if (!entry->whole) {
-        entry->at[PLACE_RECORD].old = seen->record;
-        entry->at[PLACE_RECORD].act = is_something(&seen->record) ? ACT_OVER : ACT_NEW;
-        entry->at[PLACE_FILE].old = seen->file;
-        entry->at[PLACE_FILE].act = is_something(&seen->file) ? ACT_OVER : ACT_NEW;
-    }
+    entry->at[PLACE_RECORD].old = seen->record;
+    entry->at[PLACE_FILE].old = seen->file;
     return entry_write(change, content) == 0 ? entry_record_fits(change, seen) : DSD_APP_IMPORT_CHANGE_FAILED;
 }
 
 dsd_app_import_outcome
 dsd_app_import_put(dsd_app_import_change* change, const char* path, const dsd_app_import_seen* seen,
                    const dsd_app_import_content* content) {
-    const dsd_app_import_outcome outcome = change_put(change, path, seen, content);
-    change->broken |= outcome != DSD_APP_IMPORT_CHANGE_DONE;
-    return outcome;
+    return change_added(change, change_put(change, path, seen, content));
 }
 
 int
 dsd_app_import_bundle_dir(const dsd_app_import_change* change, char* out, size_t out_size) {
     char path[CHANGE_PATH_MAX];
-    if (change->broken || change->count == 0U || change->entries[change->count - 1U].bundle_name[0] == '\0'
+    if (change->broken || change->count == 0U || change->entries[change->count - 1U].path[PLACE_BUNDLE][0] == '\0'
         || change->entries[change->count - 1U].takes) {
         return -1;
     }
-    staged_path(change, change->count - 1U, PLACE_BUNDLE, 0, path);
+    staged_path(change, change->count - 1U, PLACE_BUNDLE, PART_NEW, path);
     const int n = DSD_SNPRINTF(out, out_size, "%s", path);
     return n > 0 && (size_t)n < out_size ? 0 : -1;
 }
 
-/* dsd_app_import_take_away() without what follows from its answer. */
 static dsd_app_import_outcome
 change_take(dsd_app_import_change* change, const char* path, const dsd_app_import_seen* seen, const char* bundle) {
     if (!is_something(&seen->record)) {
         return is_something(&seen->file) ? DSD_APP_IMPORT_CHANGE_TAKEN : DSD_APP_IMPORT_CHANGE_FAILED;
     }
     import_entry* entry = change_add(change, path, bundle, 1);
-    if (entry == NULL) {
+    if (entry == NULL || (bundle == NULL && seen->bundle.kind != 0)) {
         return DSD_APP_IMPORT_CHANGE_FAILED;
     }
+    dsd_rr_provenance prov;
+    if (record_read(entry->path[PLACE_RECORD], &seen->record, &prov) < 0) {
+        return DSD_APP_IMPORT_CHANGE_CHANGED;
+    }
+    entry->old_rr = prov.sid > 0;
     entry->at[PLACE_RECORD].old = seen->record;
     entry->at[PLACE_FILE].old = seen->file;
-    entry->at[PLACE_RECORD].act = entry->whole ? ACT_CHECK : ACT_TAKE;
-    entry->at[PLACE_FILE].act = entry->whole || !is_something(&seen->file) ? ACT_CHECK : ACT_TAKE;
-    if (bundle != NULL) {
-        entry->at[PLACE_BUNDLE].old.object = seen->bundle;
-        entry->at[PLACE_BUNDLE].act = seen->bundle.kind != 0 ? ACT_TAKE : ACT_CHECK;
-    }
+    entry->at[PLACE_BUNDLE].old.object = seen->bundle;
     return DSD_APP_IMPORT_CHANGE_DONE;
 }
 
 dsd_app_import_outcome
 dsd_app_import_take_away(dsd_app_import_change* change, const char* path, const dsd_app_import_seen* seen,
                          const char* bundle) {
-    const dsd_app_import_outcome outcome = change_take(change, path, seen, bundle);
-    change->broken |= outcome != DSD_APP_IMPORT_CHANGE_DONE;
-    return outcome;
+    return change_added(change, change_take(change, path, seen, bundle));
 }
 
 /* ---- before the lock: what is replaced is kept ---- */
-
-/* Copy the bytes of @p in to @p out, with the permissions @p mode, and sync them, so that a full disk says so now. */
-static int
-copy_stream(FILE* in, FILE* out, int mode) {
-    char buf[16384];
-    size_t got = 0;
-    while ((got = fread(buf, 1U, sizeof buf, in)) > 0U) {
-        if (fwrite(buf, 1U, got, out) != got) {
-            return -1;
-        }
-    }
-    const int fd = dsd_fileno(out);
-    return !ferror(in) && fflush(out) == 0 && dsd_fchmod(fd, mode) == 0 && dsd_fsync(fd) == 0 ? 0 : -1;
-}
 
 /* The permissions of the file open as @p in, if it is still what @p old is of and can be replaced; -1 otherwise. */
 static int
@@ -640,17 +658,19 @@ mode_to_keep(FILE* in, const dsd_file_mark_t* old) {
 /* Copy the file @p from to the new file @p to, if it is still what @p old is of. */
 static int
 copy_file(const char* from, const char* to, const dsd_file_mark_t* old) {
+    const size_t len = (size_t)old->identity.size;
     FILE* in = dsd_fopen_existing_regular_file(from, "rb");
-    if (in == NULL) {
-        return -1;
+    char* bytes = in != NULL ? (char*)malloc(len + 1U) : NULL;
+    const int mode = bytes != NULL ? mode_to_keep(in, old) : -1;
+    /* One byte more is asked for: somebody can add to it now. */
+    const int rc =
+        mode >= 0 && fread(bytes, 1U, len + 1U, in) == len && !ferror(in) ? write_new(to, bytes, len, mode) : -1;
+    const int error = errno;
+    free(bytes);
+    if (in != NULL) {
+        (void)fclose(in);
     }
-    const int mode = mode_to_keep(in, old);
-    FILE* out = mode >= 0 ? dsd_fopen_private(to, "wbx") : NULL;
-    int rc = out != NULL ? copy_stream(in, out, mode) : -1;
-    if (out != NULL && fclose(out) != 0) {
-        rc = -1;
-    }
-    (void)fclose(in);
+    errno = error;
     return rc;
 }
 
@@ -668,38 +688,32 @@ keep_file(const char* there, const char* kept, const dsd_file_mark_t* old, dsd_f
     return copy_file(there, kept, old) == 0 && look_at(kept, PLACE_FILE, mark) == LOOK_THERE ? 0 : -1;
 }
 
-/* Keep what is at the place @p which of the import @p i, which is to be replaced. */
+/* Keep what is to be replaced at the place @p which of the import @p i, or sync the bundle that goes there. */
 static dsd_app_import_outcome
-place_keep(dsd_app_import_change* change, size_t i, int which) {
+place_prepare(dsd_app_import_change* change, size_t i, int which) {
     const char* path = change->entries[i].path[which];
     import_place* place = &change->entries[i].at[which];
-    if (place->act != ACT_OVER || is_something(&place->kept)) {
-        return DSD_APP_IMPORT_CHANGE_DONE;
+    char part[CHANGE_PATH_MAX];
+    int rc = 0;
+    if (which == PLACE_BUNDLE) {
+        staged_path(change, i, which, PART_NEW, part);
+        rc = path[0] != '\0' ? STEP(DSD_APP_IMPORT_STEP_SYNC, part, "", dsd_sync_tree(part)) : 0;
+    } else if (is_something(&place->old) && !is_something(&place->kept)) {
+        staged_path(change, i, which, PART_OLD, part);
+        rc = STEP(DSD_APP_IMPORT_STEP_KEEP, path, part, keep_file(path, part, &place->old, &place->kept));
     }
-    char kept[CHANGE_PATH_MAX];
-    staged_path(change, i, which, 1, kept);
-    if (STEP(DSD_APP_IMPORT_STEP_KEEP, path, kept, keep_file(path, kept, &place->old, &place->kept)) != 0) {
-        const int error = errno;
-        const dsd_app_import_outcome outcome = place_check(change, i, which);
-        return outcome == DSD_APP_IMPORT_CHANGE_DONE ? change_trouble(change, path, error) : outcome;
-    }
-    return DSD_APP_IMPORT_CHANGE_DONE;
+    const int error = errno;
+    const dsd_app_import_outcome outcome = rc != 0 ? place_check(change, i, which) : DSD_APP_IMPORT_CHANGE_DONE;
+    return rc != 0 && outcome == DSD_APP_IMPORT_CHANGE_DONE ? change_trouble(change, path, error) : outcome;
 }
 
 static dsd_app_import_outcome
 change_prepare(dsd_app_import_change* change) {
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
-    for (size_t i = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && i < change->count; i++) {
-        outcome = place_keep(change, i, PLACE_RECORD);
-        if (outcome == DSD_APP_IMPORT_CHANGE_DONE) {
-            outcome = place_keep(change, i, PLACE_FILE);
-        }
-        if (outcome == DSD_APP_IMPORT_CHANGE_DONE && change->entries[i].at[PLACE_BUNDLE].act == ACT_NEW) {
-            char path[CHANGE_PATH_MAX];
-            staged_path(change, i, PLACE_BUNDLE, 0, path);
-            if (STEP(DSD_APP_IMPORT_STEP_SYNC, path, "", dsd_sync_tree(path)) != 0) {
-                outcome = change_trouble(change, change->entries[i].path[PLACE_BUNDLE], errno);
-            }
+    for (size_t i = 0; i < change->count; i++) {
+        for (int which = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && !change->entries[i].takes && which < PLACE_COUNT;
+             which++) {
+            outcome = place_prepare(change, i, which);
         }
     }
     return outcome;
@@ -717,36 +731,40 @@ move_one(dsd_app_import_step step, int which, int over, const char* from, const 
 /* Do what is to be done at the place @p which of the import @p i, right after a last look at it. */
 static dsd_app_import_outcome
 place_go(dsd_app_import_change* change, size_t i, int which) {
-    const char* path = change->entries[i].path[which];
-    import_place* place = &change->entries[i].at[which];
+    import_entry* entry = &change->entries[i];
+    const char* path = entry->path[which];
+    import_place* place = &entry->at[which];
+    if (!place_moves(entry, which)) {
+        return DSD_APP_IMPORT_CHANGE_DONE;
+    }
     const dsd_app_import_outcome checked = place_check(change, i, which);
-    if (checked != DSD_APP_IMPORT_CHANGE_DONE || place->act == ACT_NONE || place->act == ACT_CHECK) {
+    if (checked != DSD_APP_IMPORT_CHANGE_DONE) {
         return checked;
     }
     char staged[CHANGE_PATH_MAX];
-    const int takes = place->act == ACT_TAKE;
-    staged_path(change, i, which, takes, staged);
+    const int takes = entry->takes;
+    staged_path(change, i, which, takes ? PART_OLD : PART_NEW, staged);
     const char* from = takes ? path : staged;
     const char* to = takes ? staged : path;
     const dsd_file_mark_t* mark = takes ? &place->old : &place->staged;
     if (takes) {
         place->kept = place->old;
     }
-    place->moved = MOVE_DONE;
-    if (move_one(DSD_APP_IMPORT_STEP_MOVE, which, place->act == ACT_OVER, from, to) == 0) {
+    place->began = 1;
+    entry->began++;
+    if (move_one(DSD_APP_IMPORT_STEP_MOVE, which, !takes && is_something(&place->old), from, to) == 0) {
         return DSD_APP_IMPORT_CHANGE_DONE;
     }
     const int error = errno;
     /* A network folder can report a move that happened as failed. */
-    if (has(from, which, mark)) {
-        place->moved = MOVE_NOT_DONE;
-    } else if (has(to, which, mark)) {
+    if (has(to, which, mark)) {
         return DSD_APP_IMPORT_CHANGE_DONE;
-    } else {
-        place->moved = MOVE_UNTOLD;
     }
-    return error == EEXIST && place->moved == MOVE_NOT_DONE ? DSD_APP_IMPORT_CHANGE_TAKEN
-                                                            : change_trouble(change, path, error);
+    if (has(from, which, mark)) {
+        place->began = 0;
+        entry->began--;
+    }
+    return error == EEXIST && !place->began ? DSD_APP_IMPORT_CHANGE_TAKEN : change_trouble(change, path, error);
 }
 
 /* The moves of the import @p i, if all of it is as it was seen. The record of one that is taken away goes later. */
@@ -766,198 +784,107 @@ entry_go(dsd_app_import_change* change, size_t i) {
 
 /* ---- a failure undone ---- */
 
-/* The move of place_undo(): what was at @p there comes back, over what was put in (@p ours) or to where nothing is, or,
-   if nothing @p had been there, what was put in goes back to the change's folder. Whether that worked. */
-static int
-place_move_back(const dsd_app_import_change* change, size_t i, int which, const char* there, int had, int ours) {
-    const dsd_file_mark_t* kept = &change->entries[i].at[which].kept;
-    char staged[CHANGE_PATH_MAX];
-    dsd_file_mark_t now;
-    staged_path(change, i, which, had, staged);
-    if (!had) {
-        return move_one(DSD_APP_IMPORT_STEP_BACK, which, 0, there, staged) == 0
-               || look_at(there, which, &now) == LOOK_NOTHING;
-    }
-    return has(staged, which, kept)
-           && (move_one(DSD_APP_IMPORT_STEP_BACK, which, ours, staged, there) == 0 || has(there, which, kept));
-}
-
-/* Whether the move of @p place, of which nobody knows that it happened, or which never began, is to be taken for one
-   that did not: @p look and @p now are what is there. */
-static int
-never_moved(const import_place* place, int which, place_look look, const dsd_file_mark_t* now) {
-    if (look == LOOK_NOTHING) {
-        return place->moved == MOVE_NOT_DONE || (place->moved == MOVE_UNTOLD && !is_something(&place->old));
-    }
-    return place->moved != MOVE_DONE && look == LOOK_THERE && is_something(&place->old)
-           && same_thing(which, now, &place->old);
-}
-
-/* Put the place @p which of the import @p i back as it was; @p bare: only take away what was put there. A file is
-   looked at although its own move never began: its record's did. */
-static place_back
-place_undo(const dsd_app_import_change* change, size_t i, int which, int bare) {
-    const char* path = change->entries[i].path[which];
-    const import_place* place = &change->entries[i].at[which];
-    if (place->act <= ACT_CHECK || (place->moved == MOVE_NOT_DONE && which != PLACE_FILE)) {
-        return BACK_DONE;
-    }
-    dsd_file_mark_t now;
-    const place_look look = look_at(path, which, &now);
-    const int had = !bare && is_something(&place->old);
-    if (look == LOOK_UNTOLD) {
-        return BACK_UNTOLD;
-    }
-    if (never_moved(place, which, look, &now)) {
-        return BACK_DONE;
-    }
-    if (look == LOOK_NOTHING) {
-        return !had || place_move_back(change, i, which, path, had, 0) ? BACK_DONE : BACK_GONE;
-    }
-    if (place->act != ACT_TAKE && look == LOOK_THERE && same_thing(which, &now, &place->staged)) {
-        return place_move_back(change, i, which, path, had, 1) ? BACK_DONE : BACK_STAYS;
-    }
-    return BACK_OTHERS;
-}
-
-/* Whether the file and the record that lie in the new bundle of @p entry are what was put in, or it is not there. */
-static int
-whole_untouched(const import_entry* entry) {
-    if (!has(entry->path[PLACE_BUNDLE], PLACE_BUNDLE, &entry->at[PLACE_BUNDLE].staged)) {
-        return 1;
-    }
-    return has(entry->path[PLACE_FILE], PLACE_FILE, &entry->at[PLACE_FILE].staged)
-           && has(entry->path[PLACE_RECORD], PLACE_RECORD, &entry->at[PLACE_RECORD].staged);
-}
-
-/* Undo the one move of the import @p i, a bundle with its file and record in it. */
+/* Take what is at the place @p which of the import @p i out, to the change's folder. */
 static void
-entry_undo_whole(dsd_app_import_change* change, size_t i) {
+place_take_out(const dsd_app_import_change* change, size_t i, int which) {
+    char out[CHANGE_PATH_MAX];
+    staged_path(change, i, which, PART_OUT, out);
+    (void)move_one(DSD_APP_IMPORT_STEP_BACK, which, 0, change->entries[i].path[which], out);
+}
+
+/* Bring the place @p which of the import @p i back to what it was, if what was put in is there or nothing. Whether that
+   worked is seen by change_judge(). */
+static void
+place_undo(const dsd_app_import_change* change, size_t i, int which) {
     const import_entry* entry = &change->entries[i];
-    import_place* at = change->entries[i].at;
-    if (at[PLACE_BUNDLE].moved != MOVE_NOT_DONE) {
-        const place_back back =
-            entry->takes || whole_untouched(entry) ? place_undo(change, i, PLACE_BUNDLE, 0) : BACK_STAYS;
-        at[PLACE_BUNDLE].back = back;
-        at[PLACE_RECORD].back = back;
-        at[PLACE_FILE].back = entry->takes && !is_something(&at[PLACE_FILE].old) ? BACK_DONE : back;
-    }
-}
-
-/* Undo what was put in for the import @p i: file, bundle, record, each only when the one before it is gone. */
-static void
-entry_take_out(dsd_app_import_change* change, size_t i) {
-    import_place* at = change->entries[i].at;
-    if (at[PLACE_RECORD].moved == MOVE_NOT_DONE) {
-        return; /* nothing of it went in */
-    }
-    const place_back file = place_undo(change, i, PLACE_FILE, 0);
-    const int others = file == BACK_OTHERS;
-    /* One that came where nothing was, before anything was put there, is nothing to be said. */
-    const int came = others && at[PLACE_FILE].moved == MOVE_NOT_DONE && !is_something(&at[PLACE_FILE].old);
-    at[PLACE_FILE].back = came ? BACK_DONE : file;
-    /* A file that stays needs its bundle, and its record says what it is. A bundle that stays needs a record. */
-    const int stays = file == BACK_STAYS || file == BACK_UNTOLD;
-    at[PLACE_BUNDLE].back = !stays                                    ? place_undo(change, i, PLACE_BUNDLE, 0)
-                            : at[PLACE_BUNDLE].moved != MOVE_NOT_DONE ? BACK_STAYS
-                                                                      : BACK_DONE;
-    if (stays || at[PLACE_BUNDLE].back != BACK_DONE) {
-        at[PLACE_RECORD].back = BACK_STAYS;
-        return;
-    }
-    /* What somebody else put there is their own, and has none: neither the new record nor the old one. */
-    const place_back record = place_undo(change, i, PLACE_RECORD, others);
-    at[PLACE_RECORD].back = others && record == BACK_DONE && is_something(&at[PLACE_RECORD].old) ? BACK_GONE : record;
-}
-
-/* Bring back what was taken away of the import @p i, whose record is still there. */
-static void
-entry_bring_back(dsd_app_import_change* change, size_t i) {
-    import_entry* entry = &change->entries[i];
-    import_place* at = entry->at;
-    if (at[PLACE_FILE].moved == MOVE_NOT_DONE && at[PLACE_BUNDLE].moved == MOVE_NOT_DONE) {
-        return;
-    }
-    at[PLACE_BUNDLE].back = place_undo(change, i, PLACE_BUNDLE, 0);
-    at[PLACE_FILE].back = place_undo(change, i, PLACE_FILE, 0);
-    if (at[PLACE_FILE].back == BACK_OTHERS && entry->bundle_name[0] == '\0'
-        && place_go(change, i, PLACE_RECORD) == DSD_APP_IMPORT_CHANGE_DONE) {
-        at[PLACE_RECORD].back = BACK_GONE;
-    }
-}
-
-/* ---- what could not be undone, with the mutex given back ---- */
-
-/* Give what the place @p which of the import @p i held a name of its own beside it, and that in @p out; "" when nothing
-   of it is there. 1 when nobody can tell whether it got it, else 0. */
-static int
-place_keep_aside(dsd_app_import_change* change, size_t i, int which, char* out) {
-    import_place* place = &change->entries[i].at[which];
+    const place_now now = place_now_is(entry, which);
     char kept[CHANGE_PATH_MAX];
-    char mark[CHANGE_PATH_MAX];
-    int untold = 0;
-    out[0] = '\0';
-    staged_path(change, i, which, 1, kept);
-    if (!is_something(&place->kept) || dsd_path_exists_nofollow(kept) == 0) {
-        return 0;
+    staged_path(change, i, which, PART_OLD, kept);
+    if (now == NOW_NEW && !is_something(&entry->at[which].old)) {
+        place_take_out(change, i, which);
+    } else if ((now == NOW_NEW || now == NOW_NOTHING) && has(kept, which, &entry->at[which].kept)) {
+        (void)move_one(DSD_APP_IMPORT_STEP_BACK, which, now == NOW_NEW, kept, entry->path[which]);
     }
-    for (int n = 1; n <= 99; n++) {
-        const int len = DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%s.bak.%d", change->entries[i].path[which], n);
-        if (len <= 0 || len >= CHANGE_PATH_MAX) {
-            break;
-        }
-        if (move_one(DSD_APP_IMPORT_STEP_ASIDE, which, 0, kept, out) == 0) {
-            return 0;
-        }
-        const int error = errno;
-        const int here = has(kept, which, &place->kept);
-        if (!here && has(out, which, &place->kept)) {
-            return 0;
-        }
-        untold = !here;
-        if (error != EEXIST || untold) {
-            break;
-        }
-    }
-    place->stays = 1;
-    change->keeps = 1;
-    DSD_SNPRINTF(mark, sizeof mark, "%s%c%s", change->dir, CHANGE_SEPS[0], DSD_MANAGED_STAGING_KEEP);
-    if (STEP(DSD_APP_IMPORT_STEP_STAY, mark, "", write_new(mark, "", 0U)) != 0 && dsd_path_exists_nofollow(mark) != 1) {
-        LOG_ERROR("Imports: copy %s now: it is removed when the program is started again\n", kept);
-    }
-    dsd_fsync_parent_dir(mark);
-    if (untold) {
-        LOG_ERROR("Imports: what was in %s before is in %s or in %s\n", change->entries[i].path[which], out, kept);
-    } else {
-        DSD_SNPRINTF(out, CHANGE_PATH_MAX, "%s", kept);
-    }
-    return untold;
 }
 
-/* Say, in the log and in @p left, which places of the import @p i are not as they were, and where what was there is. */
+/* Leave the record beside the file of the import @p i that belongs to it. One from RadioReference stands only beside a
+   file that is certain to be its import's; the user's own does no harm beside any, and a bundle needs it. */
 static void
-entry_left(dsd_app_import_change* change, size_t i, dsd_app_import_left* left) {
-    static const char* const k_what[] = {"", "is still what was put in", "is somebody else's by now", "is gone",
-                                         "may or may not be what was put in"};
-    static const int k_order[PLACE_COUNT] = {PLACE_FILE, PLACE_BUNDLE, PLACE_RECORD};
+record_settle(const dsd_app_import_change* change, size_t i) {
     const import_entry* entry = &change->entries[i];
-    for (int n = 0; n < PLACE_COUNT; n++) {
-        /* A bundle first if it has the others in it. */
-        const int which = entry->whole && n < 2 ? k_order[1 - n] : k_order[n];
-        const place_back back = entry->at[which].back;
-        char kept[CHANGE_PATH_MAX];
-        if (back == BACK_DONE) {
+    const place_now file = place_now_is(entry, PLACE_FILE);
+    const int bundle_in = !entry->takes && place_now_is(entry, PLACE_BUNDLE) != NOW_SEEN;
+    if (file == NOW_NEW || bundle_in) {
+        return; /* the new one, which went in before them */
+    }
+    if (file == NOW_SEEN || !entry->old_rr) {
+        place_undo(change, i, PLACE_RECORD);
+        return;
+    }
+    const place_now record = place_now_is(entry, PLACE_RECORD);
+    if (record == NOW_NEW || record == NOW_SEEN) {
+        place_take_out(change, i, PLACE_RECORD);
+    }
+}
+
+/* Undo what was done for the import @p i, with the mutex. Of a place that nobody can look at nothing is moved. */
+static void
+entry_undo(const dsd_app_import_change* change, size_t i) {
+    const import_entry* entry = &change->entries[i];
+    if (entry->whole) {
+        /* One move. A new one does not go out with something of somebody else in it. */
+        if (entry->takes
+            || (place_now_is(entry, PLACE_FILE) == NOW_NEW && place_now_is(entry, PLACE_RECORD) == NOW_NEW)) {
+            place_undo(change, i, PLACE_BUNDLE);
+        }
+        return;
+    }
+    if (entry->takes) {
+        if (place_now_is(entry, PLACE_RECORD) != NOW_SEEN) {
+            return; /* what was taken away does not come back beside another record, or none */
+        }
+        place_undo(change, i, PLACE_BUNDLE);
+        place_undo(change, i, PLACE_FILE);
+    } else {
+        place_undo(change, i, PLACE_FILE);
+        const place_now file = place_now_is(entry, PLACE_FILE);
+        if (file != NOW_NEW && !(file == NOW_UNTOLD && entry->at[PLACE_FILE].began)) {
+            place_undo(change, i, PLACE_BUNDLE); /* else the file may need it */
+        }
+    }
+    record_settle(change, i);
+}
+
+/* Whether every place of every import that was begun with is as it was. If that is not certain the change's folder
+   stays as it is, with all that is in it, and @p left and the log say so. */
+static void
+change_judge(dsd_app_import_change* change, dsd_app_import_left* left) {
+    for (size_t k = 0; k < change->count * PLACE_COUNT; k++) {
+        const import_entry* entry = &change->entries[k / PLACE_COUNT];
+        const int which = PLACE_COUNT - 1 - (int)(k % PLACE_COUNT); /* the file first */
+        const place_now now = entry->began ? place_now_is(entry, which) : NOW_SEEN;
+        if (now == NOW_SEEN) {
             continue;
         }
-        const int untold = place_keep_aside(change, i, which, kept);
-        LOG_ERROR("Imports: a change failed, and %s %s%s%s\n", entry->path[which], k_what[back],
-                  kept[0] != '\0' ? "; what it was before is " : "", kept);
+        left->untold |= now == NOW_UNTOLD;
         if (left->count++ == 0U) {
-            left->untold = back == BACK_UNTOLD || untold;
             DSD_SNPRINTF(left->path, sizeof left->path, "%s", entry->path[which]);
-            DSD_SNPRINTF(left->kept, sizeof left->kept, "%s", kept);
+            DSD_SNPRINTF(left->kept, sizeof left->kept, "%s", change->dir);
         }
+        LOG_ERROR("Imports: a change failed, and %s is not as it was, or nobody can tell\n", entry->path[which]);
     }
+    if (left->count == 0U) {
+        return;
+    }
+    change->keeps = 1;
+    char keep[CHANGE_PATH_MAX];
+    DSD_SNPRINTF(keep, sizeof keep, "%s%c%s", change->dir, CHANGE_SEPS[0], DSD_MANAGED_STAGING_KEEP);
+    LOG_ERROR("Imports: what was there before is in %s\n", change->dir);
+    if (STEP(DSD_APP_IMPORT_STEP_STAY, keep, "", write_new(keep, "", 0U, 0600)) != 0
+        && dsd_path_exists_nofollow(keep) != 1) {
+        LOG_ERROR("Imports: copy that folder now: it is removed when the program is started again\n");
+    }
+    dsd_fsync_parent_dir(keep);
 }
 
 /* Move everything, or, when something fails, nothing. */
@@ -969,16 +896,14 @@ change_move(dsd_app_import_change* change, dsd_app_import_left* left) {
         outcome = entry_go(change, n++);
     }
     while (outcome != DSD_APP_IMPORT_CHANGE_DONE && n-- > 0U) {
-        dsd_managed_file_lock();
-        if (change->entries[n].whole) {
-            entry_undo_whole(change, n);
-        } else if (change->entries[n].takes) {
-            entry_bring_back(change, n);
-        } else {
-            entry_take_out(change, n);
+        if (change->entries[n].began) {
+            dsd_managed_file_lock();
+            entry_undo(change, n);
+            dsd_managed_file_unlock();
         }
-        dsd_managed_file_unlock();
-        entry_left(change, n, left);
+    }
+    if (outcome != DSD_APP_IMPORT_CHANGE_DONE) {
+        change_judge(change, left);
     }
     /* Last, when nothing can fail any more: a record without its file is no import. */
     for (size_t i = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && i < change->count; i++) {
@@ -991,14 +916,13 @@ change_move(dsd_app_import_change* change, dsd_app_import_left* left) {
     return outcome;
 }
 
-/* Sync the folder that the name @p path went into or left, unless that was done for the one before (@p last). */
+/* Sync the folder that the name @p path went into or left, unless that was the last one (@p last). */
 static void
 folder_sync(const char* path, char* last) {
-    char folder[CHANGE_PATH_MAX];
-    folder_path(path, folder_length(path) + 1U, folder);
-    if (strcmp(folder, last) != 0) {
-        (void)STEP(DSD_APP_IMPORT_STEP_SYNC, folder, "", (dsd_fsync_parent_dir(folder), 0));
-        DSD_SNPRINTF(last, CHANGE_PATH_MAX, "%s", folder);
+    const size_t len = folder_length(path) + 1U;
+    if (path[0] != '\0' && (strncmp(path, last, len) != 0 || last[len] != '\0')) {
+        DSD_SNPRINTF(last, CHANGE_PATH_MAX, "%.*s", (int)len, path);
+        (void)STEP(DSD_APP_IMPORT_STEP_SYNC, last, "", (dsd_fsync_parent_dir(last), 0));
     }
 }
 
@@ -1006,38 +930,24 @@ static void
 change_sync(const dsd_app_import_change* change) {
     char files[CHANGE_PATH_MAX] = "";
     char bundles[CHANGE_PATH_MAX] = "";
-    char above[CHANGE_PATH_MAX] = "";
+    char all[CHANGE_PATH_MAX];
     for (size_t i = 0; i < change->count; i++) {
-        const import_entry* entry = &change->entries[i];
-        if (!entry->whole) {
-            folder_sync(entry->path[PLACE_FILE], files);
-        }
-        if (entry->bundle_name[0] != '\0') {
-            char folder[CHANGE_PATH_MAX];
-            folder_sync(entry->path[PLACE_BUNDLE], bundles);
-            folder_path(entry->path[PLACE_BUNDLE], folder_length(entry->path[PLACE_BUNDLE]), folder);
-            folder_sync(folder, above); /* the folder of the bundles can be new too */
-        }
+        folder_sync(change->entries[i].whole ? "" : change->entries[i].path[PLACE_FILE], files);
+        folder_sync(change->entries[i].path[PLACE_BUNDLE], bundles);
+    }
+    if (bundles[0] != '\0') {
+        bundles_folder(all);
+        folder_sync(all, files); /* it can be new too */
     }
 }
 
 /* ---- the commit ---- */
 
-/* Whether every import is where it was, and as it was seen. */
+/* Whether every import is where it was given, and as it was seen. */
 static dsd_app_import_outcome
 change_check(dsd_app_import_change* change) {
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
     for (size_t i = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && i < change->count; i++) {
-        const import_entry* entry = &change->entries[i];
-        char name[CHANGE_PATH_MAX];
-        /* A folder above it can be a link that leads elsewhere by now, out of the imports and of what was claimed. */
-        if (dsd_managed_import_name(entry->path[PLACE_FILE], name, sizeof name) != DSD_MANAGED_IMPORT
-            || strcmp(name, entry->name) != 0
-            || (entry->bundle_name[0] != '\0'
-                && (dsd_managed_import_name(entry->path[PLACE_BUNDLE], name, sizeof name) != DSD_MANAGED_IMPORT
-                    || strcmp(name, entry->bundle_name) != 0))) {
-            return DSD_APP_IMPORT_CHANGE_CHANGED;
-        }
         outcome = entry_check(change, i);
     }
     return outcome;
@@ -1052,10 +962,10 @@ change_check_staged(dsd_app_import_change* change) {
             const import_place* place = &change->entries[i].at[which];
             char staged[CHANGE_PATH_MAX];
             char kept[CHANGE_PATH_MAX];
-            staged_path(change, i, which, 0, staged);
-            staged_path(change, i, which, 1, kept);
+            staged_path(change, i, which, PART_NEW, staged);
+            staged_path(change, i, which, PART_OLD, kept);
             if ((is_something(&place->staged) && !has(staged, which, &place->staged))
-                || (place->act == ACT_OVER && !has(kept, which, &place->kept))) {
+                || (is_something(&place->kept) && !has(kept, which, &place->kept))) {
                 return change_trouble(change, change->dir, ENOENT);
             }
         }
@@ -1063,31 +973,32 @@ change_check_staged(dsd_app_import_change* change) {
     return DSD_APP_IMPORT_CHANGE_DONE;
 }
 
+/* The paths of the places of all imports, or, @p takes, of those that are taken away, in @p out. How many. */
+static size_t
+change_paths(const dsd_app_import_change* change, int takes, const char** out) {
+    size_t n = 0;
+    for (size_t i = 0; i < change->count; i++) {
+        for (int which = 0; (!takes || change->entries[i].takes) && which < PLACE_COUNT; which++) {
+            out[n] = change->entries[i].path[which];
+            n += out[n][0] != '\0' ? 1U : 0U;
+        }
+    }
+    return n;
+}
+
 /* Take the lock, unless the caller has it (@p locked), if nobody uses what is to be changed. This program's own session
    may use a file that is replaced, but none that is taken away. */
 static dsd_app_import_outcome
 change_claim(const dsd_app_import_change* change, int locked, dsd_file_lock** claim) {
-    /* First what is taken away, or, with the lock, all of it, then the rest. */
     const char** paths = (const char**)calloc((size_t)PLACE_COUNT * change->count, sizeof *paths);
     if (paths == NULL) {
         return DSD_APP_IMPORT_CHANGE_FAILED;
     }
-    size_t all = 0;
-    size_t asked = 0;
-    for (int first = 1; first >= 0; first--) {
-        for (size_t i = 0; i < change->count; i++) {
-            const import_entry* entry = &change->entries[i];
-            for (int which = 0; (locked || entry->takes) == first && which < PLACE_COUNT; which++) {
-                paths[all] = entry->path[which];
-                all += entry->path[which][0] != '\0' ? 1U : 0U;
-            }
-        }
-        asked = first ? all : asked;
-    }
+    const size_t all = change_paths(change, 0, paths);
     int free_now = STEP(DSD_APP_IMPORT_STEP_LOCK, "", "",
                         locked || dsd_managed_claim(paths, all, claim) == DSD_MANAGED_OK ? 0 : -1)
                    == 0;
-    if (!free_now || dsd_managed_in_use(paths, asked)) {
+    if (!free_now || dsd_managed_in_use(paths, locked ? all : change_paths(change, 1, paths))) {
         dsd_file_lock_release(*claim);
         *claim = NULL;
         free_now = 0;
