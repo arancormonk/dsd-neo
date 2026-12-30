@@ -23,6 +23,9 @@
 
 namespace dsd_library {
 
+/** @brief @p path without separators at its end, but for a root's own. */
+std::string without_end(const char* path);
+
 /** What is at a name, by its size and time. */
 struct FileLook {
     enum class There { No, Yes, Unknown };

@@ -104,6 +104,10 @@ dsd_app_recording_answer dsd_app_recording_folder(const char* root, const char* 
  */
 dsd_app_recording_answer dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold);
 
+/** @brief Whether this program has a hold of the folder @p folder, which dsd_app_recording_folder_hold() then finds busy
+ *  as it does when another program has it. 0 as well for a folder that is not there. */
+int dsd_app_recording_folder_held_here(const char* folder);
+
 /** @brief The folder, below the root as it was given; as long as the hold. */
 const char* dsd_app_recording_hold_path(const dsd_app_recording_hold* hold);
 

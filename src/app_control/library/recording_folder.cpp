@@ -64,14 +64,22 @@ constexpr std::uint64_t kWaitNs = 250000000;
 std::mutex g_holds_mutex;
 dsd_app_recording_hold* g_holds = nullptr;
 
+/* Whether there is one for the folder @p object, with the mutex held. */
+bool
+is_listed(const dsd_file_object_t& object) {
+    const dsd_app_recording_hold* hold = g_holds;
+    while (hold != nullptr && dsd_file_object_same(&hold->object, &object) != 1) {
+        hold = hold->next;
+    }
+    return hold != nullptr;
+}
+
 /* Lists @p hold, unless there is one for its folder. */
 bool
 enter(dsd_app_recording_hold* hold) {
     const std::lock_guard<std::mutex> guard(g_holds_mutex);
-    for (const dsd_app_recording_hold* other = g_holds; other != nullptr; other = other->next) {
-        if (dsd_file_object_same(&other->object, &hold->object) == 1) {
-            return false;
-        }
+    if (is_listed(hold->object)) {
+        return false;
     }
     hold->next = g_holds;
     g_holds = hold;
@@ -562,16 +570,6 @@ search(const std::string& root, const Owner& owner, Hold* hold) {
     return find_folder(root, listing, owner, &out, hold) ? out : make_folder(root, owner, hold);
 }
 
-/* @p path without separators at its end, but for a root's own. */
-std::string
-without_end(const char* path) {
-    std::string out(path);
-    while (out.size() > 1 && std::strchr(kSeparators, out.back()) != nullptr) {
-        out.pop_back();
-    }
-    return out;
-}
-
 /* Does @p work, which gives an answer and maybe a hold, for a caller in C. */
 template <typename Work>
 dsd_app_recording_answer
@@ -654,6 +652,16 @@ dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold)
         dsd_app_recording_hold_release(hold);
     }
     return answer;
+}
+
+int
+dsd_app_recording_folder_held_here(const char* folder) {
+    dsd_file_object_t object = {};
+    if (dsd_path_object(folder, &object) != 0) {
+        return 0;
+    }
+    const std::lock_guard<std::mutex> guard(dsd_library::g_holds_mutex);
+    return dsd_library::is_listed(object) ? 1 : 0;
 }
 
 const char*
