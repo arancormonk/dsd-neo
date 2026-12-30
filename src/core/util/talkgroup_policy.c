@@ -8,6 +8,7 @@
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/id_pattern.h>
 #include <dsd-neo/core/managed_file.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/parse.h>
@@ -20,6 +21,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -126,6 +128,13 @@ typedef struct {
     unsigned int generation;
 } dsd_tg_policy_active_table;
 
+/* What a list read from a managed file still owes that file (dsd_tg_policy_write_group_file()). */
+enum {
+    TG_POLICY_SAVE_DONE = 0,
+    TG_POLICY_SAVE_OWED, /* another program held the lock: the whole table is written when it is free */
+    TG_POLICY_SAVE_HELD, /* the user was told that a change stays in this session: not written again by itself */
+};
+
 struct dsd_tg_policy_store {
     dsd_tg_policy_table table;
     uint32_t* session_avoids; /* Sorted exact IDs, separate from serializable rows. */
@@ -156,8 +165,12 @@ struct dsd_tg_policy_store {
     struct {
         uint8_t valid;
         uint64_t rows_hash;
+        size_t guard; /* tg_policy_guard_files: which file that is, for a managed one; 0 for any other */
         char path[sizeof(((dsd_opts*)0)->group_in_file)];
     } baseline;
+
+    uint8_t save;           /* TG_POLICY_SAVE_*, of a managed baseline's file */
+    uint8_t append_refused; /* the user was told that learned names stay in this session */
 
     dsd_tg_policy_active_table active;
     uint64_t context_id;
@@ -1037,9 +1050,44 @@ dsd_tg_policy_store_set_baseline(dsd_tg_policy_store* store, const char* path, u
     if (!store || !path || strlen(path) >= sizeof store->baseline.path) {
         return;
     }
-    DSD_SNPRINTF(store->baseline.path, sizeof store->baseline.path, "%s", path);
+    if (!store->baseline.valid || strcmp(store->baseline.path, path) != 0) {
+        DSD_SNPRINTF(store->baseline.path, sizeof store->baseline.path, "%s", path);
+        store->baseline.guard = 0U;
+    }
     store->baseline.rows_hash = rows_hash;
     store->baseline.valid = 1;
+}
+
+/* Which file each managed baseline stands for, by number from 1. A rewrite puts another file at the path for every list
+ * read from the old one (a row's own list naming the session's file), so those share a number. Session's thread only;
+ * numbers are never taken back, a list's being all that is kept of one. */
+static dsd_file_object_t* s_guard_files;
+static size_t s_guard_count;
+
+void
+dsd_tg_policy_store_guard_file(dsd_tg_policy_store* store, const dsd_file_object_t* file) {
+    if (!store || !store->baseline.valid) {
+        return;
+    }
+    size_t guard = 1U;
+    while (guard <= s_guard_count && dsd_file_object_same(&s_guard_files[guard - 1U], file) != 1) {
+        guard++;
+    }
+    if (guard > s_guard_count) {
+        dsd_file_object_t* grown = (dsd_file_object_t*)realloc(s_guard_files, guard * sizeof *grown);
+        if (!grown) {
+            store->incomplete = 1; // written back to no file until it is reloaded
+            return;
+        }
+        s_guard_files = grown;
+        s_guard_files[s_guard_count++] = *file;
+    }
+    store->baseline.guard = guard;
+}
+
+void
+dsd_tg_policy_guard_file(dsd_state* state, const dsd_file_object_t* file) {
+    dsd_tg_policy_store_guard_file(tg_policy_ctx_get_mut(state, 0), file);
 }
 
 int
@@ -1922,6 +1970,7 @@ tg_policy_context_clone(const dsd_tg_policy_context* src, dsd_tg_policy_context*
     clone->lazy = src->lazy;
     clone->incomplete = src->incomplete;
     clone->baseline = src->baseline;
+    clone->baseline.guard = 0U; // a copy for the screens writes nothing
     clone->active = src->active;
     clone->call_skips = src->call_skips;
     if (src->session_avoid_count) {
@@ -2984,32 +3033,86 @@ tg_policy_entry_requires_extended_csv(const dsd_tg_policy_entry* entry) {
 
 /* Whether @p path still holds the rows the store's baseline describes: 0 it does, or there is nothing to compare (no
  * baseline for this path, or no file there any more, so nothing a write would destroy); 2 the rows differ; -1 the file
- * could not be read. With the managed-file lock held. */
+ * could not be read. With the managed-file lock held; for a @p managed file with the claim to it as well, so that no
+ * other program is asked for anything, and of the very path that is written. */
 static int
-tg_policy_baseline_check(const dsd_tg_policy_context* ctx, const char* path) {
+tg_policy_baseline_check(const dsd_tg_policy_context* ctx, const char* path, int managed) {
     if (!tg_policy_baseline_for(ctx, path)) {
         return 0;
     }
     uint64_t on_disk = DSD_TG_POLICY_ROWS_HASH_INIT;
     dsd_tg_policy_load_report report;
-    if (dsd_tg_policy_rows_hash_file(path, &on_disk, &report) != 0) {
+    if ((managed ? dsd_tg_policy_rows_hash_written(path, &on_disk, &report)
+                 : dsd_tg_policy_rows_hash_file(path, &on_disk, &report))
+        != 0) {
         return report.not_found ? 0 : -1;
     }
     return on_disk == ctx->baseline.rows_hash ? 0 : 2;
 }
 
+/* The file @p ctx's baseline for @p path stands for, when that is guarded; NULL when it is not. */
+static dsd_file_object_t*
+tg_policy_guard_for(const dsd_tg_policy_context* ctx, const char* path) {
+    return (tg_policy_baseline_for(ctx, path) && ctx->baseline.guard > 0U) ? &s_guard_files[ctx->baseline.guard - 1U]
+                                                                           : NULL;
+}
+
+/* Whether what is at @p path is @p file, or nothing when that is nothing. */
+static int
+tg_policy_guard_holds(const char* path, const dsd_file_object_t* file) {
+    dsd_file_object_t now;
+    if (dsd_path_object(path, &now) != 0) {
+        return file->kind == 0 && errno == ENOENT;
+    }
+    return dsd_file_object_same(&now, file) == 1;
+}
+
+/* What the user asked for, and so what may be replaced. */
+typedef enum {
+    TG_POLICY_WRITE_LIST,   /* the list's own file, after a change to the list */
+    TG_POLICY_WRITE_EXPORT, /* a path the user named (dsd_managed_choose()) */
+} tg_policy_write_kind;
+
+/* Move @p tmp to the managed @p path. A write result. */
+static int
+tg_policy_replace_managed(const dsd_tg_policy_context* ctx, const char* path, const char* tmp,
+                          tg_policy_write_kind kind) {
+    dsd_file_object_t* file = tg_policy_guard_for(ctx, path);
+    dsd_file_object_t none;
+    DSD_MEMSET(&none, 0, sizeof none);
+    if (kind == TG_POLICY_WRITE_LIST) {
+        const int rc = dsd_managed_replace(tmp, path, file ? file : &none);
+        return rc == 1 ? DSD_TG_POLICY_WRITE_CHANGED : rc;
+    }
+    if (file && !tg_policy_guard_holds(path, file)) {
+        return DSD_TG_POLICY_WRITE_CHANGED;
+    }
+    const int rc = dsd_managed_replace_chosen(tmp, path);
+    if (rc == 0 && file) {
+        (void)dsd_path_object(path, file);
+    }
+    return rc == 1 ? DSD_TG_POLICY_WRITE_NOT_CHOSEN : rc;
+}
+
 /* Put the staged @p tmp in place of @p path, unless the file changed since dsd-neo last read or wrote it, and make
  * what was written the baseline. */
 static int
-tg_policy_replace_group_file(dsd_tg_policy_context* ctx, const char* path, const char* tmp, uint64_t written) {
+tg_policy_replace_group_file(dsd_tg_policy_context* ctx, const char* path, const char* tmp, uint64_t written,
+                             int managed, tg_policy_write_kind kind) {
     dsd_managed_file_lock();
-    int rc = tg_policy_baseline_check(ctx, path);
+    int rc = tg_policy_baseline_check(ctx, path, managed);
     if (rc == 0) {
         dsd_managed_file_step_reached(DSD_MANAGED_FILE_STEP_CHECKED);
-        rc = dsd_replace_file_with_temp(tmp, path) == 0 ? 0 : -1;
+        rc = managed ? tg_policy_replace_managed(ctx, path, tmp, kind)
+                     : (dsd_replace_file_with_temp(tmp, path) == 0 ? 0 : -1);
     }
     if (rc == 0) {
         dsd_tg_policy_store_set_baseline(ctx, path, written);
+        dsd_file_object_t file;
+        if (managed && ctx->baseline.guard == 0U) {
+            (void)dsd_path_object(path, &file);
+            dsd_tg_policy_store_guard_file(ctx, &file);
+        }
     }
     dsd_managed_file_unlock();
     if (rc != 0) {
@@ -3018,27 +3121,11 @@ tg_policy_replace_group_file(dsd_tg_policy_context* ctx, const char* path, const
     return rc;
 }
 
-int
-dsd_tg_policy_write_group_file(const dsd_opts* opts, dsd_state* state) {
-    if (!opts || opts->group_in_file[0] == '\0') {
-        return 0;
-    }
-    // A table missing rows of its file would write them out of it.
-    if (dsd_tg_policy_incomplete(state)) {
-        return 1;
-    }
-    const char* path = opts->group_in_file;
-    tg_policy_group_file_probe probe;
-    if (tg_policy_probe_group_file(path, &probe) != 0) {
-        return -1;
-    }
-    // The written file becomes this list's baseline, so a list never loaded (an empty export) gets its store first, as
-    // a decoder write creates it; without one the next save could not tell an outside edit of the file.
-    dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 1);
-    if (!ctx) {
-        return -1;
-    }
-    int use_policy = probe.has_header && probe.header.policy;
+/* Stage @p ctx's whole table beside @p path and put it in place. A write result. */
+static int
+tg_policy_write_table(dsd_tg_policy_context* ctx, const char* path, const tg_policy_group_file_probe* probe,
+                      int managed, tg_policy_write_kind kind) {
+    int use_policy = probe->has_header && probe->header.policy;
     int any_tags = 0;
     int any_scoped = 0;
     size_t count = ctx->table.count;
@@ -3053,7 +3140,7 @@ dsd_tg_policy_write_group_file(const dsd_opts* opts, dsd_state* state) {
         any_scoped |= tg_policy_entry_scoped(entry);
     }
     // Staged before the managed-file lock, which then covers only the check and the replace.
-    char tmp[sizeof(opts->group_in_file) + 32];
+    char tmp[sizeof(((dsd_opts*)0)->group_in_file) + 32];
     tg_policy_row_sink sink;
     DSD_MEMSET(&sink, 0, sizeof sink);
     sink.hashes[0] = DSD_TG_POLICY_ROWS_HASH_INIT;
@@ -3070,7 +3157,130 @@ dsd_tg_policy_write_group_file(const dsd_opts* opts, dsd_state* state) {
         (void)dsd_remove_file(tmp);
         return -1;
     }
-    return tg_policy_replace_group_file(ctx, path, tmp, sink.hashes[0]);
+    return tg_policy_replace_group_file(ctx, path, tmp, sink.hashes[0], managed, kind);
+}
+
+/* tg_policy_write_table() with the other programs' word for a managed file. */
+static int
+tg_policy_write_claimed(dsd_tg_policy_context* ctx, const char* path, const tg_policy_group_file_probe* probe,
+                        int managed, tg_policy_write_kind kind) {
+    dsd_file_lock* claim = NULL;
+    const dsd_managed_status status = dsd_managed_claim(&path, 1U, &claim);
+    if (status != DSD_MANAGED_OK) {
+        return status == DSD_MANAGED_BUSY ? DSD_TG_POLICY_WRITE_OWED : DSD_TG_POLICY_WRITE_REFUSED;
+    }
+    const int rc = tg_policy_write_table(ctx, path, probe, managed, kind);
+    dsd_file_lock_release(claim);
+    return rc;
+}
+
+/* Write the state's list, or the list @p owed of its, to @p path. An export's file is the list's, and stays on
+ * the lease, only once it is written. */
+static int
+tg_policy_write_store(dsd_state* state, dsd_tg_policy_context* owed, const char* path, tg_policy_write_kind kind) {
+    // A table missing rows of its file would write them out of it.
+    if (owed ? owed->incomplete != 0 : dsd_tg_policy_incomplete(state)) {
+        return DSD_TG_POLICY_WRITE_INCOMPLETE;
+    }
+    tg_policy_group_file_probe probe;
+    if (tg_policy_probe_group_file(path, &probe) != 0) {
+        return -1;
+    }
+    // The written file becomes this list's baseline, so a list never loaded (an empty export) gets its store first, as
+    // a decoder write creates it; without one the next save could not tell an outside edit of the file.
+    dsd_tg_policy_context* ctx = owed ? owed : tg_policy_ctx_get_mut(state, 1);
+    if (!ctx) {
+        return -1;
+    }
+    dsd_managed_command* held = NULL;
+    const int managed = dsd_managed_hold_written(path, &held);
+    int rc = DSD_TG_POLICY_WRITE_REFUSED;
+    if (managed == 0 && tg_policy_guard_for(ctx, path)) {
+        rc = DSD_TG_POLICY_WRITE_CHANGED; // the path leads to another place than when the list was read
+    } else if (managed >= 0) {
+        rc = tg_policy_write_claimed(ctx, path, &probe, managed, kind);
+    }
+    if (rc == 0 || kind == TG_POLICY_WRITE_LIST) {
+        dsd_managed_keep(held);
+    } else {
+        dsd_managed_unreserve(held);
+        dsd_managed_tidy();
+    }
+    return rc;
+}
+
+/* What a write of the list's own file leaves owed: a guarded file only, and only a lock that was busy is worth another
+ * try. After any other refusal the user was told that the change stays in this session, and a later write of the table
+ * would make it permanent after all. */
+static int
+tg_policy_settle_save(dsd_tg_policy_context* ctx, const char* path, int rc) {
+    if (!tg_policy_guard_for(ctx, path)) {
+        return rc == DSD_TG_POLICY_WRITE_OWED ? DSD_TG_POLICY_WRITE_REFUSED : rc;
+    }
+    if (rc == 0) {
+        ctx->save = TG_POLICY_SAVE_DONE;
+    } else {
+        ctx->save = rc == DSD_TG_POLICY_WRITE_OWED ? TG_POLICY_SAVE_OWED : TG_POLICY_SAVE_HELD;
+    }
+    return rc;
+}
+
+int
+dsd_tg_policy_write_group_file(const dsd_opts* opts, dsd_state* state) {
+    if (!opts || opts->group_in_file[0] == '\0') {
+        return 0;
+    }
+    const dsd_tg_policy_context* held = tg_policy_ctx_get_const(state);
+    if (held && held->save == TG_POLICY_SAVE_HELD && !held->incomplete
+        && tg_policy_guard_for(held, opts->group_in_file)) {
+        return DSD_TG_POLICY_WRITE_HELD;
+    }
+    const int rc = tg_policy_write_store(state, NULL, opts->group_in_file, TG_POLICY_WRITE_LIST);
+    dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 0);
+    return ctx ? tg_policy_settle_save(ctx, opts->group_in_file, rc) : rc;
+}
+
+/* The session's own list, in force or held aside by a row's or a target's, when it owes its file a write. */
+static dsd_tg_policy_context*
+tg_policy_owed_store(dsd_state* state) {
+    if (!dsd_managed_is_shared()) {
+        return NULL;
+    }
+    dsd_tg_policy_store* held = NULL;
+    dsd_tg_policy_context* ctx = dsd_scan_groups_held_store(state, &held) == 1 ? held : tg_policy_ctx_get_mut(state, 0);
+    return (ctx && ctx->save == TG_POLICY_SAVE_OWED) ? ctx : NULL;
+}
+
+const char*
+dsd_tg_policy_owed_path(dsd_state* state) {
+    const dsd_tg_policy_context* ctx = tg_policy_owed_store(state);
+    return ctx ? ctx->baseline.path : NULL;
+}
+
+int
+dsd_tg_policy_save_owed(dsd_state* state) {
+    dsd_tg_policy_context* ctx = tg_policy_owed_store(state);
+    if (!ctx) {
+        return 0;
+    }
+    char path[sizeof ctx->baseline.path];
+    DSD_MEMCPY(path, ctx->baseline.path, sizeof path);
+    return tg_policy_settle_save(ctx, path, tg_policy_write_store(state, ctx, path, TG_POLICY_WRITE_LIST));
+}
+
+int
+dsd_tg_policy_export_group_file(const char* path, dsd_state* state, int* own) {
+    *own = dsd_tg_policy_save_owed(state);
+    if (*own == DSD_TG_POLICY_WRITE_OWED) {
+        return DSD_TG_POLICY_WRITE_REFUSED; // the list's own file first, or it would never have the change
+    }
+    const int rc = tg_policy_write_store(state, NULL, path, TG_POLICY_WRITE_EXPORT);
+    dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 0);
+    if (rc == 0 && ctx) {
+        ctx->save = TG_POLICY_SAVE_DONE;
+        ctx->append_refused = 0;
+    }
+    return rc == DSD_TG_POLICY_WRITE_OWED ? DSD_TG_POLICY_WRITE_REFUSED : rc;
 }
 
 /* The lists an append to @p path keeps in step: every store the decoder holds whose baseline names the file (the
@@ -3194,12 +3404,104 @@ tg_policy_append_row(FILE* wf, const tg_policy_append_lists* lists, const char* 
     return 0;
 }
 
+/* Open @p path to append to, making it when it is not there. For a guarded list only its own file is opened, and only
+ * a file that was never there is made: *@p refused is set when something else is there, or nothing where a file was. */
+static FILE*
+tg_policy_open_append(const char* path, const tg_policy_append_lists* lists, int* refused) {
+    dsd_file_object_t* file = NULL;
+    for (size_t i = 0; i < lists->count; i++) {
+        dsd_file_object_t* other = tg_policy_guard_for(lists->stores[i], path);
+        if (file && other && other != file) {
+            *refused = 1; // two lists that were read from two files at the path
+            return NULL;
+        }
+        file = other ? other : file;
+    }
+    if (!file) {
+        return dsd_fopen_private(path, "a");
+    }
+    const int made = file->kind == 0;
+    FILE* wf = made ? dsd_fopen_private(path, "wx") : dsd_fopen_append_existing_regular(path);
+    if (!wf) {
+        *refused = errno == (made ? EEXIST : ENOENT);
+        return NULL;
+    }
+    dsd_file_object_t opened;
+    (void)dsd_stream_object(wf, &opened);
+    if (made) {
+        *file = opened;
+    } else if (dsd_file_object_same(&opened, file) != 1) {
+        *refused = 1;
+        (void)fclose(wf);
+        return NULL;
+    }
+    return wf;
+}
+
+/* The answer @p why to an append that was not made: the caller says it once for each list. The user hears that the name
+ * stays in this session, so the list it went into is not rewritten by itself any more. A write that list owed is still
+ * tried: that is an edit of the user's, and what comes of it is said by itself. */
+static int
+tg_policy_append_refusal(const tg_policy_append_lists* lists, const char* path, int why) {
+    dsd_tg_policy_context* list = lists->effective;
+    if (!list) {
+        return 1;
+    }
+    if (list->save == TG_POLICY_SAVE_DONE && tg_policy_guard_for(list, path)) {
+        list->save = TG_POLICY_SAVE_HELD;
+    }
+    if (list->append_refused) {
+        return 1;
+    }
+    list->append_refused = 1;
+    return why;
+}
+
+/* Whether one of @p lists has a guarded baseline for @p path. */
+static int
+tg_policy_append_lists_guarded(const tg_policy_append_lists* lists, const char* path) {
+    for (size_t i = 0; i < lists->count; i++) {
+        if (tg_policy_guard_for(lists->stores[i], path)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* dsd_tg_policy_append_group_file_row() with the managed-file lock held. */
+static int
+tg_policy_append_locked(const char* path, dsd_state* state, const dsd_tg_policy_entry* entry, const char* clean_meta) {
+    tg_policy_group_file_probe probe;
+    tg_policy_append_lists lists;
+    int rc = tg_policy_probe_group_file(path, &probe);
+    tg_policy_append_lists_collect(state, path, probe.missing_or_empty, &lists);
+    if (tg_policy_append_lists_incomplete(&lists)) {
+        return 1;
+    }
+    if (dsd_managed_forbids(path)) {
+        return tg_policy_append_refusal(&lists, path, DSD_TG_POLICY_WRITE_HELD);
+    }
+    int refused = 0;
+    FILE* wf = rc == 0 ? tg_policy_open_append(path, &lists, &refused) : NULL;
+    if (!wf) {
+        if (refused) {
+            return tg_policy_append_refusal(&lists, path, DSD_TG_POLICY_WRITE_CHANGED);
+        }
+        return tg_policy_append_lists_guarded(&lists, path)
+                   ? tg_policy_append_refusal(&lists, path, DSD_TG_POLICY_WRITE_HELD)
+                   : -1;
+    }
+    rc = tg_policy_append_row(wf, &lists, path, &probe, entry, clean_meta);
+    if (rc == -1) {
+        fclose(wf);
+    }
+    return rc == 0 ? 0 : -1;
+}
+
 int
 dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, const dsd_tg_policy_entry* entry,
                                     const char* metadata) {
     char clean_meta[256];
-    tg_policy_group_file_probe probe;
-    tg_policy_append_lists lists;
 
     if (!opts || !entry) {
         return 0;
@@ -3215,21 +3517,9 @@ dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, cons
 
     // An append destroys nothing, so it does not check the file; the lock keeps it out of another writer's sequence.
     dsd_managed_file_lock();
-    int rc = tg_policy_probe_group_file(path, &probe);
-    tg_policy_append_lists_collect(state, path, probe.missing_or_empty, &lists);
-    if (tg_policy_append_lists_incomplete(&lists)) {
-        dsd_managed_file_unlock();
-        return 1;
-    }
-    FILE* wf = rc == 0 ? dsd_fopen_private(path, "a") : NULL;
-    if (wf) {
-        rc = tg_policy_append_row(wf, &lists, path, &probe, entry, clean_meta);
-        if (rc == -1) {
-            fclose(wf);
-        }
-    }
+    const int rc = tg_policy_append_locked(path, state, entry, clean_meta);
     dsd_managed_file_unlock();
-    return (wf && rc == 0) ? 0 : -1;
+    return rc;
 }
 
 /* The preemption dwell and cooldown in seconds, from the runtime config (DSD_NEO_TG_PREEMPT_MIN_DWELL_MS,

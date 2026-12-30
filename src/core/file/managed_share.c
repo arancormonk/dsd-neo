@@ -963,6 +963,56 @@ dsd_managed_unreserve(dsd_managed_command* command) {
     }
 }
 
+int
+dsd_managed_hold_written(const char* path, dsd_managed_command** held) {
+    managed_target target;
+    *held = NULL;
+    if ((s_mode != DSD_MANAGED_SHARED && s_mode != DSD_MANAGED_BROKEN) || !managed_on_session_thread()
+        || !managed_target_of(path, AS_WRITTEN, &target)) {
+        return 0;
+    }
+    t_refusal[0] = '\0';
+    if (managed_unusable(&target, 1U)) {
+        return -1;
+    }
+    dsd_managed_command* command = (dsd_managed_command*)calloc(1U, sizeof *command);
+    managed_target* targets = (managed_target*)malloc(sizeof *targets);
+    if (command == NULL || targets == NULL) {
+        free(command);
+        free(targets);
+        errno = ENOMEM;
+        (void)managed_refuse(DSD_MANAGED_REFUSED);
+        return -1;
+    }
+    *targets = target;
+    command->targets = targets;
+    command->count = 1U;
+    command->turn = managed_turn();
+    if (managed_hold(targets, 1U, (managed_holder){.reserve = 1, .turn = command->turn}) != 0) {
+        managed_command_free(command);
+        return -1;
+    }
+    *held = command;
+    return 1;
+}
+
+void
+dsd_managed_keep(dsd_managed_command* held) {
+    if (held != NULL) {
+        managed_unhold(held->targets, held->count, held->turn, 1);
+        managed_command_free(held);
+    }
+}
+
+int
+dsd_managed_forbids(const char* path) {
+    managed_target target;
+    if (s_mode != DSD_MANAGED_NO_LOCKS && s_mode != DSD_MANAGED_BROKEN) {
+        return 0;
+    }
+    return managed_target_of(path, AS_WRITTEN, &target) && managed_forbidden(&target, 1U);
+}
+
 void
 dsd_managed_tidy(void) {
     if (s_mode != DSD_MANAGED_SHARED) {

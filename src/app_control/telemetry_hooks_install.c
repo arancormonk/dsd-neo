@@ -43,11 +43,12 @@ dsd_app_frontend_redraw_consume(void) {
 
 /* A snapshot publication a watchdog tick put off (snapshot_internal.h), for an input waiting on a silent source: worth
    the decoder's pass once the tick has left the guard, when the pump's retry can take it; while the guard is still
-   held the pass would only send the decoder round again. */
+   held the pass would only send the decoder round again. A talkgroup list's owed write goes the same way. */
 static int
 dsd_app_frontend_publish_pending(void) {
-    return (dsd_app_telemetry_snapshot_pending() || dsd_app_telemetry_opts_snapshot_pending())
-           && !p25_sm_tick_guard_busy();
+    const int publish = (dsd_app_telemetry_snapshot_pending() || dsd_app_telemetry_opts_snapshot_pending())
+                        && !p25_sm_tick_guard_busy();
+    return (publish ? DSD_RUNTIME_PENDING_PUBLISH : 0) | (dsd_app_tg_save_due() ? DSD_RUNTIME_PENDING_SAVE : 0);
 }
 
 static void

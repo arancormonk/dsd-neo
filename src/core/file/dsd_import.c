@@ -7,6 +7,7 @@
 #include <dsd-neo/core/id_pattern.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/power.h>
@@ -18,6 +19,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -327,8 +329,11 @@ typedef struct {
     dsd_csv_validation* stats;
     dsd_tg_policy_load_report report;
     group_policy_header header;
-    uint64_t rows_hash; /* dsd_tg_policy_rows_hash_fold() over the rows stored so far */
+    uint64_t rows_hash;     /* dsd_tg_policy_rows_hash_fold() over the rows stored so far */
+    dsd_file_object_t file; /* which file was read, when managed; zero-filled for none */
+    uint8_t managed;        /* a managed file, on the session's lease (dsd_managed_use()) */
     uint8_t hash_only;
+    uint8_t as_written; /* the path is opened as it stands, and is on the lease already */
     uint8_t quiet;
     uint8_t quiet_open;
     char filename[CSV_IMPORT_PATH_MAX];
@@ -465,6 +470,13 @@ group_import_finish(FILE* fp, group_import_pass* pass) {
     return pass->report.unreadable ? -1 : 0;
 }
 
+static FILE*
+group_import_open(const char* path, group_import_pass* pass) {
+    return pass->as_written ? dsd_fopen_existing_regular_file(path, "rb")
+                            : csv_open_user_read_file_logged("group file", path, pass->filename, sizeof pass->filename,
+                                                             pass->quiet || pass->quiet_open);
+}
+
 /* Read @p group_file_path into the pass's state or store; the pass's report says what the read found. */
 static int
 group_import_read(const char* group_file_path, group_import_pass* pass) {
@@ -478,12 +490,16 @@ group_import_read(const char* group_file_path, group_import_pass* pass) {
 
     // Not every open failure sets errno (a path that does not expand), and only ENOENT means the file is missing.
     errno = 0;
-    fp = csv_open_user_read_file_logged("group file", group_file_path, pass->filename, sizeof pass->filename,
-                                        pass->quiet || pass->quiet_open);
+    fp = group_import_open(group_file_path, pass);
     if (fp == NULL) {
         pass->report.not_found = errno == ENOENT;
         pass->report.unreadable = !pass->report.not_found;
+        pass->managed = pass->report.not_found && !pass->hash_only && dsd_managed_use(group_file_path) > 0;
         return -1;
+    }
+    pass->managed = !pass->hash_only && dsd_managed_use(group_file_path) > 0;
+    if (pass->managed) {
+        (void)dsd_stream_object(fp, &pass->file); // unknown, it is no file's: then nothing is written over it
     }
 
     int invalid_line = 0;
@@ -519,10 +535,10 @@ group_import_pass_init(group_import_pass* pass, dsd_state* state, dsd_tg_policy_
 /* stats may be NULL; when set, counts data rows so a dry run can report them. report (may be NULL) says what the read
  * found, failures included; rows_hash (may be NULL) takes the hash of the rows it stored. */
 static int
-group_import_path(const char* group_file_path, dsd_state* state, dsd_tg_policy_store* store, dsd_csv_validation* stats,
+group_import_path(const char* group_file_path, dsd_state* state, dsd_csv_validation* stats,
                   dsd_tg_policy_load_report* report, uint64_t* rows_hash) {
     group_import_pass pass;
-    group_import_pass_init(&pass, state, store, stats);
+    group_import_pass_init(&pass, state, NULL, stats);
     const int rc = group_import_read(group_file_path, &pass);
     if (report) {
         *report = pass.report;
@@ -535,14 +551,27 @@ group_import_path(const char* group_file_path, dsd_state* state, dsd_tg_policy_s
 
 static int
 group_import_path_stats(const char* path, dsd_state* state, dsd_csv_validation* stats) {
-    return state ? group_import_path(path, state, NULL, stats, NULL, NULL) : -1;
+    return state ? group_import_path(path, state, stats, NULL, NULL) : -1;
+}
+
+int
+dsd_tg_policy_rows_hash_written(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report) {
+    group_import_pass pass;
+    group_import_pass_init(&pass, NULL, NULL, NULL);
+    pass.as_written = 1;
+    const int rc = group_import_read(path, &pass);
+    *hash = pass.rows_hash;
+    if (report) {
+        *report = pass.report;
+    }
+    return rc;
 }
 
 int
 dsd_tg_policy_rows_hash_file(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report) {
     dsd_tg_policy_load_report counts;
     DSD_MEMSET(&counts, 0, sizeof counts);
-    const int rc = hash ? group_import_path(path, NULL, NULL, NULL, &counts, hash) : -1;
+    const int rc = hash ? group_import_path(path, NULL, NULL, &counts, hash) : -1;
     if (report) {
         *report = counts;
     }
@@ -613,8 +642,10 @@ dsd_tg_policy_load_counted(const char* path, dsd_tg_policy_store** out, dsd_tg_p
     if (!store) {
         return -1;
     }
-    uint64_t rows_hash = DSD_TG_POLICY_ROWS_HASH_INIT;
-    const int rc = group_import_path(path, NULL, store, NULL, &counts, &rows_hash);
+    group_import_pass pass;
+    group_import_pass_init(&pass, NULL, store, NULL);
+    const int rc = group_import_read(path, &pass);
+    counts = pass.report;
     if (report) {
         *report = counts;
     }
@@ -625,7 +656,10 @@ dsd_tg_policy_load_counted(const char* path, dsd_tg_policy_store** out, dsd_tg_p
     if (dsd_tg_policy_load_report_incomplete(&counts)) {
         dsd_tg_policy_store_mark_incomplete(store);
     }
-    dsd_tg_policy_store_set_baseline(store, path, rows_hash);
+    dsd_tg_policy_store_set_baseline(store, path, pass.rows_hash);
+    if (pass.managed) {
+        dsd_tg_policy_store_guard_file(store, &pass.file);
+    }
     *out = store;
     return 0;
 }
@@ -676,9 +710,11 @@ csvGroupImportPathReported(const char* group_file_path, dsd_state* state, int qu
     // The file's rows as just read: the list's baseline for it (a header-only file too). A file not there yet holds no
     // rows: that is its baseline, so a file that appears later with rows written outside dsd-neo (or by a scan row's
     // list naming it) is not overwritten unchecked; one still missing, or empty, is written as before.
-    if (!store_failed && (rc == 0 || counts.not_found)
-        && dsd_tg_policy_set_baseline(state, group_file_path, pass.rows_hash) != 0) {
-        store_failed = 1;
+    if (!store_failed && (rc == 0 || counts.not_found)) {
+        store_failed = dsd_tg_policy_set_baseline(state, group_file_path, pass.rows_hash) != 0;
+        if (pass.managed && !store_failed) {
+            dsd_tg_policy_guard_file(state, &pass.file);
+        }
     }
     if (store_failed) {
         rc = -1;

@@ -3104,7 +3104,14 @@ symbol_tcp_reconnect_cancelled_decoding(void* context) {
     return cancelled;
 }
 
-/* A hunt's reconnect gives way to shutdown and to a queued command, checked first so that neither starts a tune on a
+/* What a hunt's reconnect leaves for: a queued command, or a save another program held up. A publication that was put
+   off waits for the server's return, or for a P25 beat (below). */
+static int
+symbol_reconnect_has_work(void) {
+    return dsd_runtime_controls_pending() || (dsd_runtime_publish_pending() & DSD_RUNTIME_PENDING_SAVE) != 0;
+}
+
+/* A hunt's reconnect gives way to shutdown and to such work, checked first so that neither starts a tune on a
    receiver being stopped or replaced: a P25 watchdog beat then stays asked for, for the next service point. Else it
    services the beat in its backoff and connect waits (frame_sync_watchdog_tick.c), and gives way as well when the
    service defers the beat to queued work this check does not see (a put-off publication). A tick that moved the chain
@@ -3114,7 +3121,7 @@ symbol_tcp_reconnect_cancelled_decoding(void* context) {
 static int
 symbol_tcp_reconnect_cancelled_hunting(void* context) {
     symbol_tcp_reconnect_ctx* ctx = context;
-    if (dsd_exitflag_load() == 1 || dsd_runtime_controls_pending()) {
+    if (dsd_exitflag_load() == 1 || symbol_reconnect_has_work()) {
         if (ctx != NULL) {
             ctx->gave_up = 1;
         }
@@ -3258,7 +3265,7 @@ symbol_tcp_reconnect(dsd_opts* opts, dsd_state* state, dsd_socket_cancel_fn canc
            checks' own answers and from shutdown, never by another check, which would service a beat (a tick, and a
            rigctl round trip) after the connect's deadline. */
         if (context->gave_up || dsd_exitflag_load() == 1
-            || (cancelled == symbol_tcp_reconnect_cancelled_hunting && dsd_runtime_controls_pending())) {
+            || (cancelled == symbol_tcp_reconnect_cancelled_hunting && symbol_reconnect_has_work())) {
             return -1;
         }
         if (!dsd_m17_only_session(opts)) {

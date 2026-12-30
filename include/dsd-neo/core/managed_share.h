@@ -175,6 +175,21 @@ void dsd_managed_command_runs(const dsd_managed_command* command);
 /** @brief The command is done or never ran: what it did not use leaves the lease, with the next dsd_managed_tidy(). */
 void dsd_managed_unreserve(dsd_managed_command* command);
 
+/**
+ * @brief dsd_managed_use() for a file the session's thread is about to write, whose path is taken as it stands, until it
+ * is known whether the session goes on with it: dsd_managed_keep() then, else dsd_managed_unreserve().
+ * @param held Receives what those take; NULL unless this returns 1.
+ * @return As dsd_managed_use(), nothing logged.
+ */
+int dsd_managed_hold_written(const char* path, dsd_managed_command** held);
+
+/** @brief The session goes on with the file: it stays on the lease. */
+void dsd_managed_keep(dsd_managed_command* held);
+
+/** @brief Whether the mode alone forbids to add to the file at @p path: 1, with dsd_managed_refusal() saying why, in the
+ * library without locks and for every managed file with a broken lock. */
+int dsd_managed_forbids(const char* path);
+
 /** @brief Publish what dsd_managed_unreserve() let go of, if there is something: one try, on any thread. A lease that
  * could not be written now names the file until it is written next. */
 void dsd_managed_tidy(void);

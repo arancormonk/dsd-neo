@@ -27,6 +27,8 @@ int dsd_app_commands_pending(void);
    the asking decoder's own @p state (NULL: a list switch takes the frame loop, a put back or a clear waits). Decoder
    thread. */
 int dsd_app_commands_need_frame_loop(const dsd_state* state);
+/* 1 when the session's talkgroup list owes its file a write and the next drain would try it: at most once a second. */
+int dsd_app_tg_save_due(void);
 /* The stream notice sink app-control installs (dsd_runtime_stream_notice_set()): any thread posts, the next drain
    shows it as a toast. Cleared at the end of a session, so a notice is never the next session's. */
 void dsd_app_stream_notice_post(int kind);

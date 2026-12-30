@@ -393,13 +393,19 @@ dsd_tg_policy_learn_result dsd_tg_policy_learn_exact(dsd_state* state, const dsd
  * which the importer reads back into the row's scope; a file the append creates names it in the header
  * (`id,mode,name,metadata,scope`).
  *
- * The append runs under the managed-file lock (<dsd-neo/core/managed_file.h>) and does not check the file: it destroys
- * nothing. When @p state's list has a baseline for the file (dsd_tg_policy_write_group_file()), the row is folded into
- * it in file order, so an edit made outside dsd-neo before the append still shows at the next rewrite. A row appended
- * to a file it creates starts a baseline. Nothing is read beyond the header and the last byte.
+ * The append runs under the managed-file lock (<dsd-neo/core/managed_file.h>) and does not check the rows: it destroys
+ * nothing. A list read from a managed file shared with other programs (<dsd-neo/core/managed_share.h>) is appended to
+ * only while that very file is at the path: one that was put there since is another list, and one that is gone is not
+ * begun again. Once that was refused, the list is not rewritten by itself either, as after a refused
+ * dsd_tg_policy_write_group_file(). When @p state's list has a baseline for the file
+ * (dsd_tg_policy_write_group_file()), the row is folded into it in file order, so an edit made outside dsd-neo before
+ * the append still shows at the next rewrite. A row appended to a file it creates starts a baseline. Nothing is read
+ * beyond the header and the last byte.
  *
- * @return 0 written or nothing to write (NULL opts/entry, empty path), 1 not an exact row or @p state's list loaded
- *         incomplete (dsd_tg_policy_incomplete()), -1 on I/O failure (including a failed final close).
+ * @return 0 written or nothing to write (NULL opts/entry, empty path), 1 not an exact row, @p state's list loaded
+ *         incomplete (dsd_tg_policy_incomplete()) or a managed file that is not appended to; the first time that is
+ *         DSD_TG_POLICY_WRITE_CHANGED (another file is there) or DSD_TG_POLICY_WRITE_HELD (it cannot be opened, or the
+ *         library is read-only), for the caller to say. -1 on I/O failure (including a failed final close).
  */
 int dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, const dsd_tg_policy_entry* entry,
                                         const char* metadata);
@@ -610,10 +616,40 @@ int dsd_tg_policy_remove_key(dsd_state* state, uint64_t context, unsigned int ge
  * Limits: an outside save landing between the check and the replace (milliseconds) is still lost, and an outside edit
  * of only unmodelled columns or malformed rows is not seen (the rewrite drops those anyway).
  *
- * Returns 0 written or nothing to write (NULL opts, empty path), 1 nothing written because the list was loaded
- * incomplete (dsd_tg_policy_incomplete()), 2 nothing written because the file changed on disk since dsd-neo last read
- * or wrote it, -1 on I/O failure with the old file intact. */
+ *
+ * A managed file shared with other programs (<dsd-neo/core/managed_share.h>) is written only when no other one uses it,
+ * and only over the very file the list was read from or last wrote. When another program holds the lock, the write is
+ * owed: dsd_tg_policy_save_owed() makes it up. After any other refusal the list is not written again by itself, since a
+ * change the user was told stays in this session would become permanent with the next one; a reload ends that, and so
+ * does an export.
+ *
+ * Returns 0 written or nothing to write (NULL opts, empty path), else a DSD_TG_POLICY_WRITE_* with the old file intact. */
 int dsd_tg_policy_write_group_file(const dsd_opts* opts, dsd_state* state);
+
+/** Why a group list was not written. */
+enum {
+    DSD_TG_POLICY_WRITE_FAILED = -1,    /**< I/O failure */
+    DSD_TG_POLICY_WRITE_INCOMPLETE = 1, /**< the list was loaded incomplete (dsd_tg_policy_incomplete()) */
+    DSD_TG_POLICY_WRITE_CHANGED = 2,    /**< the file changed on disk since dsd-neo last read or wrote it */
+    DSD_TG_POLICY_WRITE_OWED = 3,       /**< another program holds the lock; dsd_tg_policy_save_owed() tries again */
+    DSD_TG_POLICY_WRITE_REFUSED = 4,    /**< not now, as dsd_managed_refusal() says: another program uses it */
+    DSD_TG_POLICY_WRITE_HELD = 5,       /**< refused before; reload the list or export it */
+    DSD_TG_POLICY_WRITE_NOT_CHOSEN = 6, /**< an export's path does not hold what it did when it was chosen */
+};
+
+/** Write the session's list, in force or held aside while a row's or a target's own is, to the path of its baseline, if
+ * it owes that: one try, and once the decoder has stopped up to a second. 0 written or nothing owed; else as
+ * dsd_tg_policy_write_group_file(), owed still for DSD_TG_POLICY_WRITE_OWED alone. */
+int dsd_tg_policy_save_owed(dsd_state* state);
+
+/** The file dsd_tg_policy_save_owed() has to write, until the list changes; NULL when nothing is owed. */
+const char* dsd_tg_policy_owed_path(dsd_state* state);
+
+/** Write the effective table to @p path, which the user chose, as dsd_tg_policy_write_group_file() writes the list's own
+ * file, and make it the list's file. A managed @p path is written over only as it was when it was chosen
+ * (dsd_managed_choose()), and is on the lease only once it was written. A write the list owes its own file goes first,
+ * and @p own receives what came of it, as dsd_tg_policy_save_owed(); while that is refused as busy, so is this. */
+int dsd_tg_policy_export_group_file(const char* path, dsd_state* state, int* own);
 
 /**
  * Decoder-thread owned, reference-counted policy context. References preserve row-local

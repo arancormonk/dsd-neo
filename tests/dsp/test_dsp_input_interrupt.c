@@ -427,6 +427,34 @@ test_the_m17_tcp_retry_leaves_for_a_queued_command(void) {
     assert(exitflag == 1);
 }
 
+static int g_publish_pending;
+
+static int
+publish_pending(void) {
+    return g_publish_pending;
+}
+
+/* The retry leaves for a talkgroup list's save another program held up, which nothing else would bring back while the
+   server is away; a publication that was put off alone keeps waiting for it, as before. */
+static void
+test_the_m17_tcp_retry_leaves_for_an_owed_save(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    dsd_runtime_set_publish_pending(publish_pending);
+    init_tcp_session(&opts, &state, 1);
+    g_publish_pending = DSD_RUNTIME_PENDING_SAVE;
+    assert(getSymbol(&opts, &state, 0) == 0.0f);
+    assert(state.input_interrupted == 1 && g_tcp_connects == 0);
+    assert(g_cleanup_calls == 0 && exitflag == 0 && state.input_fallback_pending == 0);
+
+    init_tcp_session(&opts, &state, 1);
+    g_publish_pending = DSD_RUNTIME_PENDING_PUBLISH;
+    (void)getSymbol(&opts, &state, 0);
+    assert(g_tcp_connects >= 3 && state.input_interrupted == 0 && exitflag == 1);
+    g_publish_pending = 0;
+    dsd_runtime_set_publish_pending(NULL);
+}
+
 /* A command queued while a hunt's reconnect waits on its connect cancels it: that is no lost server, so the session
    neither falls back to Pulse nor ends; the engine applies the command, and the next read tries again. */
 static void
@@ -999,6 +1027,7 @@ main(void) {
     test_a_short_gap_never_leaves_the_read();
     test_a_silent_hunt_read_leaves_for_due_trunking_timers();
     test_the_m17_tcp_retry_leaves_for_a_queued_command();
+    test_the_m17_tcp_retry_leaves_for_an_owed_save();
     test_an_auto_tcp_input_does_not_retry_forever();
     test_a_cancelled_reconnect_is_no_lost_input();
     test_a_lost_tcp_input_is_no_socket();

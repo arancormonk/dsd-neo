@@ -7,6 +7,7 @@
 #include <dsd-neo/core/alias_learn.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,6 +36,11 @@ int dsd_tg_policy_rows_hash_fold(uint64_t* hash, const dsd_tg_policy_entry* entr
  * missing; -1 when it cannot be). */
 void dsd_tg_policy_store_set_baseline(dsd_tg_policy_store* store, const char* path, uint64_t rows_hash);
 int dsd_tg_policy_set_baseline(dsd_state* state, const char* path, uint64_t rows_hash);
+/* The baseline's file is a managed one shared with other programs (<dsd-neo/core/managed_share.h>), and @p file is which
+ * file was read, zero-filled for none: from then on only that file, or the one a rewrite puts in its place, is appended
+ * to or rewritten for this list. On the session's thread. */
+void dsd_tg_policy_store_guard_file(dsd_tg_policy_store* store, const dsd_file_object_t* file);
+void dsd_tg_policy_guard_file(dsd_state* state, const dsd_file_object_t* file);
 
 /* The importer's side (dsd_import.c). A group file's first line as the importer reads it, parsed once for the
  * lines below it. */
@@ -52,6 +58,8 @@ int dsd_tg_policy_rows_hash_line(uint64_t* hash, const dsd_tg_policy_group_heade
 /* Set @p hash to the rows hash of the file at @p path, read as a load reads it, without storing a row. Returns 0 read
  * to the end, -1 not (@p report, which may be NULL, says why: not_found or unreadable). */
 int dsd_tg_policy_rows_hash_file(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report);
+/* The same of the file at @p path as it stands: nothing is expanded, and no lease is asked for. */
+int dsd_tg_policy_rows_hash_written(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report);
 
 /* A learned alias row's scope in the group file (docs/csv-formats.md): one cell `scope=<kind>:<a>:<b>`, kind `p25`,
  * `dmr`, `nxdn`, `tetra` or `p25nac` and a, b in hexadecimal (<dsd-neo/core/alias_learn.h> gives a and b per kind),

@@ -5979,6 +5979,25 @@ dsd_engine_cleanup_print_stats(dsd_state* state) {
     LOG_INFO("NOTICE: Exiting.\n");
 }
 
+/* The last try to write a talkgroup list another program held up, with the session's own list back in force. */
+static void
+engine_save_owed_group_list(dsd_state* state) {
+    char path[sizeof(((dsd_opts*)0)->group_in_file)];
+    const char* owed = dsd_tg_policy_owed_path(state);
+    if (owed == NULL) {
+        return;
+    }
+    DSD_SNPRINTF(path, sizeof path, "%s", owed);
+    const int rc = dsd_tg_policy_save_owed(state);
+    if (rc == DSD_TG_POLICY_WRITE_OWED || rc == DSD_TG_POLICY_WRITE_REFUSED) {
+        LOG_WARN("WARNING: Talkgroup changes of this session were not saved: '%s' is %s.\n", path,
+                 dsd_managed_refusal());
+    } else if (rc != 0) {
+        LOG_WARN("WARNING: Talkgroup changes of this session were not saved: '%s' %s.\n", path,
+                 rc == DSD_TG_POLICY_WRITE_CHANGED ? "changed on disk" : "could not be written");
+    }
+}
+
 /* dsd_engine_cleanup(), with the exit autosave only when @p run_processed (autosave_user_config()). */
 static void
 engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
@@ -6034,6 +6053,7 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     dsd_engine_signal_search_shutdown(opts, state);
     dsd_engine_trunk_scan_shutdown(opts, state);
     dsd_engine_channel_scan_leave(opts, state);
+    engine_save_owed_group_list(state);
     /* Only now: what the scans leave behind on the receiver is put back through it. */
     if (opts->rigctl_sockfd != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->rigctl_sockfd);
