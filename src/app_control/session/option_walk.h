@@ -22,6 +22,7 @@
 #ifndef DSD_NEO_SRC_APP_CONTROL_SESSION_OPTION_WALK_H_
 #define DSD_NEO_SRC_APP_CONTROL_SESSION_OPTION_WALK_H_
 
+#include <cstddef>
 #include <dsd-neo/app_control/session_input.h>
 #include <string>
 #include <vector>
@@ -46,6 +47,9 @@ bool options_incomplete(const std::vector<Text>& given);
 /** @brief Whether options written after @p given might not be read: options_incomplete(), or a word that is no option,
  * where a getopt may stop. */
 bool hides_what_follows(const std::vector<Text>& given);
+
+/** @brief Where the first reading of @p args ends: the place of the first "--" that is no value, or the size. */
+std::size_t long_options_end(const std::vector<Text>& args);
 
 /** @brief Whether the short option @p letter takes a value. */
 bool short_option_takes_value(char16_t letter);

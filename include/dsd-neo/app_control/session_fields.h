@@ -96,6 +96,10 @@ bool key_valid(const Text& type, const Text& value);
 /** @brief Why a profile of @p protocol cannot use a key that key_valid() takes: KeyP25Aes, KeyNxdnAes or None. */
 MessageId key_protocol_error(const Text& protocol, const Text& type, const Text& value);
 
+/** @brief Why @p system's own key fields cannot be used, or None: a direct key beside a key file, then a key that is none
+ * of its type, then a force key mode that is not 0, 1 or 2. */
+SessionArgsError key_fields_error(const SystemInput& system);
+
 /** @brief Whether @p system's decryption profile is for what its decode flag decodes. */
 bool profile_compatible(const SystemInput& system);
 

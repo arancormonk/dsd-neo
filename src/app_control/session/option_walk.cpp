@@ -64,6 +64,30 @@ read_short_group(const Text& word) {
     return group;
 }
 
+/* Whether a long option of @p arity takes the word at @p next for its value. */
+bool
+takes_next(dsd_cli_long_arity arity, const std::vector<Text>& given, std::size_t next) {
+    return next < given.size()
+           && (arity == DSD_CLI_LONG_NEXT || (arity == DSD_CLI_LONG_NEXT_NON_OPTION && given[next][0] != u'-'));
+}
+
+/* Whether @p word begins with "--" as the tables read it, where half of a surrogate pair is left out. */
+bool
+may_be_long(const Text& word) {
+    int dashes = 0;
+    for (const char16_t unit : word) {
+        if (unit == u'-') {
+            ++dashes;
+        } else if (unit < 0xD800 || unit > 0xDFFF) {
+            break;
+        }
+        if (dashes == 2) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The first reading for read_options(): the long options go to @p names, and what is left for getopt comes back, a "--"
    and everything after it included. A missing value is no matter here. */
 std::vector<Text>
@@ -82,8 +106,7 @@ take_long_options(const std::vector<Text>& given, std::vector<Text>* names) {
             continue;
         }
         names->push_back(given[i]);
-        if (next < given.size()
-            && (arity == DSD_CLI_LONG_NEXT || (arity == DSD_CLI_LONG_NEXT_NON_OPTION && given[next][0] != u'-'))) {
+        if (takes_next(arity, given, next)) {
             ++next;
         }
     }
@@ -209,6 +232,27 @@ hides_what_follows(const std::vector<Text>& given) {
         }
     }
     return false;
+}
+
+std::size_t
+long_options_end(const std::vector<Text>& args) {
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < args.size(); i = next) {
+        next = i + 1;
+        if (args[i] == u"--") {
+            return i;
+        }
+        /* Only the name of what may be a long option is converted: its value can be a key, attached or in the next. */
+        const std::size_t equals = args[i].find(u'=');
+        const dsd_cli_long_arity arity =
+            may_be_long(args[i]) ? dsd_cli_long_option_arity(
+                                       c_text(args[i].substr(0, equals == Text::npos ? equals : equals + 1)).c_str())
+                                 : DSD_CLI_LONG_UNKNOWN;
+        if (takes_next(arity, args, next)) {
+            ++next;
+        }
+    }
+    return args.size();
 }
 
 } // namespace dsd_session

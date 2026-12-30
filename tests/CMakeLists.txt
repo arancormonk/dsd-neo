@@ -4971,7 +4971,7 @@ add_test(
     COMMAND dsd-neo_test_app_control_session_text
 )
 
-# Its field rules, option gates and sentences, through its public headers.
+# Its field rules, option gates, sentences and starts, through its public headers.
 add_executable(
     dsd-neo_test_app_control_session_plan
     ui/test_app_control_session_plan.cpp
@@ -6802,6 +6802,7 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_session_args_differential
         ui/test_ui_qt_session_args_differential.cpp
+        ui/session_args_cases.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp

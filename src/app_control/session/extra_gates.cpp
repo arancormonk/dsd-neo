@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "option_walk.h"
+#include "start_parts.h"
 #include "text_rules.h"
 
 namespace dsd_session {
@@ -30,15 +31,6 @@ starts_with(const Text& word, const Text& beginning) {
 bool
 names_option(const Text& word, const Text& name) {
     return starts_with(word, name) && (word.size() == name.size() || word[name.size()] == u'=');
-}
-
-/* Whether one of @p given is one of the options @p names. */
-bool
-any_named(const std::vector<Text>& given, std::initializer_list<const char16_t*> names) {
-    return std::any_of(given.begin(), given.end(), [&names](const Text& word) {
-        return std::any_of(names.begin(), names.end(),
-                           [&word](const char16_t* name) { return names_option(word, name); });
-    });
 }
 
 /* The options of a field that is read as it stands. */
@@ -75,6 +67,15 @@ typed_fields(const SystemInput& system, const Text& app_extra_args) {
     return fields;
 }
 
+Text
+line_of(const std::vector<Text>& given) {
+    Text line;
+    for (const Text& word : given) {
+        line += line.empty() ? word : u' ' + word;
+    }
+    return line;
+}
+
 std::vector<Text>
 joined(std::vector<Text> first, const std::vector<Text>& second) {
     first.insert(first.end(), second.begin(), second.end());
@@ -98,8 +99,16 @@ chooses_receiver(const std::vector<Text>& given, const Text& kind) {
            || (kind == u"airspy" && any_named(reading.names, {u"--airspy-serial"}));
 }
 
-/* Whether @p given chooses the input as a start reads it, where an -i needs its value. A value that is U+FEFF alone
-   reads as none, as it always has. */
+} // namespace
+
+bool
+any_named(const std::vector<Text>& given, std::initializer_list<const char16_t*> names) {
+    return std::any_of(given.begin(), given.end(), [&names](const Text& word) {
+        return std::any_of(names.begin(), names.end(),
+                           [&word](const char16_t* name) { return names_option(word, name); });
+    });
+}
+
 bool
 chooses_input(const std::vector<Text>& given) {
     const OptionReading reading = read_options(given);
@@ -107,14 +116,22 @@ chooses_input(const std::vector<Text>& given) {
            || (!reading.inputs.empty() && !from_c_text(c_text(reading.inputs.back())).empty());
 }
 
-/* Whether the last -f in @p decode_flag selects @p mode, by its value's first letter as the decoder reads it. */
 bool
 selects_mode(const Text& decode_flag, char16_t mode) {
     const std::vector<Text> modes = read_options(typed_words(decode_flag)).modes;
     return !modes.empty() && modes.back()[0] == mode;
 }
 
-} // namespace
+TypedStart
+typed_start(const SystemInput& system, const StartPrefs& prefs) {
+    const TypedFields fields = typed_fields(system, prefs.extra_args);
+    TypedStart start{system, prefs};
+    start.system.decode_flag.text = line_of(fields.decode_flag);
+    start.system.extra_args = line_of(fields.system);
+    start.prefs.extra_args = line_of(fields.app);
+    start.system.radio.decode_flag.text = line_of(typed_words(system.radio.decode_flag.text));
+    return start;
+}
 
 bool
 extra_safe(const Text& options) {
@@ -212,11 +229,7 @@ extra_sets_preroll(const Text& extra_args) {
 
 Text
 scan_extras(const Text& extra_args) {
-    Text line;
-    for (const Text& word : words(typed_text(extra_args))) {
-        line += line.empty() ? word : u' ' + word;
-    }
-    return line;
+    return line_of(words(typed_text(extra_args)));
 }
 
 MessageId
@@ -266,8 +279,7 @@ app_receiver_options_error(const SystemInput& system, const Text& app_extra_args
 
 MessageId
 capture_route_error(const SystemInput& system, const Text& app_extra_args) {
-    const Text& source = system.tuner.source;
-    if (source != u"usb" && source != u"rtltcp" && source != u"airspy") {
+    if (!is_radio(system.tuner.source)) {
         return MessageId::CaptureNeedsRadio;
     }
     if (!trim(system.extra_args).empty()) {
@@ -287,9 +299,14 @@ capture_decode_flags() {
 }
 
 int
-effective_bandwidth_khz(const Text& decode_flag, const Text& source, int system_khz, int app_khz) {
+requested_bandwidth_khz(const Text& decode_flag, int system_khz, int app_khz) {
     const int fallback = selects_mode(decode_flag, u'T') ? DSD_TETRA_DSP_BW_KHZ : app_khz;
-    return dsp_bandwidth_khz(source, system_khz > 0 ? system_khz : fallback);
+    return system_khz > 0 ? system_khz : fallback;
+}
+
+int
+effective_bandwidth_khz(const Text& decode_flag, const Text& source, int system_khz, int app_khz) {
+    return dsp_bandwidth_khz(source, requested_bandwidth_khz(decode_flag, system_khz, app_khz));
 }
 
 SessionArgsError

@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief The session plan's field rules, option gates and sentences, by fixed examples and without Qt.
+ * @brief The session plan's field rules, option gates, sentences and starts, by fixed examples and without Qt.
  */
 
 #include <cstdio>
@@ -281,6 +281,215 @@ test_decode_flag_bandwidth() {
     check(dsd_session::am_bandwidth_error(u"usb", 12, 6) == SessionArgsError::None);
 }
 
+using Args = std::vector<Text>;
+
+/* Whether @p system starts with @p args, checked and unchecked, and no fault is told of. */
+bool
+starts_as(const dsd_session::SystemInput& system, dsd_session::StartPrefs prefs, const Args& args) {
+    for (const bool checked : {true, false}) {
+        prefs.check_structure = checked;
+        const dsd_session::StartArgs start = dsd_session::build_start(system, prefs);
+        if (start.refusal.error != SessionArgsError::None || start.args != args
+            || start.fault.field != dsd_session::SessionArgsField::None || !start.fault.detail.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void
+test_starts() {
+    dsd_session::SystemInput system = typed_system(u"-ft", u"-c 5");
+    system.tuner.rtl_serial = u"1090";
+    system.tuner.freq_mhz = u" 155.5 ";
+    system.tuner.ppm = u"+5";
+    system.trunking = true;
+    system.hangtime = u"2.25";
+    system.channel_csv = u"chan map.csv";
+    system.group_csv = u"-group.csv";
+    system.key_type = u"hex";
+    system.key_value = u"0x12 34-56:78 9a";
+    system.radio.given = true;
+    system.radio.is_map = true;
+    system.radio.squelch = given(u"auto+5");
+    system.dmr_overrides_path = u"channels.csv";
+    dsd_session::StartPrefs prefs;
+    prefs.extra_args = u"--frame-log a.log";
+    prefs.recording_folder = u"/calls";
+    check(starts_as(system, prefs,
+                    {u"--frontend",
+                     u"none",
+                     u"-i",
+                     u"rtl:serial=1090:155.5M:30:5:48:0:2",
+                     u"--squelch-analog-default",
+                     u"noise+10",
+                     u"-o",
+                     u"pulse",
+                     u"-C",
+                     u"chan map.csv",
+                     u"-G",
+                     u"./-group.csv",
+                     u"-H",
+                     u"123456789A",
+                     u"-ft",
+                     u"-T",
+                     u"--tg-lockout-persist",
+                     u"--enc-lockout",
+                     u"-t",
+                     u"2.3",
+                     u"-7",
+                     u"/calls",
+                     u"--wav-journal",
+                     u"/calls/recordings.jsonl",
+                     u"-c",
+                     u"5",
+                     u"--frame-log",
+                     u"a.log",
+                     u"--squelch",
+                     u"auto+5",
+                     u"--dmr-chan-overrides",
+                     u"channels.csv"}));
+
+    /* The app receiver comes last, with every setting of its own. */
+    system = typed_system(u"", u"-i a.wav");
+    system.tuner.freq_mhz = u"155.5";
+    prefs = dsd_session::StartPrefs();
+    prefs.squelch_default = u"off";
+    prefs.app_receiver.kind = u"airspy";
+    prefs.app_receiver.airspy.settings[1] = given(u"Auto");
+    prefs.app_receiver.airspy.settings[2] = given(u"Linearity");
+    check(starts_as(system, prefs,
+                    {u"--frontend",
+                     u"none",
+                     u"-o",
+                     u"pulse",
+                     u"--tg-lockout-persist",
+                     u"--enc-lockout",
+                     u"-t",
+                     u"2.0",
+                     u"-i",
+                     u"a.wav",
+                     u"-i",
+                     u"airspy:155.5M:48:0:2",
+                     u"--airspy-serial=",
+                     u"--airspy-sample-rate",
+                     u"0",
+                     u"--airspy-gain-mode",
+                     u"linearity",
+                     u"--airspy-sensitivity-gain",
+                     dsd_session::airspy_defaults().settings[3].text,
+                     u"--airspy-linearity-gain",
+                     dsd_session::airspy_defaults().settings[4].text,
+                     u"--airspy-lna-gain",
+                     dsd_session::airspy_defaults().settings[5].text,
+                     u"--airspy-mixer-gain",
+                     dsd_session::airspy_defaults().settings[6].text,
+                     u"--airspy-vga-gain",
+                     dsd_session::airspy_defaults().settings[7].text,
+                     u"--airspy-lna-agc",
+                     dsd_session::airspy_defaults().settings[8].text,
+                     u"--airspy-mixer-agc",
+                     dsd_session::airspy_defaults().settings[9].text,
+                     u"--airspy-bias-tee",
+                     u"0"}));
+
+    system = typed_system(u"", u"");
+    system.tuner.source = u"udp";
+    system.tuner.port = {true, 7355};
+    prefs.app_receiver = dsd_session::AppReceiver();
+    check(starts_as(system, prefs,
+                    {u"--frontend", u"none", u"-i", u"udp:0.0.0.0:7355", u"-o", u"pulse", u"--tg-lockout-persist",
+                     u"--enc-lockout", u"-t", u"2.0"}));
+}
+
+void
+test_refusals() {
+    using dsd_session::build_start;
+    using dsd_session::preflight;
+    using dsd_session::refusal_owner;
+    dsd_session::StartPrefs prefs;
+    dsd_session::SystemInput system = typed_system(u"-ft", u"--show-keys");
+    system.name = u"Site %1";
+    system.tuner.source = u"airspy";
+    system.tuner.freq_mhz = u"10";
+    system.hangtime = u"31";
+    check(build_start(system, prefs).refusal.error == SessionArgsError::UnsafeOption);
+    check(std::strcmp(refusal_owner(SessionArgsError::UnsafeOption, system, prefs), "item") == 0);
+    system.extra_args.clear();
+    const dsd_session::Refusal range = preflight(system, prefs);
+    check(range.error == SessionArgsError::AirspyFrequency && range.message.id == MessageId::AirspyRange);
+    check(range.message.args == Args{u"\u201cSite %1\u201d at 10 MHz"});
+    system.tuner.freq_mhz = u"155.5";
+    check(preflight(system, prefs).error == SessionArgsError::None);
+    check(build_start(system, prefs).refusal.error == SessionArgsError::Hangtime);
+    check(dsd_session::saved_row_error(system, prefs).id == MessageId::Hangtime);
+
+    /* The place of an argument is counted in its field, and a row that is saved is not checked for it. */
+    system.hangtime.clear();
+    prefs.extra_args = u"-F --profile night";
+    dsd_session::StartArgs start = build_start(system, prefs);
+    check(start.args.empty() && start.refusal.error == SessionArgsError::ExtraStructure);
+    check(start.fault.field == dsd_session::SessionArgsField::AppExtras);
+    check(start.fault.detail.compare(0, 23, u"--profile (argument 2):") == 0);
+    check(std::strcmp(refusal_owner(start.refusal.error, system, prefs), "appExtras") == 0);
+    check(dsd_session::saved_row_error(system, prefs).id == MessageId::None);
+    prefs.config_path = "a.ini";
+    check(build_start(system, prefs).refusal.error == SessionArgsError::None);
+    check(!dsd_session::argv_sound({u"--profile", u"night"}, "") && dsd_session::argv_sound({u"-F"}, ""));
+    check(!dsd_session::argv_sound({Text(u"-F\0", 3)}, ""));
+    system.profile.vendor_args = {u"-9", u"99999"};
+    start = build_start(system, prefs);
+    check(start.refusal.error == SessionArgsError::ProfileArguments);
+    check(start.fault.field == dsd_session::SessionArgsField::None && start.fault.detail.empty());
+
+    /* The receiver's fault is the app's once the app receiver is in the system. */
+    system = typed_system(u"-ft", u"");
+    system.tuner.freq_mhz = u"155.5";
+    prefs = dsd_session::StartPrefs();
+    prefs.app_receiver.kind = u"rtltcp";
+    prefs.app_receiver.host = u"a b";
+    check(build_start(system, prefs).refusal.error == SessionArgsError::Endpoint);
+    check(dsd_session::apply_app_receiver(&system.tuner, prefs.app_receiver));
+    for (const SessionArgsError error : {SessionArgsError::Endpoint, SessionArgsError::RtlSerial,
+                                         SessionArgsError::AirspySerial, SessionArgsError::AirspySettings}) {
+        check(std::strcmp(refusal_owner(error, system, prefs), "receiver") == 0);
+    }
+
+    dsd_session::ArgvFault fault;
+    fault.field = dsd_session::SessionArgsField::AppExtras;
+    check(dsd_session::structure_advice(fault, false) == MessageId::TapRetry);
+    check(dsd_session::structure_advice(fault, true) == MessageId::ClickRetry);
+    fault = {dsd_session::SessionArgsField::Item, u"-G is empty"};
+    const dsd_session::Message refused = dsd_session::structure_message(fault, u"");
+    check(dsd_session::message_text(dsd_session::message_source(refused.id), refused.args)
+          == u"This source has settings the decoder refuses: -G is empty.");
+}
+
+void
+test_opened_receivers() {
+    dsd_session::SystemInput system;
+    system.tuner.source = u"tcp";
+    system.tuner.host = u" 192.0.2.1 ";
+    system.tuner.port.number = 7355;
+    system.tuner.rtl_serial = u"A1";
+    system.file_path = u"a.wav";
+    dsd_session::OpenedReceiver opened = dsd_session::opened_receiver(system);
+    check(opened.host == u"192.0.2.1" && opened.port == 7355 && opened.serial.empty() && !opened.file_path.present);
+
+    dsd_session::AppReceiver receiver;
+    receiver.kind = u"rtltcp";
+    receiver.host = u"192.0.2.2";
+    check(!dsd_session::apply_app_receiver(&system.tuner, receiver));
+    system.tuner.source = u"usb";
+    check(dsd_session::apply_app_receiver(&system.tuner, receiver));
+    check(!dsd_session::apply_app_receiver(&system.tuner, receiver));
+    opened = dsd_session::opened_receiver(system);
+    check(opened.source == u"rtltcp" && opened.host == u"192.0.2.2" && opened.port == 1234 && opened.serial.empty());
+
+    check(dsd_session::dmr_channels_csv({}).empty());
+    check(dsd_session::dmr_channels_csv({{3, 0}, {40, 4294967295}}) == "lpcn,frequency_hz\n3,0\n40,4294967295\n");
+}
+
 void
 test_messages() {
     using dsd_session::error_code;
@@ -319,6 +528,9 @@ main() {
     test_receiver_options();
     test_capture_route();
     test_decode_flag_bandwidth();
+    test_starts();
+    test_refusals();
+    test_opened_receivers();
     test_messages();
     (void)std::printf("session plan rules hold\n");
     return 0;

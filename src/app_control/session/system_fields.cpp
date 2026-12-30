@@ -192,6 +192,30 @@ key_protocol_error(const Text& protocol, const Text& type, const Text& value) {
     return protocol == u"nxdn" && width > 0 && width != 64 ? MessageId::KeyNxdnAes : MessageId::None;
 }
 
+SessionArgsError
+key_fields_error(const SystemInput& system) {
+    static const struct {
+        const char16_t* type;
+        SessionArgsError error;
+    } kTypes[] = {{u"basic", SessionArgsError::KeyBasic},
+                  {u"hex", SessionArgsError::KeyHex},
+                  {u"rc4", SessionArgsError::KeyRc4},
+                  {u"scrambler", SessionArgsError::KeyScrambler},
+                  {u"m17Scrambler", SessionArgsError::KeyM17Scrambler},
+                  {u"m17Aes", SessionArgsError::KeyM17Aes}};
+
+    if ((!system.key_type.empty() || !system.key_value.empty()) && !system.key_csv.empty()) {
+        return SessionArgsError::KeyConflict;
+    }
+    if (!key_valid(system.key_type, system.key_value)) {
+        const auto* const row = std::find_if(std::begin(kTypes), std::end(kTypes),
+                                             [&system](const auto& known) { return system.key_type == known.type; });
+        return row == std::end(kTypes) ? SessionArgsError::KeyType : row->error;
+    }
+    const OptionalInt& force = system.force_key;
+    return force.valid && force.value >= 0 && force.value <= 2 ? SessionArgsError::None : SessionArgsError::ForceKey;
+}
+
 bool
 profile_compatible(const SystemInput& system) {
     /* -mq is the P25 simulcast preset. A flag of none of these takes any profile: ProVoice (-fp) has no protocol of its

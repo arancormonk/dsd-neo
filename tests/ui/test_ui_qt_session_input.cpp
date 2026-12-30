@@ -419,6 +419,7 @@ check_tuner(const dsd_session::TunerInput& tuner, const QVariantMap& map) {
         check(same(tuner.airspy.settings[i], airspy, keys.at(i)));
     }
     check(tuner.airspy.serial_is_text == (airspy.value("serial").typeId() == QMetaType::QString));
+    check(same(tuner.airspy.gain_mode, airspy.value("gain_mode").toString().trimmed().toLower()));
     check(same(tuner.gain_db, map.value("gainDb")));
     check(same(tuner.bandwidth_khz, map.value("bandwidthKhz")));
     const QVariant bias = map.value("biasTee");

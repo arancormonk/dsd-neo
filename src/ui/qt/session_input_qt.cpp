@@ -66,6 +66,7 @@ airspy_input(const QVariantMap& airspy) {
         out.settings[i] = optional_text(airspy, dsd_session::kAirspyKeys[i]);
     }
     out.serial_is_text = airspy.value("serial").typeId() == QMetaType::QString;
+    out.gain_mode = to_text(airspy.value("gain_mode").toString().trimmed().toLower());
     return out;
 }
 

@@ -126,6 +126,33 @@ constexpr MessageRow kMessages[] = {
     {MessageId::CaptureAppExtras, "To record I/Q, clear the Extra decoder arguments in Settings."},
     {MessageId::CaptureDecodeMode,
      "To record I/Q, choose one of the decode modes for this system (Edit, then Decode)."},
+    {MessageId::IqStreamOption,
+     "An I/Q stream input is not available from saved systems yet. Run dsd-neo from the command line, or remove the -i "
+     "option from the extra decoder arguments."},
+    {MessageId::IfAudioOption,
+     "An IF audio input is not available from saved systems. Run dsd-neo from the command line, or remove the -i "
+     "option from the extra decoder arguments."},
+    {MessageId::IqStreamFile,
+     "This system's file path names an I/Q stream (iqtcp: or iqudp:), not a recording. Edit the system and choose a "
+     "recording, or run dsd-neo from the command line."},
+    {MessageId::IfAudioFile, "This system's file path names an IF audio input (ifaudio:), not a recording. Edit the "
+                             "system and choose a recording, or run dsd-neo from the command line."},
+    {MessageId::IqCaptureInAppExtras,
+     "The Extra decoder arguments in Settings choose an I/Q capture as the input, which -i reads as audio. Remove that "
+     "-i in Settings, or replay the capture with --iq-replay."},
+    {MessageId::IqCaptureInExtras,
+     "This system's Extra decoder arguments choose an I/Q capture as the input, which -i reads as audio. Edit the "
+     "system and remove or replace that -i, or replay the capture with --iq-replay."},
+    /* %1, or %2 after the name of the source: ": " and the decoder's reason, or nothing. */
+    {MessageId::AppExtrasRefused, "The Extra decoder arguments in Settings were refused%1."},
+    {MessageId::ExtrasRefused, "%1 has Extra decoder arguments the decoder refuses%2."},
+    {MessageId::DecodeFlagRefused, "%1 has decode options the decoder refuses%2."},
+    {MessageId::DecodeFlagUnreadable, "%1 has decode options the decoder cannot read as written."},
+    {MessageId::SettingsRefused, "%1 has settings the decoder refuses%2."},
+    {MessageId::TapRetry, "Edit them, then tap Retry."},
+    {MessageId::ClickRetry, "Edit them, then click Retry."},
+    {MessageId::EditSource, "Edit the source to correct them."},
+    {MessageId::ChooseDecodeMode, "Choose its decode mode again in the source's editor."},
 };
 
 struct ErrorRow {
@@ -252,6 +279,43 @@ error_message(SessionArgsError error) {
         message.args.push_back(am_bandwidth_choices());
     }
     return message;
+}
+
+Message
+structure_message(const ArgvFault& fault, const Text& name) {
+    const Text who = name.empty() ? Text(u"This source") : u'\u201c' + name + u'\u201d';
+    const Text why = fault.detail.empty() ? Text() : u": " + fault.detail;
+    switch (fault.field) {
+        case SessionArgsField::AppExtras: return {MessageId::AppExtrasRefused, {why}};
+        case SessionArgsField::SystemExtras: return {MessageId::ExtrasRefused, {who, why}};
+        case SessionArgsField::DecodeFlag:
+            return why.empty() ? Message{MessageId::DecodeFlagUnreadable, {who}}
+                               : Message{MessageId::DecodeFlagRefused, {who, why}};
+        case SessionArgsField::Item:
+        case SessionArgsField::None:
+        default: return {MessageId::SettingsRefused, {who, why}};
+    }
+}
+
+MessageId
+structure_advice(const ArgvFault& fault, bool computer) {
+    if (fault.field == SessionArgsField::AppExtras) {
+        return computer ? MessageId::ClickRetry : MessageId::TapRetry;
+    }
+    return fault.field == SessionArgsField::DecodeFlag && fault.detail.empty() ? MessageId::ChooseDecodeMode
+                                                                               : MessageId::EditSource;
+}
+
+const char*
+field_name(SessionArgsField field) {
+    switch (field) {
+        case SessionArgsField::SystemExtras: return "systemExtras";
+        case SessionArgsField::AppExtras: return "appExtras";
+        case SessionArgsField::DecodeFlag: return "decodeFlag";
+        case SessionArgsField::Item: return "item";
+        case SessionArgsField::None:
+        default: return "";
+    }
 }
 
 const char*
