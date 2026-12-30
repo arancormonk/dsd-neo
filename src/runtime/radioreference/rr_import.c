@@ -494,7 +494,7 @@ static dsd_rr_site*
 rr_plan_copy_sites(const dsd_rr_site* sites, const size_t* chosen, size_t chosen_count) {
     /* calloc, not malloc(n * size): it traps the multiply, which is why the
      * selection index array four lines up uses it too. */
-    dsd_rr_site* copies = (dsd_rr_site*)calloc(chosen_count, sizeof(*copies));
+    dsd_rr_site* copies = (dsd_rr_site*)rr_calloc(chosen_count, sizeof(*copies));
     if (copies == NULL) {
         return NULL;
     }
@@ -504,15 +504,17 @@ rr_plan_copy_sites(const dsd_rr_site* sites, const size_t* chosen, size_t chosen
     return copies;
 }
 
+/* RR_GENERATE_OK, RR_GENERATE_REFUSED when the channel map was refused, or RR_GENERATE_NO_MEMORY for either file: too
+ * little memory says nothing about what RadioReference lists, so the plan must not go on without that file. */
 static int
 rr_plan_generate_files(dsd_rr_import_plan* plan, const dsd_rr_site* chosen_sites, size_t chosen_count,
                        const dsd_rr_talkgroup* talkgroups, size_t talkgroup_count, int conventional) {
     /* Sets *out = NULL and *out_len = 0 before every return, including the
      * valid "no -C file" one. */
-    if (dsd_rr_generate_chan_csv(plan->protocol, chosen_sites, chosen_count, &plan->chan_csv_text, &plan->chan_csv_len,
-                                 &plan->warnings)
-        != 0) {
-        return -1;
+    const int chan_rc = rr_generate_chan_text(plan->protocol, chosen_sites, chosen_count, &plan->chan_csv_text,
+                                              &plan->chan_csv_len, &plan->warnings);
+    if (chan_rc != RR_GENERATE_OK) {
+        return chan_rc;
     }
     if (plan->chan_csv_text != NULL) {
         /* A conventional import only produces a file when two or more repeaters
@@ -521,17 +523,16 @@ rr_plan_generate_files(dsd_rr_import_plan* plan, const dsd_rr_site* chosen_sites
     }
 
     if (talkgroups != NULL && talkgroup_count > 0U) {
-        /* A group-generator failure is not fatal: the channel map and the tune
-         * frequency are still worth having. */
-        if (dsd_rr_generate_group_csv_with_policy(plan->protocol, talkgroups, talkgroup_count,
-                                                  plan->encrypted_tg_policy, &plan->group_csv_text,
-                                                  &plan->group_csv_len, &plan->warnings)
-            != 0) {
-            plan->group_csv_text = NULL;
-            plan->group_csv_len = 0;
+        /* A refusal of the group generator is not fatal: the channel map and
+         * the tune frequency are still worth having. */
+        const int group_rc =
+            rr_generate_group_text(plan->protocol, talkgroups, talkgroup_count, plan->encrypted_tg_policy,
+                                   &plan->group_csv_text, &plan->group_csv_len, &plan->warnings);
+        if (group_rc == RR_GENERATE_NO_MEMORY) {
+            return group_rc;
         }
     }
-    return 0;
+    return RR_GENERATE_OK;
 }
 
 static void
@@ -575,6 +576,24 @@ rr_plan_finish(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const d
     } else {
         plan->ok = 1;
     }
+}
+
+/* Generate the files of a plan whose sites are chosen, and what goes with them. @return what the build returns. */
+static int
+rr_plan_make(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const dsd_rr_site* chosen_sites,
+             size_t chosen_count, const dsd_rr_talkgroup* talkgroups, size_t talkgroup_count,
+             const dsd_rr_import_options* options, int shared_id) {
+    const int rc =
+        rr_plan_generate_files(plan, chosen_sites, chosen_count, talkgroups, talkgroup_count, info->conventional);
+    if (rc == RR_GENERATE_NO_MEMORY) {
+        dsd_rr_import_plan_free(plan); /* restore the "-1 leaves it zeroed" contract */
+        return -1;
+    }
+    if (rc != RR_GENERATE_OK) {
+        return rr_plan_block(plan, "The channel map could not be generated.");
+    }
+    rr_plan_finish(plan, info, &chosen_sites[0], options, shared_id);
+    return 0;
 }
 
 static int
@@ -623,7 +642,7 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
     size_t* idx = NULL;
     size_t chosen_count = 0;
     if (selected != NULL && selected_count > 0U) {
-        idx = (size_t*)calloc(selected_count, sizeof(*idx));
+        idx = (size_t*)rr_calloc(selected_count, sizeof(*idx));
         if (idx == NULL) {
             dsd_rr_import_plan_free(plan); /* restore the "-1 leaves it zeroed" contract */
             return -1;
@@ -658,14 +677,10 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
         dsd_rr_import_plan_free(plan);
         return -1;
     }
-    if (rr_plan_generate_files(plan, chosen_sites, chosen_count, talkgroups, talkgroup_count, info->conventional)
-        != 0) {
-        free(chosen_sites);
-        return rr_plan_block(plan, "The channel map could not be generated.");
-    }
-    rr_plan_finish(plan, info, &chosen_sites[0], options, shared_id);
+    const int rc =
+        rr_plan_make(plan, info, chosen_sites, chosen_count, talkgroups, talkgroup_count, options, shared_id);
     free(chosen_sites);
-    return 0;
+    return rc;
 }
 
 size_t

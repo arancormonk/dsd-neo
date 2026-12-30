@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-/** calloc() and realloc() of the generators and the refresh rule, which a test can have fail. */
+/** calloc() and realloc() of the generators, the import plan and the refresh rule, which a test can have fail. */
 void* rr_calloc(size_t count, size_t size);
 void* rr_realloc(void* old, size_t size);
 
