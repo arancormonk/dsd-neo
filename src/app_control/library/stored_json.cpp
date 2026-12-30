@@ -402,6 +402,19 @@ write_value(const Scan& scan, const dsd_json_span_node* node, Json* out) {
     }
 }
 
+/* Whether every number of @p scan can be read. */
+bool
+numbers_readable(const Scan& scan) {
+    const dsd_json_span_node* const root = scan.root();
+    return std::none_of(root, root + root->nodes, [&scan](const dsd_json_span_node& node) {
+        Value number;
+        if (node.type == DSD_JSON_NUMBER) {
+            read_number(scan.text() + node.start, scan.text() + node.end, &number);
+        }
+        return node.type == DSD_JSON_NUMBER && number.kind == Kind::Nothing;
+    });
+}
+
 /* What a record is found by. */
 Text
 row_uid(Store store, const Fields& fields) {
@@ -475,6 +488,26 @@ value_in(const Fields& fields, const char16_t* key) {
     return field == fields.end() ? Value() : value_of(field->second);
 }
 
+bool
+parse_object(const char* text, std::size_t size, Fields* out) {
+    const Scan scan(text, size, Origin::Outside);
+    if (scan.root() == nullptr || scan.root()->type != DSD_JSON_OBJECT || !numbers_readable(scan)) {
+        return false;
+    }
+    *out = members(scan, scan.root());
+    return true;
+}
+
+bool
+parse_list(const char* text, std::size_t size, std::vector<Json>* out) {
+    const Scan scan(text, size, Origin::Outside);
+    if (scan.root() == nullptr || scan.root()->type != DSD_JSON_ARRAY || !numbers_readable(scan)) {
+        return false;
+    }
+    *out = elements(scan, scan.root());
+    return true;
+}
+
 Fields
 members_of(const Json& json) {
     const Scan scan(json.data(), json.size(), Origin::Stored);
@@ -545,6 +578,13 @@ flag_of(const Value& value) {
         return !text.empty() && text != u"0" && text != u"false";
     }
     return value.flag || value.whole != 0;
+}
+
+OptionalInt
+optional_int(const Value& value) {
+    OptionalInt out;
+    out.valid = int_of(value, &out.value);
+    return out;
 }
 
 Json

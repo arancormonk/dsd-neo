@@ -5068,6 +5068,7 @@ add_test(
 add_executable(
     dsd-neo_test_app_control_stored_record
     ui/test_app_control_stored_record.cpp
+    ui/test_app_control_stored_record_lists.cpp
     ui/test_app_control_stored_record_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/core/util/json.c
 )
@@ -6941,6 +6942,7 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_stored_record
         ui/test_ui_qt_stored_record.cpp
+        ui/test_ui_qt_stored_record_lists.cpp
         ui/stored_record_cases.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
@@ -6952,6 +6954,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
     )

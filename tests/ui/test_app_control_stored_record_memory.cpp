@@ -153,6 +153,54 @@ check_with(void (*fail_after)(long)) {
     CHECK(found == std::vector<dsd_library::Text>({u"airspy"}));
 }
 
+#if REPLACES_NEW
+/* How many allocations @p work makes. */
+template <typename Work>
+long
+allocations_of(const Work& work) {
+    constexpr long kMany = 1000000;
+    fail_new_after(kMany);
+    work();
+    const long left = g_successful;
+    fail_new_after(-1);
+    return kMany - left;
+}
+
+/* The entries of a list that runs from a file cost nothing. */
+void
+check_unused_entries() {
+    std::string entries = "{\"uid\":\"a\"}";
+    const auto list = [&entries] {
+        return fields("{\"targetSource\":\"csv\",\"targetsCsvPath\":\"t\",\"entries\":[" + entries + "]}");
+    };
+    const Fields one = list();
+    for (int i = 0; i < 1000; ++i) {
+        entries += ",{}";
+    }
+    const Fields many = list();
+    const auto read = [](const Fields& record) {
+        return allocations_of([&record] { CHECK(dsd_library::read_scan_list(record).entries.empty()); });
+    };
+    (void)read(one); /* the first makes the tables */
+    CHECK(read(many) == read(one));
+    const auto settle = [](const Fields& record) {
+        Fields row = record;
+        return allocations_of([&] { dsd_library::settle(Store::ScanLists, record, Fields(), &row); });
+    };
+    CHECK(settle(many) == settle(one));
+    /* Nor do those of a list that is emptied. */
+    const Fields empty = fields(R"({"entries":[]})");
+    const auto clear = [&empty](const Fields& record) {
+        Fields before = record;
+        before[u"targetSource"] = fields(R"({"v":"entries"})").at(u"v");
+        Fields row = before;
+        row[u"entries"] = empty.at(u"entries");
+        return allocations_of([&] { dsd_library::settle(Store::ScanLists, before, empty, &row); });
+    };
+    CHECK(clear(many) == clear(one));
+}
+#endif
+
 } // namespace
 
 void
@@ -160,6 +208,7 @@ check_memory() {
     check_with(&dsd_json_test_alloc_fail_after);
 #if REPLACES_NEW
     check_with(&fail_new_after);
+    check_unused_entries();
 #endif
 }
 

@@ -4,7 +4,7 @@
  */
 
 /** @file
- * @brief Helpers of APP_CONTROL_STORED_RECORD. */
+ * @brief What the two halves of APP_CONTROL_STORED_RECORD share. */
 #ifndef DSD_NEO_TESTS_UI_STORED_RECORD_CHECKS_H
 #define DSD_NEO_TESTS_UI_STORED_RECORD_CHECKS_H
 
@@ -84,6 +84,9 @@ check_each_field(dsd_library::Store store, const std::string& record,
 
 /* With too little memory. */
 void check_memory();
+/* The settings and the scan lists. */
+void check_scan_lists();
+void check_settings();
 
 } // namespace stored_record_checks
 

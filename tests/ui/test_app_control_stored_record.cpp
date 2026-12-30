@@ -477,14 +477,6 @@ check_comparing() {
                       {"rememberTalkgroups", "false"},
                       {"lastHeard", "1"}});
 
-    // The scan lists and the settings have no reader yet: no field of theirs is a profile's label.
-    for (const Store unread : {Store::ScanLists, Store::Settings}) {
-        CHECK(differing(unread, R"({"label":{"v":1}})", R"({"label":{"v":2}})") == Keys({u"label"}));
-        CHECK(!dsd_library::field_rule(unread, u"label").may_show);
-    }
-    CHECK(differing(Store::ScanLists, R"({"uid":"a"})", R"({"uid":"b"})").empty());
-    CHECK(differing(Store::Settings, R"({"uid":"a"})", R"({"uid":"b"})") == Keys({u"uid"}));
-
     CHECK(differing(Store::Profiles, R"({"uid":"a","label":"One","keys":[1]})",
                     R"({"uid":"b","label":"Two","keys":[1.5]})")
           == Keys({u"label", u"keys"}));
@@ -640,5 +632,7 @@ main() {
     check_saving();
     check_storage();
     check_memory();
+    check_scan_lists();
+    check_settings();
     return 0;
 }

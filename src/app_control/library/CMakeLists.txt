@@ -3,7 +3,12 @@ add_library(dsd-neo_library STATIC)
 
 target_sources(
     dsd-neo_library
-    PRIVATE record_compare.cpp stored_json.cpp stored_system.cpp
+    PRIVATE
+        record_compare.cpp
+        stored_json.cpp
+        stored_scan_list.cpp
+        stored_settings.cpp
+        stored_system.cpp
 )
 
 target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)

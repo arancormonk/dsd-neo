@@ -40,24 +40,16 @@ read_profile(const Fields& fields) {
     return out;
 }
 
-/* The scan lists and the settings, which have no reader yet: every field is unknown. */
-struct Unread {};
-
-Unread
-read_nothing_known(const Fields& /*fields*/) {
-    return {};
-}
-
 /* What @p visit returns for the table of @p store and its reader. */
 template <typename Visit>
 auto
 with_table(Store store, const Visit& visit) {
     switch (store) {
         case Store::Systems: return visit(system_table(), &read_system);
+        case Store::ScanLists: return visit(scan_list_table(), &read_scan_list);
         case Store::Profiles: return visit(profile_table(), &read_profile);
-        case Store::ScanLists:
         case Store::Settings:
-        default: return visit(Table<Unread>(), &read_nothing_known);
+        default: return visit(settings_table(), &read_settings);
     }
 }
 
@@ -165,6 +157,10 @@ settle(Store store, const Fields& before, const Fields& draft, Fields* row) {
     }
     if (store == Store::Systems) {
         settle_system(before, draft, &out);
+    } else if (store == Store::ScanLists) {
+        settle_scan_list(before, draft, &out);
+    } else if (store == Store::Settings) {
+        settle_settings(before, draft, &out);
     }
     row->swap(out);
 }

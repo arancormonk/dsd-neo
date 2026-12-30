@@ -154,6 +154,7 @@ QString fact(const dsd_session::AirspyInput& airspy);
 
 /** @brief Every member of a builder's input. */
 Facts input_facts(const dsd_session::SystemInput& input);
+Facts input_facts(const dsd_session::ScanListInput& input);
 
 /** @brief The facts that differ. */
 QStringList differing(const Facts& a, const Facts& b);
@@ -169,6 +170,8 @@ QStringList differing_unknown(const QVariantMap& a, const QVariantMap& b, const 
 void check_numbers_and_texts();
 void check_files();
 void check_systems();
+void check_scan_lists();
+void check_settings();
 
 } // namespace stored_record_test
 
