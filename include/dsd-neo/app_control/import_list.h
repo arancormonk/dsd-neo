@@ -46,8 +46,9 @@ typedef struct {
     dsd_import_record record; /**< zero-filled unless the state is VALID or FILE_GONE, or its file is the trouble */
 } dsd_app_import_entry;
 
-/** @brief Look at the import @p path alone. With the lock between the programs (dsd_managed_lock()) both of its files
- * are of one import; without, a change can come in between, which a commit with @c seen then notices. */
+/** @brief Look at the import @p path alone. Where no import is looked for there is none (NO_RECORD, nothing seen). With
+ * the lock between the programs (dsd_managed_lock()) both of its files are of one import; without, a change can come in
+ * between, which a commit with @c seen then notices. */
 dsd_app_import_state dsd_app_import_read(const char* path, dsd_app_import_entry* out);
 
 /** @brief What to call @p entry: the name in its record, or that of the file. Good as long as @p entry is. */
@@ -57,7 +58,7 @@ const char* dsd_app_import_shown_name(const dsd_app_import_entry* entry);
 typedef struct {
     dsd_app_import_entry* entries;
     size_t count; /**< how many can be shown: VALID and UNREADABLE */
-    size_t gone;  /**< how many FILE_GONE follow them in @c entries: what they were, for who clears what names them */
+    size_t gone;  /**< how many FILE_GONE follow them in @c entries: for who clears what names them and removes them */
 } dsd_app_import_list;
 
 /** What became of dsd_app_import_list_read() and dsd_app_import_names_read(). */
@@ -74,9 +75,10 @@ typedef enum {
  * A folder `imports` that was never made is an empty list. After anything but DSD_APP_IMPORTS_READ @p out is empty too,
  * and says nothing about what is there: nothing may be cleared because of it.
  *
- * What is left of imports whose file is gone is removed then, if no other program holds the lock and no session uses
- * one: else the next call does it. A record that names a bundle stays while the folder of that is there: a saved system
- * or a profile can name a file in it, which is not known here, so who removes imports takes it away.
+ * Nothing is changed. The record of an import whose file is gone stays, takes no name, and a new import goes over it
+ * with a record of its own. Who removes imports takes it away: that needs the lock, and to know who names a file and
+ * which bundle belongs to whom. Until then a file that somebody puts there by hand is taken for the import, as an edit
+ * of the old one would be.
  * @param out Receives what dsd_app_import_list_free() takes.
  */
 dsd_app_imports_answer dsd_app_import_list_read(dsd_app_import_list* out);
@@ -98,8 +100,8 @@ typedef struct {
  * A bundle is the one its record names. One that is there keeps its name: an import that is replaced has to have it in
  * its new record too, or nobody would find the folder again. A record that names a new one makes the folder: the caller
  * gives it an id that no record has, whose folder may be missing (dsd_app_import_list_read() knows them). The files of
- * a new bundle or revision go to dsd_app_import_bundle_dir(). A bundle that stays is not compared at the commit: whoever
- * changes it changes the record too, and that is.
+ * a new bundle or revision go to dsd_app_import_bundle_dir(). A bundle that stays is not compared at the commit:
+ * whoever changes it changes the record too, and that is.
  * @return As dsd_app_import_put(). TAKEN also when @p there cannot be read, FAILED also for a record that cannot be
  *         written or has another bundle.
  */
@@ -112,8 +114,11 @@ dsd_app_import_outcome dsd_app_import_put_record(dsd_app_import_change* change, 
  *
  * For who knows that nothing names a file of either any more: no saved system, scan list or profile, and no second
  * record the same bundle, as a copy made by hand has.
- * Also of one that is UNREADABLE. Then a bundle is only known, and goes, when the import lies in it. A record that was
- * not understood is read again: when it is by now, or cannot be opened, it can name a bundle, and that is CHANGED.
+ *
+ * Also of one that is UNREADABLE. It takes a bundle only when it lies in it. A record that was not understood is read
+ * again, and one that was, and names a bundle elsewhere, has to be read again by the caller: that is CHANGED, as it is
+ * when the record is another one, is understood by now, or cannot be opened. One in a bundle whose record has a system
+ * id, which only somebody's hand can have made, cannot be taken away with this.
  */
 dsd_app_import_outcome dsd_app_import_take_away_entry(dsd_app_import_change* change, const dsd_app_import_entry* entry);
 

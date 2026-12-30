@@ -56,16 +56,16 @@ FILE* test_fopen_existing_regular_file(const char* path, const char* mode);
 
 /* ---- seams ---- */
 
-static int g_broken_locks; /* 1: none here; 2: they fail otherwise */
-static int g_lock_waits;
-static int g_lock_tries;
-static const char* g_back_at_lock; /* a folder that is there again once somebody takes the lock alone; NULL: none */
-static char g_unlisted[64];        /* the folder that cannot be listed, by the end of its path; "" for none */
+static int g_broken_locks;  /* 1: none here; 2: they fail otherwise */
+static char g_unlisted[64]; /* the folder that cannot be listed, by the end of its path; "" for none */
 static int g_list_error;
 static int g_listed_before;    /* how many names are given before that */
+static int g_goes_away;        /* `imports` is somewhere else then */
 static char g_untold[64];      /* the file that cannot be looked at */
 static char g_unread[64];      /* the file that cannot be opened */
+static int g_unread_after;     /* once it could be so many times */
 static int g_unread_times;     /* so many times; 0: always */
+static char g_other_at[64];    /* the file in whose place "other" is, for one look */
 static const char* g_newcomer; /* the import that is put in right after its record was looked for; NULL: none */
 static int g_unplaced;         /* nobody can tell where a path leads */
 
@@ -78,11 +78,6 @@ ends_in(const char* path, const char* end) {
 
 dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
-    g_lock_waits += deadline_ns != 0U ? 1 : 0;
-    g_lock_tries += !shared && ends_in(path, "library.lock") ? 1 : 0;
-    if (!shared && g_back_at_lock != NULL && ends_in(path, "library.lock")) {
-        make_folder(g_back_at_lock);
-    }
     if (g_broken_locks != 0) {
         *out = NULL;
         errno = g_broken_locks == 1 ? ENOTSUP : EACCES;
@@ -107,6 +102,9 @@ test_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
     g_names_to = cb;
     g_names_left = g_listed_before;
     assert(g_listed_before == 0 || dsd_dir_list_all(dir, some_names, user) == 0);
+    if (g_goes_away) {
+        assert(dsd_move_to_free(here("imports"), beside("away"), DSD_PATH_TYPE_DIR) == 0);
+    }
     errno = g_list_error;
     return -1;
 }
@@ -123,7 +121,13 @@ test_path_file_mark(const char* path, dsd_file_mark_t* out) {
 
 FILE*
 test_fopen_existing_regular_file(const char* path, const char* mode) {
-    if (ends_in(path, g_unread)) {
+    if (ends_in(path, g_other_at)) {
+        g_other_at[0] = '\0';
+        return dsd_fopen_existing_regular_file(beside("other"), mode);
+    }
+    if (ends_in(path, g_unread) && g_unread_after > 0) {
+        g_unread_after--;
+    } else if (ends_in(path, g_unread)) {
         if (g_unread_times == 1) {
             g_unread[0] = '\0';
         }
@@ -348,16 +352,6 @@ put_alone(const char* path, const dsd_app_import_entry* there, const char* text,
 
 static int run(int argc, char** argv);
 
-void
-lose_slot(void) {
-    dsd_file_lock* lock = NULL;
-    dsd_managed_session_begin();
-    assert(dsd_file_lock_take(in_dir("library.lock"), 0, 0U, &lock) == DSD_FILE_LOCK_OK);
-    dsd_managed_session_end();
-    dsd_file_lock_release(lock);
-    assert(!dsd_managed_has_slot());
-}
-
 static dsd_test_process*
 start_part(const char* part, const char* word) {
     const char* const args[] = {SECOND, part, g_marks, word, NULL};
@@ -366,17 +360,12 @@ start_part(const char* part, const char* word) {
     return second;
 }
 
-dsd_test_process*
-start_lock(const char* how) {
-    return start_part("lock", how);
-}
-
-void
+static void
 go_on(void) {
     assert(dsd_test_mark_set(g_marks, "go") == 0 && dsd_test_mark_await(g_marks, "done") == 0);
 }
 
-void
+static void
 let_go(dsd_test_process* second) {
     assert(dsd_test_mark_set(g_marks, "let-go") == 0 && dsd_test_process_wait(second) == 0);
 }
@@ -386,7 +375,7 @@ say_done(void) {
     assert(dsd_test_mark_set(g_marks, "done") == 0 && dsd_test_mark_await(g_marks, "let-go") == 0);
 }
 
-enum { ROUNDS = 40 };
+enum { ROUNDS = 40, STEP = 8 };
 
 /* Replace the import @p name again and again: its record counts as many rows as its file has bytes. */
 static void
@@ -405,31 +394,23 @@ replace_often(const char* name) {
             outcome = put_alone(here(name), &entry, text, &record, NULL);
         }
         assert(outcome == DSD_APP_IMPORT_CHANGE_DONE);
-        if (i % 8 == 0) { /* the other one lists at least once more now */
-            dsd_test_mark_clear(g_marks, "seen");
-            assert(dsd_test_mark_await(g_marks, "seen") == 0);
+        if (i % STEP == 0) { /* the other one sees this very import before there is another */
+            char seen[16];
+            DSD_SNPRINTF(seen, sizeof seen, "seen-%d", i);
+            assert(dsd_test_mark_await(g_marks, seen) == 0);
+            dsd_test_mark_clear(g_marks, seen);
         }
     }
 }
 
-/* What the second program does once it is told to. It is started before this one shares its files: a fork() would take
-   its slot along. */
+/* What the second program does once it is told to: hold the lock, or replace the import @p word. It is started before
+   this one shares its files: a fork() would take its slot along. */
 static int
 second_part(const char* part, const char* word) {
-    dsd_file_lock* lock = NULL;
     assert(dsd_test_mark_await(g_marks, "go") == 0);
-    if (strcmp(part, "use") == 0) {
-        assert(dsd_managed_share(g_dir, "desktop window") == DSD_MANAGED_SHARED);
-        char before[DSD_TEST_PATH_MAX];
-        dsd_managed_session_begin();
-        assert(dsd_test_getcwd(before, sizeof before) != NULL);
-        assert(dsd_test_chdir(g_dir) == 0); /* the folder's own name is not to be expanded */
-        assert(dsd_managed_use(word) == 1 && dsd_managed_session_narrow() == 0);
-        assert(dsd_test_chdir(before) == 0);
-        say_done();
-        dsd_managed_session_end();
-    } else if (strcmp(part, "lock") == 0) {
-        assert(dsd_file_lock_take(in_dir("library.lock"), strcmp(word, "shared") == 0, 0U, &lock) == DSD_FILE_LOCK_OK);
+    if (strcmp(part, "lock") == 0) {
+        dsd_file_lock* lock = NULL;
+        assert(dsd_file_lock_take(in_dir("library.lock"), 0, 0U, &lock) == DSD_FILE_LOCK_OK);
         say_done();
         dsd_file_lock_release(lock);
     } else {
@@ -486,10 +467,8 @@ case_outcomes(void) {
         }
     }
     dsd_app_import_list_free(&list);
-    /* Only what is certain to be a record of ours, without its file, went. */
-    for (size_t i = 0; i < all; i++) {
-        assert(is_there(record_at(k_imports[i].name))
-               == (k_imports[i].record != NULL && k_imports[i].state != DSD_APP_IMPORT_FILE_GONE));
+    for (size_t i = 0; i < all; i++) { /* and nothing is changed */
+        assert(is_there(record_at(k_imports[i].name)) == (k_imports[i].record != NULL));
         assert(k_imports[i].text == NULL || file_is(here(k_imports[i].name), k_imports[i].text));
         remove_import(k_imports[i].name);
     }
@@ -509,8 +488,8 @@ case_untold(void) {
     put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
     DSD_SNPRINTF(g_untold, sizeof g_untold, "gone.csv");
     assert(state_of("imports/gone.csv") == DSD_APP_IMPORT_UNREADABLE && list_counts(2U, 0U));
-    assert(is_there(record_at("imports/gone.csv")));
     g_untold[0] = '\0';
+    remove_import("imports/gone.csv");
     DSD_SNPRINTF(g_unread, sizeof g_unread, "a.csv.rr");
     assert(state_of("imports/a.csv") == DSD_APP_IMPORT_UNREADABLE);
     dsd_app_import_list list = listed();
@@ -570,19 +549,18 @@ case_cannot_list(void) {
     }
     g_unlisted[0] = '\0';
     assert(list_counts(3U, 1U));
-    /* Without the config folder nobody knows either. */
-    dsd_app_import_list list;
-    assert(dsd_remove_tree(here("imports")) == 0);
-    g_broken_locks = 0;
-    char away[DSD_TEST_PATH_MAX];
-    DSD_SNPRINTF(away, sizeof away, "%s", beside("away"));
-#ifndef _WIN32
-    assert(dsd_move_to_free(g_dir, away, DSD_PATH_TYPE_DIR) == 0);
-    assert(dsd_app_import_list_read(&list) == DSD_APP_IMPORTS_FAILED && list.entries == NULL);
-    assert(dsd_move_to_free(away, g_dir, DSD_PATH_TYPE_DIR) == 0);
-#else
-    DSD_MEMSET(&list, 0, sizeof list); /* a folder with a lock in it that is held cannot be moved there */
-#endif
+    /* It goes away while it is read: what was found by then is not all there is. */
+    g_list_error = ENOENT;
+    g_goes_away = 1;
+    for (g_listed_before = 0; g_listed_before < 3; g_listed_before += 2) {
+        dsd_app_import_list list;
+        DSD_SNPRINTF(g_unlisted, sizeof g_unlisted, "imports");
+        assert(dsd_app_import_list_read(&list) == DSD_APP_IMPORTS_FAILED && list.entries == NULL && list.count == 0U);
+        assert(dsd_move_to_free(beside("away"), here("imports"), DSD_PATH_TYPE_DIR) == 0);
+    }
+    g_goes_away = 0;
+    g_unlisted[0] = '\0';
+    assert(list_counts(3U, 1U));
     return 0;
 }
 
@@ -596,7 +574,6 @@ case_strange_name(void) {
     g_list_error = EILSEQ;
     DSD_SNPRINTF(g_unlisted, sizeof g_unlisted, "imports");
     for (g_listed_before = 0; g_listed_before < 5; g_listed_before++) {
-        put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
         assert(list_counts(2U, 1U));
         dsd_app_import_names* names = NULL;
         char path[DSD_APP_IMPORT_PATH_MAX];
@@ -751,95 +728,28 @@ case_bundles(void) {
 
 /* ---- the cases: records without their file ---- */
 
+/* It stays, after the others, and a new import goes over it. */
 static int
 case_gone(void) {
+    const dsd_import_record record = record_from(RECORD_OWN);
     share();
     put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
-    assert(list_counts(0U, 1U) && !is_there(record_at("imports/gone.csv")) && staging_is_empty());
-    /* What somebody puts there now is his own. */
-    put_import("imports/gone.csv", "mine\n", NULL);
-    assert(state_of("imports/gone.csv") == DSD_APP_IMPORT_NO_RECORD && list_counts(0U, 0U));
-    assert(file_is(here("imports/gone.csv"), "mine\n"));
-    return 0;
-}
-
-static int
-case_gone_beside(void) {
-    dsd_test_process* second = start_lock("shared"); /* another one lists */
-    share();
-    put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
-    put_import("imports/gone2.csv", NULL, RECORD_SYSTEM);
-    go_on();
-    g_lock_waits = 0;
-    g_lock_tries = 0;
-    assert(list_counts(0U, 2U) && is_there(record_at("imports/gone.csv")));
-    /* It waits for the list alone, tries once to remove them, and has nothing written then. */
-    assert(g_lock_waits == 1 && g_lock_tries == 1 && !is_there(here("imports/.staging")));
-    let_go(second);
-    assert(list_counts(0U, 2U) && !is_there(record_at("imports/gone.csv")));
-    return 0;
-}
-
-static int
-case_gone_in_use(void) {
-    dsd_test_process* second = start_part("use", "imports" SEP "used.csv");
-    share();
-    put_import("imports/used.csv", "1\n", RECORD_SYSTEM);
-    put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
-    put_import("imports/other.csv", NULL, RECORD_SYSTEM);
-    go_on();
-    assert(dsd_remove_file(here("imports/used.csv")) == 0);
-    /* The session has it still; that does not keep the others. */
-    assert(list_counts(0U, 3U) && is_there(record_at("imports/used.csv")));
-    assert(!is_there(record_at("imports/gone.csv")) && !is_there(record_at("imports/other.csv")));
-    let_go(second);
-    assert(list_counts(0U, 1U) && !is_there(record_at("imports/used.csv")) && staging_is_empty());
-    return 0;
-}
-
-static int
-case_gone_bundle(void) {
-    share();
-    make_folder(here("imports/bundles"));
-    make_folder(here("imports/bundles/b1"));
-    put(here("imports/bundles/b1/keys.csv"), "somebody may use this\n");
-    put_import("imports/flat.csv", NULL, RECORD_OWN "bundle = b1\n");
-    put_import("imports/other.csv", NULL, RECORD_OWN);
-    assert(list_counts(0U, 2U) && is_there(record_at("imports/flat.csv")) && !is_there(record_at("imports/other.csv")));
-    assert(is_there(here("imports/bundles/b1/keys.csv")) && list_counts(0U, 1U));
-    assert(dsd_remove_tree(here("imports/bundles/b1")) == 0);
-    /* It was away for a moment only: what counts is what is there with the lock. */
-    g_back_at_lock = here("imports/bundles/b1");
-    assert(list_counts(0U, 1U) && is_there(record_at("imports/flat.csv")));
-    g_back_at_lock = NULL;
-    assert(dsd_remove_tree(here("imports/bundles/b1")) == 0);
-    assert(list_counts(0U, 1U) && !is_there(record_at("imports/flat.csv")) && list_counts(0U, 0U));
-    return 0;
-}
-
-/* As many as one change can have stay, for their bundle is there; they do not keep the one after them. */
-static int
-case_gone_most(void) {
-    char name[64];
-    share();
-    make_folder(here("imports/bundles"));
-    make_folder(here("imports/bundles/b1"));
-    for (int i = 0; i < 4096; i++) {
-        DSD_SNPRINTF(name, sizeof name, "imports/%04d.csv", i);
-        put_import(name, NULL, RECORD_OWN "bundle = b1\n");
+    put_import("imports/gone2.csv", NULL, RECORD_OWN "bundle = b9\n");
+    put_import("imports/z.csv", "1\n", RECORD_SYSTEM);
+    for (int i = 0; i < 2; i++) {
+        dsd_app_import_list list = listed();
+        assert(list.count == 1U && list.gone == 2U && is_path_of(list.entries[0].path, "imports/z.csv"));
+        assert(is_path_of(list.entries[1].path, "imports/gone.csv") && list.entries[1].record.rr.sid == 7);
+        assert(is_path_of(list.entries[2].path, "imports/gone2.csv") && !is_there(here("imports/.staging")));
+        if (i == 1) {
+            assert(put_alone(list.entries[1].path, &list.entries[1], "1\n", &record, NULL)
+                   == DSD_APP_IMPORT_CHANGE_DONE);
+        }
+        dsd_app_import_list_free(&list);
     }
-    put_import("imports/z.csv", NULL, RECORD_OWN);
-    assert(list_counts(0U, 4097U) && !is_there(record_at("imports/z.csv")) && is_there(record_at("imports/0000.csv")));
-    return 0;
-}
-
-/* A program that has lost its slot takes one, if that needs no waiting. */
-static int
-case_gone_without_slot(void) {
-    share();
-    put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
-    lose_slot();
-    assert(list_counts(0U, 1U) && !is_there(record_at("imports/gone.csv")) && dsd_managed_has_slot());
+    dsd_app_import_entry entry;
+    assert(dsd_app_import_read(here("imports/gone.csv"), &entry) == DSD_APP_IMPORT_VALID && entry.record.rr.sid == 0);
+    assert(list_counts(2U, 1U));
     return 0;
 }
 
@@ -853,15 +763,17 @@ case_doubles(void) {
     }
     put_import("imports/a.csv", NULL, RECORD_SYSTEM);
     put_import("imports/z.csv", "1\n", RECORD_SYSTEM);
-    for (int times = 1; times <= 2; times++) {
+    static const int k_looks[][2] = {{0, 1}, {1, 1}, {0, 2}}; /* so many work, then so many fail */
+    for (size_t i = 0; i < sizeof k_looks / sizeof k_looks[0]; i++) {
         DSD_SNPRINTF(g_unread, sizeof g_unread, "a.csv.rr");
-        g_unread_times = times;
+        g_unread_after = k_looks[i][0];
+        g_unread_times = k_looks[i][1];
         dsd_app_import_list list = listed();
         assert(list.count == 2U && list.gone == 0U && list.entries[0].state == DSD_APP_IMPORT_UNREADABLE);
         assert(is_path_of(list.entries[0].path, "imports/a.csv") && is_there(record_at("imports/a.csv")));
         dsd_app_import_list_free(&list);
     }
-    assert(list_counts(1U, 1U) && !is_there(record_at("imports/a.csv")));
+    assert(list_counts(1U, 1U));
     return 0;
 }
 
@@ -882,6 +794,7 @@ case_newcomer(void) {
 }
 
 static dsd_app_import_outcome take_away_seen(const dsd_app_import_entry* entry);
+static dsd_app_import_outcome take_away(const char* name);
 
 /* A record that could not be opened is read again before its import goes: it can name a bundle. */
 static int
@@ -897,6 +810,12 @@ case_read_again(void) {
     assert(take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_CHANGED && g_unread[0] == '\0');
     assert(take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_CHANGED);
     assert(state_of("imports/flat.csv") == DSD_APP_IMPORT_VALID && is_there(here("imports/bundles/b1")));
+
+    /* What is read is the one that was seen: another one can be there for that moment. */
+    put(beside("other"), "kind = newer\n");
+    DSD_SNPRINTF(g_other_at, sizeof g_other_at, "flat.csv.rr");
+    assert(take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_CHANGED && g_other_at[0] == '\0');
+    assert(dsd_remove_file(beside("other")) == 0 && state_of("imports/flat.csv") == DSD_APP_IMPORT_VALID);
 
     /* Another one that is not understood is not the one that was seen either. */
     put_import("imports/newer.csv", "1\n", "kind = newer\n");
@@ -926,6 +845,38 @@ case_place_untold(void) {
     assert(put_alone(here("imports/a.csv"), &entry, "2\n", &record, NULL) == DSD_APP_IMPORT_CHANGE_FAILED);
     g_unplaced = 0;
     assert(file_is(here("imports/a.csv"), "1\n") && take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_DONE);
+
+    /* One that could not be told, and names a bundle elsewhere, takes that along only when it was read again. */
+    make_folder(here("imports/bundles/b1"));
+    put_import("imports/flat.csv", "1\n", RECORD_OWN "bundle = b1\n");
+    g_unplaced = 1;
+    assert(dsd_app_import_read(here("imports/flat.csv"), &entry) == DSD_APP_IMPORT_UNREADABLE);
+    g_unplaced = 0;
+    assert(take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_CHANGED);
+    assert(is_there(here("imports/bundles/b1")) && is_there(here("imports/flat.csv")));
+    assert(take_away("imports/flat.csv") == DSD_APP_IMPORT_CHANGE_DONE && !is_there(here("imports/bundles/b1")));
+    return 0;
+}
+
+/* Where no import is looked for there is none, whatever is there. */
+static int
+case_elsewhere(void) {
+    static const char* const k_places[] = {"imports/sub/deep.csv", "imports/bundles/b1/r1/deep.csv",
+                                           "imports/bundles/flat.csv", "library/a.csv"};
+    share();
+    make_folder(here("imports/bundles"));
+    make_folder(here("imports/bundles/b1"));
+    make_folder(here("imports/bundles/b1/r1"));
+    for (size_t i = 0; i < sizeof k_places / sizeof k_places[0]; i++) {
+        dsd_app_import_entry entry;
+        put_import(k_places[i], "1\n", RECORD_SYSTEM);
+        assert(dsd_app_import_read(here(k_places[i]), &entry) == DSD_APP_IMPORT_NO_RECORD);
+        assert(entry.record.rr.sid == 0 && entry.seen.file.object.kind == 0 && entry.seen.record.object.kind == 0);
+        assert(dsd_app_import_look(here(k_places[i]), NULL, &entry.seen) == 0);
+        assert(take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_FAILED);
+        assert(file_is(here(k_places[i]), "1\n") && file_is(record_at(k_places[i]), RECORD_SYSTEM));
+        remove_import(k_places[i]);
+    }
     return 0;
 }
 
@@ -933,7 +884,7 @@ case_place_untold(void) {
 
 static int
 case_locked(void) {
-    dsd_test_process* second = start_lock("alone");
+    dsd_test_process* second = start_part("lock", "");
     share();
     put_import("imports/a.csv", "1\n", RECORD_SYSTEM);
     go_on();
@@ -975,7 +926,15 @@ case_no_locks(void) {
     assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_NO_LOCKS);
     put_import("imports/a.csv", "1\n", RECORD_SYSTEM);
     put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
-    assert(list_counts(1U, 1U) && is_there(record_at("imports/gone.csv")) && !is_there(here("imports/.staging")));
+    assert(list_counts(1U, 1U) && !is_there(here("imports/.staging")));
+    /* No `imports` is an empty list, no config folder is none at all. */
+    assert(dsd_remove_tree(here("imports")) == 0 && list_counts(0U, 0U));
+    char away[DSD_TEST_PATH_MAX];
+    dsd_app_import_list list;
+    DSD_SNPRINTF(away, sizeof away, "%s", beside("away"));
+    assert(dsd_move_to_free(g_dir, away, DSD_PATH_TYPE_DIR) == 0);
+    assert(dsd_app_import_list_read(&list) == DSD_APP_IMPORTS_FAILED && list.entries == NULL);
+    assert(dsd_move_to_free(away, g_dir, DSD_PATH_TYPE_DIR) == 0);
     return 0;
 }
 
@@ -987,7 +946,7 @@ case_replaced_beside(void) {
     put_import("imports/a.csv", "", RECORD_SYSTEM "rows = 0 0\n");
     go_on();
     const uint64_t limit_ns = dsd_time_monotonic_ns() + (uint64_t)DSD_TEST_TURN_LIMIT_MS * 1000000U;
-    int others = 0; /* how often the list had another import than before */
+    int others = 0; /* those that the other program waited for */
     int last = 0;
     while (!dsd_test_mark_is_set(g_marks, "let-go")) {
         assert(dsd_time_monotonic_ns() < limit_ns);
@@ -998,14 +957,18 @@ case_replaced_beside(void) {
             assert(list.count == 1U && list.gone == 0U && list.entries[0].state == DSD_APP_IMPORT_VALID);
             assert(list.entries[0].seen.file.identity.size == list.entries[0].record.usable);
             assert(list.entries[0].record.usable >= last);
-            others += list.entries[0].record.usable != last ? 1 : 0;
+            if (list.entries[0].record.usable != last && list.entries[0].record.usable % STEP == 0) {
+                char seen[16];
+                DSD_SNPRINTF(seen, sizeof seen, "seen-%d", list.entries[0].record.usable);
+                assert(dsd_test_mark_set(g_marks, seen) == 0);
+                others++;
+            }
             last = list.entries[0].record.usable;
-            assert(dsd_test_mark_set(g_marks, "seen") == 0);
         }
         dsd_app_import_list_free(&list);
         dsd_sleep_ms(1); /* the other one gets its turn */
     }
-    assert(dsd_test_process_wait(second) == 0 && others >= 3);
+    assert(dsd_test_process_wait(second) == 0 && others == ROUNDS / STEP);
     dsd_app_import_list list = listed();
     assert(list.count == 1U && list.entries[0].record.usable == ROUNDS);
     dsd_app_import_list_free(&list);
@@ -1201,14 +1164,10 @@ static const named_case k_cases[] = {
     {"literal", case_literal},
     {"bundles", case_bundles},
     {"gone", case_gone},
-    {"gone_beside", case_gone_beside},
-    {"gone_in_use", case_gone_in_use},
-    {"gone_bundle", case_gone_bundle},
-    {"gone_most", case_gone_most},
-    {"gone_without_slot", case_gone_without_slot},
     {"doubles", case_doubles},
     {"newcomer", case_newcomer},
     {"read_again", case_read_again},
+    {"elsewhere", case_elsewhere},
     {"place_untold", case_place_untold},
     {"locked", case_locked},
     {"decoding", case_decoding},
@@ -1242,7 +1201,7 @@ run(int argc, char** argv) {
             managed_folder_make("dsd_neo_import_list");
             const int rc = dsd_test_fs_has_locks(g_marks) ? k_cases[i].run()
                                                           : dsd_test_not_checked("locks: this file system has none");
-            static const char* const k_marks[] = {"go", "done", "let-go", "seen"};
+            static const char* const k_marks[] = {"go", "done", "let-go"};
             for (size_t n = 0; n < sizeof k_marks / sizeof k_marks[0]; n++) {
                 dsd_test_mark_clear(g_marks, k_marks[n]);
             }

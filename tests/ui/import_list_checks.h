@@ -32,13 +32,6 @@ void put_import(const char* name, const char* text, const char* record);
 void remove_import(const char* name);
 /** dsd_managed_share() as the terminal program, with a slot. */
 void share(void);
-/** Loses the slot as a session does that ends while another program holds the lock. */
-void lose_slot(void);
-/** Has another program hold the lock between programs, @p how "shared" or "alone", from go_on() to let_go(). Started
- * before share(): a fork() would take the slot along. */
-struct dsd_test_process* start_lock(const char* how);
-void go_on(void);
-void let_go(struct dsd_test_process* second);
 
 /** Reads the list, which works. */
 dsd_app_import_list listed(void);

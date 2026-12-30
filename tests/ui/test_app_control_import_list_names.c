@@ -126,7 +126,7 @@ case_names_left_records(void) {
     put_import("imports/bundled.csv", NULL, RECORD_OWN "bundle = b1\n");
     make_folder(here("imports/bundles"));
     make_folder(here("imports/bundles/b1"));
-    dsd_app_import_names* names = names_now(); /* takes what is left away, if it can */
+    dsd_app_import_names* names = names_now();
     put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
     assert(strcmp(file_name(names, "gone.csv", 1), "gone (2).csv") == 0);
     char path[DSD_APP_IMPORT_PATH_MAX];
@@ -140,12 +140,6 @@ case_names_left_records(void) {
     assert(dsd_app_import_read(path, &entry) == DSD_APP_IMPORT_FILE_GONE);
     assert(put_alone(path, &entry, "1\n", &record, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
     assert(dsd_app_import_read(path, &entry) == DSD_APP_IMPORT_VALID && entry.record.rr.sid == 0);
-    dsd_app_import_names_free(names);
-
-    put_import("imports/gone2.csv", NULL, RECORD_SYSTEM);
-    names = names_now();
-    assert(!is_there(here("imports/gone2.csv.rr")));
-    assert(strcmp(file_name(names, "gone2.csv", 1), "gone2.csv") == 0);
     dsd_app_import_names_free(names);
     return 0;
 }

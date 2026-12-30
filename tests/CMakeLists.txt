@@ -5559,14 +5559,10 @@ foreach(
         literal
         bundles
         gone
-        gone_beside
-        gone_in_use
-        gone_bundle
-        gone_most
-        gone_without_slot
         doubles
         newcomer
         read_again
+        elsewhere
         place_untold
         locked
         decoding
