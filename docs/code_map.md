@@ -10565,7 +10565,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_recording_limit_retry()` tells whether one that was held is the reason to try again. Asking again before each
   removal what has to stay, and beginning anew when that or the storage changed, is the caller's part. Tests:
   `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes, and 20,000 generated sets held to the answers of the window's
-  earlier arithmetic), `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`.
+  earlier arithmetic), `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording
+  store" below).
   `include/dsd-neo/app_control/config_files.h` and `src/app_control/config_files.c` (issue #672, B11/B18) are the user
   config file's reads and writes the terminal's Config menu asks for (with `import_files` below, so the terminal's menu
   callbacks and actions do no file I/O):
@@ -25244,7 +25245,9 @@ Qt Quick frontend (`src/ui/qt`):
     (`test_limit_counts_the_size_its_unlink_check_found`). Each removal
     checks that again under the unlink's lock: a folder unread or a pass asked for since the count (a session start
     adopting a folder of older recordings) ends the walk (`DeleteResult::Stale`), and the limit runs again once the
-    store is settled (`test_limit_walk_stops_when_its_count_goes_stale`):
+    store is settled (`test_limit_walk_stops_when_its_count_goes_stale`). Which recordings go, in which order and what
+    counts is the shared rule's (`recording_limit.h`, App control), which the store asks in `beginLimitWalk()` and tells
+    what each removal came to (`limitOutcome()`):
     over the limit, the oldest by journaled start (an unfinished one by its file time) go, skipping held files, until
     the total is at 95%; those of one second go in the byte order of their paths, not in the index's, which depends on
     when a journal or a folder was read (`test_limit_takes_equal_times_by_path`); a file already gone is taken off the
