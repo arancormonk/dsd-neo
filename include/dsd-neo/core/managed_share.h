@@ -24,11 +24,14 @@
  *     <config dir>/library.sessions/07/files its lease: the program's name, the files, an empty name; each ends in
  *                                            NUL, and a file is named below the config folder, with '/'
  *     <config dir>/library.sessions/07/3/    files made for one start of its (dsd_managed_session_dir())
+ *     <config dir>/imports/.staging/07-Ab3dE9/
+ *                                            what a change of the imports needs until it is through
+ *                                            (dsd_managed_staging_dir()); no import has a name that begins with a dot
  *
  * - Changing a file: dsd_managed_claim(), then the mutex, the change, the mutex, dsd_file_lock_release(). A claim is
  *   never asked for with the mutex held, so nobody waits for another program behind it. None is granted for library.lock
- *   and what lies in library.sessions, which the programs keep themselves. An append needs no claim: the list appended
- *   to is on this program's lease, so no other program replaces it.
+ *   and what lies in library.sessions or imports/.staging, which the programs keep themselves. An append needs no
+ *   claim: the list appended to is on this program's lease, so no other program replaces it.
  * - Using a file: the session's thread calls dsd_managed_use() before it opens one. The file is on the lease then, or
  *   must not be opened. Files stay on it until the session ends.
  * - The thread that decodes never waits here: while dsd_managed_session_running() is on, everything asked on the
@@ -62,7 +65,8 @@ typedef enum {
  *
  * Once, before the program starts threads. Takes a slot and publishes an empty lease; without a free slot (64 programs
  * run) managed files cannot be used, and the rest of the program runs on. When no other program runs, what a stopped one
- * left half written beside the library's stores is removed.
+ * left half written beside the library's stores is removed, and, by a program with a slot, what it left in
+ * `imports/.staging`.
  *
  * @param program What the others call this one, to follow "in use by the": "terminal program".
  */
@@ -70,6 +74,10 @@ dsd_managed_mode dsd_managed_share(const char* config_dir, const char* program);
 
 /** @brief Whether dsd_managed_share() was called, whatever came of it. */
 int dsd_managed_is_shared(void);
+
+/** @brief What dsd_managed_share() came to; DSD_MANAGED_UNSHARED before it. Who has a way of its own for shared files
+ * goes by this, not by dsd_managed_is_shared(): that is also true without a lock that works. */
+dsd_managed_mode dsd_managed_current_mode(void);
 
 /** @brief The folder given to dsd_managed_share(), resolved; "" before that, and when it could not be resolved. */
 const char* dsd_managed_config_dir(void);
@@ -130,13 +138,19 @@ typedef enum {
     DSD_MANAGED_ELSEWHERE = 0, /**< not managed */
     DSD_MANAGED_IMPORT,        /**< in `imports` */
     DSD_MANAGED_LIBRARY,       /**< in `library` */
-    DSD_MANAGED_OWN,           /**< what the programs keep themselves, or one of the managed folders itself */
+    DSD_MANAGED_OWN,           /**< what the programs keep themselves, `imports/.staging` too, or one of the managed
+                                    folders itself */
     DSD_MANAGED_UNTOLD,        /**< nobody can say */
 } dsd_managed_place;
 
 /** @brief Where @p path leads: with @p opened as a function that opens a file for the user takes it (~, $NAME, a link),
  * else as it stands. Before dsd_managed_share() nothing is managed. */
 dsd_managed_place dsd_managed_place_of(const char* path, int opened);
+
+/** @brief dsd_managed_place_of() for @p path as it stands, with the name of an import below the config folder in @p
+ * name, "imports/bundles/b1/a.csv": with '/' on every system, and the folders that are there resolved, so that two
+ * paths to one place get one name; "" for any other place. DSD_MANAGED_UNTOLD also when @p size is too small. */
+dsd_managed_place dsd_managed_import_name(const char* path, char* name, size_t size);
 
 /** @brief Why this thread's last call here said no, to follow "<the file> is": "in use by the terminal program". "" when
  * it did not. */
@@ -188,6 +202,23 @@ void dsd_managed_session_end(void);
  * @return 0, or -1 when there is no slot or it could not be made.
  */
 int dsd_managed_session_dir(char* out, size_t out_size);
+
+/** A file of this name in a folder of dsd_managed_staging_dir() keeps the folder when the program is gone: something in
+ * it is somebody's only copy. */
+#define DSD_MANAGED_STAGING_KEEP "keep"
+
+/**
+ * @brief A new private folder for one change of the imports, on their disk, @p out.
+ *
+ * The caller removes it. After a program that was stopped it goes with all that is in it, unless it has a
+ * DSD_MANAGED_STAGING_KEEP, when a program that has a slot starts and no other one has: that asks for slots, not for
+ * programs. So the caller has one from before this until it is through (dsd_managed_take_slot()), and looks at the end
+ * whether its files are still there: a session that ends and cannot publish that lets the slot go.
+ * Where `imports` is a link it has its DSD_MANAGED_STAGING_KEEP from the start: a program with another config folder
+ * can clean there, and does not know of this one. After a program that was stopped it stays then.
+ * @return 0, or -1 with errno when it could not be made, or there is no slot (dsd_managed_refusal(), errno EBUSY).
+ */
+int dsd_managed_staging_dir(char* out, size_t out_size);
 
 /** @brief Whether @p path lies among the files made for one start (dsd_managed_session_dir()), which do not last. */
 int dsd_managed_is_session_file(const char* path);

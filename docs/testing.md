@@ -49,11 +49,12 @@ files) instead of sleeps; it can also kill the second one and, on POSIX, stop it
 `fork()` copies what the first process has in memory, so a second one that is to share managed files is started before the
 first calls `dsd_managed_share()`. `tests/test_support/managed_folder.h` makes a config folder with managed files and reads
 the leases in it; `managed_host.h` adds a program that runs whole sessions on them (`ENGINE_MANAGED_*`).
-Those cases, `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_*`, `PLATFORM_PRIVATE_DIR_*` and `PLATFORM_FILE_REPLACE_*` run one
-per CTest entry: what the file system or the user cannot show (no locks, no modes, root) is printed as "NOT CHECKED" and
-reported as skipped, never as passed, and `tests/test_support/file_system_probe.h` asks the system itself for that, so a
-fault in the code is no skip. Under Wine the list cases of `PLATFORM_PRIVATE_DIR_*` are skipped, since Wine keeps no protected lists; only a real Windows runs
-them.
+Those cases, `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_*`, `APP_CONTROL_IMPORT_CHANGE_*`, `PLATFORM_PRIVATE_DIR_*` and
+`PLATFORM_FILE_REPLACE_*` run one per CTest entry: what the file system or the user cannot show (no locks, no modes,
+root) is printed as "NOT CHECKED" and reported as skipped, never as passed, and
+`tests/test_support/file_system_probe.h` asks the system itself for that, so a fault in the code is no skip. Under Wine
+the list cases of `PLATFORM_PRIVATE_DIR_*` are skipped, since Wine keeps no protected lists; only a real Windows runs
+them. `APP_CONTROL_IMPORT_CHANGE_TIMES` prints how long 20 imports take, and with `DSD_NEO_TEST_TIMES` set 200.
 
 ### `--wrap` tests in a build that may use LTO
 

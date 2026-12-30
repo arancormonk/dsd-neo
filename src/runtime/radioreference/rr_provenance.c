@@ -300,6 +300,17 @@ rr_provenance_parse(FILE* fp, dsd_rr_provenance* out) {
 }
 
 int
+dsd_rr_provenance_read_stream(FILE* fp, dsd_rr_provenance* out) {
+    dsd_rr_provenance parsed;
+    DSD_MEMSET(&parsed, 0, sizeof parsed);
+    if (rr_provenance_parse(fp, &parsed) != 0) {
+        return -1; /* leave *out untouched on failure */
+    }
+    DSD_MEMCPY(out, &parsed, sizeof parsed);
+    return 0;
+}
+
+int
 dsd_rr_provenance_read(const char* csv_path, dsd_rr_provenance* out) {
     if (!out) {
         return -1;
@@ -318,8 +329,7 @@ dsd_rr_provenance_read(const char* csv_path, dsd_rr_provenance* out) {
     }
 
     dsd_rr_provenance parsed;
-    DSD_MEMSET(&parsed, 0, sizeof parsed);
-    int rc = rr_provenance_parse(fp, &parsed);
+    int rc = dsd_rr_provenance_read_stream(fp, &parsed);
     if (fclose(fp) != 0) {
         rc = -1;
     }

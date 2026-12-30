@@ -2612,6 +2612,14 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
     EBUSY; never better than "not synced" there, which has no folder sync). Nothing uses it yet. Tests:
     `PLATFORM_FILE_REPLACE_*`, `PLATFORM_SHARED_FILE_SEAMS`
+  - Moves without a sync, and whole folders: `dsd_move_over()` renames over what is there, `dsd_move_to_free()` a file
+    or a folder only to where nothing is, for a caller that moves many and syncs each folder once. The second never
+    makes an empty file first, as the last fall-back of `dsd_rename_noreplace()` does: without a rename that spares what
+    is there it looks, and renames right after, so there another program that asks nobody can lose what it puts there in
+    between. `src/platform/dir_tree.c` has `dsd_remove_tree()` and `dsd_sync_tree()` for a folder with all in it, over
+    `dsd_dir_list_all()`, which leaves no name out: a link, more than 16 folders in each other, a path that is too long
+    and what cannot be looked at are errors. Users: core's `managed_share.c` and `import_change.c` (see UI). Test:
+    `PLATFORM_FILE_COMPAT`
   - A readable file: `dsd_path_is_readable_file()` follows links and opens nothing for reading, so a FIFO at the name
     cannot hold it up: `stat()` and `access()` on POSIX (in `file_identity_posix.c`, for the 64-bit time), on Windows
     `CreateFileW()` for the attributes alone, where every file there is counts as readable, as `QFileInfo` has it. Too
@@ -5544,6 +5552,18 @@ suite runs under this compiler.
       asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_in_use()` asks
       all leases, this program's own included, for one who holds that lock, and `dsd_managed_place_of()` says where a path
       leads. `dsd_managed_share()` removes the half-written stores of a stopped program when no other one runs.
+    - A change of the imports has its temporary files in a folder of its own, `imports/.staging/<slot>-<random>/`
+      (`dsd_managed_staging_dir()`), and nothing temporary lies anywhere else: imports can have any name, so a file is
+      never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot, no other
+      program has one and `imports` is no link, except one with a file `keep` in it. Whoever makes one holds a slot
+      until it is gone. It can lose the slot all the same: `dsd_managed_session_end()` lets it go when it cannot publish
+      an empty lease. A program that starts then takes the folder for a leftover, so a change looks at its files again
+      with the lock held, and fails without them. The folder counts as the programs' own (`DSD_MANAGED_OWN`): no claim
+      is granted in it. `dsd_managed_import_name()` gives one name for all paths to a place in the imports. Is `imports`
+      a link, a change's folder has its `keep` from the start, since another config folder's programs can clean there: a
+      program that is stopped then leaves it for good.
+    - Who has a way of its own for shared files asks `dsd_managed_current_mode()` for `DSD_MANAGED_SHARED`, not
+      `dsd_managed_is_shared()`, which is also true without a lock that works.
     - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
       list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
@@ -10632,6 +10652,38 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   and strings aside), except the null-device stderr redirect `dsd_terminal_open()` makes while curses owns the screen,
   which is terminal lifecycle, not menu code. Tests: `APP_CONTROL_IMPORT_FILES` (a real scratch directory),
   `UI_RR_LIBRARY`, `UI_CSV_PICKER`, `UI_RR_PANEL_KEYS`, `UI_RR_WIZARD`, `HEADERS_PUBLIC_APP_CONTROL_IMPORT_FILES[_CXX]`.
+  `include/dsd-neo/app_control/import_change.h` and `src/app_control/import_change.c` put in, replace and take away any
+  number of imports with their records and bundles, all or none, for programs that share their files. **Nothing calls it
+  yet**; `import_files.h` stays the way for everybody else.
+  - Places: an import anywhere in `imports`; a bundle at `imports/bundles/<id>` when it is new, or at
+    `imports/bundles/<id>/<rev>`, and nowhere else. All paths are made anew from the name below the config folder, and
+    each folder on the way is looked at when an import is added and right before its moves: a link there is refused. No
+    two entries of a change may be in one another's place. A record names the `<id>`; one that replaces another has to
+    keep it, which is not checked here.
+  - Order: `dsd_app_import_put()` writes and syncs in the change's folder; the commit makes a second name (a copy on
+    Windows and where there are no hard links) of what is replaced, takes the lock between the programs, compares
+    everything, the bundle too, with what the caller saw, and then goes import by import with the mutex: a look at all
+    of it, and one more at each place right before its one rename. So the mutex is held for a few looks and renames at a
+    time, never for a write, a copy, a sync, a line in the log or another program.
+  - A record goes in before its bundle and its file. The records of what is taken away go last of all, when nothing can
+    fail any more. What a stopped program leaves is therefore a new record over the old file or without one, or a record
+    whose file is gone; a bundle always has its record. Since a record can be found over the old file, one from
+    RadioReference is refused over a file whose record is not from there, and a file without a record is never replaced
+    or taken away.
+  - Undoing (`entry_undo()`) goes the other way: file, bundle, and last `record_settle()`. A record with a system id is
+    left only beside a file that is certain to be its import's; the user's own does no harm beside any, and is put back,
+    so that a bundle keeps its record. Neither what was taken away nor a file
+    of the user's own that was replaced comes back beside a record of somebody else, and a
+    new bundle with somebody else's file in it stays. Nothing of this is taken for done: `change_judge()` looks at every
+    place again, and unless all are certain to be as they were the change's folder stays whole, with a `keep`, and is
+    named to the user. That file is made ready (`keep.new`) before the first move, since the disk can be full later. A
+    place behind a folder that became a link counts as one that nobody can tell. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out; a
+    new one needs a row.
+  - Whether something is still the file it was is told by its object, size and time (`dsd_file_mark_t`), never by
+    reading it.
+  - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is
+    undone), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE[_CXX]`.
+
   `include/dsd-neo/app_control/crc_policy_view.h` and `src/app_control/crc_policy_view.c` report Relaxed CRC (`-F`) as
   one setting: `dsd_app_crc_policy_view()` gives the configured value (`dsd_scan_mode_configured_relaxed_crc()`: the
   scope's configured baseline while a scan scope is live, else `dsd_opts`), the value in force, and `row_override`

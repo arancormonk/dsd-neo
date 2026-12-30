@@ -555,6 +555,11 @@ dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
     return 0;
 }
 
+int
+dsd_move_over(const char* from, const char* to) {
+    return dsd_move_source_check(from, DSD_PATH_TYPE_FILE) == 0 ? dsd_replace_rename(from, to) : -1;
+}
+
 dsd_replace_status
 dsd_replace_file_with_temp_report(const char* tmp_path, const char* final_path, dsd_replace_error* error) {
     dsd_replace_status status = DSD_REPLACE_SYNCED;
@@ -635,6 +640,20 @@ dsd_rename_noreplace_by_link(const char* from, const char* to, int* out_source_l
     return dsd_rename_noreplace_by_reservation(from, to);
 }
 
+#if (defined(__linux__) && defined(SYS_renameat2)) || (defined(__APPLE__) && defined(RENAME_EXCL))
+#define DSD_HAS_RENAME_NOREPLACE 1
+
+/* The system's own rename that spares what is at @p to: 0, or -1 with errno set. */
+static int
+dsd_rename_noreplace_by_system(const char* from, const char* to) {
+#if defined(__linux__)
+    return syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, (unsigned int)RENAME_NOREPLACE) == 0 ? 0 : -1;
+#else
+    return renamex_np(from, to, RENAME_EXCL) == 0 ? 0 : -1;
+#endif
+}
+#endif
+
 int
 dsd_rename_noreplace(const char* from, const char* to, int* out_source_left) {
     if (out_source_left) {
@@ -648,15 +667,8 @@ dsd_rename_noreplace(const char* from, const char* to, int* out_source_left) {
         errno = EISDIR;
         return -1;
     }
-#if defined(__linux__) && defined(SYS_renameat2)
-    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, (unsigned int)RENAME_NOREPLACE) == 0) {
-        return 0;
-    }
-    if (!dsd_rename_unsupported_errno(errno)) {
-        return -1;
-    }
-#elif defined(__APPLE__) && defined(RENAME_EXCL)
-    if (renamex_np(from, to, RENAME_EXCL) == 0) {
+#if defined(DSD_HAS_RENAME_NOREPLACE)
+    if (dsd_rename_noreplace_by_system(from, to) == 0) {
         return 0;
     }
     if (!dsd_rename_unsupported_errno(errno)) {
@@ -664,6 +676,39 @@ dsd_rename_noreplace(const char* from, const char* to, int* out_source_left) {
     }
 #endif
     return dsd_rename_noreplace_by_link(from, to, out_source_left);
+}
+
+int
+dsd_move_to_free_by_look(const char* from, const char* to, dsd_path_type type) {
+    if (dsd_move_source_check(from, type) != 0) {
+        return -1;
+    }
+    const int there = dsd_path_type_nofollow(to, NULL);
+    if (there != 0) {
+        errno = there > 0 ? EEXIST : errno;
+        return -1;
+    }
+    return rename(from, to) == 0 ? 0 : -1;
+}
+
+int
+dsd_move_to_free(const char* from, const char* to, dsd_path_type type) {
+    if (!to || to[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+#if defined(DSD_HAS_RENAME_NOREPLACE)
+    if (dsd_move_source_check(from, type) != 0) {
+        return -1;
+    }
+    if (dsd_rename_noreplace_by_system(from, to) == 0) {
+        return 0;
+    }
+    if (!dsd_rename_unsupported_errno(errno)) {
+        return -1;
+    }
+#endif
+    return dsd_move_to_free_by_look(from, to, type);
 }
 
 int
@@ -837,6 +882,12 @@ dsd_dir_entry_is_regular_file(const char* dir, const char* name) {
 }
 
 static int
+dsd_dir_entry_is_any(const char* dir, const char* name) {
+    (void)dir;
+    return strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
+}
+
+static int
 dsd_dir_entry_is_folder(const char* dir, const char* name) {
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
         return 0;
@@ -893,6 +944,11 @@ dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
 }
 
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
+
+int
+dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
+    return dsd_dir_walk(dir, dsd_dir_entry_is_any, cb, user);
+}
 
 int
 dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user) {

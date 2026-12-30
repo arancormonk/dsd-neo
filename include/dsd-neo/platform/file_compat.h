@@ -305,6 +305,13 @@ dsd_replace_status dsd_replace_file_with_temp_report(const char* tmp_path, const
 int dsd_rename_noreplace(const char* from, const char* to, int* out_source_left);
 
 /**
+ * @brief Rename @p from over @p to as dsd_replace_file_with_temp() does, without the sync of the folder: for one who
+ * moves many files and syncs each folder once at the end (dsd_fsync_parent_dir()).
+ * @return 0, or -1 with errno set.
+ */
+int dsd_move_over(const char* from, const char* to);
+
+/**
  * @brief Give the file at @p existing a second name, @p new_path (a hard link): link() on POSIX, CreateHardLink() on
  * Windows.
  *
@@ -355,6 +362,23 @@ typedef enum {
  * @return As dsd_path_exists_nofollow(), with the same errno.
  */
 int dsd_path_type_nofollow(const char* path, dsd_path_type* out_type);
+
+/**
+ * @brief Rename @p from, a file or a whole folder, to @p to if nothing is there, without making anything there first
+ * and without a sync.
+ *
+ * Unlike dsd_rename_noreplace() it moves folders, and never leaves an empty file behind if the program is stopped.
+ * Where the file system has no rename that spares what is there, @p to is looked at right before a plain one: only what
+ * another program puts there in between is replaced then. Never copies: another volume is EXDEV. On Windows one UTF-8
+ * name and one in the ANSI code page have no call that reads both, and are refused (EINVAL), here and by
+ * dsd_move_over().
+ *
+ * @param type What @p from has to be: DSD_PATH_TYPE_DIR for a folder, DSD_PATH_TYPE_FILE for anything else (ENOTDIR,
+ *             EISDIR).
+ * @return 0; -1 with errno set and both names as they were (EEXIST when something is at @p to, ENOENT when nothing is
+ *         at @p from).
+ */
+int dsd_move_to_free(const char* from, const char* to, dsd_path_type type);
 
 /**
  * @brief The absolute, canonical path of an existing file or folder.
@@ -642,6 +666,27 @@ int dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user);
 
 /** @brief dsd_dir_list() for the folders in @p dir, without "." and ".." and without links to folders. */
 int dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user);
+
+/** @brief dsd_dir_list() with every name in @p dir but "." and "..", whatever it is of: nothing is left out in silence.
+ * On Windows a name without a UTF-8 form is an error in a folder that is named in UTF-8 (EILSEQ). */
+int dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user);
+
+/**
+ * @brief Remove the folder @p path with all that is in it.
+ *
+ * For a folder only this program puts things into. A link is refused (ENOTDIR), a path that ends in "." or ".." too
+ * (EINVAL), and one inside stays, and with it the folders above it (ELOOP), as do more than 16 folders in each other.
+ * What cannot be told what it is, or has too long a path, is an error. What went before that is gone.
+ * @return 0 when it is gone, -1 with errno set.
+ */
+int dsd_remove_tree(const char* path);
+
+/**
+ * @brief Sync all files and folders in the folder @p path, and itself. Folders are synced as dsd_fsync_parent_dir()
+ * does.
+ * @return 0, or -1 with errno set as for dsd_remove_tree(), and when a file could not be synced.
+ */
+int dsd_sync_tree(const char* path);
 
 /**
  * @brief Read from a file descriptor.
