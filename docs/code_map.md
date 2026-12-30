@@ -11083,8 +11083,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     name, or a folder that is held or gone, ends the search with its own answer.
   - A folder is the thing on the disk, not its name (`dsd_file_object_t`): it is looked at before it is locked, and its
     name has to lead to it still after the lock was taken, before `folder.json` is put in place and after that. What was
-    made for a start that got nothing is taken back by `NewFolder`, which removes the lock file only while it holds it
-    or where locks do not work; when somebody else has it, the folder stays.
+    made for a start that got nothing is taken back by `NewFolder` when it is certain that it is that folder and that
+    nobody else has its lock. In doubt it stays, belongs to nobody, and its number is passed over.
   - `recordings.lock` in the folder is the hold between programs (`<dsd-neo/platform/file_lock.h>`). A list of this
     program's holds, by what they are on the disk, is the hold within it: without locks (`DSD_APP_RECORDING_UNLOCKED`)
     that is all there is, and a second program is given the same folder and journal, as before. Trap: a child made by

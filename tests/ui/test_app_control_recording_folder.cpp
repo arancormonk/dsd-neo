@@ -632,7 +632,7 @@ case_no_locks() {
     return 0;
 }
 
-/* Every failure ends the search with its answer, no other number is tried, and nothing is left. */
+/* Every failure ends the search with its answer, and no other number is tried. */
 StepFate
 fail_step(FileStep step, const char* /*path*/) {
     static const char* const kSteps[] = {"stage", "write", "sync", "close", "replace"};
@@ -661,12 +661,14 @@ expect_failure(int error, Answer answer, Answer lock_answer) {
     host_fail_locks(error);
     for (const bool there : {false, true}) {
         if (there) {
+            host_remove(at(kFirst).c_str());
             make(kFirst, marker("Site A"));
         }
         host_fail_mkdir(-1, 0);
         const Start start;
         CHECK(start.answer == lock_answer && start.error == error && host_mkdirs() == (there ? 0 : 1));
-        CHECK(folders() == (there ? Names({kFirst}) : Names()));
+        /* A new folder goes where no lock works. In doubt it stays: somebody else may have the lock file in it. */
+        CHECK(folders() == (there || error != EIO ? Names({kFirst}) : Names()));
         host_fail_mkdir(0, 0);
     }
     host_fail_locks(0);
@@ -811,6 +813,21 @@ case_taken_back() {
     CHECK(files_in(kFirst) == Names({"recordings.lock"}));
     dsd_file_lock_release(g_other);
     CHECK(Start().folder == "Site A (0a0b0c0d) 2");
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* The new folder is moved away while its folder.json is written, and an empty one is there: that is not removed. */
+    dsd_library::step_hook_for_test([](FileStep step, const char* /*path*/) {
+        if (step == FileStep::Close) {
+            dsd_library::step_hook_for_test(nullptr);
+            CHECK(std::rename(at("Site C (third)").c_str(), at("moved").c_str()) == 0);
+            CHECK(dsd_mkdir(at("Site C (third)").c_str(), 0700) == 0);
+        }
+        return StepFate::Go;
+    });
+    CHECK(Start("Site C", "third").answer == DSD_APP_RECORDING_FAILED);
+    CHECK(is_there(at("Site C (third)")) && is_there(at("moved/recordings.lock")));
+    host_remove(at("Site C (third)").c_str());
+    host_remove(at("moved").c_str());
+#endif
     /* Too little memory half way. */
     dsd_library::step_hook_for_test(
         [](FileStep /*step*/, const char* /*path*/) -> StepFate { throw std::bad_alloc(); });
@@ -850,6 +867,11 @@ case_texts() {
         host_remove(at("Explore").c_str());
     }
     CHECK(Start("Site B", "\xEF\xBF\xBD").folder == "Site B (\xEF\xBF\xBD)");
+    /* A name that begins with a mark: the dot before it is cut off. */
+    {
+        const std::string marked = Start(".\xEF\xBB\xBFZ", "marked").folder;
+        CHECK(marked == "\xEF\xBB\xBFZ (marked)" && Start(".\xEF\xBB\xBFZ", "marked").folder == marked);
+    }
 #if defined(__linux__)
     make("A \xFF", marker("Site A"));
     CHECK(Start().folder == kFirst);
@@ -874,8 +896,9 @@ case_links() {
         CHECK(start.answer == DSD_APP_RECORDING_LINK && start.error == ELOOP);
     }
     CHECK(folders() == Names({"none"}) && !is_there(elsewhere + "/recordings.lock"));
-    /* It became one after it was listed. */
     host_remove(at(kFirst).c_str());
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* It became one after it was listed. Windows moves no folder with an open file in it, which its folder.json is then. */
     make(kFirst, marker("Site A"));
     make("Site A (0a0b0c0d) 2", marker("Site A"));
     static std::string to;
@@ -889,6 +912,9 @@ case_links() {
     CHECK(Start().folder == "Site A (0a0b0c0d) 2" && !is_there(elsewhere + "/recordings.lock"));
     host_remove(at("moved").c_str());
     host_remove(at("Site A (0a0b0c0d) 2").c_str());
+#else
+    CHECK(host_link(elsewhere.c_str(), at(kFirst).c_str(), 1) == 1);
+#endif
     dsd_app_recording_hold* hold = nullptr;
     CHECK(dsd_app_recording_folder_hold(at(kFirst).c_str(), &hold) == DSD_APP_RECORDING_LINK && hold == nullptr);
     CHECK(!is_there(elsewhere + "/recordings.lock"));

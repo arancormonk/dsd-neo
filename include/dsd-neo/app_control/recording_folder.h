@@ -70,8 +70,9 @@ int dsd_app_recording_root(char* out, size_t out_size);
  *
  * The first of the owner's folders, in order of name, that nobody holds; each is tried once. Else a new one: the first
  * number whose name is free. Only a name that is taken leads to the next number, and only a folder that is held, or not
- * there any more, to the owner's next: every other failure ends the search. What was made for it is removed again,
- * unless somebody else holds it by then.
+ * there any more, to the owner's next: every other failure ends the search. A new folder is removed again then when it is
+ * certain that nobody else has it; else it stays, belongs to nobody, and its number is passed over. A root that was made
+ * stays, and so does the lock file in a folder that was there.
  *
  * A folder counts as the owner's by the uid in its folder.json alone. One whose folder.json is missing, damaged, cannot
  * be read or names somebody else is nobody's: it is left as it is, and its name is taken. A folder whose own name is no
@@ -82,7 +83,8 @@ int dsd_app_recording_root(char* out, size_t out_size);
  *
  * @param root  dsd_app_recording_root(). Made, with the folders above it, when it is missing.
  * @param kind  "saved" or "scan"; anything else, or an empty @p uid, is "Explore".
- * @param uid   Whose the folder is. One that is no UTF-8 is refused (EINVAL).
+ * @param uid   Whose the folder is. For "saved" and "scan", one that is no UTF-8 or begins with a byte order mark is
+ *              refused (EINVAL).
  * @param name  What the user calls it: the start of a new folder's name.
  * @param hold  Receives the hold; NULL without one.
  * @return DSD_APP_RECORDING_LOCKED or DSD_APP_RECORDING_UNLOCKED with a hold; else why there is none, and the log says

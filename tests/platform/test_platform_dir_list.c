@@ -178,9 +178,12 @@ expect_lists_folders(void) {
 }
 
 #if DSD_PLATFORM_WIN_NATIVE
-/* The same in a folder whose name is in the ANSI code page and no UTF-8, where there can be one. */
+/* The same in a folder whose name is in the ANSI code page and no UTF-8, on the page where that byte is a letter. */
 static int
 expect_lists_folders_ansi(void) {
+    if (GetACP() != 1252U) {
+        return 0;
+    }
     static const char* const leaves[] = {"\xE9", "\xE9\\folder", "\xE9\\link"};
     char scratch[DSD_TEST_PATH_MAX];
     char paths[3][DSD_TEST_PATH_MAX];
