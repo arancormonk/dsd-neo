@@ -5384,12 +5384,12 @@ suite runs under this compiler.
   - `dsd_json_parse()` reads the control API's untrusted requests: a tree of its own allocations, wiped when freed,
     at most 4,096 nodes and 32 levels, no NUL in a string. It keeps equal names and finds the first, reads half a
     surrogate pair as U+FFFD, and converts numbers with `strtod()`, so it needs `LC_NUMERIC` "C".
-  - `dsd_json_scan()` is for larger texts whose values must survive as they stand; nothing calls it yet. It takes a
-    length and its caller's limits (bytes, nodes, depth) and returns one array of `dsd_json_span_node`: type, start and
-    end of each value and of a member's name, in text order. It decodes nothing, so an escaped NUL, half a surrogate
-    pair and a number of any length are no errors; it skips one byte order mark. An error is a grammar error with its
-    place, a limit, missing memory or a missing argument. It does not recurse: an open container's own node remembers
-    the one around it.
+  - `dsd_json_scan()` is for larger texts whose values must survive as they stand; `src/app_control/library` reads
+    stored records with it. It takes a length and its caller's limits (bytes, nodes, depth) and returns one array of
+    `dsd_json_span_node`: type, start and end of each value and of a member's name, in text order. It decodes nothing,
+    so an escaped NUL, half a surrogate pair and a number of any length are no errors; it skips one byte order mark. An
+    error is a grammar error with its place, a limit, missing memory or a missing argument. It does not recurse: an open
+    container's own node remembers the one around it.
   - All members are reported, equal names too. `dsd_json_span_member()` finds the last with a name, which is the one Qt
     keeps; `dsd_json_span_name_is()` compares by decoded value, so `"\u0075id"` is `uid`.
   - Both use the same functions for white space, numbers, words, escapes and UTF-8. Only the layout of objects and
@@ -10871,7 +10871,44 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `APP_CONTROL_SCAN_TARGETS` (fixed rows and refusals, and the key switches of the table against the engine's option
     parser) and `UI_QT_SCAN_TARGETS_DIFFERENTIAL` (the target file, warnings, refusals, paths and frequencies, and the
     protocol table, each against the window's own, over known lists, every type of value and random lists).
-- Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`
+- Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
+  terminal will share: saved systems, scan lists and settings, in the JSON the window writes. Without Qt, the engine or
+  a file: so far it takes stored records apart and reads, compares and settles saved systems. Nothing uses it yet, and
+  the window still reads its files itself.
+  - `include/dsd-neo/app_control/stored_record.h` (C++ only, standard library only): a `Row` keeps each field of a
+    record as its JSON text, in storage that is wiped when it is freed (`Json`). `split_rows()` takes a file apart and
+    `join_rows()` writes it byte for byte as the window does. `read_system()` makes a plain struct of a whole record,
+    `system_input()` the session plan's input of that. Too little memory is `CannotRead` from `split_rows()` and
+    `std::bad_alloc` from all else, never an empty object. The limits on a file hold for what comes from outside and for
+    the file as it would be written, not for a value that is read again.
+  - `stored_json.{h,cpp}`: values. A text goes straight to UTF-16, so a NUL and half of a surrogate pair survive. A
+    whole number stays whole up to 64 bits however it is written ("1.0", "1e3"). A `Json` always has the one spelling
+    that `split_rows()` gives it: two values are equal when their bytes are. A byte order mark at the start of a text
+    goes when the text comes from a file and has no escape, as Qt drops it there, but not when a `Json` is read again.
+  - `record_table.h`: a table with a line for each field: its key, its member, how it is read and compared, its group,
+    what else it clashes with (`fields_clash()`), and whether a message may show it. A field that is an object also says
+    which members it knows; the others are compared by their text. A new field needs its member, its line and, if a
+    start needs it, its line in `system_input()`. What can hold an option, a password or the query of an address is not
+    shown: the decode flag, hosts and paths.
+  - `stored_system.cpp`: the table and the rules of single fields. They follow `SavedSystemsModel::load()`, so a change
+    of a stored field there belongs here too. A value that is not of its field's type is read by the one rule at the top
+    of `stored_record.h`, whatever the Qt version does; the few values where Qt differs are in
+    `check_known_differences()` of the test.
+  - `record_compare.cpp`: `differing_fields()` compares what the readers make of two whole records, `settle()` makes an
+    edited record ready to be saved. Trap: fields hang on each other (a key's kind stored as 0, the site's fields
+    without a site, a position's halves, radio settings under another mode). Where an edit changes one, `settle()`
+    writes what the other meant before or means now, or an old value comes back with a later edit. Members nobody knows
+    stay in an object that an edit replaces, but not in the radio settings, because a start refuses them. A place that
+    is imported again with ids alone gets its names and states from the caller, as in
+    `SavedSystemsModel::fillPlaceNames()`.
+  - The grammar is `dsd_json_scan()`'s, which is strict. `QJsonDocument` also reads unknown escapes (`\x`), raw control
+    characters in a text, `1.` and `.5`. The window never writes them, but a file edited by hand can hold them: here it
+    is `Damaged`, without rows.
+  - Tests: `APP_CONTROL_STORED_RECORD` (fixed examples, no Qt), `UI_QT_STORED_RECORD` (the same JSON text through the
+    window's models and through the library: fields, builder input, arguments, which fields differ in two records, what
+    an edit saves, the file byte for byte), `HEADERS_PUBLIC_APP_CONTROL_STORED_RECORD_CXX`.
+- Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`,
+  `src/app_control/library/CMakeLists.txt`
 
 ## API
 

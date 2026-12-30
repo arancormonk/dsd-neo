@@ -1,0 +1,23 @@
+# The saved systems, scan lists and settings that the programs share, without Qt and without the engine.
+add_library(dsd-neo_library STATIC)
+
+target_sources(
+    dsd-neo_library
+    PRIVATE record_compare.cpp stored_json.cpp stored_system.cpp
+)
+
+target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)
+
+target_link_libraries(
+    dsd-neo_library
+    PUBLIC dsd-neo_session_plan
+    PRIVATE dsd-neo_core dsd-neo_platform dsd-neo_warnings
+)
+
+# A stored number that is infinite or too small to tell from zero is none: IEEE semantics even when the global fast-math
+# option is on.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(dsd-neo_library PRIVATE -fno-fast-math)
+elseif(MSVC)
+    target_compile_options(dsd-neo_library PRIVATE /fp:precise)
+endif()

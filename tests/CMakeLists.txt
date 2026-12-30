@@ -1845,6 +1845,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/session_plan.h
   CXX
 )
+# The saved systems, scan lists and settings as they are stored. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_stored_record_cxx
+  HEADERS_PUBLIC_APP_CONTROL_STORED_RECORD_CXX
+  dsd-neo/app_control/stored_record.h
+  CXX
+)
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX
@@ -5049,6 +5056,28 @@ add_test(
     COMMAND dsd-neo_test_app_control_scan_targets
 )
 
+# The library's stored records: read, compared and made ready to be saved. Compiles json.c itself, with the test hooks,
+# for a scan that gets no memory.
+add_executable(
+    dsd-neo_test_app_control_stored_record
+    ui/test_app_control_stored_record.cpp
+    ui/test_app_control_stored_record_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/util/json.c
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_stored_record
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+dsd_neo_test_ieee_semantics(dsd-neo_test_app_control_stored_record)
+target_link_libraries(
+    dsd-neo_test_app_control_stored_record
+    PRIVATE dsd-neo_library
+)
+add_test(
+    NAME APP_CONTROL_STORED_RECORD
+    COMMAND dsd-neo_test_app_control_stored_record
+)
+
 if(DSD_ENABLE_TERMINAL_UI)
     add_executable(
         dsd-neo_test_ui_ncurses_trunk_display_helpers
@@ -6900,6 +6929,47 @@ if(DSD_ENABLE_QT_UI)
     )
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_input)
     add_test(NAME UI_QT_SESSION_INPUT COMMAND dsd-neo_test_ui_qt_session_input)
+
+    # The library's readers of stored records against the window's own models: the same JSON text through both.
+    add_executable(
+        dsd-neo_test_ui_qt_stored_record
+        ui/test_ui_qt_stored_record.cpp
+        ui/stored_record_cases.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_stored_record
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_stored_record
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            dsd-neo_runtime
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_stored_record
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_stored_record
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_stored_record)
+    add_test(NAME UI_QT_STORED_RECORD COMMAND dsd-neo_test_ui_qt_stored_record)
 
     # WP-S1: pure scan-list preservation and token screening.
     add_executable(
