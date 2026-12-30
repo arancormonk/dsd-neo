@@ -10600,10 +10600,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     or taken away.
   - Undoing (`entry_undo()`) goes the other way: file, bundle, and last `record_settle()`. A record with a system id is
     left only beside a file that is certain to be its import's; the user's own does no harm beside any, and is put back,
-    so that a bundle keeps its record. What was taken away does not come back beside another record than its own, and a
+    so that a bundle keeps its record. Neither what was taken away nor a file
+    of the user's own that was replaced comes back beside a record of somebody else, and a
     new bundle with somebody else's file in it stays. Nothing of this is taken for done: `change_judge()` looks at every
     place again, and unless all are certain to be as they were the change's folder stays whole, with a `keep`, and is
-    named to the user. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out; a
+    named to the user. That file is made ready (`keep.new`) before the first move, since the disk can be full later. A
+    place behind a folder that became a link counts as one that nobody can tell. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out; a
     new one needs a row.
   - Whether something is still the file it was is told by its object, size and time (`dsd_file_mark_t`), never by
     reading it.

@@ -19,6 +19,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <errno.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "file_system_probe.h"
@@ -222,6 +223,43 @@ case_overlaps(void) {
     return 0;
 }
 
+#ifndef _WIN32
+/* The folder of the first import is moved away, and a link to another folder is there, when the last one is reached. */
+static dsd_app_import_fate
+folder_becomes_link(dsd_app_import_step step, const char* from, const char* to) {
+    (void)from;
+    if (step != DSD_APP_IMPORT_STEP_MOVE || !ends_in(to, "next.csv")) {
+        return DSD_APP_IMPORT_STEP_GO;
+    }
+    assert(rename(here("imports/sub"), here("imports/moved")) == 0);
+    assert(dsd_test_make_link(beside("elsewhere"), here("imports/sub"), 1));
+    errno = EACCES;
+    return DSD_APP_IMPORT_STEP_FAIL;
+}
+
+/* Nothing is put back through it, and nothing is taken for certain. */
+static void
+folder_moved_away(void) {
+    const char* path = here("imports/sub/a.csv");
+    dsd_app_import_left left;
+    put_import(path, "old\n", RECORD_OLD);
+    const dsd_app_import_seen seen = seen_at(path);
+    dsd_app_import_change* change = begun();
+    assert(put_in(change, path, &seen, "new\n", RECORD_NEW, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+    put_next(change);
+    dsd_app_import_change_steps_for_test(folder_becomes_link);
+    assert(dsd_app_import_commit(change, &left) == DSD_APP_IMPORT_CHANGE_FAILED);
+    dsd_app_import_change_free(change);
+    dsd_app_import_change_steps_for_test(NULL);
+    assert(!is_there(beside("elsewhere/a.csv")) && !is_there(beside("elsewhere/a.csv.rr")));
+    assert(left.count == 2U && left.untold && kept_is(&left, "0.old", "old\n"));
+    managed_link_remove(here("imports/sub"));
+    clear_import(here("imports/moved/a.csv"));
+    assert(dsd_remove_tree(here("imports/moved")) == 0);
+    make_folder(here("imports/sub"));
+}
+#endif
+
 /* A way to the imports through a link outside: what counts is the place it led to when it was given. */
 int
 case_moved_away(void) {
@@ -246,6 +284,7 @@ case_moved_away(void) {
     assert(dsd_test_make_link(beside("elsewhere"), way, 1));
     assert(finish(change) == DSD_APP_IMPORT_CHANGE_DONE && import_is(here("imports/sub/a.csv"), "x", RECORD_OWN));
     clear_import(here("imports/sub/a.csv"));
+    folder_moved_away();
 #endif
     managed_link_remove(way);
     assert(!is_there(beside("elsewhere/a.csv")));
@@ -369,8 +408,8 @@ case_literal_record(void) {
 
 /* ---- an import that lies in its new bundle ---- */
 
-/* Somebody replaces it, or its record, or removes it, before a failure is undone: the bundle stays, and all of it is
-   said. */
+/* Somebody replaces it, or its record, before a failure is undone: the bundle stays, and all of it is said. One in which
+   something is only gone is taken back. */
 int
 case_whole_touched(void) {
     static const struct {
@@ -378,7 +417,8 @@ case_whole_touched(void) {
         const char* text;
     } k_ways[] = {{"imports/bundles/b1/main.csv", "mine\n"},
                   {"imports/bundles/b1/main.csv.rr", "sid = 0\nname = mine\n"},
-                  {"imports/bundles/b1/main.csv", NULL}};
+                  {"imports/bundles/b1/main.csv", NULL},
+                  {"imports/bundles/b1/main.csv.rr", NULL}};
 
     const char* bundle = here("imports/bundles/b1");
     const dsd_app_import_seen none = nothing_seen();
@@ -392,10 +432,12 @@ case_whole_touched(void) {
                == DSD_APP_IMPORT_CHANGE_DONE);
         at_move_to("next.csv", here(k_ways[i].name), k_ways[i].text, 1);
         fail_and_end(change, &left);
-        assert(left.count == (k_ways[i].text != NULL ? 3U : 2U) && is_there(bundle)
-               && is_there(here("imports/bundles/b1/main.csv.rr")));
-        assert(k_ways[i].text != NULL ? file_is(here(k_ways[i].name), k_ways[i].text)
-                                      : !is_there(here(k_ways[i].name)));
+        if (k_ways[i].text == NULL) {
+            assert(left.count == 0U && !is_there(bundle));
+            continue;
+        }
+        assert(left.count == 3U && is_there(bundle) && is_there(here("imports/bundles/b1/main.csv.rr")));
+        assert(file_is(here(k_ways[i].name), k_ways[i].text));
         assert(dsd_remove_tree(here("imports/.staging")) == 0 && dsd_remove_tree(bundle) == 0);
     }
     return 0;
@@ -447,8 +489,9 @@ case_bundle_synced(void) {
             assert(failed && !is_there(bundle));
         } else {
             assert(dsd_app_import_commit(change, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
-            /* Three files, two folders, and the folders of the bundle and of the bundles. */
-            assert(syncs_since(0) == 7 && file_is(here("imports/bundles/b1/r1/keys.csv"), "keys\n"));
+            /* Three files, the one that would keep the change's folder, two folders, and the folders of the bundle and of
+               the bundles. */
+            assert(syncs_since(0) == 8 && file_is(here("imports/bundles/b1/r1/keys.csv"), "keys\n"));
             assert(dsd_remove_tree(bundle) == 0);
         }
         dsd_app_import_change_free(change);
@@ -687,6 +730,27 @@ case_record_replaced(void) {
         assert(left.count == 3U && kept_is(&left, "0.old", "mine\n"));
         clear_import(path);
     }
+
+    /* One that was replaced does not come back beside it either. */
+    put_import(path, "mine\n", RECORD_OWN_OLD);
+    dsd_app_import_seen seen = seen_at(path);
+    dsd_app_import_change* change = begun();
+    assert(put_in(change, path, &seen, "newer\n", RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+    put_next(change);
+    at_move_to("next.csv", here("imports/a.csv.rr"), RECORD_OLD, 1);
+    fail_and_end(change, &left);
+    assert(import_is(path, "newer\n", RECORD_OLD) && left.count == 2U && kept_is(&left, "0.old", "mine\n"));
+    clear_import(path);
+
+    /* Nothing from RadioReference has a bundle, so none goes with it. */
+    put_import(path, "old\n", RECORD_OLD);
+    make_folder(bundle);
+    seen = seen_with(path, bundle);
+    change = begun();
+    assert(dsd_app_import_take_away(change, path, &seen, bundle) == DSD_APP_IMPORT_CHANGE_FAILED);
+    dsd_app_import_change_free(change);
+    assert(import_is(path, "old\n", RECORD_OLD) && is_there(bundle));
+    clear_import(path);
     return 0;
 }
 

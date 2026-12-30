@@ -108,8 +108,9 @@ int dsd_app_import_bundle_dir(const dsd_app_import_change* change, char* out, si
 /**
  * @brief Take the import @p path away with its record, and with the folder @p bundle, NULL for none.
  *
- * What is gone already is taken as done: @p seen without a file is a record that was left, whose bundle goes too. A
- * file without a record is the user's own and refused.
+ * One from RadioReference has no bundle, and none is taken away with it. What is gone already is taken as done: @p seen
+ * without a file is a record that was left, whose bundle goes too. A file without a record is the user's own and
+ * refused.
  * @return As dsd_app_import_put().
  */
 dsd_app_import_outcome dsd_app_import_take_away(dsd_app_import_change* change, const char* path,
