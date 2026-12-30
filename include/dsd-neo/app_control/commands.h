@@ -22,8 +22,8 @@
 
 /** Command identifiers used by the async UI command queue. While MBE files play (-r) the decoder takes only quit, mute,
  * the output gains, the status line's clear, the autosave's file, the runtime config, the deletion of a stored import
- * and the display toggles, and
- * refuses every other command, a new one included (k_playback_command_ids, app_command_queue.c). */
+ * and the display toggles, and refuses every other command, a new one included (k_playback_command_ids,
+ * app_command_queue.c). */
 enum dsd_app_command_id {
     DSD_APP_CMD_TOGGLE_MUTE = 1,
     DSD_APP_CMD_TOGGLE_COMPACT = 2,
@@ -1017,14 +1017,15 @@ typedef enum {
 } dsd_app_import_delete_code;
 
 typedef struct {
-    uint32_t request; /**< dsd_app_import_delete_payload::request */
-    int32_t code;     /**< dsd_app_import_delete_code */
+    uint32_t request;                          /**< dsd_app_import_delete_payload::request */
+    int32_t code;                              /**< dsd_app_import_delete_code */
+    char text[DSD_APP_IMPORT_DELETE_TEXT_MAX]; /**< what became of it, as a sentence for the user */
 } dsd_app_import_delete_result;
 
 /** Submit DSD_APP_CMD_IMPORT_DELETE: the decoder's thread, after what was queued before, sees what the session uses and
- * deletes or refuses, and says so in its message (dsd_state::ui_msg). Every request the queue took gets a result.
- * Rejected without a session, while one begins or ends, and while the queue is full, which throws no other command out:
- * nothing is deleted then, by anyone. A request belongs to the session that runs now. */
+ * deletes or refuses. Every request the queue took gets a result, whose sentence is shown nowhere else. Rejected
+ * without a session, while one begins or ends, while an earlier one waits or runs, and while the queue is full, which
+ * throws no other command out: nothing is deleted then, by anyone. A request belongs to the session that runs now. */
 int dsd_app_command_import_delete(const dsd_app_import_delete_payload* payload);
 /** Copy the newest result of a DSD_APP_CMD_IMPORT_DELETE. Returns 1 if there is one, 0 otherwise (out is zeroed). */
 int dsd_app_import_delete_result_get(dsd_app_import_delete_result* out);

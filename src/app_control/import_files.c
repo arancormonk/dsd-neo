@@ -31,9 +31,22 @@ typedef struct {
     const char* dir;
     dsd_app_import_visit_fn visit;
     void* user;
+    dsd_app_import_marks marks;
     char path[DSD_APP_IMPORT_PATH_MAX]; /* the entry's path, one buffer for the whole walk */
     dsd_rr_provenance prov;             /* its sidecar, likewise */
 } import_list_ctx;
+
+/* Look which files the CSV @p path and its sidecar are. */
+static void
+import_marks_read(const char* path, dsd_app_import_marks* marks) {
+    char side[DSD_APP_IMPORT_PATH_MAX + 4];
+    const int n = DSD_SNPRINTF(side, sizeof side, "%s.rr", path);
+    DSD_MEMSET(marks, 0, sizeof *marks);
+    if (n > 0 && (size_t)n < sizeof side) {
+        (void)dsd_path_file_mark(path, &marks->csv);
+        (void)dsd_path_file_mark(side, &marks->sidecar);
+    }
+}
 
 /* dsd_dir_list() callback: every ".csv" with a readable sidecar goes to the visitor. */
 static int
@@ -48,10 +61,11 @@ import_list_entry(const char* name, void* user) {
         return 0; /* a truncated path would name a different file */
     }
     DSD_MEMSET(&ctx->prov, 0, sizeof ctx->prov);
+    import_marks_read(ctx->path, &ctx->marks); /* first: what is replaced while it is read shows later */
     if (dsd_rr_provenance_read(ctx->path, &ctx->prov) != 0) {
         return 0; /* no sidecar: not a managed import */
     }
-    return ctx->visit(ctx->path, name, &ctx->prov, ctx->user);
+    return ctx->visit(ctx->path, name, &ctx->prov, &ctx->marks, ctx->user);
 }
 
 int
@@ -139,55 +153,27 @@ dsd_app_import_remove(const char* csv_path) {
 #define IMPORT_DELETE_NAME_MAX       28
 #define IMPORT_DELETE_SHORT_NAME_MAX 18
 
-static int
-import_delete_half_fill(const char* path, dsd_app_import_delete_half* half) {
-    char side[DSD_APP_IMPORT_PATH_MAX + 4];
-    if (path == NULL) {
-        return 0;
-    }
-    const int n = DSD_SNPRINTF(half->path, sizeof half->path, "%s", path);
-    if (n < 0 || (size_t)n >= sizeof half->path) {
-        return -1; /* a shortened path would name a different file */
-    }
-    (void)DSD_SNPRINTF(side, sizeof side, "%s.rr", path);
-    (void)dsd_path_file_mark(path, &half->csv);
-    (void)dsd_path_file_mark(side, &half->sidecar);
-    return 0;
-}
-
-int
-dsd_app_import_delete_fill(const char* name, const char* group_path, const char* chan_path,
-                           dsd_app_import_delete_payload* out) {
-    DSD_MEMSET(out, 0, sizeof *out);
-    (void)DSD_SNPRINTF(out->name, sizeof out->name, "%s", name);
-    if (import_delete_half_fill(group_path, &out->group) == 0 && import_delete_half_fill(chan_path, &out->chan) == 0) {
-        return 0;
-    }
-    DSD_MEMSET(&out->group, 0, sizeof out->group);
-    DSD_MEMSET(&out->chan, 0, sizeof out->chan);
-    return -1;
-}
-
-/* Whether @p path has another regular file than @p seen says, or one where none was: an import made since. One that is
-   gone is not, nor is what is no regular file, which is told from its removal. */
+/* Whether @p path is not what @p seen says: another regular file, one where none was, or something no look can tell to
+   be a file (a link, a folder, an error). Not being there any more is no change: there is nothing to lose. */
 static int
 import_changed_since(const char* path, const dsd_file_mark_t* seen) {
     dsd_file_mark_t now;
-    return dsd_path_file_mark(path, &now) == 0 && !dsd_file_mark_same(&now, seen);
+    errno = 0;
+    if (dsd_path_file_mark(path, &now) != 0) {
+        return errno != ENOENT && errno != ENOTDIR;
+    }
+    return !dsd_file_mark_same(&now, seen);
 }
 
 static int
 import_half_changed(const dsd_app_import_delete_half* half) {
     char side[DSD_APP_IMPORT_PATH_MAX + 4];
-    if (half->path[0] == '\0') {
-        return 0;
-    }
     (void)DSD_SNPRINTF(side, sizeof side, "%s.rr", half->path);
-    return import_changed_since(half->path, &half->csv) || import_changed_since(side, &half->sidecar);
+    return half->path[0] != '\0'
+           && (import_changed_since(half->path, &half->seen.csv) || import_changed_since(side, &half->seen.sidecar));
 }
 
-/* The file a removal left, "" for none. A CSV that stayed keeps its sidecar, and with it its row, to be deleted again.
-   */
+/* The file a removal left, "" for none. A CSV that stayed keeps its sidecar and its row, to be deleted again. */
 static const char*
 import_leftover(dsd_app_import_removal removal, const char* csv, const char* sidecar) {
     switch (removal) {
@@ -198,16 +184,10 @@ import_leftover(dsd_app_import_removal removal, const char* csv, const char* sid
     }
 }
 
-int
-dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, size_t text_size) {
-    dsd_app_import_removal group = import->group.path[0] != '\0' ? DSD_APP_IMPORT_KEPT : DSD_APP_IMPORT_ABSENT;
-    dsd_app_import_removal chan = import->chan.path[0] != '\0' ? DSD_APP_IMPORT_KEPT : DSD_APP_IMPORT_ABSENT;
-    if (import_half_changed(&import->group) || import_half_changed(&import->chan)) {
-        LOG_ERROR("Imports: %s is not the import that was to be deleted any more, so it is kept\n", import->name);
-    } else {
-        group = dsd_app_import_remove(import->group.path);
-        chan = dsd_app_import_remove(import->chan.path);
-    }
+/* Say in @p text what became of the import @p name. 0 when nothing of it is left. */
+static int
+import_delete_text(const char* name, dsd_app_import_removal group, dsd_app_import_removal chan, char* text,
+                   size_t text_size) {
     const int removed = (group > DSD_APP_IMPORT_ABSENT) + (chan > DSD_APP_IMPORT_ABSENT);
     char what[48] = "";
     if (removed > 0) {
@@ -217,14 +197,43 @@ dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, s
     const char* group_left = import_leftover(group, "group.csv", "group.csv.rr");
     const char* chan_left = import_leftover(chan, "chan.csv", "chan.csv.rr");
     if (group_left[0] == '\0' && chan_left[0] == '\0') {
-        (void)DSD_SNPRINTF(text, text_size, "%s %.*s%s.", verb, IMPORT_DELETE_NAME_MAX, import->name, what);
+        (void)DSD_SNPRINTF(text, text_size, "%s %.*s%s.", verb, IMPORT_DELETE_NAME_MAX, name, what);
         return removed > 0 ? 0 : -1;
     }
     /* By the ends of their names, which tell them apart, so that both fit; the log has the paths. */
-    (void)DSD_SNPRINTF(text, text_size, "%s %.*s%s; still there: %s%s%s.", verb, IMPORT_DELETE_SHORT_NAME_MAX,
-                       import->name, what, group_left, (group_left[0] != '\0' && chan_left[0] != '\0') ? ", " : "",
-                       chan_left);
+    (void)DSD_SNPRINTF(text, text_size, "%s %.*s%s; still there: %s%s%s.", verb, IMPORT_DELETE_SHORT_NAME_MAX, name,
+                       what, group_left, (group_left[0] != '\0' && chan_left[0] != '\0') ? ", " : "", chan_left);
     return -1;
+}
+
+int
+dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, size_t text_size) {
+    const dsd_app_import_delete_half* const halves[2] = {&import->group, &import->chan};
+    dsd_app_import_removal removal[2] = {DSD_APP_IMPORT_ABSENT, DSD_APP_IMPORT_ABSENT};
+    const char* paths[2] = {"", ""};
+    size_t count = 0;
+    for (int i = 0; i < 2; i++) {
+        if (halves[i]->path[0] != '\0') {
+            removal[i] = DSD_APP_IMPORT_KEPT;
+            paths[count++] = halves[i]->path;
+        }
+    }
+    dsd_file_lock* claim = NULL;
+    if (import_claim(paths, count, &claim) == 0) {
+        /* One hold from the comparison to the last removal: an import of the same names that the user started meanwhile
+           is either seen here or comes after it. */
+        dsd_managed_file_lock();
+        if (import_half_changed(halves[0]) || import_half_changed(halves[1])) {
+            LOG_ERROR("Imports: %s is not the import that was to be deleted any more, so it is kept\n", import->name);
+        } else {
+            for (int i = 0; i < 2; i++) {
+                removal[i] = halves[i]->path[0] != '\0' ? import_remove_claimed(halves[i]->path) : removal[i];
+            }
+        }
+        dsd_managed_file_unlock();
+        dsd_file_lock_release(claim);
+    }
+    return import_delete_text(import->name, removal[0], removal[1], text, text_size);
 }
 
 /* Remove a file of our own, staged or kept aside ("" for none), saying so when it stays. */
@@ -968,18 +977,6 @@ dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids) {
         return 1; /* no readable sidecar: a hand-made user file, never overwritten */
     }
     return !import_is_of(&prov, sid, site_ids);
-}
-
-/* Look which files the CSV @p path and its sidecar are. */
-static void
-import_marks_read(const char* path, dsd_app_import_marks* marks) {
-    char side[DSD_APP_IMPORT_PATH_MAX + 4];
-    const int n = DSD_SNPRINTF(side, sizeof side, "%s.rr", path);
-    DSD_MEMSET(marks, 0, sizeof *marks);
-    if (n > 0 && (size_t)n < sizeof side) {
-        (void)dsd_path_file_mark(path, &marks->csv);
-        (void)dsd_path_file_mark(side, &marks->sidecar);
-    }
 }
 
 /* dsd_app_import_half_usable() with the managed-file lock held. */

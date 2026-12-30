@@ -984,13 +984,14 @@ expect_status(const char* want) {
     }
 }
 
-/* What the decoder's thread does with the request, once the browser and all it held are gone; its message is what the
-   menu shows. */
+/* What the decoder's thread does with the request, once the browser and all it held are gone. The answer has its
+   sentence: whatever the decoder's own message says by then, the browser shows this one. */
 static void
 decoder_deletes(void) {
     char text[DSD_APP_IMPORT_DELETE_TEXT_MAX];
     const int rc = dsd_app_import_delete(&g_delete_payload, text, sizeof text);
-    DSD_SNPRINTF(g_status, sizeof g_status, "%s", text);
+    g_status[0] = '\0';
+    DSD_SNPRINTF(g_delete_result.text, sizeof g_delete_result.text, "%s", text);
     g_delete_result.request = g_delete_payload.request;
     g_delete_result.code = rc == 0 ? DSD_APP_IMPORT_DELETE_DONE : DSD_APP_IMPORT_DELETE_REFUSED;
     panel_frame();
@@ -1057,40 +1058,41 @@ test_delete_says_what_stayed(void) {
     delete_with(group, chan, NULL, NULL, "Deleted Sys (2 files).");
     assert(!is_there(group) && !is_there(group_side) && !is_there(chan) && !is_there(chan_side));
 
-    delete_with(group, chan, group, NULL, "Deleted Sys (1 file); still there: group.csv.");
-    assert(is_there(group_side) && !is_there(chan) && !is_there(chan_side));
+    /* What is no file any more is nothing of the import, and then the rest stays too (APP_CONTROL_IMPORT_FILES has
+       every case). */
+    delete_with(group, chan, group, NULL, "Could not delete Sys; still there: group.csv, chan.csv.");
+    assert(is_there(group_side) && is_there(chan) && is_there(chan_side));
     clear_unremovable(group);
-    assert(remove(group_side) == 0);
+    assert(remove(group_side) == 0 && remove(chan) == 0 && remove(chan_side) == 0);
 
-    delete_with(group, chan, chan, NULL, "Deleted Sys (1 file); still there: chan.csv.");
-    assert(is_there(chan_side) && !is_there(group) && !is_there(group_side));
-    clear_unremovable(chan);
-    assert(remove(chan_side) == 0);
-
-    delete_with(group, chan, group, chan, "Could not delete Sys; still there: group.csv, chan.csv.");
-    assert(is_there(group_side) && is_there(chan_side));
-    clear_unremovable(group);
-    clear_unremovable(chan);
-    assert(remove(group_side) == 0 && remove(chan_side) == 0);
-
-    delete_with(group, chan, chan_side, NULL, "Deleted Sys (2 files); still there: chan.csv.rr.");
-    assert(!is_there(group) && !is_there(group_side) && !is_there(chan));
-    clear_unremovable(chan_side);
-
-    delete_with(group, chan, group_side, chan_side, "Deleted Sys (2 files); still there: group.csv.rr, chan.csv.rr.");
-    clear_unremovable(group_side);
-    clear_unremovable(chan_side);
-
-    delete_with(group, chan, group, chan_side, "Deleted Sys (1 file); still there: group.csv, chan.csv.rr.");
-    clear_unremovable(group);
-    clear_unremovable(chan_side);
-    assert(remove(group_side) == 0);
-
-    /* The channel map went by another hand; its sidecar will not. Only the group list was deleted. */
+    /* The channel map went by another hand. Only the group list was deleted. */
     g_gone_meanwhile = chan;
-    delete_with(group, chan, chan_side, NULL, "Deleted Sys (1 file); still there: chan.csv.rr.");
+    delete_with(group, chan, NULL, NULL, "Deleted Sys (1 file).");
     g_gone_meanwhile = NULL;
-    clear_unremovable(chan_side);
+    assert(!is_there(group) && !is_there(group_side) && !is_there(chan_side));
+}
+
+/* The files are the ones of the list the user chose from, not of the moment the question was asked. */
+static void
+test_delete_is_about_the_listed_files(void) {
+    char group[DSD_TEST_PATH_MAX];
+    char chan[DSD_TEST_PATH_MAX];
+    char made[DSD_TEST_PATH_MAX + 8];
+    assert(dsd_test_path_join(group, sizeof group, g_imports, "Sys group.csv") == 0);
+    assert(dsd_test_path_join(chan, sizeof chan, g_imports, "Sys chan.csv") == 0);
+    store_sys(group, chan);
+    open_level(1);
+    DSD_SNPRINTF(made, sizeof made, "%s.new", group);
+    write_text(made, "9,A,Another list\n8,A,Of somebody else\n");
+    assert(dsd_replace_file_with_temp(made, group) == 0);
+    assert(ui_chooser_handle_key('\n') == 1); /* the system, its Delete, and the confirmation */
+    assert(ui_chooser_handle_key(KEY_END) == 1 && ui_chooser_handle_key('\n') == 1);
+    confirm_delete();
+    decoder_deletes();
+    expect_status("Could not delete Sys; still there: group.csv, chan.csv.");
+    assert(is_there(group) && is_there(chan));
+    remove_import(group);
+    remove_import(chan);
 }
 
 /* The browser asks and goes on: it deletes nothing itself, waits for nobody, and says what became of the request. */
@@ -1140,6 +1142,8 @@ test_delete_waits_for_the_decoder(void) {
     g_status[0] = '\0';
     g_delete_result.request = g_delete_payload.request + 1U;
     g_delete_result.code = DSD_APP_IMPORT_DELETE_CANCELLED;
+    DSD_SNPRINTF(g_delete_result.text, sizeof g_delete_result.text, "%s",
+                 "The decoder dropped the request; Sys was not deleted.");
     panel_frame();
     expect_status("");
     g_delete_result.request = g_delete_payload.request;
@@ -1266,6 +1270,7 @@ main(void) {
 
     with_one_import(test_browser_and_exit);
     test_delete_says_what_stayed();
+    test_delete_is_about_the_listed_files();
     test_delete_waits_for_the_decoder();
     test_the_long_sentences_fit();
     browser_teardown();

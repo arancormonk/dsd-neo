@@ -33,6 +33,19 @@ extern "C" {
  */
 int dsd_path_expand_user(const char* requested, char* out, size_t out_size);
 
+/** Longest path, terminator included, that the CSV readers open once it is expanded. */
+#define DSD_PATH_USER_READ_MAX 2048
+
+/**
+ * @brief Whether the file that @p named stands for, as an option, a row or a target list gives it, is the file @p path.
+ *
+ * @p named is taken as it is written, which is how a list is saved, and as the readers open it, expanded once. An
+ * option whose variable was changed since the file was read stands for another file than was read. A link is the file
+ * it leads to.
+ * @return 1 or 0; 0 for an empty name.
+ */
+int dsd_path_user_names_file(const char* named, const char* path);
+
 /**
  * @brief Return non-zero when path is absolute on the current platform.
  */

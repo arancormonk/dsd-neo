@@ -30,12 +30,20 @@ extern "C" {
 /** @brief Longest path, terminator included, a listed import can carry; a longer one is skipped, never shortened. */
 #define DSD_APP_IMPORT_PATH_MAX 1024
 
+/** @brief Which files a stored CSV and its sidecar were at one look, each zero-filled for none (dsd_path_file_mark()).
+ * An edit in place of the same length within one tick of the file system's clock does not show. */
+typedef struct {
+    dsd_file_mark_t csv;
+    dsd_file_mark_t sidecar;
+} dsd_app_import_marks;
+
 /**
- * @brief One listed import: @p path is "<dir><sep><name>", @p name the bare file name, @p prov its parsed sidecar. All
- * three are good only for the call.
+ * @brief One listed import: @p path is "<dir><sep><name>", @p name the bare file name, @p prov its parsed sidecar, @p
+ * marks which files both were right before that was read. All four are good only for the call.
  * @return 0 to go on, non-zero to stop the walk.
  */
-typedef int (*dsd_app_import_visit_fn)(const char* path, const char* name, const dsd_rr_provenance* prov, void* user);
+typedef int (*dsd_app_import_visit_fn)(const char* path, const char* name, const dsd_rr_provenance* prov,
+                                       const dsd_app_import_marks* marks, void* user);
 
 /**
  * @brief Walk the directory @p dir and hand @p visit each ".csv" that has a readable provenance sidecar, in the order
@@ -70,12 +78,11 @@ typedef enum {
  */
 dsd_app_import_removal dsd_app_import_remove(const char* csv_path);
 
-/** @brief One half of a stored import that is to be deleted: its CSV, "" for a half it does not have, and what that and
- * its sidecar were when the user was asked, zero-filled for no regular file. */
+/** @brief One half of a stored import that is to be deleted: its CSV, "" for a half it does not have, and which files
+ * that and its sidecar were in the list the user chose it from. */
 typedef struct {
     char path[DSD_APP_IMPORT_PATH_MAX];
-    dsd_file_mark_t csv;
-    dsd_file_mark_t sidecar;
+    dsd_app_import_marks seen;
 } dsd_app_import_delete_half;
 
 /** @brief A stored import to delete (DSD_APP_CMD_IMPORT_DELETE), by value: no pointer to its maker's memory in it. */
@@ -86,32 +93,20 @@ typedef struct {
     dsd_app_import_delete_half chan;
 } dsd_app_import_delete_payload;
 
-/**
- * @brief Fill @p out for the import @p name with what is at its files now.
- * @param group_path Its group list, NULL when it has none.
- * @param chan_path Its channel map, NULL when it has none.
- * @return 0, or -1 for a path that does not fit: @p out names no file then.
- */
-int dsd_app_import_delete_fill(const char* name, const char* group_path, const char* chan_path,
-                               dsd_app_import_delete_payload* out);
-
-/** @brief Room for the message of dsd_app_import_delete(), terminator included (a toast, dsd_state::ui_msg). */
+/** @brief Room for the message of dsd_app_import_delete(), terminator included. */
 #define DSD_APP_IMPORT_DELETE_TEXT_MAX 128
 
 /**
- * @brief Delete the import @p import with its sidecars (dsd_app_import_remove()), unless one of its files is another
- * than when the user was asked: both stay then. Whoever calls this knows that no session uses either.
+ * @brief Delete the import @p import with its sidecars, in one claim and one hold of the managed-file lock.
+ *
+ * Each of its four files has to be the one that was listed, or not there any more. When one is anything else (another
+ * file, a link, a folder, or something that cannot be looked at), or another program uses one, all stay. A CSV that
+ * will not go keeps its sidecar, as with dsd_app_import_remove(). Whoever calls this knows that no session uses either
+ * CSV.
  * @param text Receives what was done, as a sentence that names what is still there.
  * @return 0 when nothing of it is left, -1 otherwise.
  */
 int dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, size_t text_size);
-
-/** @brief Which files a stored CSV and its sidecar were at one look, each zero-filled for none (dsd_path_file_mark()).
- * An edit in place of the same length within one tick of the file system's clock does not show. */
-typedef struct {
-    dsd_file_mark_t csv;
-    dsd_file_mark_t sidecar;
-} dsd_app_import_marks;
 
 /** @brief One file of an import: @p len bytes of @p text for the CSV @p path, and the sidecar to write beside it. */
 typedef struct {

@@ -20,6 +20,7 @@
 #ifndef DSD_NEO_SRC_UI_TERMINAL_RR_LIBRARY_H_
 #define DSD_NEO_SRC_UI_TERMINAL_RR_LIBRARY_H_
 
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <stddef.h>
 
@@ -41,13 +42,15 @@ typedef struct {
      * exactly what one import owns: both of its halves and nothing else.
      */
     char stem[RR_LIBRARY_STEM_MAX];
-    int sid;               /**< RadioReference system id; what a refresh re-fetches. */
-    char name[128];        /**< System name from the sidecar, for display. */
-    char site_label[96];   /**< What this import covers; "" for a file imported before labels. */
-    int has_group;         /**< 1 when group_path names a stored talkgroup list. */
-    int has_chan;          /**< 1 when chan_path names a stored channel map. */
-    char group_path[1024]; /**< Absolute path of the "<stem> group.csv", when has_group. */
-    char chan_path[1024];  /**< Absolute path of the "<stem> chan.csv", when has_chan. */
+    int sid;                         /**< RadioReference system id; what a refresh re-fetches. */
+    char name[128];                  /**< System name from the sidecar, for display. */
+    char site_label[96];             /**< What this import covers; "" for a file imported before labels. */
+    int has_group;                   /**< 1 when group_path names a stored talkgroup list. */
+    int has_chan;                    /**< 1 when chan_path names a stored channel map. */
+    char group_path[1024];           /**< Absolute path of the "<stem> group.csv", when has_group. */
+    char chan_path[1024];            /**< Absolute path of the "<stem> chan.csv", when has_chan. */
+    dsd_app_import_marks group_seen; /**< Which files these were when the list was read (rr_library_scan()). */
+    dsd_app_import_marks chan_seen;
     int partial_enc_as_de; /**< The partial-encryption answer both halves were built with. */
     dsd_rr_recipe recipe;  /**< How to re-apply; recipe.present == 0 for a files-only system. */
 } RrLibrarySystem;

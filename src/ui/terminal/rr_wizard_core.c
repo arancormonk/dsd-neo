@@ -1831,9 +1831,9 @@ rr_plan_rebuild(RrWizardCore* w) {
      * the blocked plan. */
     w->session_blocked = 0;
     if (no_plan || no_group_list || no_copy) {
-        /* A list that could not be made is not one RadioReference has nothing for, so no import goes ahead without it.
-           The
-         * next Enter tries again, as after a refusal of the session. */
+        /* A list that could not be made is not one RadioReference has nothing for,
+         * so no import goes ahead without it. The next Enter tries again, as after
+         * a refusal of the session. */
         rr_core_block_plan(w, k_msg_out_of_memory);
     } else {
         rr_core_apply_session_gate(w);
@@ -2733,9 +2733,8 @@ rr_import_stem_paths(const char* dir, const char* stem, char* group_out, size_t 
 /* Bytes of the system's name in the message about a half that is kept, as RR_STATUS_SHORT_NAME_MAX (rr_panel.c). */
 #define RR_KEPT_NAME_MAX    18
 
-/* The last number of a stem: the bare one is number 1, then " (2)".." (9999)". Every pair of repeaters of one network
-   has
- * the same name. */
+/* The last number of a stem: the bare one is number 1, then " (2)".." (9999)".
+ * Every pair of repeaters of one network has the same name. */
 #define RR_STEM_NUMBER_MAX  9999
 
 /**

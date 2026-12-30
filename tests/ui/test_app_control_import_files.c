@@ -73,14 +73,21 @@ import_test_path_file_mark(const char* path, dsd_file_mark_t* out) {
 
 static const char* g_absent; /* a path nobody may remove */
 static int g_absent_removed;
-static const char* g_stuck; /* this path is not removed; from a dot on, no path with it in it */
-static int g_stuck_times;   /* that many times; -1: always */
-static int g_remove_lies;   /* every removal works and is reported as failed */
-static int g_fsync_fails;   /* the call that fails, counted from 1; 0: none */
+static const char* g_stuck;          /* this path is not removed; from a dot on, no path with it in it */
+static int g_stuck_times;            /* that many times; -1: always */
+static const char* g_stuck_paths[2]; /* nor are these, ever */
+static int g_remove_lies;            /* every removal works and is reported as failed */
+static int g_fsync_fails;            /* the call that fails, counted from 1; 0: none */
 
 int
 import_test_remove_file(const char* path) {
     g_absent_removed += g_absent != NULL && strcmp(path, g_absent) == 0;
+    for (int i = 0; i < 2; i++) {
+        if (g_stuck_paths[i] != NULL && strcmp(path, g_stuck_paths[i]) == 0) {
+            errno = EACCES;
+            return -1;
+        }
+    }
     if (g_stuck != NULL && g_stuck_times != 0
         && (g_stuck[0] == '.' ? strstr(path, g_stuck) != NULL : strcmp(path, g_stuck) == 0)) {
         g_stuck_times -= g_stuck_times > 0;
@@ -175,6 +182,7 @@ fill_prov(dsd_rr_provenance* p, const char* kind, int sid, const char* site_ids)
 
 typedef struct {
     int visits;
+    int unmarked; /* visits that did not say which files it was about */
     int stop_after;
     char names[4][64];
     char kinds[4][16];
@@ -182,8 +190,12 @@ typedef struct {
 } list_seen;
 
 static int
-record_visit(const char* path, const char* name, const dsd_rr_provenance* prov, void* user) {
+record_visit(const char* path, const char* name, const dsd_rr_provenance* prov, const dsd_app_import_marks* marks,
+             void* user) {
     list_seen* seen = (list_seen*)user;
+    dsd_file_mark_t now;
+    seen->unmarked += dsd_path_file_mark(path, &now) != 0 || !dsd_file_mark_same(&now, &marks->csv)
+                      || marks->sidecar.identity.kind == 0;
     if (seen->visits < 4) {
         DSD_SNPRINTF(seen->names[seen->visits], sizeof seen->names[0], "%s", name);
         DSD_SNPRINTF(seen->kinds[seen->visits], sizeof seen->kinds[0], "%s", prov->kind);
@@ -220,6 +232,7 @@ test_list(const char* dir) {
     DSD_MEMSET(&seen, 0, sizeof seen);
     rc |= expect_int("list: walked", dsd_app_imports_list(dir, record_visit, &seen), 0);
     rc |= expect_int("list: the two sidecar'd CSVs alone", seen.visits, 2);
+    rc |= expect_int("list: with which files they are", seen.unmarked, 0);
     const int group_first = strcmp(seen.names[0], "SARA group.csv") == 0;
     const int g = group_first ? 0 : 1;
     rc |= expect_str("list: group name", seen.names[g], "SARA group.csv");
@@ -1306,6 +1319,28 @@ act_remove(const char* path, const char* to) {
     return remove(path);
 }
 
+/* An empty folder in the file's place, which a removal takes as it takes a file. */
+static int
+act_make_folder(const char* path, const char* to) {
+    (void)to;
+    return (remove(path) == 0 && dsd_mkdir(path, 0700) == 0) ? 0 : -1;
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+static int
+act_make_link(const char* path, const char* to) {
+    (void)to;
+    return (remove(path) == 0 && symlink("nowhere", path) == 0) ? 0 : -1;
+}
+#endif
+
+/* Another file, and one that cannot be looked at. */
+static int
+act_hide(const char* path, const char* to) {
+    g_unseen = path;
+    return act_replace(path, to);
+}
+
 /* Do g_act to g_act_on, whatever file the stop is about. */
 static const char* g_act_on;
 static int (*g_act)(const char*, const char*);
@@ -2081,6 +2116,120 @@ test_half_usable(const char* dir) {
     return rc;
 }
 
+/* The import of @p ic as a list shows it, to be deleted. */
+static void
+fill_delete(const install_case* ic, dsd_app_import_delete_payload* import) {
+    DSD_MEMSET(import, 0, sizeof *import);
+    DSD_SNPRINTF(import->name, sizeof import->name, "%s", "Sys");
+    dsd_app_import_delete_half* const halves[2] = {&import->group, &import->chan};
+    for (int i = 0; i < 2; i++) {
+        DSD_SNPRINTF(halves[i]->path, sizeof halves[i]->path, "%s", ic->csv[i]);
+        (void)dsd_path_file_mark(ic->csv[i], &halves[i]->seen.csv);
+        (void)dsd_path_file_mark(ic->side[i], &halves[i]->seen.sidecar);
+    }
+}
+
+static dsd_app_import_delete_payload g_delete;
+static char g_delete_text[DSD_APP_IMPORT_DELETE_TEXT_MAX];
+
+static int
+run_delete(void) {
+    return dsd_app_import_delete(&g_delete, g_delete_text, sizeof g_delete_text);
+}
+
+static int
+import_again(void) {
+    return act_replace(g_locked_ic.csv[1], "");
+}
+
+/* A deletion takes the four files that were listed. When one of them is not that any more, or cannot be told, all stay.
+   */
+static int
+test_delete(const char* dir) {
+    int rc = 0;
+    int answer = 0;
+    install_case_init(&g_locked_ic, dir);
+    install_case* const ic = &g_locked_ic;
+
+    static const struct {
+        const char* tag;
+        int stuck[2]; /* what will not go of the list and of the map: 1 the CSV, 2 its sidecar */
+        const char* text;
+        int left;
+    } k_stuck[] = {
+        {"delete: both", {0, 0}, "Deleted Sys (2 files).", 0},
+        {"delete: the list stays", {1, 0}, "Deleted Sys (1 file); still there: group.csv.", 2},
+        {"delete: the map stays", {0, 1}, "Deleted Sys (1 file); still there: chan.csv.", 2},
+        {"delete: a sidecar stays", {0, 2}, "Deleted Sys (2 files); still there: chan.csv.rr.", 1},
+        {"delete: all stay", {1, 1}, "Could not delete Sys; still there: group.csv, chan.csv.", 4},
+        {"delete: both sidecars", {2, 2}, "Deleted Sys (2 files); still there: group.csv.rr, chan.csv.rr.", 2},
+        {"delete: one of each", {1, 2}, "Deleted Sys (1 file); still there: group.csv, chan.csv.rr.", 3},
+    };
+
+    for (size_t i = 0; i < sizeof k_stuck / sizeof k_stuck[0]; i++) {
+        rc |= expect_int(k_stuck[i].tag, seed_both(ic), 0);
+        fill_delete(ic, &g_delete);
+        for (int half = 0; half < 2; half++) {
+            const int what = k_stuck[i].stuck[half];
+            g_stuck_paths[half] = what == 1 ? ic->csv[half] : (what == 2 ? ic->side[half] : NULL);
+        }
+        rc |= expect_int(k_stuck[i].tag, run_delete(), k_stuck[i].left == 0 ? 0 : -1);
+        g_stuck_paths[0] = NULL;
+        g_stuck_paths[1] = NULL;
+        rc |= expect_str(k_stuck[i].tag, g_delete_text, k_stuck[i].text);
+        rc |= expect_int(k_stuck[i].tag, entries(dir), k_stuck[i].left);
+        empty_folder(dir);
+    }
+
+    static const struct {
+        const char* tag;
+        int (*act)(const char*, const char*);
+    } k_acts[] = {
+        {"delete: replaced", act_replace},
+        {"delete: a folder by now", act_make_folder},
+#if !DSD_PLATFORM_WIN_NATIVE
+        {"delete: a link by now", act_make_link},
+#endif
+        {"delete: not to be looked at", act_hide},
+    };
+
+    for (size_t i = 0; i < sizeof k_acts / sizeof k_acts[0]; i++) {
+        for (int which = 0; which < 4; which++) {
+            const char* const path = which < 2 ? ic->csv[which] : ic->side[which - 2];
+            rc |= expect_int(k_acts[i].tag, seed_both(ic), 0);
+            fill_delete(ic, &g_delete);
+            rc |= expect_int(k_acts[i].tag, k_acts[i].act(path, ""), 0);
+            rc |= expect_int(k_acts[i].tag, run_delete(), -1);
+            g_unseen = NULL;
+            rc |= expect_str(k_acts[i].tag, g_delete_text, "Could not delete Sys; still there: group.csv, chan.csv.");
+            for (int half = 0; half < 2; half++) {
+                rc |= expect_int(k_acts[i].tag, dsd_path_exists_nofollow(ic->csv[half]), 1);
+                rc |= expect_int(k_acts[i].tag, dsd_path_exists_nofollow(ic->side[half]), 1);
+            }
+            (void)dsd_test_rmdir(path);
+            (void)remove(path);
+            empty_folder(dir);
+        }
+    }
+
+    /* What went by another hand is no reason to keep the rest. */
+    rc |= expect_int("delete: seeded", seed_both(ic), 0);
+    fill_delete(ic, &g_delete);
+    rc |= expect_int("delete: the map went", remove(ic->csv[1]), 0);
+    rc |= expect_int("delete: the rest goes", run_delete(), 0);
+    rc |= expect_str("delete: and is counted", g_delete_text, "Deleted Sys (1 file).");
+    rc |= expect_int("delete: with the map's sidecar", entries(dir), 0);
+
+    /* An import that is being put in place goes first, and what it put there stays. */
+    rc |= expect_int("delete: seeded again", seed_both(ic), 0);
+    fill_delete(ic, &g_delete);
+    rc |= expect_int("delete: waits for an import", waits_for_the_lock(run_delete, import_again, &answer), 1);
+    rc |= expect_int("delete: and sees it", answer, -1);
+    rc |= expect_int("delete: which stays", file_is(ic->csv[1], "mine\n") && entries(dir) == 4, 1);
+    empty_folder(dir);
+    return rc;
+}
+
 /* The numbers of a name that are taken, by either half, from one walk. */
 static int
 test_numbers_taken(const char* dir) {
@@ -2191,6 +2340,7 @@ main(void) {
     rc |= test_a_file_that_comes_during_the_moves_gets_no_record(dir);
     rc |= test_install_beside_a_file_that_stays(dir);
     rc |= test_half_usable(dir);
+    rc |= test_delete(dir);
     rc |= test_numbers_taken(dir);
     rc |= test_what_a_failed_install_leaves_has_its_own_record(dir);
     rc |= test_a_move_that_cannot_be_told(dir);

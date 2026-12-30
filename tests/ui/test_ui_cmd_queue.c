@@ -32871,6 +32871,18 @@ typedef struct {
     dsd_app_import_delete_payload request;
 } stored_import;
 
+/* Fill the request with the import as a list shows it now. */
+static void
+stored_import_list(stored_import* si) {
+    dsd_app_import_delete_half* const halves[2] = {&si->request.group, &si->request.chan};
+    DSD_SNPRINTF(si->request.name, sizeof si->request.name, "%s", "Sys - North");
+    for (int i = 0; i < 2; i++) {
+        DSD_SNPRINTF(halves[i]->path, sizeof halves[i]->path, "%s", si->csv[i]);
+        (void)dsd_path_file_mark(si->csv[i], &halves[i]->seen.csv);
+        (void)dsd_path_file_mark(si->side[i], &halves[i]->seen.sidecar);
+    }
+}
+
 static int
 stored_import_make(stored_import* si) {
     static const char* const k_leaves[2] = {"Sys group.csv", "Sys chan.csv"};
@@ -32887,8 +32899,7 @@ stored_import_make(stored_import* si) {
     }
     rc |= dsd_test_path_join(si->other, sizeof si->other, si->dir, "Other group.csv") != 0;
     rc |= write_file_bytes(si->other, k_texts[0], strlen(k_texts[0]));
-    rc |= expect_int("stored import: request filled",
-                     dsd_app_import_delete_fill("Sys - North", si->csv[0], si->csv[1], &si->request), 0);
+    stored_import_list(si);
     si->request.request = ++request;
     return rc;
 }
@@ -32915,10 +32926,11 @@ stored_import_files(const stored_import* si) {
 }
 
 static int
-expect_delete_answer(const char* tag, const stored_import* si, int code) {
+expect_delete_answer(const char* tag, const stored_import* si, int code, const char* text) {
     dsd_app_import_delete_result result;
     int rc = expect_int(tag, dsd_app_import_delete_result_get(&result), 1);
     rc |= expect_int(tag, result.request == si->request.request, 1);
+    rc |= expect_str(tag, result.text, text);
     return rc | expect_int(tag, result.code, code);
 }
 
@@ -32928,8 +32940,8 @@ expect_delete_in_use(const char* tag, dsd_opts* opts, dsd_state* state, stored_i
     si->request.request += 1000U; /* another request */
     int rc = expect_int(tag, dsd_app_command_import_delete(&si->request), DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int(tag, dsd_app_drain_cmds(opts, state) >= 1, 1);
-    rc |= expect_str(tag, state->ui_msg, "This session uses Sys - North. Choose another system first, then delete it.");
-    rc |= expect_delete_answer(tag, si, DSD_APP_IMPORT_DELETE_REFUSED);
+    rc |= expect_delete_answer(tag, si, DSD_APP_IMPORT_DELETE_REFUSED,
+                               "This session uses Sys - North. Choose another system first, then delete it.");
     return rc | expect_int(tag, stored_import_files(si), 4);
 }
 
@@ -32969,10 +32981,20 @@ test_import_delete_refuses_what_the_session_uses(void) {
     rc |= expect_int("delete: variable set", dsd_test_setenv("DSD_NEO_TEST_IMPORT_DIR", si.dir, 1), 0);
     DSD_SNPRINTF(opts.group_in_file, sizeof opts.group_in_file, "%s", "$DSD_NEO_TEST_IMPORT_DIR/Sys group.csv");
     rc |= expect_delete_in_use("delete: a variable in the path", &opts, &state, &si);
+    /* A path that is longer than an option once it is filled in, as the reader opens it. */
+    char long_dir[1400];
+    size_t at = (size_t)DSD_SNPRINTF(long_dir, sizeof long_dir, "%s", si.dir);
+    while (at < 1300U) {
+        at += (size_t)DSD_SNPRINTF(long_dir + at, sizeof long_dir - at, "%s", "/.");
+    }
+    rc |= expect_int("delete: long variable set", dsd_test_setenv("DSD_NEO_TEST_IMPORT_DIR", long_dir, 1), 0);
+#if !DSD_PLATFORM_WIN_NATIVE /* where the system opens a path of that length */
+    rc |= expect_delete_in_use("delete: a long path", &opts, &state, &si);
+#endif
 #if !DSD_PLATFORM_WIN_NATIVE
     char link[DSD_TEST_PATH_MAX];
     rc |= expect_int("delete: link path", dsd_test_path_join(link, sizeof link, si.dir, "link.csv"), 0);
-    rc |= expect_int("delete: link made", symlink(si.csv[0], link), 0);
+    rc |= expect_int("delete: link made", symlink("Sys group.csv", link), 0); /* the folder's path can be relative */
     DSD_SNPRINTF(opts.group_in_file, sizeof opts.group_in_file, "%s", link);
     rc |= expect_delete_in_use("delete: a link to it", &opts, &state, &si);
     (void)remove(link);
@@ -33002,15 +33024,15 @@ test_import_delete_refuses_what_the_session_uses(void) {
     state.lcn_freq_count = 0;
 
     /* None of it any more. The list has the learned name since, which the user sees when asked again. */
-    const uint32_t request = si.request.request + 1U;
-    rc |= expect_int("delete: asked again",
-                     dsd_app_import_delete_fill("Sys - North", si.csv[0], si.csv[1], &si.request), 0);
-    si.request.request = request;
+    stored_import_list(&si);
+    si.request.request++;
     rc |= expect_int("delete: queued", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("delete: waits for a carrier to end", dsd_app_commands_need_frame_loop(&state), 0);
-    rc |= expect_int("delete: drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("delete: toast", state.ui_msg, "Deleted Sys - North (2 files).");
-    rc |= expect_delete_answer("delete: answered", &si, DSD_APP_IMPORT_DELETE_DONE);
+    /* The next command's message does not take the place of the answer. */
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, si.other);
+    rc |= expect_int("delete: drained", dsd_app_drain_cmds(&opts, &state), 2);
+    rc |= expect_true("delete: the toast is the next command's", strstr(state.ui_msg, "Group list imported") != NULL);
+    rc |= expect_delete_answer("delete: answered", &si, DSD_APP_IMPORT_DELETE_DONE, "Deleted Sys - North (2 files).");
     rc |= expect_int("delete: all gone", stored_import_files(&si), 0);
     rc |= expect_int("delete: the list in use is untouched", dsd_path_exists_nofollow(si.other), 1);
     dsd_app_frontend_runtime_stop();
@@ -33038,12 +33060,28 @@ test_import_delete_is_always_answered(void) {
     rc |= expect_int("full: the others stay", dsd_app_drain_cmds(&opts, &state), queued);
     rc |= expect_int("full: nothing deleted", stored_import_files(&si), 4);
 
+    /* One at a time, and whole. */
+    rc |= expect_int("one: queued", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    dsd_app_import_delete_payload second = si.request;
+    second.request += 500U;
+    rc |=
+        expect_int("one: a second is refused", dsd_app_command_import_delete(&second), DSD_APP_COMMAND_SUBMIT_REJECTED);
+    DSD_SNPRINTF(opts.group_in_file, sizeof opts.group_in_file, "%s", si.csv[0]);
+    rc |= expect_int("one: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    opts.group_in_file[0] = '\0';
+    rc |= expect_int("one: too short", dsd_app_command_submit(DSD_APP_CMD_IMPORT_DELETE, &second, sizeof second - 1U),
+                     DSD_APP_COMMAND_SUBMIT_REJECTED);
+    rc |= expect_int("one: no payload", dsd_app_command_submit(DSD_APP_CMD_IMPORT_DELETE, NULL, sizeof second),
+                     DSD_APP_COMMAND_SUBMIT_REJECTED);
+    rc |= expect_int("one: nothing deleted", stored_import_files(&si), 4);
+
     /* Thrown out by commands that came after it. */
     rc |= expect_int("evicted: queued", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_QUEUED);
     for (int i = 0; i < 127; i++) {
         post_empty(DSD_APP_CMD_TOGGLE_COMPACT);
     }
-    rc |= expect_delete_answer("evicted: cancelled", &si, DSD_APP_IMPORT_DELETE_CANCELLED);
+    rc |= expect_delete_answer("evicted: cancelled", &si, DSD_APP_IMPORT_DELETE_CANCELLED,
+                               "The decoder dropped the request; Sys - North was not deleted.");
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_int("evicted: nothing deleted", stored_import_files(&si), 4);
 
@@ -33051,7 +33089,8 @@ test_import_delete_is_always_answered(void) {
     si.request.request++;
     rc |= expect_int("ended: queued", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_QUEUED);
     dsd_app_frontend_runtime_stop();
-    rc |= expect_delete_answer("ended: cancelled", &si, DSD_APP_IMPORT_DELETE_CANCELLED);
+    rc |= expect_delete_answer("ended: cancelled", &si, DSD_APP_IMPORT_DELETE_CANCELLED,
+                               "The decoder dropped the request; Sys - North was not deleted.");
     si.request.request++;
     rc |= expect_int("between: refused", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_REJECTED);
     dsd_app_frontend_runtime_start(&opts, &state);
@@ -33078,9 +33117,8 @@ test_import_delete_is_always_answered(void) {
     si.request.request++;
     rc |= expect_int("made anew: queued", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("made anew: drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |=
-        expect_str("made anew: toast", state.ui_msg, "Could not delete Sys - North; still there: group.csv, chan.csv.");
-    rc |= expect_delete_answer("made anew: refused", &si, DSD_APP_IMPORT_DELETE_REFUSED);
+    rc |= expect_delete_answer("made anew: refused", &si, DSD_APP_IMPORT_DELETE_REFUSED,
+                               "Could not delete Sys - North; still there: group.csv, chan.csv.");
     rc |= expect_int("made anew: both stay", stored_import_files(&si), 4);
     dsd_app_frontend_runtime_stop();
     freeState(&state);

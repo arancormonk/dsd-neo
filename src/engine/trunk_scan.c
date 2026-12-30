@@ -6547,8 +6547,9 @@ dsd_engine_trunk_scan_uses_file(const dsd_state* state, const char* path) {
     for (size_t i = 0; coord && i < coord->count; i++) {
         const dsd_trunk_scan_target_runtime* rt = &coord->targets[i];
         const int own_list = rt->profile && (rt->profile->values.present & DSD_SCAN_OPT_GROUP);
-        if (scan_paths_same(rt->target.chan_csv, path)
-            || (own_list && scan_paths_same(rt->profile->values.group_file, path))) {
+        /* Filled in once when the target list was read, and once more by the reader of the file. */
+        if (dsd_path_user_names_file(rt->target.chan_csv, path)
+            || (own_list && dsd_path_user_names_file(rt->profile->values.group_file, path))) {
             return 1;
         }
     }

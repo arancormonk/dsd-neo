@@ -9702,14 +9702,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     load the file afterwards. `apply_import_delete()` refuses when `svc_session_uses_file()` (`session_files.c`) finds
     either half among the lists in force, the configured group list under a scan row's own
     (`dsd_scan_mode_configured_view()`), every -Y row's group list and every trunk-scan target's files
-    (`dsd_engine_trunk_scan_uses_file()`), paths compared as files, not as text. **A new way for a session to name a CSV
-    has to be added there.** The payload holds copies of the name, the paths and what the files were. A full queue
-    refuses the request and evicts nothing for it, and a closed one refuses it: the frontend runtime is closed before
-    the engine's clean-up, which can still write to a list, so a closed queue never means that the files are free.
-    Signal search and MBE playback take it, and a held carrier does not end for it. Every request the queue took gets a
-    `dsd_app_import_delete_result` (done, refused, cancelled by an eviction or the session's end); the toast says the
-    rest. Tests: `APP_COMMAND_QUEUE` (`test_import_delete_*`), `UI_RR_PANEL_KEYS`, `ENGINE_MANAGED_SESSION_EVERY_FILE`
-    (every target of a scan)
+    (`dsd_engine_trunk_scan_uses_file()`), paths compared as files, as written and as the readers expand them
+    (`dsd_path_user_names_file()`; a variable changed since is not followed). **A new way for a session to name a CSV
+    has to be added there.** The payload holds copies of the name, the paths and which files were listed. A full
+    queue, and one with a deletion that waits or runs, refuses the request and evicts nothing for it, and a closed one
+    refuses it: the frontend runtime is closed before the engine's clean-up, which can still write to a list, so a
+    closed queue never means that the files are free. Signal search and MBE playback take it, and a held carrier does
+    not end for it. Every request the queue took gets a `dsd_app_import_delete_result` (done, refused, cancelled by an
+    eviction or the session's end) with its sentence, which is not a toast: the next command would replace that before a
+    frame shows it. Tests: `APP_COMMAND_QUEUE` (`test_import_delete_*`), `UI_RR_PANEL_KEYS`,
+    `ENGINE_MANAGED_SESSION_EVERY_FILE` (every target of a scan)
   - RadioReference receiver verdict (issue #803): `dsd_app_rr_receiver_verdict()` (pure, plain
     `dsd_app_rr_receiver_facts`, `src/app_control/rr_apply_verdict.c`) refuses an import under a running trunk scan,
     AM or TETRA on audio, and TETRA where it decodes nothing (a live radio, RTL-SDR, rtl_tcp, SoapySDR or Airspy, off
@@ -10549,9 +10551,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_imports_list()` walks a directory and hands a visitor each `.csv` with a readable provenance sidecar (0
   walked or stopped, 1 missing, the first-run state, -1 unreadable), `dsd_app_imports_dir_create()` makes the imports
   directory, `dsd_app_import_remove()` deletes a CSV and, only once it is gone, its `.rr` sidecar (its
-  `dsd_app_import_removal` says what stayed), `dsd_app_import_delete()` does so for both halves of an import, unless a
-  file of it is another than `dsd_app_import_delete_fill()` saw when the user was asked, and words the outcome (the
-  decoder's thread calls it, `DSD_APP_CMD_IMPORT_DELETE` below), `dsd_app_import_install()` puts an
+  `dsd_app_import_removal` says what stayed), `dsd_app_import_delete()` does so for both halves of an import, unless one
+  of its files is anything but the one `dsd_app_imports_list()` listed (`dsd_app_import_marks`) or not there any more,
+  in one claim and one hold of the managed-file lock, and words the outcome (the decoder's thread calls it,
+  `DSD_APP_CMD_IMPORT_DELETE` below), `dsd_app_import_install()` puts an
   import's CSVs and sidecars in place, all or none, each sidecar moved in before its CSV, which is looked at once more
   right before, and taken out after it (a kill in between leaves a sidecar alone, never a CSV no list shows, nor one
   over a file someone put there): staged through synced private temp siblings, what each path held
@@ -22910,8 +22913,8 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     "Import channel map/group list CSV..." menu items, with an "Enter a path..." row falling back to the plain
     prompt. Both headers are terminal-private, and neither module does file I/O: each folds or filters what
     `dsd_app_imports_list()` hands it. The browser's Delete posts `dsd_app_command_import_delete()` and never waits:
-    `rr_panel_tick()` looks for the result each frame, says once after 3 s that the request is pending, and takes no
-    second one meanwhile; it never deletes anything itself. Both are tested
+    `rr_panel_tick()` looks for the result each frame and shows its sentence, says once after 3 s that the request is
+    pending, and takes no second one meanwhile; it never deletes anything itself. Both are tested
     headless against a scratch directory (`UI_RR_LIBRARY`, `UI_CSV_PICKER`)
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend

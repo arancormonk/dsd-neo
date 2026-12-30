@@ -575,9 +575,12 @@ Selecting a system offers three actions:
   An import the running session uses is not deleted: "This session uses `<system>`. Choose another system first, then
   delete it." It counts as used when either file is the group list or channel map in force, the group list a scan row's
   own stands in for, or one of any trunk-scan target or `-Y` row, on air or not; neither file goes then. The decoder
-  decides and deletes, after what was asked of it before, so the message can take a moment; "Deleting `<system>` is
-  pending" says that it has not answered yet, and nothing is deleted until it does. An import that was made anew since
-  you were asked stays too. A saved config that references a deleted path will fail to load it on the next launch.
+  decides and deletes, after what was asked of it before, so the message can take a moment, and comes when you open the
+  menu again if you closed it; "Deleting `<system>` is pending" says that there is no answer yet, and nothing is deleted
+  until then. When one of the files is not the one that was listed any more, all of them stay (an edit of the same
+  length within one tick of the file system's clock is missed). A file given with a variable in its path
+  (`-G '$LISTS/x.csv'`) is told by what the variable says now: one changed while the session runs is not followed. A
+  saved config that references a deleted path will fail to load it on the next launch.
   A CSV that cannot be deleted keeps its sidecar, so the system stays in the browser and can be deleted again; the
   status line says which files are still there. The log has their paths.
 

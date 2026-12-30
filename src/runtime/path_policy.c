@@ -54,6 +54,22 @@ dsd_path_expand_user(const char* requested, char* out, size_t out_size) {
     return path_copy_checked(expanded, out, out_size);
 }
 
+static int
+path_is_file(const char* a, const char* b) {
+    int same = 0;
+    return strcmp(a, b) == 0 || (dsd_path_same_file(a, b, &same) == 0 && same);
+}
+
+int
+dsd_path_user_names_file(const char* named, const char* path) {
+    char expanded[DSD_PATH_USER_READ_MAX];
+    if (!named || named[0] == '\0' || !path) {
+        return 0;
+    }
+    return path_is_file(named, path)
+           || (dsd_path_expand_user(named, expanded, sizeof expanded) == 0 && path_is_file(expanded, path));
+}
+
 int
 dsd_path_is_absolute(const char* path) {
     if (!path || path[0] == '\0') {

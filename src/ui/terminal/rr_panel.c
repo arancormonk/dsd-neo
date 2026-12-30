@@ -323,7 +323,6 @@ typedef struct {
     int action_kind[RR_ACT_MAX]; /* visible row -> RR_ACT_* */
     int action_n;
     const char* confirm_items[2];
-    dsd_app_import_delete_payload deletion; /* what the confirmation is about, as it was when it was asked */
 } RrBrowseCtx;
 
 #ifdef DSD_NEO_TEST_HOOKS
@@ -439,14 +438,23 @@ rr_browse_say_pending(void) {
 }
 
 /* Ask the decoder's thread to delete what the user was asked about (DSD_APP_CMD_IMPORT_DELETE): only there it is known
-   what the session uses. Its message says how it went, over the menu or on the main screen. */
+   what the session uses. The files have to be the ones the list was read from, whatever came to their names since. */
 static void
 rr_browse_delete(const RrBrowseCtx* ctx) {
     if (g_rr_panel.deleting.request != 0U) {
         rr_browse_say_pending();
         return;
     }
-    dsd_app_import_delete_payload request = ctx->deletion; /* the chooser frees the context */
+    const RrLibrarySystem* s = &ctx->lib.systems[ctx->sel];
+    char named[RR_BROWSE_TITLE_MAX];
+    dsd_app_import_delete_payload request; /* copies: the chooser frees the context */
+    DSD_MEMSET(&request, 0, sizeof request);
+    rr_library_display_name(s, named, sizeof named);
+    (void)DSD_SNPRINTF(request.name, sizeof request.name, "%s", named);
+    (void)DSD_SNPRINTF(request.group.path, sizeof request.group.path, "%s", s->has_group ? s->group_path : "");
+    (void)DSD_SNPRINTF(request.chan.path, sizeof request.chan.path, "%s", s->has_chan ? s->chan_path : "");
+    request.group.seen = s->group_seen;
+    request.chan.seen = s->chan_seen;
     if (++g_rr_panel.delete_requests == 0U) {
         g_rr_panel.delete_requests = 1U; /* 0 is none */
     }
@@ -472,10 +480,7 @@ rr_browse_follow_delete(void) {
     }
     if (dsd_app_import_delete_result_get(&result) != 0 && result.request == g_rr_panel.deleting.request) {
         g_rr_panel.deleting.request = 0U;
-        if (result.code == DSD_APP_IMPORT_DELETE_CANCELLED) { /* the others have the decoder's own message */
-            ui_statusf("The decoder dropped the request; %.*s was not deleted.", RR_STATUS_SHORT_NAME_MAX,
-                       g_rr_panel.deleting.name);
-        }
+        ui_statusf("%s", result.text);
         return;
     }
     if (!g_rr_panel.deleting.said_pending
@@ -527,7 +532,7 @@ rr_browse_confirm_done(void* u, int sel) {
     if (ctx == NULL) {
         return;
     }
-    if (sel == 1) {
+    if (sel == 1 && ctx->sel >= 0 && ctx->sel < ctx->lib.count) {
         rr_browse_delete(ctx);
     }
 }
@@ -553,9 +558,6 @@ rr_browse_action_done(void* u, int sel) {
             }
             char named[RR_BROWSE_TITLE_MAX];
             rr_library_display_name(s, named, sizeof named);
-            /* A path of this browser always fits; one that did not would have nothing deleted. */
-            (void)dsd_app_import_delete_fill(named, s->has_group ? s->group_path : NULL,
-                                             s->has_chan ? s->chan_path : NULL, &ctx->deletion);
             /* Bounded so the WORDING always survives: named[] is as wide as
                ctx->title, so a long "<system> - <site>" would otherwise push
                "from disk?" off the end and leave a destructive confirmation
