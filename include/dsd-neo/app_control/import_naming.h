@@ -21,8 +21,9 @@
  * A name is what was asked for, or that with " (2)" to " (9999)" before its ending. It is changed where a system could
  * not have it, on every system alike: "_" is put for a control character, for < > : " / \ | ? * and for bytes that are
  * no UTF-8; for "$", which the readers of a list would expand; for a "." in front; and before the name of a device
- * (CON, NUL, COM1). It has at most DSD_APP_IMPORT_NAME_MAX bytes, cut between two letters. The whole name goes to the
- * record (dsd_import_record_set_name()).
+ * (CON, NUL, COM1) and a "~" alone. "bundles" is never given: that is a folder. It has at most
+ * DSD_APP_IMPORT_NAME_MAX bytes, cut between two letters. The whole name goes to the record
+ * (dsd_import_record_set_name()).
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_NAMING_H_
@@ -41,22 +42,24 @@ extern "C" {
 /** The names that are taken. For one thread, and not for the one that decodes. */
 typedef struct dsd_app_import_names dsd_app_import_names;
 
-/** @brief See which names are taken, as dsd_app_import_list_read() reads the imports, which is done first.
+/** @brief Be ready to give names: the imports are listed first (dsd_app_import_list_read()). Needs a slot of this
+ * program (dsd_managed_take_slot()), for a folder in `imports/.staging` in which the file system compares names.
+ * @return As that. BUSY also when another program holds the lock and there is no slot, FAILED also without that folder.
  * @param out Receives what dsd_app_import_names_free() takes; NULL unless this returns DSD_APP_IMPORTS_READ. */
 dsd_app_imports_answer dsd_app_import_names_read(dsd_app_import_names** out);
 
 /** @brief Take the name of the file @p path too, if it is right in `imports`, whether it is there or not. The path is
  * taken as it stands and as a function that opens a file for the user takes it.
- * @return 0; -1 without memory: no name may be asked for then. */
+ * @return 0; -1 when it cannot be noted: no name is given any more then. */
 int dsd_app_import_names_add(dsd_app_import_names* names, const char* path);
 
 /**
  * @brief A path for a file called @p wanted, a name and not a path. What follows its last "." is its ending, up to 32
- * bytes; one that ends as a record does gets ".csv".
+ * bytes after it; one that ends as a record does gets ".csv".
  * @param file_first The file is written before its record, by somebody who knows nothing of that: a record that is left
  *                   takes the name then, or it would describe the file until its own comes.
  * @param path Receives it, DSD_APP_IMPORT_PATH_MAX bytes.
- * @return 0; -1 when there is none: all numbers are taken, the path is too long, or too little memory.
+ * @return 0; -1 when there is none: all numbers are taken, the path is too long, or a name could not be noted.
  */
 int dsd_app_import_names_file(dsd_app_import_names* names, const char* wanted, int file_first, char* path);
 

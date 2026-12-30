@@ -317,6 +317,16 @@ put_alone(const char* path, const dsd_app_import_entry* there, const char* text,
 
 static int run(int argc, char** argv);
 
+void
+lose_slot(void) {
+    dsd_file_lock* lock = NULL;
+    dsd_managed_session_begin();
+    assert(dsd_file_lock_take(in_dir("library.lock"), 0, 0U, &lock) == DSD_FILE_LOCK_OK);
+    dsd_managed_session_end();
+    dsd_file_lock_release(lock);
+    assert(!dsd_managed_has_slot());
+}
+
 static dsd_test_process*
 start_part(const char* part, const char* word) {
     const char* const args[] = {SECOND, part, g_marks, word, NULL};
@@ -325,12 +335,17 @@ start_part(const char* part, const char* word) {
     return second;
 }
 
-static void
+dsd_test_process*
+start_lock(const char* how) {
+    return start_part("lock", how);
+}
+
+void
 go_on(void) {
     assert(dsd_test_mark_set(g_marks, "go") == 0 && dsd_test_mark_await(g_marks, "done") == 0);
 }
 
-static void
+void
 let_go(dsd_test_process* second) {
     assert(dsd_test_mark_set(g_marks, "let-go") == 0 && dsd_test_process_wait(second) == 0);
 }
@@ -713,7 +728,7 @@ case_gone(void) {
 
 static int
 case_gone_beside(void) {
-    dsd_test_process* second = start_part("lock", "shared"); /* another one lists */
+    dsd_test_process* second = start_lock("shared"); /* another one lists */
     share();
     put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
     go_on();
@@ -761,7 +776,7 @@ case_gone_bundle(void) {
 
 static int
 case_locked(void) {
-    dsd_test_process* second = start_part("lock", "alone");
+    dsd_test_process* second = start_lock("alone");
     share();
     put_import("imports/a.csv", "1\n", RECORD_SYSTEM);
     go_on();
@@ -1042,6 +1057,8 @@ static const named_case k_cases[] = {
     {"names_all_taken", case_names_all_taken},
     {"names_refused", case_names_refused},
     {"names_opened", case_names_opened},
+    {"names_one_folder", case_names_one_folder},
+    {"names_no_folder", case_names_no_folder},
 };
 
 /* main(), and what a second process comes to. */

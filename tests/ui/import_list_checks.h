@@ -10,6 +10,11 @@
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/runtime/import_record.h>
+#include <stdio.h>
+
+/* What import_naming.c calls for dsd_path_exists_nofollow() and dsd_fopen_private() (tests/CMakeLists.txt). */
+int test_path_exists_nofollow(const char* path);
+FILE* test_fopen_private(const char* path, const char* mode);
 
 #define RECORD_SYSTEM "kind = group\nsid = 7\nsite_ids = 1\n"
 #define RECORD_OWN    "kind = src\nsid = 0\n"
@@ -27,6 +32,13 @@ void put_import(const char* name, const char* text, const char* record);
 void remove_import(const char* name);
 /** dsd_managed_share() as the terminal program, with a slot. */
 void share(void);
+/** Loses the slot as a session does that ends while another program holds the lock. */
+void lose_slot(void);
+/** Has another program hold the lock between programs, @p how "shared" or "alone", from go_on() to let_go(). Started
+ * before share(): a fork() would take the slot along. */
+struct dsd_test_process* start_lock(const char* how);
+void go_on(void);
+void let_go(struct dsd_test_process* second);
 
 /** Reads the list, which works. */
 dsd_app_import_list listed(void);
@@ -50,5 +62,7 @@ int case_names_letters(void);
 int case_names_all_taken(void);
 int case_names_refused(void);
 int case_names_opened(void);
+int case_names_one_folder(void);
+int case_names_no_folder(void);
 
 #endif /* DSD_NEO_TESTS_UI_IMPORT_LIST_CHECKS_H */

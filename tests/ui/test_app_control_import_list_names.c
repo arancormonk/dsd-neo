@@ -15,6 +15,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/import_record.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,6 +23,42 @@
 #include "import_list_checks.h"
 #include "test_env.h"
 #include "test_support.h"
+
+static int g_folds;    /* the file system takes K, which is a letter of its own, for a k, and \xC3\x89 for \xC3\xA9 */
+static int g_no_opens; /* the errno with which no file can be made; 0 for none */
+
+/* @p path as a file system knows it that takes these letters for one. */
+static const char*
+folded(const char* path, char* out, size_t size) {
+    size_t len = 0;
+    for (const char* p = path; *p != '\0'; p++) {
+        assert(len + 2U < size);
+        if (g_folds && strncmp(p, "\xE2\x84\xAA", 3U) == 0) {
+            out[len++] = 'k';
+            p += 2;
+        } else {
+            out[len++] = g_folds && *p == '\x89' && p > path && p[-1] == '\xC3' ? '\xA9' : *p;
+        }
+    }
+    out[len] = '\0';
+    return out;
+}
+
+int
+test_path_exists_nofollow(const char* path) {
+    char at[2 * DSD_TEST_PATH_MAX];
+    return dsd_path_exists_nofollow(folded(path, at, sizeof at));
+}
+
+FILE*
+test_fopen_private(const char* path, const char* mode) {
+    char at[2 * DSD_TEST_PATH_MAX];
+    if (g_no_opens != 0) {
+        errno = g_no_opens;
+        return NULL;
+    }
+    return dsd_fopen_private(folded(path, at, sizeof at), mode);
+}
 
 static dsd_app_import_names*
 names_now(void) {
@@ -68,7 +105,7 @@ case_names_free(void) {
     dsd_app_import_names* names = names_now();
     assert(gives(names, "new.csv", "new.csv") && gives(names, "new.csv", "new (2).csv")
            && gives(names, "NEW.CSV", "NEW (3).CSV"));
-    assert(gives(names, "record.csv", "record (2).csv") && gives(names, "Own.csv", "Own (2).csv"));
+    assert(gives(names, "record.csv", "record (2).csv") && gives(names, "own.csv", "own (2).csv"));
     assert(gives(names, "broken.csv", "broken (2).csv") && gives(names, "folder.csv", "folder (2).csv")
            && gives(names, "folder2.csv", "folder2 (2).csv"));
     assert(gives(names, "a.b.csv", "a.b.csv") && gives(names, "a.b.csv", "a.b (2).csv"));
@@ -214,6 +251,19 @@ case_names_limits(void) {
     fill_with(" .", 60, wanted + 200, sizeof wanted - 200);
     DSD_SNPRINTF(wanted + 260, sizeof wanted - 260, "%s", "ddddddddddddddddddddddddddddddddddddddddddd");
     assert(strlen(file_name(names, wanted, 0)) == 200U);
+    /* What it is cut to can be a device's name. The number after it helps. */
+    DSD_SNPRINTF(wanted, sizeof wanted, "CON%235sx.csv", "");
+    assert(gives(names, wanted, "CON (2).csv"));
+    /* The ending is that of the whole wish: 32 bytes and its dot, or one more, which is none. */
+    char most[1300];
+    fill_with("e", 1100, most, sizeof most);
+    DSD_SNPRINTF(most + 1100, sizeof most - 1100, ".csv");
+    const char* name = file_name(names, most, 0);
+    assert(strlen(name) == DSD_APP_IMPORT_NAME_MAX && strcmp(name + strlen(name) - 5U, "e.csv") == 0);
+    assert(gives(names, "f.12345678901234567890123456789012", "f.12345678901234567890123456789012")
+           && gives(names, "f.12345678901234567890123456789012", "f (2).12345678901234567890123456789012")
+           && gives(names, "g.123456789012345678901234567890123", "g.123456789012345678901234567890123")
+           && gives(names, "g.123456789012345678901234567890123", "g.123456789012345678901234567890123 (2)"));
     dsd_app_import_names_free(names);
     return 0;
 }
@@ -244,6 +294,10 @@ case_names_cleaned(void) {
         {"record.rr", "record.rr.csv"},
         {"record.RR", "record.RR (2).csv"},
         {"rr", "rr"},
+        {"~", "_~"},
+        {" ~ ", "_~ (2)"},
+        {"bundles", "bundles (2)"},
+        {"Bundles", "Bundles (3)"},
         {"a.this ending is far too long for one, it is a sentence",
          "a.this ending is far too long for one, it is a sentence"},
     };
@@ -360,5 +414,52 @@ case_names_opened(void) {
     assert(gives(names, "Metro group.csv", "Metro group (2).csv"));
     dsd_app_import_names_free(names);
     assert(dsd_test_unsetenv("DSD_NEO_TEST_IMPORT") == 0);
+    return 0;
+}
+
+/* Every name without a file is in the folder where the file system compares them, and is asked for as a file and as a
+   record. */
+int
+case_names_one_folder(void) {
+    share();
+    g_folds = 1;
+    dsd_app_import_names* names = names_now();
+    assert(dsd_app_import_names_add(names, here("imports/K.csv")) == 0);
+    assert(gives(names, "\xE2\x84\xAA.csv", "\xE2\x84\xAA (2).csv"));
+    assert(dsd_app_import_names_add(names, here("imports/\xC3\x89t\xC3\xA9.csv.rr")) == 0);
+    assert(gives(names, "\xC3\xA9t\xC3\xA9.csv", "\xC3\xA9t\xC3\xA9 (2).csv"));
+    g_folds = 0;
+    dsd_app_import_names_free(names);
+    return 0;
+}
+
+/* Without that folder, or a file in it, no name is given: it could be one that a saved system has. */
+int
+case_names_no_folder(void) {
+    char path[DSD_APP_IMPORT_PATH_MAX];
+    struct dsd_test_process* second = start_lock("shared");
+    share();
+    dsd_app_import_names* names = names_now();
+    /* A name that no file can have here is nobody's. */
+    g_no_opens = ENAMETOOLONG;
+    assert(dsd_app_import_names_add(names, here("imports/long.csv")) == 0);
+    g_no_opens = EACCES;
+    assert(dsd_app_import_names_add(names, here("imports/a.csv")) == -1);
+    g_no_opens = 0;
+    assert(dsd_app_import_names_file(names, "b.csv", 0, path) == -1);
+    dsd_app_import_names_free(names);
+
+    lose_slot();
+    go_on();
+    assert(dsd_app_import_names_read(&names) == DSD_APP_IMPORTS_BUSY && names == NULL);
+    let_go(second);
+    names = names_now(); /* takes a slot */
+    assert(gives(names, "a.csv", "a.csv"));
+    dsd_app_import_names_free(names);
+
+    assert(dsd_rmdir(here("imports/.staging")) == 0);
+    put_file(here("imports/.staging"), "");
+    assert(dsd_app_import_names_read(&names) == DSD_APP_IMPORTS_FAILED && names == NULL);
+    assert(dsd_remove_file(here("imports/.staging")) == 0);
     return 0;
 }
