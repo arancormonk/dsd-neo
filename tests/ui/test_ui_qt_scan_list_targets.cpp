@@ -20,10 +20,13 @@
 #include <array>
 #include <cstdio>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_scan_protocols.h>
+#include <dsd-neo/app_control/session_scan_targets.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
+#include <string>
 #include <utility>
 #include "../test_support/qt_test_paths.h"
 #include "json_store.h"
@@ -32,6 +35,7 @@
 #include "scan_list_targets.h"
 #include "scan_protocol_catalog.h"
 #include "session_args.h"
+#include "session_input_qt.h"
 using namespace dsd_qt;
 static int failures;
 /* A 64-digit hex key: the AES width every class that takes -H takes. */
@@ -57,13 +61,13 @@ test_protocol_catalog() {
     const QStringList flags{"-ft", "-fs", "-fn", "-fi", "-fm", "-fd", "-fy", "-fz", "-fT", "-fA", "-fM"};
     const QList<int> widths{12500, 12500, 12500, 6250, 6250, 6250, 12500, 12500, 25000, 12500, 6000};
     const QVariantList variant = scan_protocols_variant();
-    check(variant.size() == ids.size() && scan_protocols().size() == static_cast<size_t>(ids.size()));
+    check(variant.size() == ids.size() && dsd_session::scan_protocols().size() == static_cast<size_t>(ids.size()));
     for (qsizetype i = 0; i < ids.size() && i < variant.size(); ++i) {
         const QVariantMap p = variant.at(i).toMap();
         check(p.value("id").toString() == ids.at(i) && p.value("label").toString() == labels.at(i)
               && p.value("decodeFlag").toString() == flags.at(i) && p.value("widthHz").toInt() == widths.at(i));
         const ScanProtocol* byFlag = scan_protocol_for_flag(flags.at(i));
-        check(byFlag != nullptr && QLatin1String(byFlag->id) == ids.at(i));
+        check(byFlag != nullptr && to_qstring(byFlag->id) == ids.at(i));
         check(scan_protocol_by_id(ids.at(i)) == byFlag);
         check(scan_protocol_for_type(p.value("type").toString()) == byFlag);
         check(scan_entry_protocol_label(ids.at(i)) == labels.at(i));
@@ -71,7 +75,7 @@ test_protocol_catalog() {
     // The new families are conventional only, take no modulation, and follow the key matrix.
     for (const char* id : {"dpmr", "dstar", "ysf", "m17", "tetra_dmo"}) {
         const ScanProtocol* p = scan_protocol_by_id(QString::fromLatin1(id));
-        check(p != nullptr && !p->trunking && !p->modulation && !p->analog);
+        check(p != nullptr && !p->trunking && !p->modulation && p->analog_kind < 0);
     }
     check(scan_protocol_by_id("dpmr")->keys == ScanProtocolKeys::Scrambler);
     check(scan_protocol_by_id("m17")->keys == ScanProtocolKeys::Session);
@@ -82,7 +86,8 @@ test_protocol_catalog() {
         check(scan_protocol_by_id(QString::fromLatin1(id))->keys == ScanProtocolKeys::Full);
     }
     // Types are read whole: tetra-dmo-conventional is TETRA DMO, and no new family has a trunked spelling.
-    check(scan_protocol_type(*scan_protocol_by_id("tetra_dmo"), false) == "tetra-dmo-conventional");
+    check(to_qstring(dsd_session::scan_protocol_type(*scan_protocol_by_id("tetra_dmo"), false))
+          == "tetra-dmo-conventional");
     check(scan_entry_type_label("tetra-dmo-conventional") == "TETRA DMO");
     check(scan_entry_type_label("DPMR-Conventional") == "dPMR");
     check(scan_entry_type_label("nxdn-trunk") == "NXDN96" && scan_entry_type_label("nxdn48-trunk") == "NXDN48");
@@ -91,9 +96,9 @@ test_protocol_catalog() {
     }
     check(scan_entry_protocol_label("edacs").isEmpty() && scan_entry_protocol_label("TETRA_DMO").isEmpty());
     // Decode flags keep their case: -fm dPMR, -fM AM, -ft P25, -fT TETRA; P25's compound aliases are P25.
-    check(QLatin1String(scan_protocol_for_flag("-fm")->id) == QLatin1String("dpmr"));
-    check(QLatin1String(scan_protocol_for_flag("-fM")->id) == QLatin1String("am"));
-    check(QLatin1String(scan_protocol_for_flag(" -fT ")->id) == QLatin1String("tetra_dmo"));
+    check(scan_protocol_for_flag("-fm") == scan_protocol_by_id("dpmr"));
+    check(scan_protocol_for_flag("-fM") == scan_protocol_by_id("am"));
+    check(scan_protocol_for_flag(" -fT ") == scan_protocol_by_id("tetra_dmo"));
     for (const char* p25 : {"-ft", "-f1", "-mq", "-^", "-ft -^", "-mq -^", "-^ -ft", "-^ -mq"}) {
         check(scan_protocol_for_flag(QString::fromLatin1(p25)) == scan_protocol_by_id("p25"));
     }
@@ -120,7 +125,7 @@ test_nxdn_row_keys() {
         for (const bool trunk : {false, true}) {
             QVariantMap sys{
                 {"uid", "sys"}, {"name", "Site"}, {"decodeFlag", flag}, {"freqMhz", "451.5"}, {"trunking", trunk}};
-            const QString site = QStringLiteral("Site: ") + QLatin1String(scan_protocol_for_flag(flag)->label);
+            const QString site = QStringLiteral("Site: ") + to_qstring(scan_protocol_for_flag(flag)->label);
             auto build = [&]() { return scan_list_targets(list, QVariantList{sys}); };
             check(build().ok);
             // Refused, each by name.
@@ -210,7 +215,7 @@ test_simplex_digital_targets() {
               && conventional.csv.endsWith(
                   (QStringLiteral("entry,%1-conventional,145500000,,,,,,,,,,\"Simplex\",\n").arg(family.second))
                       .toUtf8()));
-        const QString label = QString::fromLatin1(scan_protocol_for_flag(family.first)->label);
+        const QString label = to_qstring(scan_protocol_for_flag(family.first)->label);
         sys["trunking"] = true;
         const auto trunked = build();
         check(!trunked.ok
@@ -258,7 +263,7 @@ test_simplex_digital_targets() {
     }
     list["entries"] = entries;
     const auto mixed = build();
-    check(mixed.ok && mixed.targetCount == 6);
+    check(mixed.ok && mixed.targetHz.size() == 6);
     check(mixed.csv.contains("f0,ysf-conventional,430000000,,,,,,,,,,\"YSF (C4FM) · 430 MHz\",\n")
           && mixed.csv.contains("f1,dstar-conventional,431000000,,,,,,,,,,\"D-STAR · 431 MHz\",\n")
           && mixed.csv.contains("f2,dpmr-conventional,432000000,,,,,,,,,,\"dPMR · 432 MHz\",\n")
@@ -428,75 +433,83 @@ QList<KeySetting>
 keySettings() {
     const auto row = [](const char* pattern) { return QRegularExpression(QString::fromLatin1(pattern)); };
     return {
-        {"basic key", {{"encKeyType", "basic"}, {"encKeyValue", "7"}}, ScanKeyBasic, "-b 7", row(",-b 7\n")},
+        {"basic key",
+         {{"encKeyType", "basic"}, {"encKeyValue", "7"}},
+         dsd_session::ScanKeyBasic,
+         "-b 7",
+         row(",-b 7\n")},
         /* 64 hex digits, the width every class that takes -H takes (P25 also 32, DMR also 10 and 32). */
         {"hex key",
          {{"encKeyType", "hex"}, {"encKeyValue", kHex64}},
-         ScanKeyHex,
+         dsd_session::ScanKeyHex,
          "-H " kHex64,
          row(",-H " kHex64 "\n")},
         {"rc4 key",
          {{"encKeyType", "rc4"}, {"encKeyValue", "0123456789"}},
-         ScanKeyRc4,
+         dsd_session::ScanKeyRc4,
          "-1 0123456789",
          row(",-1 0123456789\n")},
         {"scrambler key",
          {{"encKeyType", "scrambler"}, {"encKeyValue", "17"}},
-         ScanKeyScrambler,
+         dsd_session::ScanKeyScrambler,
          "-R 17",
          row(",-R 17\n")},
         {"hex key file",
          {{"keysHexCsvPath", "/imports/hex.csv"}},
-         ScanKeyHexFile,
+         dsd_session::ScanKeyHexFile,
          "-K /imports/hex.csv",
          row(",-K \"/imports/hex.csv\"\n")},
         {"decimal key file",
          {{"keysDecCsvPath", "/imports/dec.csv"}},
-         ScanKeyDecFile,
+         dsd_session::ScanKeyDecFile,
          "-k /imports/dec.csv",
          row(",-k \"/imports/dec.csv\"\n")},
         {"legacy hex key column",
          {{"keyCsvPath", "/imports/keys.csv"}, {"keyCsvHex", true}},
-         ScanKeyHexFile,
+         dsd_session::ScanKeyHexFile,
          "-K /imports/keys.csv",
          row(",/imports/keys.csv,,")},
         {"legacy decimal key column",
          {{"keyCsvPath", "/imports/keys.csv"}, {"keyCsvHex", false}},
-         ScanKeyDecFile,
+         dsd_session::ScanKeyDecFile,
          "-k /imports/keys.csv",
          row(",,/imports/keys.csv,")},
         {"DMR talkgroup key map",
          {{"dmrTgKeyCsvPath", "/imports/tg.csv"}},
-         ScanKeyDmrMap,
+         dsd_session::ScanKeyDmrMap,
          "--dmr-tg-key-csv /imports/tg.csv",
          row(",--dmr-tg-key-csv \"/imports/tg.csv\"\n")},
         {"no DMR talkgroup key map",
          {{"dmrTgKeyClear", true}},
-         ScanKeyDmrMapClear,
+         dsd_session::ScanKeyDmrMapClear,
          "--dmr-tg-key-clear",
          row(",--dmr-tg-key-clear\n")},
         {"no keys",
          {{"decryptionClearKeys", true}},
-         ScanKeyClear,
+         dsd_session::ScanKeyClear,
          "--no-decryption-keys",
          row(",--no-decryption-keys\n")},
         {"profile reference",
          {{"decryptionProfileRef", "ref-1"}},
-         ScanKeyProfileRef,
+         dsd_session::ScanKeyProfileRef,
          "--key-profile-ref ref-1",
          row(",--key-profile-ref ref-1\n")},
-        {"direct privacy forcing", {{"encForceKey", 1}}, ScanKeyForcePrivacy, "-4", row(",-4\n")},
-        {"profile privacy forcing", {{"decryptionForce", 1}}, ScanKeyForcePrivacy, "-4", row(",-4\n")},
-        {"Basic Privacy fallback", {{"encForceKey", 2}}, ScanKeyForceBasic, "-0", row(",-0\n")},
+        {"direct privacy forcing", {{"encForceKey", 1}}, dsd_session::ScanKeyForcePrivacy, "-4", row(",-4\n")},
+        {"profile privacy forcing", {{"decryptionForce", 1}}, dsd_session::ScanKeyForcePrivacy, "-4", row(",-4\n")},
+        {"Basic Privacy fallback", {{"encForceKey", 2}}, dsd_session::ScanKeyForceBasic, "-0", row(",-0\n")},
         {"algorithm fallback",
          {{"decryptionForce", 0x21}},
-         ScanKeyForceAlgid,
+         dsd_session::ScanKeyForceAlgid,
          "--dmr-force-algid 21",
          row(",--dmr-force-algid 21\n")},
-        {"no forcing", {{"decryptionForce", 0}}, ScanKeyNoForce, "--no-force-key", row(",--no-force-key\n")},
+        {"no forcing",
+         {{"decryptionForce", 0}},
+         dsd_session::ScanKeyNoForce,
+         "--no-force-key",
+         row(",--no-force-key\n")},
         {"talkgroup file",
          {{"groupCsvPath", "/imports/groups.csv"}},
-         ScanKeyGroup,
+         dsd_session::ScanKeyGroup,
          "-G /imports/groups.csv",
          row(",-G \"/imports/groups.csv\"\n")},
     };
@@ -515,7 +528,7 @@ engineTakes(const char* text, dsd_scan_mode mode) {
 }
 } // namespace
 
-/* Issue #890: one table says which key and force switches each protocol's row takes (ScanProtocol::keySwitches), and
+/* Issue #890: one table says which key and force switches each protocol's row takes (ScanProtocol::key_switches), and
    it is the engine's. Every protocol × every key or force setting a saved system can hold: the table agrees with the
    engine's own scoped-option parser (dsd_scan_options_parse()) for the protocol's class, and Qt's answer follows the
    table: a switch the row takes reaches it, one it does not is refused by name before anything is written (or, for a
@@ -523,40 +536,46 @@ engineTakes(const char* text, dsd_scan_mode mode) {
    would refuse it for. Every protocol's scan class is one the engine knows, and every cell must agree. */
 static void
 test_key_switch_table_matches_engine() {
-    // The walk covers every switch: a new ScanKeySwitch bit with no setting here fails it.
+    // The walk covers every switch: a new dsd_session::ScanKeySwitch bit with no setting here fails it.
     unsigned covered = 0U;
     for (const KeySetting& setting : keySettings()) {
         covered |= setting.bit;
     }
-    check(covered == kScanKeyAllSwitches);
-    if (covered != kScanKeyAllSwitches) {
-        std::fprintf(stderr, "keySettings() misses switch bits 0x%x\n", kScanKeyAllSwitches & ~covered);
+    check(covered == dsd_session::kScanKeyAllSwitches);
+    if (covered != dsd_session::kScanKeyAllSwitches) {
+        std::fprintf(stderr, "keySettings() misses switch bits 0x%x\n", dsd_session::kScanKeyAllSwitches & ~covered);
     }
     // Every protocol's table names only real switches.
-    for (const ScanProtocol& protocol : scan_protocols()) {
-        check((protocol.keySwitches & ~kScanKeyAllSwitches) == 0U);
+    for (const ScanProtocol& protocol : dsd_session::scan_protocols()) {
+        check((protocol.key_switches & ~dsd_session::kScanKeyAllSwitches) == 0U);
     }
     const QVariantMap entry{{"uid", "entry"}, {"kind", "system"}, {"systemUid", "sys"}, {"enabled", true}};
     const QVariantMap list{{"uid", "list"}, {"sourceType", "usb"}, {"entries", QVariantList{entry}}};
-    for (const ScanProtocol& protocol : scan_protocols()) {
+    for (const ScanProtocol& protocol : dsd_session::scan_protocols()) {
         dsd_scan_mode mode = DSD_SCAN_MODE_INHERIT;
-        const bool classKnown = dsd_scan_mode_parse(protocol.scanClass, &mode) == 0;
+        const QByteArray name = to_qstring(protocol.id).toLatin1();
+        const QByteArray scanClass = to_qstring(protocol.scan_class).toLatin1();
+        const bool classKnown = dsd_scan_mode_parse(scanClass.constData(), &mode) == 0;
         check(classKnown);
         if (!classKnown) {
-            std::fprintf(stderr, "%s row: the engine has no scan class '%s'\n", protocol.id, protocol.scanClass);
+            std::fprintf(stderr, "%s row: the engine has no scan class '%s'\n", name.constData(),
+                         scanClass.constData());
             continue;
         }
         for (const KeySetting& setting : keySettings()) {
-            const bool tableTakes = (protocol.keySwitches & setting.bit) != 0U;
+            const bool tableTakes = (protocol.key_switches & setting.bit) != 0U;
             // The table is the engine's.
             const bool agrees = engineTakes(setting.engineText, mode) == tableTakes;
             check(agrees);
             if (!agrees) {
-                std::fprintf(stderr, "%s row, %s: the engine %s it, the table %s\n", protocol.id, setting.name,
+                std::fprintf(stderr, "%s row, %s: the engine %s it, the table %s\n", name.constData(), setting.name,
                              tableTakes ? "refuses" : "takes", tableTakes ? "takes it" : "does not");
             }
             // Qt follows the table.
-            QVariantMap sys{{"uid", "sys"}, {"name", "Row"}, {"decodeFlag", protocol.decodeFlag}, {"freqMhz", "451.5"}};
+            QVariantMap sys{{"uid", "sys"},
+                            {"name", "Row"},
+                            {"decodeFlag", to_qstring(protocol.decode_flag)},
+                            {"freqMhz", "451.5"}};
             for (auto it = setting.fields.cbegin(); it != setting.fields.cend(); ++it) {
                 sys.insert(it.key(), it.value());
             }
@@ -564,12 +583,13 @@ test_key_switch_table_matches_engine() {
             const bool shown = built.ok && setting.rowShows.match(QString::fromUtf8(built.csv)).hasMatch();
             /* Refused where the row has keys of its own (or M17's, the session's); a reset is never refused, and a
                protocol whose editor hides decryption, or an analog one, passes none of it. */
-            const bool hidden = protocol.keys == ScanProtocolKeys::None || setting.bit == ScanKeyDmrMapClear
-                                || setting.bit == ScanKeyGroup;
+            const bool hidden = protocol.keys == ScanProtocolKeys::None
+                                || setting.bit == dsd_session::ScanKeyDmrMapClear
+                                || setting.bit == dsd_session::ScanKeyGroup;
             const bool answer = tableTakes ? shown : !shown && (hidden ? built.ok : !built.ok);
             check(answer);
             if (!answer) {
-                std::fprintf(stderr, "%s row, %s: table %s, Qt %s (%s)\n", protocol.id, setting.name,
+                std::fprintf(stderr, "%s row, %s: table %s, Qt %s (%s)\n", name.constData(), setting.name,
                              tableTakes ? "takes it" : "does not",
                              built.ok ? (shown ? "wrote it" : "dropped it") : "refused it", qPrintable(built.error));
             }
@@ -855,7 +875,7 @@ main(int argc, char** argv) {
     sys.remove("radioSettings");
     sys["decodeFlag"] = "-ft";
     auto result = build();
-    check(result.ok && result.targetCount == 1 && result.csv.contains("p25-conventional,851500000"));
+    check(result.ok && result.targetHz.size() == 1 && result.csv.contains("p25-conventional,851500000"));
     // Issue #782: a saved system with no name is labelled by its protocol and frequency, never left to its UID.
     sys["name"] = "  ";
     check(build().ok && build().csv.contains(",\"P25 · 851.5 MHz\",") && !build().csv.contains("\"\","));
@@ -981,11 +1001,11 @@ main(int argc, char** argv) {
     sys.remove("extraArgs");
     sys["decodeFlag"] = "-fM";
     // The rate warning reads the same width: the option of the system's own kind, else none.
-    check(scan_list_saved_system_width_hz("--am-bandwidth-hz 8333", DSD_ANALOG_DEMOD_AM) == 8333);
-    check(scan_list_saved_system_width_hz("--nfm-bandwidth-hz=12500", DSD_ANALOG_DEMOD_FM) == 12500);
-    check(scan_list_saved_system_width_hz("--nfm-bandwidth-hz 12500", DSD_ANALOG_DEMOD_AM) == 0);
-    check(scan_list_saved_system_width_hz("--nfm-bandwidth-hz 12500 -F", DSD_ANALOG_DEMOD_FM) == 0);
-    check(scan_list_saved_system_width_hz(QString(), DSD_ANALOG_DEMOD_FM) == 0);
+    check(dsd_session::saved_analog_width_hz(u"--am-bandwidth-hz 8333", DSD_ANALOG_DEMOD_AM) == 8333);
+    check(dsd_session::saved_analog_width_hz(u"--nfm-bandwidth-hz=12500", DSD_ANALOG_DEMOD_FM) == 12500);
+    check(dsd_session::saved_analog_width_hz(u"--nfm-bandwidth-hz 12500", DSD_ANALOG_DEMOD_AM) == 0);
+    check(dsd_session::saved_analog_width_hz(u"--nfm-bandwidth-hz 12500 -F", DSD_ANALOG_DEMOD_FM) == 0);
+    check(dsd_session::saved_analog_width_hz({}, DSD_ANALOG_DEMOD_FM) == 0);
     // The analog kind the starter and the editor share: the protocol of a frequency entry, the exact flag of a
     // saved system's.
     const QVariantMap systemEntry{{"kind", "system"}};
@@ -1006,7 +1026,7 @@ main(int argc, char** argv) {
     }
     list["entries"] = mixed;
     const auto mixedTargets = build();
-    check(mixedTargets.ok && mixedTargets.targetCount == 4);
+    check(mixedTargets.ok && mixedTargets.targetHz.size() == 4);
     check(mixedTargets.csv.contains("f0,p25-conventional,118300000,,,,,,,,c4fm,,\"P25 · 118.3 MHz\",")
           && mixedTargets.csv.contains("f1,nfm-conventional,119300000,,,,,,,,,,\"NFM (analog) · 119.3 MHz\",")
           && mixedTargets.csv.contains("f2,am-conventional,120300000,,,,,,,,,,\"AM (analog) · 120.3 MHz\",")
@@ -1049,7 +1069,7 @@ main(int argc, char** argv) {
         check(!build().ok);
     }
     sys.remove("groupCsvPath");
-    // Basic Privacy and every force choice are DMR's (the engine's class masks, ScanProtocol::keySwitches).
+    // Basic Privacy and every force choice are DMR's (the engine's class masks, ScanProtocol::key_switches).
     sys["decodeFlag"] = "-fs";
     sys["encKeyType"] = "basic";
     sys["encKeyValue"] = "7";

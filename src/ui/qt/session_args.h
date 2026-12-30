@@ -333,7 +333,6 @@ QString session_args_error_text(SessionArgsError error);
  * spliced verbatim into the rtl input spec where dsd_parse_freq_hz would read
  * garbage as 0 Hz and the session would come up silently mistuned.
  */
-bool session_args_profile_compatible(const QVariantMap& system);
 bool session_args_freq_valid(const QString& freqMhz);
 /**
  * @brief The Hz a saved system's frequency field tunes, or 0 when session_args_freq_valid() refuses it.

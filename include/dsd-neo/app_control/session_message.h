@@ -100,7 +100,7 @@ enum class SessionArgsError {
        Signal search range. */
     AirspyFrequency,
     /* A decryption profile that resolves but is made for another protocol than the system's decode mode
-       (session_args_profile_compatible()). */
+       (profile_compatible()). */
     ProfileProtocol,
     /* Issue #1044: the argv the start builds is one the decoder's structural check (dsd_cli_check_argv()) or its value
        check (dsd_cli_check_values(), issue #1037) refuses: an option where a value belongs, an unknown option, a word

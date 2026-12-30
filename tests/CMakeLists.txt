@@ -7157,10 +7157,10 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_scan_list_targets
     )
 
-    # The session plan's file of scan targets and its protocol table against the window's own.
+    # What the window writes for a scan list and finds in the table of protocols, by known answers.
     add_executable(
-        dsd-neo_test_ui_qt_scan_targets_differential
-        ui/test_ui_qt_scan_targets_differential.cpp
+        dsd-neo_test_ui_qt_scan_targets_known
+        ui/test_ui_qt_scan_targets_known.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
@@ -7176,11 +7176,11 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
     )
     target_include_directories(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
     )
     target_link_libraries(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PRIVATE
             dsd-neo_test_qt_session_rules
             Qt6::Gui
@@ -7188,17 +7188,17 @@ if(DSD_ENABLE_QT_UI)
             dsd-neo_runtime
     )
     target_compile_definitions(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PRIVATE QT_NO_KEYWORDS
     )
     set_target_properties(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PROPERTIES AUTOMOC ON
     )
-    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_scan_targets_differential)
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_scan_targets_known)
     add_test(
-        NAME UI_QT_SCAN_TARGETS_DIFFERENTIAL
-        COMMAND dsd-neo_test_ui_qt_scan_targets_differential
+        NAME UI_QT_SCAN_TARGETS_KNOWN
+        COMMAND dsd-neo_test_ui_qt_scan_targets_known
     )
 
     # The QML collector policy every process that builds a QML engine applies

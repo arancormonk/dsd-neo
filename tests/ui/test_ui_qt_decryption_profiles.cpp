@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/key_set.h>
@@ -46,6 +47,7 @@
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
 #include "session_args.h"
+#include "session_input_qt.h"
 
 static void
 expect(bool condition, int line) {
@@ -87,20 +89,21 @@ test_unprofiled_legacy_migration(dsd_qt::DecryptionProfilesModel& profiles, dsd_
     }
 }
 
-/* The protocol session_args_profile_compatible() expects for @p flags: the one profile protocol it accepts, or mixed
+/* The protocol dsd_session::profile_compatible() expects for @p flags: the one profile protocol it accepts, or mixed
    when it accepts every one. */
 static QString
 session_expected_protocol(const QString& flags) {
     QStringList accepted;
     for (const char* protocol : {"p25", "dmr", "nxdn", "dpmr", "m17", "dstar", "ysf"}) {
-        if (dsd_qt::session_args_profile_compatible({{"decryptionProtocol", protocol}, {"decodeFlag", flags}})) {
+        if (dsd_session::profile_compatible(
+                dsd_qt::system_input({{"decryptionProtocol", protocol}, {"decodeFlag", flags}}))) {
             accepted << QLatin1String(protocol);
         }
     }
     return accepted.size() == 7 ? QStringLiteral("mixed") : accepted.value(0);
 }
 
-/* Util.decryptionProtocol() steers the QML editor and selector; session_args_profile_compatible() decides at start.
+/* Util.decryptionProtocol() steers the QML editor and selector; dsd_session::profile_compatible() decides at start.
    They must read ProVoice (-fp) and dPMR (-fm) alike: both mixed, ProVoice because no profile protocol describes it,
    dPMR because an NXDN profile's scrambler also serves it. */
 static void
@@ -1310,8 +1313,10 @@ test_simulcast_preset_is_p25(dsd_qt::DecryptionProfilesModel& profiles, dsd_qt::
     const QString uid = systems.get(index).value("uid").toString();
     check(profiles.migrateLegacySystems());
     check(profiles.get(uid).value("protocol").toString() == "p25");
-    check(!dsd_qt::session_args_profile_compatible({{"decryptionProtocol", "dmr"}, {"decodeFlag", "-mq"}}));
-    check(dsd_qt::session_args_profile_compatible({{"decryptionProtocol", "p25"}, {"decodeFlag", "-mq"}}));
+    check(
+        !dsd_session::profile_compatible(dsd_qt::system_input({{"decryptionProtocol", "dmr"}, {"decodeFlag", "-mq"}})));
+    check(
+        dsd_session::profile_compatible(dsd_qt::system_input({{"decryptionProtocol", "p25"}, {"decodeFlag", "-mq"}})));
     check(profiles
               .saveProfile({{"uid", "dmr-only"},
                             {"label", "DMR only"},
@@ -1641,12 +1646,16 @@ main(int argc, char** argv) {
                .value("ok")
                .toBool());
     check(profiles.configuration("vendor-test", &error) == vendor);
-    check(!dsd_qt::session_args_profile_compatible({{"decryptionProtocol", "m17"}, {"decodeFlag", "-fs"}}));
-    check(dsd_qt::session_args_profile_compatible({{"decryptionProtocol", "dmr"}, {"decodeFlag", "-fs"}}));
+    check(
+        !dsd_session::profile_compatible(dsd_qt::system_input({{"decryptionProtocol", "m17"}, {"decodeFlag", "-fs"}})));
+    check(
+        dsd_session::profile_compatible(dsd_qt::system_input({{"decryptionProtocol", "dmr"}, {"decodeFlag", "-fs"}})));
     /* ProVoice (-fp) has no profile protocol: it is not dPMR, so it takes any profile; dPMR (-fm) also takes an NXDN
        profile's scrambler. */
-    check(dsd_qt::session_args_profile_compatible({{"decryptionProtocol", "nxdn"}, {"decodeFlag", "-fp"}}));
-    check(dsd_qt::session_args_profile_compatible({{"decryptionProtocol", "nxdn"}, {"decodeFlag", "-fm"}}));
+    check(
+        dsd_session::profile_compatible(dsd_qt::system_input({{"decryptionProtocol", "nxdn"}, {"decodeFlag", "-fp"}})));
+    check(
+        dsd_session::profile_compatible(dsd_qt::system_input({{"decryptionProtocol", "nxdn"}, {"decodeFlag", "-fm"}})));
     test_qml_and_session_protocols_agree();
     test_key_kinds(profiles);
     test_key_entry_errors(profiles);

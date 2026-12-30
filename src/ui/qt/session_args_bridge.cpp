@@ -11,9 +11,7 @@
    Unicode. What becomes of half of a surrogate pair then depends on whether another letter changes and on whether Qt
    maps a temporary, in place, or a named string, into a copy: keep the expressions as they are. */
 
-#include <QByteArray>
 #include <QChar>
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QLatin1String>
@@ -54,16 +52,6 @@
 namespace dsd_qt {
 
 namespace {
-
-/* Null for no sentence. */
-QString
-shown(const dsd_session::Message& message) {
-    if (message.id == dsd_session::MessageId::None) {
-        return {};
-    }
-    const QString source = QCoreApplication::translate("Session", dsd_session::message_source(message.id));
-    return to_qstring(dsd_session::message_text(source.toUtf8().constData(), message.args));
-}
 
 QString
 null_if_empty(const dsd_session::Text& text) {
@@ -232,7 +220,7 @@ QString
 app_receiver_endpoint_error(const QString& host, const QVariant& port) {
     dsd_session::PortInput number;
     number.valid = app_receiver_port_valid(port);
-    return shown({dsd_session::endpoint_error(to_text(host), number), {}});
+    return session_sentence({dsd_session::endpoint_error(to_text(host), number), {}});
 }
 
 QString
@@ -247,7 +235,7 @@ app_receiver_airspy_value(const QString& key, const QVariant& value) {
 
 QString
 app_receiver_airspy_error(const QVariantMap& airspy) {
-    return shown({dsd_session::airspy_error(airspy_input(airspy)), {}});
+    return session_sentence({dsd_session::airspy_error(airspy_input(airspy)), {}});
 }
 
 QVariantMap
@@ -269,7 +257,7 @@ app_receiver_airspy_tunes(quint32 hz) {
 
 QString
 app_receiver_airspy_range_text(const QString& subject) {
-    return shown({dsd_session::MessageId::AirspyRange, {to_text(subject)}});
+    return session_sentence({dsd_session::MessageId::AirspyRange, {to_text(subject)}});
 }
 
 QString
@@ -375,16 +363,8 @@ session_args_key_valid(const QString& type, const QString& value) {
 QString
 session_args_key_protocol_error(const QString& protocol, const QString& type, const QString& value) {
     // The rule counts the letters, and one can have an upper case of several.
-    return shown({dsd_session::key_protocol_error(to_text(protocol), to_text(type), to_text(value.toUpper())), {}});
-}
-
-bool
-session_args_profile_compatible(const QVariantMap& system) {
-    dsd_session::SystemInput input;
-    input.decode_flag.text = to_text(system.value(QStringLiteral("decodeFlag")).toString());
-    input.profile.protocol = to_text(system.value(QStringLiteral("decryptionProtocol")).toString());
-    input.profile.legacy = system.value(QStringLiteral("decryptionLegacy")).toBool();
-    return dsd_session::profile_compatible(input);
+    return session_sentence(
+        {dsd_session::key_protocol_error(to_text(protocol), to_text(type), to_text(value.toUpper())), {}});
 }
 
 int
@@ -479,7 +459,8 @@ session_args_receiver_option_conflict(const QVariantMap& system, const QString& 
     const char* field = conflict == MessageId::ReceiverChosenDecode   ? "decodeFlag"
                         : conflict == MessageId::ReceiverChosenExtras ? "extraArgs"
                                                                       : "appExtraArgs";
-    return {{QStringLiteral("field"), QString::fromLatin1(field)}, {QStringLiteral("message"), shown({conflict, {}})}};
+    return {{QStringLiteral("field"), QString::fromLatin1(field)},
+            {QStringLiteral("message"), session_sentence({conflict, {}})}};
 }
 
 QString
@@ -490,7 +471,7 @@ session_args_capture_route_error(const QVariantMap& system, const SessionArgPref
     input.extra_args = to_text(system.value(QStringLiteral("extraArgs")).toString());
     input.decode_flag.text = to_text(system.value(QStringLiteral("decodeFlag")).toString());
     (void)dsd_session::apply_app_receiver(&input.tuner, receiver_choice(prefs.appReceiver));
-    return shown({dsd_session::capture_route_error(input, to_text(prefs.extraArgs)), {}});
+    return session_sentence({dsd_session::capture_route_error(input, to_text(prefs.extraArgs)), {}});
 }
 
 QStringList
@@ -518,7 +499,7 @@ session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, dsd_
     }
     // The other two are left alone when there is nothing to say there.
     if (message != nullptr && refusal.message.id != dsd_session::MessageId::None) {
-        *message = shown(refusal.message);
+        *message = session_sentence(refusal.message);
     }
     if (fault != nullptr
         && (refusal.error == SessionArgsError::ExtraStructure || refusal.error == SessionArgsError::ProfileArguments)) {
@@ -531,14 +512,14 @@ dsd_session::SessionArgsError
 session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs, QString* message) {
     const dsd_session::Refusal refusal = dsd_session::preflight(system_input(map), prefs_input(prefs));
     if (message != nullptr && refusal.message.id != dsd_session::MessageId::None) {
-        *message = shown(refusal.message);
+        *message = session_sentence(refusal.message);
     }
     return refusal.error;
 }
 
 QString
 session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
-    return shown(dsd_session::saved_row_error(system_input(system), prefs_input(prefs)));
+    return session_sentence(dsd_session::saved_row_error(system_input(system), prefs_input(prefs)));
 }
 
 QString
@@ -554,9 +535,11 @@ session_args_field_name(dsd_session::SessionArgsField field) {
 QString
 session_args_structure_text(const SessionArgsFault& fault, const QString& name, bool instruction) {
     const dsd_session::ArgvFault found{fault.field, to_text(fault.detail)};
-    const QString text = shown(dsd_session::structure_message(found, to_text(name)));
+    const QString text = session_sentence(dsd_session::structure_message(found, to_text(name)));
     const bool computer = computer_words_flag().load();
-    return instruction ? text + QLatin1Char(' ') + shown({dsd_session::structure_advice(found, computer), {}}) : text;
+    return instruction
+               ? text + QLatin1Char(' ') + session_sentence({dsd_session::structure_advice(found, computer), {}})
+               : text;
 }
 
 bool
@@ -574,7 +557,7 @@ session_args_airspy_ranges_error(const QVariantList& ranges, QString* message) {
         return dsd_session::SessionArgsError::None;
     }
     if (message != nullptr) {
-        *message = shown(error);
+        *message = session_sentence(error);
     }
     return dsd_session::SessionArgsError::AirspyFrequency;
 }
@@ -675,7 +658,7 @@ session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqM
     const SessionArgsFault found{built.fault.field, null_if_empty(built.fault.detail)};
     const bool faulty = found.field != dsd_session::SessionArgsField::None;
     if (error != nullptr) {
-        *error = faulty ? session_args_structure_text(found, QString(), true) : shown(built.refusal);
+        *error = faulty ? session_args_structure_text(found, QString(), true) : session_sentence(built.refusal);
     }
     if (faulty && fault != nullptr) {
         *fault = found;
@@ -703,7 +686,7 @@ session_args_scan_list_bandwidth_khz(const QVariantMap& list, bool tetraTargets,
 
 QString
 session_args_scan_list_rate_error(const QVariantMap& list, bool tetraTargets, int prefsKhz) {
-    return shown({dsd_session::scan_rate_error(bandwidth_input(list), tetraTargets, prefsKhz), {}});
+    return session_sentence({dsd_session::scan_rate_error(bandwidth_input(list), tetraTargets, prefsKhz), {}});
 }
 
 QString
@@ -711,7 +694,7 @@ session_args_scan_join_conflict(const QVariantMap& primary, const QVariantMap& o
                                 bool tetraTargets) {
     static_assert(dsd_session::kDefaultScanDwellMs == SessionArgsScanDwellDefaultMs, "the window's default dwell");
     static_assert(dsd_session::kDefaultScanHoldMs == SessionArgsScanHoldDefaultMs, "the window's default hold");
-    return shown(
+    return session_sentence(
         {dsd_session::scan_join_conflict(join_input(primary), join_input(other), tetraTargets, tuner_prefs(prefs)),
          {}});
 }
@@ -728,7 +711,7 @@ session_args_with_scan_hold(const QStringList& args, const QString& targetId) {
 
 QString
 session_args_error_text(dsd_session::SessionArgsError error) {
-    return shown(dsd_session::error_message(error));
+    return session_sentence(dsd_session::error_message(error));
 }
 
 QString
@@ -770,7 +753,7 @@ preflight_error(const QVariantMap& input, const SessionArgPrefs& prefs) {
     QVariantMap out{
         {QStringLiteral("code"), session_args_error_code(refusal.error)},
         {QStringLiteral("category"), QString::fromLatin1(dsd_session::refusal_owner(refusal.error, system, app))},
-        {QStringLiteral("message"), shown(dsd_session::refusal_message(refusal))}};
+        {QStringLiteral("message"), session_sentence(dsd_session::refusal_message(refusal))}};
     if (refusal.error == dsd_session::SessionArgsError::AmBandwidth) {
         out.insert(QStringLiteral("bandwidthChoices"), session_args_am_bandwidth_choices());
     }
@@ -801,7 +784,7 @@ verdict(dsd_session::SessionArgsError error, const QVariantMap& input, const Ses
     if (refusal.error != error) {
         refusal = {error, {}};
     }
-    result.insert(QStringLiteral("errorText"), shown(dsd_session::refusal_message(refusal)));
+    result.insert(QStringLiteral("errorText"), session_sentence(dsd_session::refusal_message(refusal)));
     result.insert(QStringLiteral("category"), named(dsd_session::refusal_owner(error, system, app)));
     if (error == SessionArgsError::AmBandwidth) {
         result.insert(QStringLiteral("bandwidthChoices"), session_args_am_bandwidth_choices());

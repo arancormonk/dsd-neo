@@ -5,6 +5,8 @@
 
 #include "session_input_qt.h"
 
+#include <QByteArray>
+#include <QCoreApplication>
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
@@ -18,6 +20,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_scan_protocols.h>
 #include <string>
 #include <vector>
@@ -182,6 +185,15 @@ QString
 to_qstring(const dsd_session::Text& text) {
     // Not QString::fromStdU16String(), which drops a leading U+FEFF.
     return QStringView(text).toString();
+}
+
+QString
+session_sentence(const dsd_session::Message& message) {
+    if (message.id == dsd_session::MessageId::None) {
+        return {};
+    }
+    const QString source = QCoreApplication::translate("Session", dsd_session::message_source(message.id));
+    return to_qstring(dsd_session::message_text(source.toUtf8().constData(), message.args));
 }
 
 dsd_session::AirspyInput

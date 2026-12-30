@@ -493,6 +493,11 @@ test_switches_match_the_engine() {
                      {dsd_session::ScanKeyNoForce, "--no-force-key"},
                      {dsd_session::ScanKeyGroup, "-G g.csv"}};
 
+    unsigned covered = 0U;
+    for (const auto& row : kSwitches) {
+        covered |= row.key_switch;
+    }
+    check(covered == dsd_session::kScanKeyAllSwitches);
     for (const dsd_session::ScanProtocol& protocol : dsd_session::scan_protocols()) {
         std::string scan_class;
         for (const char16_t unit : Text(protocol.scan_class)) {

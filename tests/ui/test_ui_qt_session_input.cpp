@@ -776,7 +776,6 @@ check_questions(const QVariantMap& map) {
     const dsd_session::ScanListInput list = dsd_qt::scan_list_input(map);
     check_opened(map, system);
     check(same(dsd_session::receiver_identity(system.tuner, system.file_path), dsd_qt::receiver_identity(map)));
-    check(dsd_session::profile_compatible(system) == dsd_qt::session_args_profile_compatible(map));
     check(sentence(dsd_session::airspy_error(system.tuner.airspy))
           == dsd_qt::app_receiver_airspy_error(map.value("airspy").toMap()));
     check(sentence(dsd_session::airspy_ranges_error(system.search_ranges).id).isEmpty()

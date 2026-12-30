@@ -5,19 +5,16 @@
 
 /**
  * @file
- * @brief Holds the session plan's file of scan targets and its table of protocols to the window's own.
+ * @brief What the window writes for a scan list, and what it finds in the table of protocols, held to known answers.
  *
- * Each scan list goes to scan_list_targets() and, read by scan_targets_input(), to build_scan_targets(), and everything
- * the two give is compared. Nothing here says what a result should be: APP_CONTROL_SCAN_TARGETS does. First come the
- * lists a rule is known to turn on, alone and in pairs, then a value of each type in each field, then random ones, which
- * are the same on every run and every platform.
+ * First come the lists a rule is known to turn on, alone and in pairs, then a value of each type in each field, then
+ * random ones, which are the same on every run and every platform. What a rule gives by itself stands here in full,
+ * the rest by checksums. APP_CONTROL_SCAN_TARGETS says what each rule should give, without Qt.
  */
 
 #include <QByteArray>
 #include <QChar>
-#include <QDebug>
 #include <QHash>
-#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QMetaType>
@@ -35,14 +32,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <iterator>
 #include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_scan_protocols.h>
 #include <dsd-neo/app_control/session_scan_targets.h>
@@ -62,65 +56,30 @@ using dsd_session::MessageId;
 
 /* The sentences the plan has given. */
 QSet<int> g_sentences;
-/* How many lists were compared, and how many of them had a file. */
-int g_compared = 0;
+/* How many lists were asked about, and how many of them had a file. */
+int g_asked = 0;
 int g_written = 0;
 /* What the window has given since the last test. */
 QStringList g_answers;
 
-/* @p text with each character that does not print as its number. */
-QByteArray
-printable(const QString& text) {
-    QString out;
-    for (const QChar c : text) {
-        out += c.unicode() >= 0x20 && c.unicode() < 0x7F
-                   ? QString(c)
-                   : QStringLiteral("<%1>").arg(static_cast<int>(c.unicode()), 4, 16, QLatin1Char('0'));
-    }
-    return out.toLatin1();
-}
-
-[[noreturn]] void
-fail(int line, const QString& subject) {
-    DSD_FPRINTF(stderr, "scan targets differ at line %d: %s\n", line, printable(subject).constData());
-    std::abort();
-}
-
 void
 expect(bool condition, int line, const QString& subject) {
     if (!condition) {
-        fail(line, subject);
+        DSD_FPRINTF(stderr, "FAIL: scan targets, line %d: %s\n", line, subject.toUtf8().constData());
+        ++known_answers::failures();
     }
 }
 
-/* ---- One list for both ---- */
+/* ---- One list ---- */
 
 struct ScanCase {
     QVariantMap list;
     QVariantList systems;
 };
 
-QString
-written_out(const ScanCase& scan) {
-    QString out;
-    QDebug(&out) << scan.list << "/ systems" << scan.systems;
-    return out;
-}
-
-QString
-shown(const dsd_session::ScanNote& note) {
-    const MessageId id = note.message.id;
-    if (id == MessageId::None) {
-        return {};
-    }
-    g_sentences.insert(static_cast<int>(id));
-    const QString text = to_qstring(dsd_session::message_text(dsd_session::message_source(id), note.message.args));
-    return note.name.present ? to_qstring(note.name.text) + QStringLiteral(": ") + text : text;
-}
-
-/* Whether a target the engine gets is TETRA DMO, as ScanListStarter::hasTetraTargets() asks it. */
+/* Whether a target the engine gets is TETRA DMO, as ScanListStarter::hasTetraTargets() asks before there is a file. */
 bool
-live_tetra(const ScanCase& scan) {
+has_tetra(const ScanCase& scan) {
     const QVariantList entries = scan.list.value("entries").toList();
     return std::any_of(entries.cbegin(), entries.cend(), [&scan](const QVariant& value) {
         const QVariantMap entry = value.toMap();
@@ -128,95 +87,54 @@ live_tetra(const ScanCase& scan) {
             return row.toMap().value("uid") == entry.value("systemUid");
         });
         const QString flag = system == scan.systems.cend() ? QString() : system->toMap().value("decodeFlag").toString();
-        const dsd_qt::ScanProtocol* protocol = dsd_qt::scan_list_entry_protocol(entry, flag);
-        return entry.value("enabled", true).toBool() && protocol != nullptr
-               && QLatin1String(protocol->id) == QLatin1String("tetra_dmo");
+        return entry.value("enabled", true).toBool()
+               && dsd_qt::scan_list_entry_protocol(entry, flag) == dsd_session::scan_protocol_by_id(u"tetra_dmo");
     });
 }
 
-/* Everything @p live says on one line, a line feed as "|". */
+/* Everything @p targets says on one line, a line feed as "|". */
 QString
-answer_of(const dsd_qt::ScanListTargets& live) {
+answer_of(const dsd_qt::ScanListTargets& targets) {
     const QString warnings =
-        live.warnings.isEmpty() ? QString() : QStringLiteral(" / warns ") + known_answers::line_of(live.warnings);
-    if (!live.ok) {
-        return live.error + warnings;
+        targets.warnings.isEmpty() ? QString() : QStringLiteral(" / warns ") + known_answers::line_of(targets.warnings);
+    if (!targets.ok) {
+        return targets.error + warnings;
     }
-    const QString file = QString::fromUtf8(live.csv);
+    const QString file = QString::fromUtf8(targets.csv);
     QString line =
         file.mid(file.indexOf(QLatin1Char('\n')) + 1).replace(QLatin1Char('\n'), QLatin1Char('|')) + warnings;
-    line += QStringLiteral(" / files ") + known_answers::line_of(live.paths);
-    line += QStringLiteral(" / first ") + live.firstFreqMhz + QStringLiteral(" of");
-    for (const quint32 hz : live.targetHz) {
+    line += QStringLiteral(" / files ") + known_answers::line_of(targets.paths);
+    line += QStringLiteral(" / first ") + targets.firstFreqMhz + QStringLiteral(" of");
+    for (const quint32 hz : targets.targetHz) {
         line += QLatin1Char(' ') + QString::number(hz);
     }
     return line;
 }
 
-/* The first thing in which two results that have a file differ; empty for none. */
-QString
-file_difference(const dsd_qt::ScanListTargets& live, const dsd_session::BuiltScanTargets& next) {
-    QStringList paths;
-    std::transform(next.paths.begin(), next.paths.end(), std::back_inserter(paths), to_qstring);
-    if (live.paths != paths) {
-        return QStringLiteral("paths");
-    }
-    if (live.firstFreqMhz != to_qstring(next.first_freq_mhz)) {
-        return QStringLiteral("first frequency");
-    }
-    return live.targetHz == QList<quint32>(next.target_hz.begin(), next.target_hz.end())
-                   && static_cast<std::size_t>(live.targetCount) == next.target_hz.size()
-               ? QString()
-               : QStringLiteral("frequencies");
-}
-
-/* The same for any two. */
-QString
-difference(const ScanCase& scan) {
-    const dsd_qt::ScanListTargets live = dsd_qt::scan_list_targets(scan.list, scan.systems);
-    const dsd_session::ScanTargetsInput input = dsd_qt::scan_targets_input(scan.list, scan.systems);
-    const dsd_session::BuiltScanTargets next = dsd_session::build_scan_targets(input);
-    ++g_compared;
-    g_answers << answer_of(live);
-
-    if (dsd_qt::scan_list_settings_error(scan.list)
-        != QString::fromUtf8(dsd_session::message_source(dsd_session::scan_list_error(input)))) {
-        return QStringLiteral("settings");
-    }
-    const QString refusal = shown(next.refusal);
-    if (live.error != refusal || live.ok != refusal.isEmpty()) {
-        return QStringLiteral("refusal \"%1\", \"%2\"").arg(live.error, refusal);
-    }
-    QStringList warnings;
-    std::transform(next.warnings.begin(), next.warnings.end(), std::back_inserter(warnings), shown);
-    if (live.warnings != warnings) {
-        return QStringLiteral("warnings");
-    }
-    if (live.csv.toStdString() != next.csv) {
-        return QStringLiteral("file ") + QString::fromUtf8(live.csv) + QStringLiteral(" / ")
-               + QString::fromStdString(next.csv);
-    }
-    if (!live.ok) {
-        return next.paths.empty() && next.first_freq_mhz.empty() && next.target_hz.empty() && !next.tetra
-                   ? QString()
-                   : QStringLiteral("something beside a refusal");
-    }
-    ++g_written;
-    if (live_tetra(scan) != next.tetra) {
-        return QStringLiteral("TETRA");
-    }
-    return file_difference(live, next);
-}
-
+/* Puts what the window makes of @p scan among the answers. */
 void
-compare(const ScanCase& scan, int line) {
-    const QString differs = difference(scan);
-    if (!differs.isEmpty()) {
-        fail(line, differs + QStringLiteral(" in ") + written_out(scan));
+ask(const ScanCase& scan) {
+    const dsd_qt::ScanListTargets targets = dsd_qt::scan_list_targets(scan.list, scan.systems);
+    ++g_asked;
+    g_answers << answer_of(targets);
+    const QString settings = dsd_qt::scan_list_settings_error(scan.list);
+    expect(settings.isEmpty() || targets.error == settings, __LINE__, g_answers.last());
+
+    const dsd_session::BuiltScanTargets built =
+        dsd_session::build_scan_targets(dsd_qt::scan_targets_input(scan.list, scan.systems));
+    g_sentences.insert(static_cast<int>(built.refusal.message.id));
+    for (const dsd_session::ScanNote& warning : built.warnings) {
+        g_sentences.insert(static_cast<int>(warning.message.id));
+    }
+    if (targets.ok) {
+        ++g_written;
+        expect(built.tetra == has_tetra(scan), __LINE__, g_answers.last());
+    } else {
+        expect(targets.csv.isEmpty() && targets.paths.isEmpty() && targets.firstFreqMhz.isEmpty()
+                   && targets.targetHz.isEmpty() && !built.tetra,
+               __LINE__, g_answers.last());
     }
 }
-
-#define compare_scan(...) compare(__VA_ARGS__, __LINE__)
 
 /* ---- Known lists ---- */
 
@@ -296,7 +214,7 @@ path_fields() {
     return fields;
 }
 
-/* What each rule of the writer turns on, in the order it asks. Each of them alone and every pair of them is compared. */
+/* What each rule of the writer turns on, in the order it asks. Each of them alone and every pair of them is asked. */
 QList<Change>
 rule_changes() {
     return {
@@ -360,8 +278,8 @@ rule_changes() {
 QStringList
 protocol_ids() {
     QStringList ids;
-    for (const dsd_qt::ScanProtocol& protocol : dsd_qt::scan_protocols()) {
-        ids << QString::fromLatin1(protocol.id);
+    for (const dsd_session::ScanProtocol& protocol : dsd_session::scan_protocols()) {
+        ids << to_qstring(protocol.id);
     }
     return ids;
 }
@@ -369,39 +287,37 @@ protocol_ids() {
 QStringList
 protocol_flags() {
     QStringList flags;
-    for (const dsd_qt::ScanProtocol& protocol : dsd_qt::scan_protocols()) {
-        flags << QString::fromLatin1(protocol.decodeFlag);
+    for (const dsd_session::ScanProtocol& protocol : dsd_session::scan_protocols()) {
+        flags << to_qstring(protocol.decode_flag);
     }
     return flags;
 }
 
 /* @p change on a system of every protocol, trunked and not, and on a frequency entry of each. */
 void
-compare_everywhere(const Change& change, int line) {
+ask_everywhere(const Change& change) {
     for (const QString& flag : protocol_flags()) {
         for (const bool trunk : {false, true}) {
-            compare(scan_of(with(of_system({{"decodeFlag", flag}, {"trunking", trunk}}), change)), line);
+            ask(scan_of(with(of_system({{"decodeFlag", flag}, {"trunking", trunk}}), change)));
         }
     }
     for (const QString& id : protocol_ids()) {
-        compare(frequency_scan_of(change, id), line);
+        ask(frequency_scan_of(change, id));
     }
 }
-
-#define compare_changes(...) compare_everywhere(__VA_ARGS__, __LINE__)
 
 void
 test_rules_alone_and_in_pairs() {
     static const char* const kOthers[] = {"-fs", "-fm", "-fz", "-fA"};
     const QList<Change> changes = rule_changes();
     unsigned pair = 0;
-    compare_changes({});
+    ask_everywhere({});
     for (const Change& first : changes) {
-        compare_changes(first);
+        ask_everywhere(first);
         /* Where two set one field, the second counts, and the other order is a pair of its own. */
         for (const Change& second : changes) {
             for (const char* flag : {"-ft", kOthers[pair++ % 4]}) {
-                compare_scan(scan_of(with(with(of_system({{"decodeFlag", flag}}), first), second)));
+                ask(scan_of(with(with(of_system({{"decodeFlag", flag}}), first), second)));
             }
         }
         ++pair; /* So that a change meets every flag. */
@@ -410,13 +326,11 @@ test_rules_alone_and_in_pairs() {
 
 /* The same on a system of every protocol that takes keys, on M17 and on one that has none. */
 void
-compare_keyed(const Change& change, int line) {
+ask_keyed(const Change& change) {
     for (const char* flag : {"-ft", "-fs", "-fn", "-fm", "-fz", "-fy"}) {
-        compare(scan_of(with(of_system({{"decodeFlag", flag}}), change)), line);
+        ask(scan_of(with(of_system({{"decodeFlag", flag}}), change)));
     }
 }
-
-#define compare_keys(...) compare_keyed(__VA_ARGS__, __LINE__)
 
 /* What each text rule turns on, field by field. */
 void
@@ -440,11 +354,11 @@ test_texts() {
                             " "};
     for (const QString& path : paths) {
         for (const QString& field : path_fields()) {
-            compare_changes(of_system({{field, path}}));
-            compare_changes(of_system({{field, path}, {"trunking", true}, {"keyCsvHex", true}}));
+            ask_everywhere(of_system({{field, path}}));
+            ask_everywhere(of_system({{field, path}, {"trunking", true}, {"keyCsvHex", true}}));
         }
-        compare_changes({{{"groupCsvPath", path}}, {}, {}});
-        compare_changes({{{"srcCsvPath", path}}, {}, {{"srcCsvPath", path}}});
+        ask_everywhere({{{"groupCsvPath", path}}, {}, {}});
+        ask_everywhere({{{"srcCsvPath", path}}, {}, {{"srcCsvPath", path}}});
     }
     const QStringList names{"",
                             "  ",
@@ -463,9 +377,9 @@ test_texts() {
                             "Site: x"};
     for (const QString& name : names) {
         /* With a warning, a refusal and neither. */
-        compare_changes(of_system({{"name", name}}));
-        compare_changes(of_system({{"name", name}, {"srcCsvPath", "/files/names.csv"}}));
-        compare_changes(of_system({{"name", name}, {"encForceKey", 9}}));
+        ask_everywhere(of_system({{"name", name}}));
+        ask_everywhere(of_system({{"name", name}, {"srcCsvPath", "/files/names.csv"}}));
+        ask_everywhere(of_system({{"name", name}, {"encForceKey", 9}}));
     }
     const QString long_id(63, QLatin1Char('x'));
     for (const QString& id :
@@ -473,8 +387,8 @@ test_texts() {
           QStringLiteral("a\n"), QStringLiteral("a\n\n"), QStringLiteral("\n"), QStringLiteral("a\r\n"),
           QStringLiteral("a\nb"), QStringLiteral("a,b"), QStringLiteral("\u00E9"), QStringLiteral("a") + QChar(0xD800),
           QChar(0xFEFF) + QStringLiteral("a")}) {
-        compare_scan(scan_of(of_entry({{"uid", id}})));
-        compare_scan(frequency_scan_of(of_entry({{"uid", id}}), "p25"));
+        ask(scan_of(of_entry({{"uid", id}})));
+        ask(frequency_scan_of(of_entry({{"uid", id}}), "p25"));
     }
 }
 
@@ -510,20 +424,20 @@ test_numbers() {
                             "155.8407754999999999",
                             ".5",
                             "5."}) {
-        compare_changes(of_system({{"freqMhz", QString::fromUtf8(mhz)}}));
+        ask_everywhere(of_system({{"freqMhz", QString::fromUtf8(mhz)}}));
     }
     for (const QVariant& ms : {QVariant(1), QVariant(249), QVariant(250), QVariant(600000), QVariant(600001),
                                QVariant(-250), QVariant(" 300 "), QVariant("3e2"), QVariant(4294967596LL),
                                QVariant(300.0), QVariant(300.5), QVariant(600000.0)}) {
-        compare_scan(scan_of(of_entry({{"dwellMs", ms}})));
-        compare_scan(scan_of(of_entry({{"holdMs", ms}})));
-        compare_scan(scan_of({{{"defaultDwellMs", ms}}, {}, {}}));
-        compare_scan(scan_of({{{"defaultHoldMs", ms}}, {}, {}}));
+        ask(scan_of(of_entry({{"dwellMs", ms}})));
+        ask(scan_of(of_entry({{"holdMs", ms}})));
+        ask(scan_of({{{"defaultDwellMs", ms}}, {}, {}}));
+        ask(scan_of({{{"defaultHoldMs", ms}}, {}, {}}));
     }
     const QVariantList gains{-2, -1, 0, 1, 49, 50, "7", "-1", "", 5.5, 4294967301LL};
     for (const QVariant& own : gains) {
         for (const QVariant& system : gains) {
-            compare_scan(scan_of({{}, {{"gainDb", own}}, {{"gainDb", system}}}));
+            ask(scan_of({{}, {{"gainDb", own}}, {{"gainDb", system}}}));
         }
     }
 }
@@ -540,25 +454,25 @@ squelches() {
 void
 test_modes_and_radio_settings() {
     for (const QString& squelch : squelches()) {
-        compare_changes(of_system({{"radioSettings", QVariantMap{{"squelch", squelch}}}}));
+        ask_everywhere(of_system({{"radioSettings", QVariantMap{{"squelch", squelch}}}}));
     }
     for (const QVariant& modulation :
          {QVariant(0), QVariant("1"), QVariant(2.0), QVariant(3), QVariant(true), QVariant(QUrl("2")), QVariant()}) {
         for (const char* own : {"", "c4fm", "cqpsk", "gfsk", "C4FM"}) {
-            compare_changes({{}, {{"modulation", own}}, {{"radioSettings", QVariantMap{{"modulation", modulation}}}}});
+            ask_everywhere({{}, {{"modulation", own}}, {{"radioSettings", QVariantMap{{"modulation", modulation}}}}});
         }
     }
     for (const char* flag : {"", "-fa", "-f1", "-f2", "-mq", "-^", "-ft -^", "-mq  -^", "-^ -ft", "-^\t-mq", "-ft -mq",
                              "-ft -ft", "-fT ", "\u00A0-fM", "-FT", "-fs -^", "-fA -v", "-ft\n", "-f1 -^"}) {
         for (const bool trunk : {false, true}) {
             const QVariantMap fields{{"decodeFlag", QString::fromUtf8(flag)}, {"trunking", trunk}};
-            compare_scan(scan_of(of_system(fields)));
-            compare_scan(scan_of(with(of_system(fields), of_system({{"p25BandplanCsvPath", "b.csv"}}))));
-            compare_scan(scan_of(with(of_system(fields), of_system({{"chanCsvPath", "c.csv"}}))));
+            ask(scan_of(of_system(fields)));
+            ask(scan_of(with(of_system(fields), of_system({{"p25BandplanCsvPath", "b.csv"}}))));
+            ask(scan_of(with(of_system(fields), of_system({{"chanCsvPath", "c.csv"}}))));
         }
     }
     for (const char* id : {"", "P25", "tetra-dmo", "nxdn96", "edacs"}) {
-        compare_scan(frequency_scan_of({}, id));
+        ask(frequency_scan_of({}, id));
     }
 }
 
@@ -598,41 +512,27 @@ width_options() {
 }
 
 void
-compare_width_options(const QString& options) {
+ask_width_options(const QString& options) {
     for (const int kind : {static_cast<int>(DSD_ANALOG_DEMOD_FM), static_cast<int>(DSD_ANALOG_DEMOD_AM), -1, 7}) {
-        const QString subject = QStringLiteral("width %1 in ").arg(kind) + options;
-        qsizetype live_words = -1;
-        std::size_t next_words = 0;
-        const auto live = dsd_qt::scan_list_width_options(options, kind, &live_words);
-        const auto next = dsd_session::analog_width_options(to_text(options), kind, &next_words);
-        expect(static_cast<std::size_t>(live_words) == next_words, __LINE__, subject);
-        expect(static_cast<std::size_t>(live.size()) == next.size(), __LINE__, subject);
-        QString answer = QString::number(live_words) + QLatin1Char(':');
-        for (const auto& found : live) {
-            answer += QStringLiteral(" %1 in %2").arg(found.hz).arg(found.tokens);
+        std::size_t words = 0;
+        const auto found = dsd_session::analog_width_options(to_text(options), kind, &words);
+        QString answer = QString::number(words) + QLatin1Char(':');
+        for (const dsd_session::AnalogWidthOption& option : found) {
+            answer += QStringLiteral(" %1 in %2").arg(option.hz).arg(option.words);
         }
-        g_answers << answer + QStringLiteral(" -> %1").arg(dsd_qt::scan_list_saved_system_width_hz(options, kind));
-        for (std::size_t i = 0; i < next.size(); ++i) {
-            const auto& own = live.at(static_cast<qsizetype>(i));
-            expect(own.hz == next[i].hz && static_cast<std::size_t>(own.tokens) == next[i].words, __LINE__, subject);
-        }
-        expect(dsd_session::analog_width_options(to_text(options), kind, nullptr).size() == next.size(), __LINE__,
-               subject);
-        expect(dsd_qt::scan_list_saved_system_width_hz(options, kind)
-                   == dsd_session::saved_analog_width_hz(to_text(options), kind),
-               __LINE__, subject);
+        g_answers << answer + QStringLiteral(" -> %1").arg(dsd_session::saved_analog_width_hz(to_text(options), kind));
     }
 }
 
 void
 test_analog_widths() {
     for (const QString& options : width_options()) {
-        compare_width_options(options);
-        compare_changes(of_system({{"extraArgs", options}}));
+        ask_width_options(options);
+        ask_everywhere(of_system({{"extraArgs", options}}));
     }
     for (int hz = 0; hz < 40000; hz += 250) {
-        compare_width_options(QStringLiteral("--nfm-bandwidth-hz=%1").arg(hz));
-        compare_width_options(QStringLiteral("--am-bandwidth-hz %1").arg(hz));
+        ask_width_options(QStringLiteral("--nfm-bandwidth-hz=%1").arg(hz));
+        ask_width_options(QStringLiteral("--am-bandwidth-hz %1").arg(hz));
     }
 }
 
@@ -660,37 +560,37 @@ test_keys() {
                              QStringLiteral("0A") + QChar(0xD800)};
     for (const QString& type : types) {
         for (const QString& value : values) {
-            compare_keys(of_system({{"encKeyType", type}, {"encKeyValue", value}}));
-            compare_keys(
+            ask_keyed(of_system({{"encKeyType", type}, {"encKeyValue", value}}));
+            ask_keyed(
                 of_entry({{"decryptionConfiguration", QVariantMap{{"encKeyType", type}, {"encKeyValue", value}}}}));
         }
         for (const char* file : {"keyCsvPath", "keysHexCsvPath", "keysDecCsvPath", "dmrTgKeyCsvPath"}) {
-            compare_keys(of_system({{"encKeyType", type}, {"encKeyValue", kKey64}, {file, "k.csv"}}));
+            ask_keyed(of_system({{"encKeyType", type}, {"encKeyValue", kKey64}, {file, "k.csv"}}));
         }
     }
     const QVariantList forcings{-1, 0, 1, 2, 3, 33, 255, 0x21, 4294967297LL, "1", "x", QVariant()};
     for (const QVariant& own : forcings) {
         for (const QVariant& profile : forcings) {
-            compare_keys(of_system({{"encForceKey", own}, {"decryptionForce", profile}}));
+            ask_keyed(of_system({{"encForceKey", own}, {"decryptionForce", profile}}));
         }
-        compare_keys(of_system({{"encForceKey", own}}));
-        compare_keys(of_system({{"decryptionForce", own}}));
+        ask_keyed(of_system({{"encForceKey", own}}));
+        ask_keyed(of_system({{"decryptionForce", own}}));
     }
     for (const char* protocol : {"", "p25", "dmr", "nxdn", "dpmr", "m17", "mixed", "dstar"}) {
         for (const bool legacy : {false, true}) {
             for (const char* mode : {"", "direct", "managed", "vendor", "Vendor"}) {
-                compare_keys(of_system({{"decryptionProtocol", protocol},
-                                        {"decryptionLegacy", legacy},
-                                        {"decryptionSelectionMode", mode}}));
+                ask_keyed(of_system({{"decryptionProtocol", protocol},
+                                     {"decryptionLegacy", legacy},
+                                     {"decryptionSelectionMode", mode}}));
             }
         }
     }
-    compare_keys(of_system({{"decryptionProfileRef", "ref 1"},
-                            {"keysHexCsvPath", "h.csv"},
-                            {"keysDecCsvPath", "d.csv"},
-                            {"groupCsvPath", "g.csv"},
-                            {"dmrTgKeyClear", true},
-                            {"decryptionClearKeys", true}}));
+    ask_keyed(of_system({{"decryptionProfileRef", "ref 1"},
+                         {"keysHexCsvPath", "h.csv"},
+                         {"keysDecCsvPath", "d.csv"},
+                         {"groupCsvPath", "g.csv"},
+                         {"dmrTgKeyClear", true},
+                         {"decryptionClearKeys", true}}));
 }
 
 /* ---- Lists with more than one entry ---- */
@@ -752,17 +652,17 @@ test_several_entries() {
                            QVariantMap{},
                            QVariant("text"),
                            QVariant()};
-    compare_scan(scan_with({}));
+    ask(scan_with({}));
     for (const QVariant& first : all) {
         for (const QVariant& second : all) {
-            compare_scan(scan_with({first, second}));
-            compare_scan(scan_with({first, second}, {{"srcCsvPath", "names.csv"}, {"groupCsvPath", "g.csv"}}));
-            compare_scan(scan_with({first, off, entry_of("z", "d"), second}));
+            ask(scan_with({first, second}));
+            ask(scan_with({first, second}, {{"srcCsvPath", "names.csv"}, {"groupCsvPath", "g.csv"}}));
+            ask(scan_with({first, off, entry_of("z", "d"), second}));
         }
     }
     ScanCase none = scan_with(all);
     none.systems.clear();
-    compare_scan(none);
+    ask(none);
 }
 
 /* ---- Every field with a value of every type ---- */
@@ -860,126 +760,72 @@ test_every_field_of_every_type() {
                                     "decryptionSelectionMode"};
     for (const QVariant& value : typed_values()) {
         for (const QString& field : list_fields) {
-            compare_scan(scan_of({{{field, value}}, {}, {}}));
+            ask(scan_of({{{field, value}}, {}, {}}));
         }
         for (const QString& field : entry_fields) {
-            compare_scan(scan_of(of_entry({{field, value}})));
-            compare_scan(frequency_scan_of(of_entry({{field, value}}), "p25"));
+            ask(scan_of(of_entry({{field, value}})));
+            ask(frequency_scan_of(of_entry({{field, value}}), "p25"));
         }
         for (const QString& field : system_fields) {
             for (const char* flag : {"-ft", "-fs", "-fz", "-fA"}) {
-                compare_scan(scan_of(with(of_system({{"decodeFlag", flag}}), of_system({{field, value}}))));
+                ask(scan_of(with(of_system({{"decodeFlag", flag}}), of_system({{field, value}}))));
             }
-            compare_scan(frequency_scan_of(of_system({{field, value}}), "dmr"));
-            compare_scan(scan_of(of_entry({{"decryptionConfiguration", QVariantMap{{field, value}}}})));
+            ask(frequency_scan_of(of_system({{field, value}}), "dmr"));
+            ask(scan_of(of_entry({{"decryptionConfiguration", QVariantMap{{field, value}}}})));
         }
         for (const char* setting : {"decodeFlag", "modulation", "squelch", "other"}) {
-            compare_scan(scan_of(of_system({{"radioSettings", QVariantMap{{setting, value}}}})));
+            ask(scan_of(of_system({{"radioSettings", QVariantMap{{setting, value}}}})));
         }
     }
 }
 
 /* ---- The table ---- */
 
-/* The same row of the two tables, or none in either. */
-void
-same_protocol(const dsd_qt::ScanProtocol* live, const dsd_session::ScanProtocol* next, const QString& subject) {
-    expect((live == nullptr) == (next == nullptr), __LINE__, subject);
-    if (live != nullptr) {
-        expect(live - dsd_qt::scan_protocols().data() == next - dsd_session::scan_protocols().data(), __LINE__,
-               subject);
-    }
-}
-
 QString
-name_of(const dsd_qt::ScanProtocol* protocol) {
-    return protocol == nullptr ? QStringLiteral("-") : QString::fromLatin1(protocol->id);
+name_of(const dsd_session::ScanProtocol* protocol) {
+    return protocol == nullptr ? QStringLiteral("-") : to_qstring(protocol->id);
 }
 
 void
-compare_questions(const QString& text) {
-    const dsd_session::Text asked = to_text(text);
-    const QString subject = QStringLiteral("protocol of ") + text;
-    same_protocol(dsd_qt::scan_protocol_by_id(text), dsd_session::scan_protocol_by_id(asked), subject);
-    same_protocol(dsd_qt::scan_protocol_for_flag(text), dsd_session::scan_protocol_for_flag(asked), subject);
-    same_protocol(dsd_qt::scan_protocol_for_type(text), dsd_session::scan_protocol_for_type(asked), subject);
-    same_protocol(dsd_qt::scan_protocol_for_mode(text), dsd_session::scan_protocol_for_mode(asked), subject);
+ask_protocols(const QString& text) {
     g_answers << QStringList{name_of(dsd_qt::scan_protocol_by_id(text)), name_of(dsd_qt::scan_protocol_for_flag(text)),
                              name_of(dsd_qt::scan_protocol_for_type(text)),
                              name_of(dsd_qt::scan_protocol_for_mode(text))}
                      .join(QLatin1Char(' '));
 }
 
-void
-same_row(const dsd_qt::ScanProtocol& live, const dsd_session::ScanProtocol& next) {
-    const QString subject = QString::fromLatin1(live.id);
-    const QList<std::pair<const char*, const char16_t*>> texts{{live.id, next.id},
-                                                               {live.label, next.label},
-                                                               {live.decodeFlag, next.decode_flag},
-                                                               {live.typePrefix, next.type_prefix},
-                                                               {live.scanClass, next.scan_class},
-                                                               {live.profileProtocol, next.profile_protocol}};
-    for (const auto& text : texts) {
-        expect(to_qstring(text.second) == QLatin1String(text.first), __LINE__, subject);
-    }
-    expect(live.widthHz == next.width_hz && live.trunking == next.trunking, __LINE__, subject);
-    expect(live.modulation == next.modulation && live.analog == (next.analog_kind >= 0), __LINE__, subject);
-    expect(static_cast<int>(live.keys) == static_cast<int>(next.keys), __LINE__, subject);
-    expect(live.keySwitches == next.key_switches, __LINE__, subject);
-    for (const bool trunk : {false, true}) {
-        expect(dsd_qt::scan_protocol_type(live, trunk) == to_qstring(dsd_session::scan_protocol_type(next, trunk)),
-               __LINE__, subject);
-    }
-    const QVariantMap entry{{"kind", "freq"}, {"protocol", subject}};
-    const QVariantMap system{{"kind", "system"}};
-    const QString flag = QString::fromLatin1(live.decodeFlag);
-    expect(dsd_qt::scan_list_entry_takes_keys(entry, {}) == dsd_session::scan_protocol_takes_keys(&next), __LINE__,
-           subject);
-    expect(dsd_qt::scan_list_entry_analog_kind(entry, {}) == next.analog_kind, __LINE__, subject);
-    expect(dsd_qt::scan_list_entry_analog_kind(system, flag) == next.analog_kind, __LINE__, subject);
-}
-
 /* Every question about each of @p names as it is, in capitals, in small letters and with blanks around it. */
 void
-compare_names(const QStringList& names) {
+ask_names(const QStringList& names) {
     for (const QString& name : names) {
-        compare_questions(name);
-        compare_questions(name.toUpper());
-        compare_questions(name.toLower());
+        ask_protocols(name);
+        ask_protocols(name.toUpper());
+        ask_protocols(name.toLower());
         for (const char* space : {" ", "\t", "\u00A0", "\n"}) {
-            compare_questions(QString::fromUtf8(space) + name);
-            compare_questions(name + QString::fromUtf8(space));
-            compare_questions(QString(name).replace(QLatin1Char(' '), QString::fromUtf8(space)));
+            ask_protocols(QString::fromUtf8(space) + name);
+            ask_protocols(name + QString::fromUtf8(space));
+            ask_protocols(QString(name).replace(QLatin1Char(' '), QString::fromUtf8(space)));
         }
     }
 }
 
 void
 test_table() {
-    const auto& live = dsd_qt::scan_protocols();
-    const auto& next = dsd_session::scan_protocols();
-    expect(live.size() == next.size(), __LINE__, QStringLiteral("size"));
     QStringList names{"d-star", "tetra", "p25-", "-trunk", "", "edacs", "tetra-dmo-trunk", "nfm-trunk"};
     for (const char* flag : {"-f1", "-f2", "-mq", "-^", "-ft -^", "-mq -^", "-^ -ft", "-^ -mq", "-^ -^", "-ft -mq"}) {
         names << QString::fromLatin1(flag);
     }
-    const std::size_t rows = std::min<std::size_t>(live.size(), next.size());
-    for (std::size_t i = 0; i < rows; ++i) {
-        same_row(live[i], next[i]);
-        for (const char* text :
-             {live[i].id, live[i].label, live[i].decodeFlag, live[i].typePrefix, live[i].scanClass}) {
-            names << QString::fromLatin1(text);
+    for (const dsd_session::ScanProtocol& protocol : dsd_session::scan_protocols()) {
+        for (const char16_t* text :
+             {protocol.id, protocol.label, protocol.decode_flag, protocol.type_prefix, protocol.scan_class}) {
+            names << to_qstring(text);
         }
-        names << dsd_qt::scan_protocol_type(live[i], false) << dsd_qt::scan_protocol_type(live[i], true);
+        for (const bool trunk : {false, true}) {
+            names << to_qstring(dsd_session::scan_protocol_type(protocol, trunk));
+        }
     }
-    expect(dsd_qt::scan_list_entry_takes_keys({}, {}) == dsd_session::scan_protocol_takes_keys(nullptr), __LINE__,
-           QStringLiteral("no protocol"));
-    expect(static_cast<unsigned>(dsd_qt::ScanKeyBasic) == dsd_session::ScanKeyBasic
-               && static_cast<unsigned>(dsd_qt::ScanKeyGroup) == dsd_session::ScanKeyGroup
-               && dsd_qt::kScanKeyAllSwitches == (dsd_session::ScanKeyGroup << 1U) - 1U,
-           __LINE__, QStringLiteral("switches"));
     names.removeDuplicates();
-    compare_names(names);
+    ask_names(names);
 }
 
 void
@@ -997,7 +843,7 @@ test_units_of_names() {
             for (qsizetype at = 0; at < static_cast<qsizetype>(qstrlen(text)); ++at) {
                 QString changed = QString::fromLatin1(text);
                 changed[at] = unit;
-                compare_questions(changed);
+                ask_protocols(changed);
             }
         }
     }
@@ -1160,14 +1006,14 @@ random_scan() {
 
 void
 test_random_lists() {
-    const int compared = g_compared;
+    const int asked = g_asked;
     const int written = g_written;
     for (int i = 0; i < 6000; ++i) {
-        compare_scan(random_scan());
-        compare_width_options(random_value(width_options()).toString());
+        ask(random_scan());
+        ask_width_options(random_value(width_options()).toString());
     }
-    /* Enough of them have a file for the comparison to mean something, and enough do not. */
-    const QString share = QStringLiteral("%1 of %2").arg(g_written - written).arg(g_compared - compared);
+    /* Enough of them have a file for the answers to mean something, and enough do not. */
+    const QString share = QStringLiteral("%1 of %2").arg(g_written - written).arg(g_asked - asked);
     expect(g_written - written > 1200 && g_written - written < 4800, __LINE__, share);
 }
 
@@ -1280,6 +1126,6 @@ main() {
         expect(g_sentences.contains(id), __LINE__, QStringLiteral("sentence %1 was never given").arg(id));
     }
     run("random lists", test_random_lists, "80d79213068eb048");
-    (void)std::printf("%d scan lists compared, %d of them written\n", g_compared, g_written);
+    (void)std::printf("%d scan lists asked about, %d of them written\n", g_asked, g_written);
     return known_answers::failures() == 0 ? 0 : 1;
 }

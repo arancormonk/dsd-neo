@@ -118,7 +118,7 @@ privateWrite(const QString& path, const QByteArray& bytes) {
 
 QString
 protocolFor(const QString& flags) {
-    // -mq is the P25 Simulcast preset, as Util.decryptionProtocol() and session_args_profile_compatible() read it.
+    // -mq is the P25 Simulcast preset, as Util.decryptionProtocol() and dsd_session::profile_compatible() read it.
     if (flags.contains("-ft") || flags.contains("-f1") || flags.contains("-f2") || flags.contains("-mq")) {
         return "p25";
     }

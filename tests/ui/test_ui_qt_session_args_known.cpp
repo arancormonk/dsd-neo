@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/env.h>
@@ -48,6 +49,7 @@
 #include "iq_capture_name.h"
 #include "radio_settings.h"
 #include "session_args.h"
+#include "session_input_qt.h"
 #include "site_groups.h"
 #include "test_ui_qt_session_args_known.h"
 #include "ui_words.h"
@@ -2486,10 +2488,10 @@ test_many_fields(void) {
     const auto part = [&records, &usb](const QString& key, const QVariant& value) {
         const QVariantMap system = changed(usb, {{key, value}});
         records << dsd_qt::session_args_capture_route_error(system, settings({}, "")) + QLatin1Char('|')
-                       + QString::number(
-                           dsd_qt::session_args_profile_compatible(changed(system, {{"decryptionProtocol", "p25"}}))
-                               ? 1
-                               : 0);
+                       + QString::number(dsd_session::profile_compatible(
+                                             dsd_qt::system_input(changed(system, {{"decryptionProtocol", "p25"}})))
+                                             ? 1
+                                             : 0);
     };
     for (const double mhz : {-1.0, 0.0, 4e-7, 1e-6, 1.5e-6, 10.0, 23.9999994, 23.9999995, 24.0, 155.1234565, 1700.0,
                              1700.0000004, 1700.0000005, 4294.967295, 4294.9672951, 1e300}) {
