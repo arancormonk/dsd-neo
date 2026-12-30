@@ -5514,9 +5514,8 @@ foreach(
     )
 endforeach()
 
-# All imports with their records, and free names for new ones, beside another real program. import_list.c and
-# import_naming.c are compiled with the looks at files and folders taken through the test, managed_share.c with the lock
-# between the programs. One case per process, as above.
+# All imports with their records, and free names for new ones, beside another real program. import_list.c is compiled
+# with the looks at files and folders taken through the test, managed_share.c with the lock between the programs. One case per process, as above.
 add_executable(
     dsd-neo_test_app_control_import_list
     ui/test_app_control_import_list.c
@@ -5567,6 +5566,7 @@ foreach(
         locked
         decoding
         unshared
+        unknown_folder
         no_locks
         replaced_beside
         put

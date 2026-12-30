@@ -15,6 +15,7 @@
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/import_name.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
@@ -60,8 +61,8 @@ bundle_path(const char* id, char* out, size_t size) {
     return n > 0 && (size_t)n < size ? 0 : -1;
 }
 
-/* Which bundle @p path lies in, "" for one right in imports, in @p id[LIST_ID_MAX]. 1 when it is at neither place,
-   where no import is looked for, -1 when nobody can tell. */
+/* Which bundle @p path lies in, "" for one right in imports, in @p id[LIST_ID_MAX]. 1 when it is at neither place
+   or has a name that no import can have: none is looked for there. -1 when nobody can tell. */
 static int
 bundle_around(const char* path, char* id) {
     char name[LIST_ROOM];
@@ -69,6 +70,9 @@ bundle_around(const char* path, char* id) {
     const dsd_managed_place place = dsd_managed_import_name(path, name, sizeof name);
     if (place != DSD_MANAGED_IMPORT) {
         return place == DSD_MANAGED_UNTOLD ? -1 : 1;
+    }
+    if (strrchr(name, '/')[1] == '.' || dsd_import_name_has_bad_end(name)) {
+        return 1;
     }
     const size_t len = sizeof LIST_BUNDLES - 1U;
     if (strncmp(name, LIST_BUNDLES, len) != 0) {
@@ -309,6 +313,10 @@ list_walk_all(list_walk* walk, char* dir, size_t size) {
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
     DSD_SNPRINTF(dir, size, "%s" LIST_SEP "imports", dsd_managed_config_dir());
     walk->dir = dir;
+    if (dsd_managed_config_dir()[0] == '\0') { /* it is not known which one that is */
+        walk->error = ENOENT;
+        return -1;
+    }
     int there = dsd_path_exists_nofollow(dir);
     if (there == 0 && dsd_path_exists_nofollow(dsd_managed_config_dir()) == 1) {
         return 0; /* never made */
@@ -341,8 +349,19 @@ dsd_app_import_list_read(dsd_app_import_list* out) {
         return status == DSD_MANAGED_BUSY ? DSD_APP_IMPORTS_BUSY : DSD_APP_IMPORTS_FAILED;
     }
     char dir[LIST_ROOM * 2];
+    char imports[LIST_ROOM];
+    dsd_file_object_t before;
+    dsd_file_object_t after;
     list_walk walk = {.dir = "", .around = "", .list = out, .capacity = 0U, .error = 0};
-    const int rc = list_walk_all(&walk, dir, sizeof dir);
+    DSD_SNPRINTF(imports, sizeof imports, "%s" LIST_SEP "imports", dsd_managed_config_dir());
+    const int known = dsd_path_object(imports, &before) == 0;
+    int rc = list_walk_all(&walk, dir, sizeof dir);
+    if (rc == 0 && known && (dsd_path_object(imports, &after) != 0 || dsd_file_object_same(&before, &after) != 1)) {
+        /* Somebody moved it away meanwhile: a file that was not found then is no sign that there is none. */
+        walk.dir = imports;
+        walk.error = ENOENT;
+        rc = -1;
+    }
     dsd_file_lock_release(lock);
     if (rc != 0) {
         LOG_ERROR("Imports: %s cannot be listed: %s\n", walk.dir, strerror(walk.error));
@@ -455,7 +474,7 @@ is_known(const dsd_app_import_entry* entry, const char* around) {
     char record[LIST_ROOM];
     dsd_app_import_entry now;
     if (entry->record.rr.kind[0] != '\0') {
-        return around[0] != '\0' || entry->record.bundle[0] == '\0';
+        return entry->record.bundle[0] == '\0' || strcmp(entry->record.bundle, around) == 0;
     }
     DSD_SNPRINTF(record, sizeof record, "%s.rr", entry->path);
     return record_read(record, &now) == RECORD_NOT_UNDERSTOOD

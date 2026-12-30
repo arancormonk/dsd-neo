@@ -75,10 +75,10 @@ typedef enum {
  * A folder `imports` that was never made is an empty list. After anything but DSD_APP_IMPORTS_READ @p out is empty too,
  * and says nothing about what is there: nothing may be cleared because of it.
  *
- * Nothing is changed. The record of an import whose file is gone stays, takes no name, and a new import goes over it
- * with a record of its own. Who removes imports takes it away: that needs the lock, and to know who names a file and
- * which bundle belongs to whom. Until then a file that somebody puts there by hand is taken for the import, as an edit
- * of the old one would be.
+ * Nothing is changed. The record of an import whose file is gone stays, and a new import can go over it with a record
+ * of its own, unless it names a bundle. Who removes imports takes it away: that needs the lock, and to know who names a
+ * file and which bundle belongs to whom. Until then a file that somebody puts there by hand is taken for the import, as
+ * an edit of the old one would be.
  * @param out Receives what dsd_app_import_list_free() takes.
  */
 dsd_app_imports_answer dsd_app_import_list_read(dsd_app_import_list* out);

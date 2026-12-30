@@ -8,10 +8,10 @@
  * @brief The record beside an imported file, "<file>.rr": what the file is, where it came from, and how to use it.
  *
  * It is the text that dsd_rr_provenance_write() has always written for a generated RadioReference file, one "key =
- * value" in a line, with a few keys more that a file of any kind can have. A record that needs none of those has the
- * same text, byte for byte. Only on Windows the files differ: dsd_rr_provenance_write() ends its lines with CR LF
- * there, and this text always has LF. Both readers take both, and dsd_rr_provenance_read(), so an older program too,
- * reads what it knows of a record that has more.
+ * value" in a line, with a few keys more that a file of any kind can have. A record that needs none of those, and
+ * whose list of site ids was not left out, has the same text, byte for byte. Only on Windows the files differ:
+ * dsd_rr_provenance_write() ends its lines with CR LF there, and this text always has LF. Both readers take both, and
+ * dsd_rr_provenance_read(), so an older program too, reads what it knows of a record that has more.
  *
  *     kind               group, chan, iden (P25 band plan), src (radio IDs), keysDec, keysHex, vertex (Vertex
  *                        keystreams), tgkeys (DMR talkgroup key map) or targets (scan targets)

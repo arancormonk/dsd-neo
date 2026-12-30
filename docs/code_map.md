@@ -8274,8 +8274,9 @@ suite runs under this compiler.
     a refresh (terminal and Qt) that would leave a talkgroup list empty keeps the stored file and says why.
     `include/dsd-neo/runtime/import_record.h` (`dsd_import_record`, in `radioreference/rr_provenance.c` with the
     sidecar below) is the record of an import of any kind: the keys of that sidecar plus `encryption_policy`, `name`,
-    `rows`, `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key has the
-    text of the sidecar, byte for byte (which has CR LF on Windows, where this always has LF; both readers take both),
+    `rows`, `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key, and whose
+    list of site ids was not left out, has the text of the sidecar, byte for byte (which has CR LF on Windows, where
+    this always has LF; both readers take both),
     and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. **Nothing calls the new reader
     and writer yet.** A kind or a list of site ids that is too long reads as none, never cut; a line that does not fit
     is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
@@ -10722,8 +10723,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     and the config folder is.
   - Nothing is changed by listing. An import whose file is gone (FILE_GONE, so its record was understood) comes after
     the others. It is the library's removal that takes its record away, since that holds the lock and knows who names a
-    file and which bundle belongs to whom. Until then the record takes no name: a new import goes over it with a record
-    of its own. A file that somebody puts there by hand meanwhile cannot be told from an edit of the old one, and is
+    file and which bundle belongs to whom. Until then a new import can go over it with a record of its own, unless it
+    names a bundle. A file that somebody puts there by hand meanwhile cannot be told from an edit of the old one, and is
     taken for it.
   - `dsd_app_import_put_record()` and `dsd_app_import_take_away_entry()` are the change's two functions with a record in
     place of a text. They hold what the change leaves to its caller: a replacement keeps the `<id>` of its bundle, a

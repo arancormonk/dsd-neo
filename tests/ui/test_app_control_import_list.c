@@ -9,8 +9,8 @@
  * test_app_control_import_list_names.c). One case for each run, named by the first argument, since a program shares its
  * files until it ends.
  *
- * import_list.c, import_naming.c and managed_share.c are built for this test (tests/CMakeLists.txt): the first two with
- * the looks at files and folders asked for through here, the third with the lock between the programs.
+ * import_list.c, import_naming.c and managed_share.c are built for this test (tests/CMakeLists.txt): import_list.c with
+ * the looks at files and folders asked for through here, managed_share.c with the lock between the programs.
  */
 
 #include <assert.h>
@@ -106,7 +106,7 @@ test_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
         assert(dsd_move_to_free(here("imports"), beside("away"), DSD_PATH_TYPE_DIR) == 0);
     }
     errno = g_list_error;
-    return -1;
+    return g_list_error != 0 ? -1 : 0;
 }
 
 int
@@ -549,11 +549,13 @@ case_cannot_list(void) {
     }
     g_unlisted[0] = '\0';
     assert(list_counts(3U, 1U));
-    /* It goes away while it is read: what was found by then is not all there is. */
-    g_list_error = ENOENT;
+    /* It goes away while it is read: what was found by then is not all there is. A folder that is open can be read to
+       its end all the same. */
     g_goes_away = 1;
-    for (g_listed_before = 0; g_listed_before < 3; g_listed_before += 2) {
+    for (int i = 0; i < 4; i++) {
         dsd_app_import_list list;
+        g_list_error = i < 2 ? ENOENT : 0;
+        g_listed_before = 2 * (i % 2);
         DSD_SNPRINTF(g_unlisted, sizeof g_unlisted, "imports");
         assert(dsd_app_import_list_read(&list) == DSD_APP_IMPORTS_FAILED && list.entries == NULL && list.count == 0U);
         assert(dsd_move_to_free(beside("away"), here("imports"), DSD_PATH_TYPE_DIR) == 0);
@@ -855,14 +857,21 @@ case_place_untold(void) {
     assert(take_away_seen(&entry) == DSD_APP_IMPORT_CHANGE_CHANGED);
     assert(is_there(here("imports/bundles/b1")) && is_there(here("imports/flat.csv")));
     assert(take_away("imports/flat.csv") == DSD_APP_IMPORT_CHANGE_DONE && !is_there(here("imports/bundles/b1")));
+
+    /* Nor does one in a bundle that names another one. */
+    make_folder(here("imports/bundles/b1"));
+    put_import("imports/bundles/b2/other.csv", "1\n", RECORD_OWN "bundle = b1\n");
+    assert(take_away("imports/bundles/b2/other.csv") == DSD_APP_IMPORT_CHANGE_CHANGED);
+    assert(is_there(here("imports/bundles/b1")) && is_there(here("imports/bundles/b2/other.csv")));
     return 0;
 }
 
 /* Where no import is looked for there is none, whatever is there. */
 static int
 case_elsewhere(void) {
-    static const char* const k_places[] = {"imports/sub/deep.csv", "imports/bundles/b1/r1/deep.csv",
-                                           "imports/bundles/flat.csv", "library/a.csv"};
+    static const char* const k_places[] = {"imports/sub/deep.csv",     "imports/bundles/b1/r1/deep.csv",
+                                           "imports/bundles/flat.csv", "library/a.csv",
+                                           "imports/.hidden.csv",      "imports/bundles/b1/.hidden.csv"};
     share();
     make_folder(here("imports/bundles"));
     make_folder(here("imports/bundles/b1"));
@@ -916,6 +925,14 @@ static int
 case_unshared(void) {
     put_import("imports/a.csv", "1\n", RECORD_SYSTEM);
     assert(list_fails(DSD_APP_IMPORTS_FAILED));
+    return 0;
+}
+
+/* A config folder that is not there has no name here: "imports" is not looked for anywhere else. */
+static int
+case_unknown_folder(void) {
+    assert(dsd_managed_share(beside("nowhere"), "terminal program") == DSD_MANAGED_BROKEN);
+    assert(dsd_managed_config_dir()[0] == '\0' && list_fails(DSD_APP_IMPORTS_FAILED));
     return 0;
 }
 
@@ -1172,6 +1189,7 @@ static const named_case k_cases[] = {
     {"locked", case_locked},
     {"decoding", case_decoding},
     {"unshared", case_unshared},
+    {"unknown_folder", case_unknown_folder},
     {"no_locks", case_no_locks},
     {"replaced_beside", case_replaced_beside},
     {"put", case_put},
