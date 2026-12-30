@@ -30,6 +30,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/control_pump.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -87,6 +88,18 @@ install_pair(const char* group, const char* chan) {
     return dsd_app_import_install(files, 2U, &left);
 }
 
+/* The same while another program does so too. On a busy machine the lock can be out of reach for longer than an import
+   waits for it; nobody waits for ever here either. */
+static int
+install_pair_in_turn(const char* group, const char* chan) {
+    const uint64_t until_ms = dsd_realtime_mono_ms() + 120000U;
+    int rc = install_pair(group, chan);
+    while (rc == DSD_APP_IMPORT_NOT_NOW && dsd_realtime_mono_ms() < until_ms) {
+        rc = install_pair(group, chan);
+    }
+    return rc;
+}
+
 static int
 replace(const char* name, const char* text) {
     return dsd_app_import_replace_checked(in_dir(name), text, strlen(text), 0, NULL);
@@ -138,7 +151,7 @@ second_imports(void) {
     assert(dsd_test_mark_set(g_marks, "ready") == 0);
     assert(dsd_test_mark_await(g_marks, "go") == 0);
     for (int i = 0; i < k_imports; i++) {
-        assert(install_pair("id,mode,name\n201,A,East\n", "channel,frequency\n3,453000000\n") == 0);
+        assert(install_pair_in_turn("id,mode,name\n201,A,East\n", "channel,frequency\n3,453000000\n") == 0);
     }
     return 0;
 }
@@ -205,11 +218,15 @@ case_two_imports(void) {
     assert(dsd_test_mark_await(g_marks, "ready") == 0);
     assert(dsd_test_mark_set(g_marks, "go") == 0);
     for (int i = 0; i < k_imports; i++) {
-        assert(install_pair(GROUPS, CHANS) == 0);
+        assert(install_pair_in_turn(GROUPS, CHANS) == 0);
         /* Read where nobody writes: the two files belong together. */
         const char* const paths[2] = {in_dir("imports" SEP "site group.csv"), in_dir("imports" SEP "site chan.csv")};
         dsd_file_lock* claim = NULL;
-        assert(dsd_managed_claim(paths, 2U, &claim) == DSD_MANAGED_OK && claim != NULL);
+        const uint64_t until_ms = dsd_realtime_mono_ms() + 120000U;
+        while (dsd_managed_claim(paths, 2U, &claim) != DSD_MANAGED_OK) {
+            assert(dsd_realtime_mono_ms() < until_ms);
+        }
+        assert(claim != NULL);
         assert(holds(paths[0], GROUPS) == holds(paths[1], CHANS));
         dsd_file_lock_release(claim);
     }
