@@ -306,6 +306,9 @@ struct StoredPin {
     Text uid;
 };
 
+/** How many of them count. */
+constexpr std::size_t kMostPins = 6;
+
 /** The receiver a Signal search or Explore was last started on. */
 struct StoredTuner {
     /** "usb", "airspy" or "rtltcp"; empty for none yet. */

@@ -8,25 +8,49 @@
 #include <algorithm>
 #include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
+#include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "../session/text_rules.h"
 #include "library_change.h"
 #include "library_commit.h"
 #include "library_merge.h"
+#include "library_references.h"
 #include "stored_json.h"
 
 namespace dsd_library {
 
 namespace {
 
+constexpr const char* kProfilePrefix = DSD_MANAGED_PROFILE;
+
+/* @p change of the record @p uid from @p before to @p next, unless that does not go together with others or with its
+   files. */
 Change
-added(const Loaded& now, Store store, const Fields& draft, const Text& uid) {
+checked(const Loaded& now, Store store, const Text& uid, const Fields& before, const Fields& next,
+        const std::vector<PickedFile>& files, Change change) {
+    const Verdict verdict = judge(now, store, uid, before, next);
+    if (verdict.status != Status::Ok) {
+        Change out = only(verdict.status, uid);
+        out.saved.message = verdict.message;
+        return out;
+    }
+    change.condition = files_as_picked(store, before, next, files);
+    return change;
+}
+
+Change
+added(const Loaded& now, Store store, const Fields& draft, const Text& uid, const std::vector<PickedFile>& files) {
     if (unreadable(now, store)) {
         return only(Status::CannotRead);
     }
@@ -40,13 +64,13 @@ added(const Loaded& now, Store store, const Fields& draft, const Text& uid) {
     row.fields = draft;
     settle(store, Fields(), draft, &row.fields);
     row.fields[u"uid"] = text_json(uid);
-    rows.push_back(std::move(row));
+    rows.push_back(row);
     (void)give_ids(store, &rows, rows.size() - 1);
-    return write_rows(store, std::move(rows), uid);
+    return checked(now, store, uid, Fields(), row.fields, files, write_rows(store, std::move(rows), uid));
 }
 
 Change
-edited(const Loaded& now, Store store, const Row& opened, const Fields& draft) {
+edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files) {
     if (unreadable(now, store)) {
         return only(Status::CannotRead);
     }
@@ -61,7 +85,8 @@ edited(const Loaded& now, Store store, const Row& opened, const Fields& draft) {
     if (merged.changes.empty()) {
         return only(Status::Ok, opened.uid);
     }
-    return write_record(now, store, *present, std::move(merged.fields));
+    return checked(now, store, opened.uid, present->fields, merged.fields, files,
+                   write_record(now, store, *present, merged.fields));
 }
 
 Change
@@ -82,7 +107,39 @@ removed(const Loaded& now, Store store, const Row& opened) {
     std::vector<Row> rows = now.at(store).stored.rows;
     rows.erase(std::remove_if(rows.begin(), rows.end(), [&opened](const Row& row) { return row.uid == opened.uid; }),
                rows.end());
-    return write_rows(store, std::move(rows), Text());
+    Change out = write_rows(store, std::move(rows), Text());
+    if (store == Store::Profiles) {
+        const Status status = judge_removal(now, opened.uid);
+        if (status != Status::Ok) {
+            return only(status, opened.uid);
+        }
+        /* What sessions use: a profile by the reference they began with, which each save of it replaces, or a file that was
+           made for it. */
+        const std::string uid = dsd_session::c_text(opened.uid);
+        std::vector<std::string> used = {now.dir + "/decryption/" + uid, kProfilePrefix + uid};
+        const auto add = [&used](const Value& reference) {
+            used.push_back(kProfilePrefix + dsd_session::c_text(text_of(reference)));
+        };
+        add(value_in(present->fields, u"runtimeRef"));
+        const auto compiled = present->fields.find(u"compiled");
+        if (compiled != present->fields.end()) {
+            add(value_in(members_of(compiled->second), u"decryptionProfileRef"));
+        }
+        const auto past = present->fields.find(u"pastRuntimeRefs");
+        if (past != present->fields.end()) {
+            for (const Json& reference : elements_of(past->second)) {
+                add(value_of(reference));
+            }
+        }
+        out.condition = [used](Saved* saved) {
+            std::vector<const char*> paths;
+            std::transform(used.begin(), used.end(), std::back_inserter(paths),
+                           [](const std::string& path) { return path.c_str(); });
+            saved->status = dsd_managed_in_use(paths.data(), paths.size()) != 0 ? Status::InUse : Status::Ok;
+            return saved->status == Status::Ok;
+        };
+    }
+    return out;
 }
 
 /* Saves the ids that were given to the records and entries of @p store, or says that they do not last. */
@@ -162,7 +219,7 @@ Library::find(Store store, const Text& uid) const {
 }
 
 Saved
-Library::add(Store store, const Row& draft) {
+Library::add(Store store, const Row& draft, const std::vector<PickedFile>& files) {
     if (store == Store::Settings) {
         return Saved();
     }
@@ -170,12 +227,12 @@ Library::add(Store store, const Row& draft) {
         const Row row = copy_of(draft);
         const Text uid = row.uid.empty() ? new_id() : row.uid;
         return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark,
-                      [&](const Loaded& now) { return added(now, store, row.fields, uid); });
+                      [&](const Loaded& now) { return added(now, store, row.fields, uid, files); });
     });
 }
 
 Saved
-Library::save(Store store, const Row& opened, const Fields& draft) {
+Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files) {
     return guarded([&]() {
         const Row row = copy_of(opened);
         Fields edit = draft;
@@ -183,7 +240,7 @@ Library::save(Store store, const Row& opened, const Fields& draft) {
             edit.erase(u"uid");
         }
         return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark,
-                      [&](const Loaded& now) { return edited(now, store, row, edit); });
+                      [&](const Loaded& now) { return edited(now, store, row, edit, files); });
     });
 }
 

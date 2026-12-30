@@ -106,7 +106,7 @@ class StagedFile {
 
 /** The steps of a change, in their order. Lock, Locked and Done do nothing: the lock is about to be asked for, was taken,
  * a store is in place. */
-enum class FileStep { Stage, Write, Sync, Close, Lock, Locked, Read, Aside, Replace, SyncFolder, Done };
+enum class FileStep { Stage, Write, Sync, Close, Lock, Locked, Read, Aside, Replace, SyncFolder, Done, Remove };
 
 #ifdef DSD_NEO_TEST_HOOKS
 enum class StepFate {

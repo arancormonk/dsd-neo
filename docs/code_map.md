@@ -5539,8 +5539,9 @@ suite runs under this compiler.
       what a stopped import left, the clean-up of a bundle's revisions; an update asks before it changes the index or
       what names the file) and the band plan export. An append and a plain read take the mutex alone.
     - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
-      asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_share()` removes
-      the half-written stores of a stopped program when no other one runs.
+      asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_in_use()` asks
+      all leases, this program's own included, for one who holds that lock, and `dsd_managed_place_of()` says where a path
+      leads. `dsd_managed_share()` removes the half-written stores of a stopped program when no other one runs.
     - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
       list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
@@ -10968,7 +10969,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       read again and compared by digest with what the change was worked out on. If one is another, it is read and the
       change is worked out again, until the call's one deadline. So whatever a change asks of the rows holds when it goes
       in, without a second check. An answer with nothing to write (a clash, a record that is gone) is given only on rows
-      read during the call. Trap: a record handed in can be a row of the library itself, which a commit replaces; copy it
+      read during the call. What the rows cannot tell is a `Change::condition`, asked under the lock: leases and
+      identities of files. Trap: a record handed in can be a row of the library itself, which a commit replaces; copy it
       before.
     - Only the file lock is held, never the mutex of `managed_file.h`. The stores are no managed files that a session has
       open, so an ordinary save asks no lease (`dsd_managed_lock()`, not `dsd_managed_claim()`).
@@ -10983,6 +10985,26 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       other program runs, in a private folder that is no link. So a program without a slot saves nothing (`ReadOnly`):
       others could not see it run. One that got none when it started asks again with every load and save
       (`dsd_managed_take_slot()`).
+    - Decryption profiles (`library_references.cpp`, `judge()`): a system whose profile or mode changes, and a scan entry
+      that is new or changed and switched on, against the profile it names, which has to be usable when it is named for
+      the first time; a profile whose protocol or kind changes, or that can no longer be used, against the systems and
+      entries that name it. A system whose mode changes is not held to the scan entries that name it: a start says that.
+      The rules are the start's (`profile_compatible()`, the scan target's sentences). What was wrong before does not
+      stand in the way of another change. A profile goes only while no system
+      names it, no entry that takes keys (whatever it chooses now, as in `DecryptionProfilesModel::useCount()`) and no
+      session uses it or a file below `library/decryption/<uid>`. Sessions register the runtime reference they began with,
+      so all of `runtimeRef`, `pastRuntimeRefs` and the one in the compiled form are asked for. A change of a stored profile's protocol or kind, its
+      compiled form or how a start picks one belongs here too.
+    - Files: a record that names a file in `imports` or `library` for the first time comes with the file as it was picked
+      (`pick_file()`: which file, size and time), and the save finds the same one there or is `FileChanged`. An append
+      by a session in between is a change too: pick again. That holds for the files a profile was compiled into. A new
+      field with a path belongs in `files_of()`.
+    - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
+      mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
+      is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it. `remove_file()` has the systems let
+      go of a file, then the scan lists, then removes it and last its sidecar, in one hold of the lock: stopped anywhere,
+      no record names a file that is gone, and doing it again finishes it. When it cannot be told whether a record means the
+      file, nothing is removed. It does not go through `dsd_app_import_remove()`, which would ask for the same lock.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

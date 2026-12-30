@@ -41,6 +41,8 @@ void library_folder_break_locks(int how);
 void library_folder_private_answer(int rc);
 /** Has the @p nth read from now on fail, the first being 1; 0 for none. */
 void library_folder_fail_read(int nth);
+/** Has nobody be able to tell whether two paths are one file, while @p on is set. */
+void library_folder_fail_same_file(int on);
 /** Stops the clock of the code under test, which then moves by what is slept alone; 0 lets it go on. */
 void library_folder_stop_clock(int on);
 /** How often was slept on the stopped clock, and how long in all. */

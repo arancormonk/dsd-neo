@@ -287,7 +287,7 @@ be_peer() {
             CHECK(dsd_managed_lock(0, 0, &held) == DSD_MANAGED_OK);
         } else if (order[0] == "let-go") {
             dsd_file_lock_release(held);
-        } else if (order[0] != "end") {
+        } else if (order[0] != "end" && !obey_reference(&library, order, &answer)) {
             answer = obey(&library, order);
         }
         put_text(beside("answer"), std::to_string(static_cast<int>(answer)));
@@ -933,6 +933,7 @@ groups() {
         {Store::Settings, "{}", R"({"rr/appKey":"0A0A"})", R"({"rr/appKey":"0B0B"})", {"rr/appKey"}},
     };
     make_library();
+    put_text(store_file(Store::Profiles), R"([{"compiled":{"decryptionProfileRef":"r"},"runtimeRef":"r","uid":"p"}])");
     const Peer peer;
     share();
     Library library(kPatientMs);
@@ -976,6 +977,7 @@ groups_together() {
         {R"({"freqMhz":"451.1"})", R"({"groupCsvPath":"/g"})", false},
     };
     make_library();
+    put_text(store_file(Store::Profiles), R"([{"compiled":{"decryptionProfileRef":"r"},"runtimeRef":"r","uid":"p"}])");
     const Peer peer;
     share();
     Library library(kPatientMs);
@@ -1495,7 +1497,15 @@ const Named kCases[] = {{"unshared", unshared},
                         {"failures_reading", failures_reading},
                         {"failures_of_two", failures_of_two},
                         {"open_elsewhere", open_elsewhere},
-                        {"memory", memory}};
+                        {"memory", memory},
+                        {"profiles", profiles},
+                        {"profile_removal", profile_removal},
+                        {"files", files},
+                        {"attached_list", attached_list},
+                        {"removed_file", removed_file},
+                        {"removed_file_stops", removed_file_stops},
+                        {"pins", pins},
+                        {"heard_and_started", heard_and_started}};
 
 const Named kParts[] = {{"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}};
 
@@ -1519,7 +1529,8 @@ run(int argc, char** argv) {
                 return part.run();
             }
         }
-        return faults_part(argv[2], argv[4]);
+        const int rc = faults_part(argv[2], argv[4]);
+        return rc >= 0 ? rc : references_part(argv[2], argv[4]);
     }
     for (const Named& test : kCases) {
         if (argc == 2 && std::strcmp(argv[1], test.name) == 0) {
