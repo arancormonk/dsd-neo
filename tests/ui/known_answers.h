@@ -59,7 +59,8 @@ expect_table(const char* table, const QStringList& answers, const char* const (&
 }
 
 /** @brief @p words on one line, from which each can be told: one that is empty or has a blank, a quote or a backslash
- * stands in quotes. */
+ * stands in quotes. The names of folders that differ from one machine to the next go before that (each_told()): one with a
+ * blank in it would bring quotes with it. */
 inline QString
 line_of(const QStringList& words) {
     QStringList line;
@@ -74,6 +75,16 @@ line_of(const QStringList& words) {
         line << word;
     }
     return line.join(QLatin1Char(' '));
+}
+
+/** @brief @p words, each as @p told makes it. */
+template <typename Told>
+QStringList
+each_told(QStringList words, const Told& told) {
+    for (QString& word : words) {
+        word = told(word);
+    }
+    return words;
 }
 
 /** @brief Holds @p answers to @p checksum. When it differs and the change is meant, run the test with

@@ -168,12 +168,14 @@ validReference(const QString& reference) {
 }
 
 /* What a use of the stored @p row reads of it, as the library keeps a record; none when it cannot read it. A row that
-   fails is kept as stored, definition and reference, until a user save gives it a fresh one. */
+   fails is kept as stored, definition and reference, until a user save gives it a fresh one. A direct key only in the mode
+   that uses it: in another one nothing shows what is wrong with it, and saving again would not help. */
 std::vector<dsd_library::Row>
 recordOf(const QVariantMap& row) {
     QJsonObject record;
+    const bool direct = row.value("mode").toString() == QStringLiteral("direct");
     for (const char* key : {"mode", "directValue", "runtimeRef", "compiled"}) {
-        if (row.contains(QLatin1String(key))) {
+        if (row.contains(QLatin1String(key)) && (direct || qstrcmp(key, "directValue") != 0)) {
             record.insert(QLatin1String(key), QJsonValue::fromVariant(row.value(QLatin1String(key))));
         }
     }

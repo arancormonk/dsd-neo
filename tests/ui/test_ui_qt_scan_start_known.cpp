@@ -269,9 +269,11 @@ start_answer(const Window& window, const QVariantMap& list) {
     QFile file(built.value("csvPath").toString());
     check(file.open(QIODevice::ReadOnly));
     const QString text = QString::fromUtf8(file.readAll()).replace(QLatin1Char('\n'), QLatin1Char('|'));
-    return window.files.told(known_answers::line_of(built.value("args").toStringList()) + QStringLiteral(" / ")
-                             + built.value("targetCount").toString() + QStringLiteral(" in ") + text
-                             + warnings_of(built));
+    return window.files.told(
+        known_answers::line_of(known_answers::each_told(
+            built.value("args").toStringList(), [&window](const QString& word) { return window.files.told(word); }))
+        + QStringLiteral(" / ") + built.value("targetCount").toString() + QStringLiteral(" in ") + text
+        + warnings_of(built));
 }
 
 /* Lists with more than one thing in them, in full. */

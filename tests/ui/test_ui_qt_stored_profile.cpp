@@ -161,21 +161,34 @@ line_of(const Facts& facts) {
     return words.join(QLatin1Char(' '));
 }
 
-/* @p text with the folders of this run, and the ids it made up, by a name of their own. */
+/* The folder of the key files. */
+QString g_key_folder;
+
+/* @p text with the folders of this run by a name of their own. */
 QString
-told(const KeyFiles& files, QString text) {
+without_folders(QString text) {
+    text.replace(g_key_folder, QLatin1String("<files>"));
+    return text.replace(dsd_qt::json_store_root(), QLatin1String("<data>"));
+}
+
+/* The same, and the ids it made up. */
+QString
+told(const QString& text) {
     static const QRegularExpression made_up(QStringLiteral("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"));
-    text.replace(files.folder.path(), QLatin1String("<files>"));
-    text.replace(dsd_qt::json_store_root(), QLatin1String("<data>"));
-    return text.replace(made_up, QLatin1String("<uuid>"));
+    return without_folders(text).replace(made_up, QLatin1String("<uuid>"));
+}
+
+QString
+told_line_of(const QStringList& args) {
+    return known_answers::line_of(known_answers::each_told(args, without_folders));
 }
 
 /* Holds what the window has given to @p checksum. */
 void
-expect_known(const char* part, const KeyFiles& files, const char* checksum) {
+expect_known(const char* part, const char* checksum) {
     QStringList answers;
     for (const QString& answer : g_answers) {
-        answers << told(files, answer);
+        answers << told(answer);
     }
     known_answers::expect_answers(part, answers, checksum);
     g_answers.clear();
@@ -253,7 +266,7 @@ ask_start(Loaded& loaded, QVariantMap system, const QString& uid, ProfileRefusal
     QString profile_error;
     const QStringList args = builder.startCandidate(system, QString(), &error, &profile_error);
     g_answers << QStringLiteral("start %1 ").arg(static_cast<int>(error))
-                     + (profile_error.isEmpty() ? known_answers::line_of(args) : profile_error);
+                     + (profile_error.isEmpty() ? told_line_of(args) : profile_error);
     EXPECT(profile_error == sentence(refusal), "a start's refusal",
            place(loaded, uid) + QStringLiteral(": ") + profile_error);
     EXPECT(refusal == ProfileRefusal::None || (args.isEmpty() && error == dsd_qt::SessionArgsError::KeyType),
@@ -514,7 +527,7 @@ const char* const kUses[] = {
     "value=\"\""};
 
 void
-check_known_uses(const KeyFiles& files, const Definitions& all) {
+check_known_uses(const Definitions& all) {
     DecryptionProfilesModel window; // over the file that ask_file() left
     dsd_qt::SessionArgsBuilder builder(nullptr);
     dsd_qt::CommandBridge bridge;
@@ -534,13 +547,13 @@ check_known_uses(const KeyFiles& files, const Definitions& all) {
         QString profile_error;
         const QStringList args = builder.startCandidate(system, QString(), &error, &profile_error);
         EXPECT(error == dsd_qt::SessionArgsError::None && profile_error.isEmpty(), "a start with a profile", uid);
-        QString answer = known_answers::line_of(args) + QStringLiteral(" | ");
+        QString answer = told_line_of(args) + QStringLiteral(" | ");
         answer.replace(QLatin1String("--frontend none -i rtl:0:851.0125M:30:0:48:0:2 --squelch-analog-default noise+10 "
                                      "-o pulse"),
                        QLatin1String("[start]"));
         answer.replace(QLatin1String("-fs --tg-lockout-persist --enc-lockout -t 2.0"), QLatin1String("[end]"));
         answer += g_submissions == 0 ? live.value(QStringLiteral("error")).toString() : line_of(payload_facts());
-        answers << told(files, answer);
+        answers << told(answer);
     }
     known_answers::expect_table("uses", answers, kUses);
 }
@@ -573,8 +586,8 @@ check_compiled_profiles(const KeyFiles& files) {
     all.add("p25", "automatic", {});
 
     const std::vector<ProfileRefusal> refusals = ask_file("compiled by the window", all.text(), all.uids());
-    expect_known("profiles that the window compiles", files, "3381135a36d41e81");
-    check_known_uses(files, all);
+    expect_known("profiles that the window compiles", "3381135a36d41e81");
+    check_known_uses(all);
     EXPECT(refusals.size() > 80, "many kinds of profile");
     for (std::size_t i = 0; i < refusals.size(); ++i) {
         EXPECT(refusals[i] == ProfileRefusal::None, "a profile that is right can be used",
@@ -850,6 +863,9 @@ check_odd_records() {
     };
     const auto key_of = [](const QVariantMap& used) { return used.value(QStringLiteral("encKeyValue")).toString(); };
 
+    /* What an earlier mode left behind is not read, however it is nested: no save would mend it. */
+    (void)use(R"("mode":"none","directValue":)" + QByteArray(40, '[') + QByteArray(40, ']') + ',', "");
+
     /* A letter past ASCII in a hexadecimal key stays as it is typed, and so does half of a surrogate pair. Neither is a
        key. */
     QString key = key_of(use(R"("mode":"direct","directValue":"\u00e9a",)", R"(,"encKeyType":"hex")"));
@@ -901,19 +917,24 @@ main(int argc, char** argv) {
     dsd_test_qt_isolate_paths();
     qunsetenv("DSD_NEO_CONFIG");
     const KeyFiles files;
+    g_key_folder = files.folder.path();
+    /* A stored value that is no path is looked for in the working folder: one with nothing of such a name in it. */
+    const QString started_in = QDir::currentPath();
+    EXPECT(QDir::setCurrent(g_key_folder), "the working folder");
     EXPECT(files.write("hex.csv", "keyid,value0\n1,0A0A0B0B0C\n") && files.write("dec.csv", "keyid,value\n1,1234\n")
                && files.write("map.csv", "tg_dec,keyid_hex\n100,11\n")
                && files.write("vertex.csv", "key_hex,keystream_spec\n1,8:AA\n"),
            "the key files");
     check_compiled_profiles(files);
     check_refusals(files);
-    expect_known("refused profiles", files, "92f4b5df153efe62");
+    expect_known("refused profiles", "92f4b5df153efe62");
     check_key_files(files);
     g_answers.clear(); // which files can be read is the platform's to say, and is expected there
     check_key_format();
-    expect_known("the format of a key file", files, "cadafa502d2bbac7");
+    expect_known("the format of a key file", "cadafa502d2bbac7");
     check_generated(files);
-    expect_known("generated profiles", files, "59ebc2c016353589");
+    expect_known("generated profiles", "59ebc2c016353589");
     check_odd_records();
+    EXPECT(QDir::setCurrent(started_in), "the working folder again"); // or the other one cannot be removed on Windows
     return failures() + known_answers::failures() == 0 ? 0 : 1;
 }
