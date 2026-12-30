@@ -164,6 +164,8 @@ check_text(const QString& q) {
     check(dsd_qt::to_qstring(text) == q);
 
     check(same(dsd_session::trim(text), q.trimmed()));
+    check(same(dsd_session::simplify(text), q.simplified()));
+    check(dsd_session::has_lone_surrogate(text) == !q.isValidUtf16());
     check(same(dsd_session::words(text), q.split(qt_whitespace(), Qt::SkipEmptyParts)));
     check(same(dsd_session::typed_text(text), qt_typed_text(q)));
     check(same(dsd_session::typed_words(text), qt_typed_text(q).trimmed().split(qt_whitespace(), Qt::SkipEmptyParts)));
@@ -472,6 +474,7 @@ check_profile(const dsd_session::ProfileInput& profile, const QVariantMap& map) 
     check(profile.clear_keys == map.value("decryptionClearKeys").toBool());
     check(same(profile.force, map.value("decryptionForce")));
     check(same(profile.vendor_args, map.value("decryptionVendorArgs").toStringList()));
+    check(profile.mode.empty()); /* a scan target's alone */
 }
 
 void
@@ -629,6 +632,7 @@ test_every_field_of_every_type() {
                              "decryptionForce",
                              "decryptionClearKeys",
                              "decryptionVendorArgs",
+                             "decryptionSelectionMode",
                              "defaultDwellMs",
                              "defaultHoldMs",
                              "voiceOnly",

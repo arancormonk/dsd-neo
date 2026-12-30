@@ -10804,6 +10804,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       caller hands over `DSD_NEO_CONFIG` in `StartPrefs::config_path`.
     - `start_parts.h` (private) is what those files share. `typed_start()` turns the typed fields into the words the
       arguments get of them, and every rule reads that.
+  - `include/dsd-neo/app_control/session_scan_targets.h` (`scan_targets.cpp`): `build_scan_targets()` makes the target CSV
+    of a scan from a scan list's entries (`ScanTargetsInput`), or says why it cannot, and `scan_list_error()` checks the
+    settings of the list alone, for an imported file too. Each entry comes with its saved system and the decryption it
+    chooses already in one `SystemInput`; a frequency entry is a system that is not trunked. A `ScanNote` is a sentence
+    and the name of the entry it is about. The file is text: who looks for the files it names, writes it and has the
+    engine check it is the caller's. It can hold keys, and the result erases it. A number of an entry is checked by its
+    text and written by its value (`ScanNumber`). Nothing uses it yet: the window writes its file in
+    `scan_list_targets.cpp` (see "Qt scan-list start path"), and a change there belongs here too.
+  - `include/dsd-neo/app_control/session_scan_protocols.h` (`scan_protocols.cpp`): the table of the protocols a scan can
+    have and the look-ups by id, decode flag, target type and channel mode, the same as `scan_protocol_catalog.h` of the
+    window. The look-ups that ignore case take the long s and the kelvin sign for an s and a k, as Qt does.
   - `include/dsd-neo/app_control/session_message.h` (`session_message.cpp`): `SessionArgsError`, which `session_args.h`
     takes from here, and the sentences, each a `MessageId` with arguments. `error_message()` gives a refusal's own
     sentence, `message_text()` puts the arguments into a sentence, English or translated. A new value of either enum
@@ -10829,7 +10840,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     (`test_ui_qt_session_args_known.cpp`: each refusal with its sentence and who mends it, the order of the refusals,
     whole argument lists of starts and scans, pairs of lists, null against empty, what the builder tells QML, and
     checksums over many more starts, scans and fields; `DSD_NEO_TEST_PRINT_ANSWERS=1` prints what a checksum covers),
-    `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,PLAN,MESSAGE}_CXX`.
+    `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,PLAN,MESSAGE,SCAN_PROTOCOLS,SCAN_TARGETS}_CXX`,
+    `APP_CONTROL_SCAN_TARGETS` (fixed rows and refusals, and the key switches of the table against the engine's option
+    parser) and `UI_QT_SCAN_TARGETS_DIFFERENTIAL` (the target file, warnings, refusals, paths and frequencies, and the
+    protocol table, each against the window's own, over known lists, every type of value and random lists).
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`
 
 ## API

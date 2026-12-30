@@ -48,6 +48,7 @@ test_blanks_and_words() {
     check(trim(u" \t\u00A0\u3000 ").empty());
     check(trim(u"\u2003 a b\u00A0") == u"a b");
     check(trim(u"\uFEFFa") == u"\uFEFFa");
+    check(dsd_session::simplify(u" \u3000-ft \t\u00A0 -^\n") == u"-ft -^" && dsd_session::simplify(u" \n").empty());
 
     check(words(u"").empty());
     check(words(u" \v ").empty());

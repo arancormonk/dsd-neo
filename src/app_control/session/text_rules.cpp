@@ -40,18 +40,6 @@ character_units(const Text& text, std::size_t at) {
     return dsd_utf16_is_low_surrogate(text[at]) != 0 ? 0 : 1;
 }
 
-bool
-has_lone_surrogate(const Text& text) {
-    for (std::size_t at = 0; at < text.size();) {
-        const std::size_t units = character_units(text, at);
-        if (units == 0) {
-            return true;
-        }
-        at += units;
-    }
-    return false;
-}
-
 std::size_t
 skip_ascii_blanks(const Text& text, std::size_t at) {
     while (at < text.size() && is_ascii_blank(text[at])) {
@@ -117,6 +105,32 @@ trim(const Text& text) {
     return Text(begin, end);
 }
 
+Text
+simplify(const Text& text) {
+    Text out;
+    out.reserve(text.size());
+    for (const char16_t unit : trim(text)) {
+        if (!is_blank(unit)) {
+            out += unit;
+        } else if (out.back() != u' ') {
+            out += u' ';
+        }
+    }
+    return out;
+}
+
+bool
+has_lone_surrogate(const Text& text) {
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t units = character_units(text, at);
+        if (units == 0) {
+            return true;
+        }
+        at += units;
+    }
+    return false;
+}
+
 std::vector<Text>
 words(const Text& text) {
     if (has_lone_surrogate(text)) {
@@ -158,6 +172,12 @@ std::string
 c_text(const Text& text) {
     std::string out;
     out.reserve(text.size());
+    append_c_text(text, &out);
+    return out;
+}
+
+void
+append_c_text(const Text& text, std::string* out) {
     for (std::size_t at = 0; at < text.size();) {
         const std::size_t units = character_units(text, at);
         if (units == 0) {
@@ -167,10 +187,9 @@ c_text(const Text& text) {
         const std::uint32_t scalar =
             units == 2 ? 0x10000U + ((text[at] - 0xD800U) << 10) + (text[at + 1] - 0xDC00U) : text[at];
         char bytes[DSD_UTF8_MAX_BYTES + 1];
-        out.append(bytes, dsd_utf8_encode_scalar(scalar, bytes, sizeof bytes));
+        out->append(bytes, dsd_utf8_encode_scalar(scalar, bytes, sizeof bytes));
         at += units;
     }
-    return out;
 }
 
 Text

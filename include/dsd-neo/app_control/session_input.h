@@ -130,6 +130,8 @@ struct ProfileInput {
     bool clear_keys = false;
     OptionalInt force;
     std::vector<Text> vendor_args;
+    /** Where its key comes from ("direct", "vendor"). A scan alone asks. */
+    Text mode;
 };
 
 /** A saved system, with what a start adds to it: the receiver, the search ranges, the decryption profile. */
@@ -175,6 +177,52 @@ struct ScanListInput {
     Text hold_text;
     bool voice_only = false;
     bool skip_silent = false;
+};
+
+/** A number of a scan entry: checked by the number its text reads as, and written as the number it is. The two differ
+    for a value that is neither a number nor a text. */
+struct ScanNumber {
+    OptionalInt checked;
+    int written = 0;
+};
+
+/** What an entry of a scan list names. */
+enum class ScanEntryKind {
+    /** Neither a saved system nor a frequency. */
+    None,
+    /** A saved system that is not there. */
+    MissingSystem,
+    /** A saved system or a frequency, both in ScanEntryInput::system. */
+    Target,
+};
+
+/** One entry of a scan list, as build_scan_targets() reads it. */
+struct ScanEntryInput {
+    Text id;
+    ScanEntryKind kind = ScanEntryKind::None;
+    bool enabled = true;
+    /** The saved system with the decryption the entry chooses in place of its own. For a frequency entry a system that
+        is not trunked, with the entry's name, frequency and decryption and the decode flag of its protocol, which is
+        empty for one the table does not have. */
+    SystemInput system;
+    /** The system's own gain, for an entry whose gain is -1. */
+    ScanNumber system_gain_db = {{true, -1}, -1};
+    ScanNumber gain_db = {{true, -1}, -1};
+    ScanNumber dwell_ms = {{true, 0}, 0};
+    ScanNumber hold_ms = {{true, 0}, 0};
+    Text modulation;
+};
+
+/** A scan list as its file of targets is written from it. */
+struct ScanTargetsInput {
+    /** As in TunerInput; empty when it was not stored as text. */
+    Text source;
+    /** The number its text reads as. */
+    OptionalInt dwell_ms = {true, 0};
+    OptionalInt hold_ms = {true, 0};
+    Text group_csv;
+    Text source_csv;
+    std::vector<ScanEntryInput> entries;
 };
 
 } // namespace dsd_session

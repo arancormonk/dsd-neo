@@ -25,6 +25,13 @@ bool is_blank(char16_t unit);
 /** @brief @p text without the white space around it, Unicode's blanks included (QString::trimmed()). */
 Text trim(const Text& text);
 
+/** @brief @p text without the white space around it, and one space for each run of it inside (QString::simplified()). */
+Text simplify(const Text& text);
+
+/** @brief Whether @p text holds half of a surrogate pair alone. A regular expression of Qt's finds nothing in such a
+ * text. */
+bool has_lone_surrogate(const Text& text);
+
 /** @brief The words of @p text, parted by ASCII white space alone: a no-break space is part of a word. A text with half
  * of a surrogate pair in it comes back whole, as Qt's split on "\s+" leaves it. */
 std::vector<Text> words(const Text& text);
@@ -38,6 +45,9 @@ std::vector<Text> typed_words(const Text& text);
 
 /** @brief @p text as the UTF-8 a C function gets (QString::toUtf8()): half of a surrogate pair alone is left out. */
 std::string c_text(const Text& text);
+
+/** @brief c_text() at the end of @p out, which takes at most three bytes for each unit of @p text. */
+void append_c_text(const Text& text, std::string* out);
 
 /** @brief The text of a C function's UTF-8 @p bytes (QString::fromUtf8()): one leading U+FEFF is dropped, and a byte that
  * is no UTF-8 becomes U+FFFD. */

@@ -173,6 +173,51 @@ constexpr MessageRow kMessages[] = {
     {MessageId::DifferentHold, "Different default hold"},
     {MessageId::DifferentTalkgroups, "Different fallback talkgroups"},
     {MessageId::DifferentAliases, "Different source aliases"},
+    /* About one target; ScanNote says whose. %1: the protocol, or "Analog". */
+    {MessageId::TargetSystemMissing, "A saved system in this list no longer exists."},
+    {MessageId::TargetKind, "Choose a saved system or a frequency entry."},
+    {MessageId::TargetDecodeMode, "This decode mode cannot be used in a scan list."},
+    {MessageId::TargetExtraArgs, "This saved system has standalone Extra arguments. Remove them to use it in a manual "
+                                 "list, or import a target CSV with supported switches in its options column."},
+    {MessageId::TargetRadioSettings, "This saved system has invalid Radio settings."},
+    {MessageId::TargetTrunking, "%1 entries are conventional only; turn trunking off for this saved system."},
+    {MessageId::TargetFrequency, "Enter a valid frequency in MHz."},
+    {MessageId::TargetDuplicate, "Duplicate target type and frequency."},
+    {MessageId::TargetId, "Entry IDs must be unique letters, digits, underscores or hyphens (1..63)."},
+    {MessageId::TargetChannelMap, "%1 entries take no channel map; remove it from this saved system."},
+    {MessageId::TargetMapNeedsTrunk, "remove the channel map or use a trunked type"},
+    {MessageId::TargetBandplan, "A P25 band plan requires a P25 trunked type."},
+    {MessageId::TargetPath, "CSV paths cannot contain comma, quote, CR or LF."},
+    {MessageId::TargetProfileProtocol, "The decryption profile protocol does not match this scan entry."},
+    {MessageId::TargetVendorProfile,
+     "Vendor keystream profiles require a standalone session; scan restoration is unavailable."},
+    {MessageId::TargetSessionKeys,
+     "%1 entries use the session's keys, never their own. Remove the key or decryption profile from this saved system, "
+     "or set the key in the app's decoder options."},
+    /* %2: the key it has. %3: those it could have, "a scrambler key". */
+    {MessageId::TargetKeyType, "%1 entries take no %2 key, only %3. Choose another key type for this saved system or "
+                               "its decryption profile."},
+    {MessageId::TargetKeyFile,
+     "%1 entries take no key file. Remove it from this saved system or its decryption profile."},
+    {MessageId::TargetKeyMap,
+     "%1 entries take no DMR talkgroup key map. Remove it from this saved system's decryption profile."},
+    {MessageId::TargetForcePrivacyOnly,
+     "%1 entries take privacy forcing only, not an algorithm fallback. Change the Force key setting of this saved "
+     "system or its decryption profile."},
+    {MessageId::TargetForceNone, "%1 entries take no forcing. Change the Force key setting of this saved system or its "
+                                 "decryption profile."},
+    {MessageId::TargetKeyInvalid, "Invalid direct key shape for the selected type."},
+    {MessageId::TargetKeyScope, "This key type cannot be scoped in a scan list."},
+    {MessageId::TargetTiming, "Dwell and hold must be 250..600000 ms, or 0 to inherit."},
+    {MessageId::TargetNoModulation,
+     "%1 entries take no modulation: clear the modulation saved in this system's Radio settings."},
+    {MessageId::TargetModulation, "Choose c4fm, cqpsk or gfsk modulation."},
+    {MessageId::TargetGain, "Gain must be 0..49 dB, or -1 to inherit."},
+    /* %1: a number of dB. */
+    {MessageId::TargetSquelchRounded, "the saved squelch level runs as %1 dB in the scan list."},
+    {MessageId::TargetAliasesReplaced, "the list's source aliases replace this system's source aliases."},
+    {MessageId::ScanListSource, "Choose RTL USB, Airspy or RTL-TCP for the scan list."},
+    {MessageId::ScanListEmpty, "Enable at least one scan-list entry."},
 };
 
 struct ErrorRow {
