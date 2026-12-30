@@ -37,6 +37,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/received_identity.h>
@@ -62,7 +63,6 @@
 #include "api_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
-#include "json.h"
 
 enum { DSD_API_TELEMETRY_INTERVAL_MS = 250 };
 

@@ -5,12 +5,13 @@
 
 /**
  * @file
- * @brief Small JSON writer and parser for the control/telemetry API (module-private).
+ * @brief Small JSON writer, parser and scan.
  *
- * The API speaks newline-delimited JSON (NDJSON). Rather than pull in a
- * third-party JSON library, this module provides the minimal, auditable pieces
- * the server needs: a growable buffer, a streaming writer with correct
- * comma/escape handling, and a bounded DOM parser for incoming requests.
+ * Rather than pull in a third-party JSON library, this module provides the
+ * minimal, auditable pieces the program needs: a growable buffer, a streaming
+ * writer with correct comma/escape handling, a bounded DOM parser for the
+ * control/telemetry API's requests, and a scan that finds where the values of
+ * a larger text lie without decoding them.
  *
  * The parser reads untrusted network input, so it is strict: RFC 8259 grammar
  * only, well-formed UTF-8 only, no NUL in strings, and bounded nesting and node
@@ -21,8 +22,8 @@
  * owned by one thread for its lifetime.
  */
 
-#ifndef DSD_NEO_SRC_API_JSON_H_
-#define DSD_NEO_SRC_API_JSON_H_
+#ifndef DSD_NEO_INCLUDE_DSD_NEO_CORE_JSON_H_
+#define DSD_NEO_INCLUDE_DSD_NEO_CORE_JSON_H_
 
 #include <stddef.h>
 #include <stdint.h>
@@ -221,8 +222,94 @@ const char* dsd_json_as_str(const dsd_json_node* n);
  */
 const char* dsd_json_as_str_bounded(const dsd_json_node* n, size_t cap);
 
+/*============================================================================
+ * Scan
+ *============================================================================*/
+
+/** The most one dsd_json_scan() call takes. */
+typedef struct {
+    size_t bytes; /**< Length of the text, a byte order mark included. */
+    size_t nodes; /**< Values: the root, every array element and every member's value. */
+    int depth;    /**< Arrays and objects open at once: 1 allows [], 2 allows [[]]. */
+} dsd_json_limits;
+
+typedef enum {
+    DSD_JSON_SCAN_OK = 0,
+    DSD_JSON_SCAN_GRAMMAR,  /**< The text is not one JSON value. */
+    DSD_JSON_SCAN_LIMIT,    /**< It exceeds one of the limits. */
+    DSD_JSON_SCAN_MEMORY,   /**< An allocation failed. */
+    DSD_JSON_SCAN_ARGUMENT, /**< A required argument is NULL. */
+} dsd_json_scan_code;
+
+typedef struct {
+    dsd_json_scan_code code;
+    /**
+     * Offset into the text where the scan stopped. For DSD_JSON_SCAN_GRAMMAR it is the first byte that does not fit,
+     * or the first byte of the word, escape or character that does not; the text's length when it ends too early.
+     */
+    size_t at;
+    const char* what; /**< Short static text, never NULL; it quotes nothing of the scanned text. */
+} dsd_json_scan_error;
+
+/**
+ * @brief One value of a scanned text: its type and where it lies, as offsets [start, end) into that text.
+ *
+ * A string's span includes its quotes, a container's its brackets. A tree is one array in the order the values start:
+ * a container is followed by its first child, that child's subtree, the next child and so on.
+ */
+typedef struct {
+    dsd_json_type type;
+    size_t start;
+    size_t end;
+    size_t name_start; /**< An object member's name, quotes included; both 0 for the root and array elements. */
+    size_t name_end;
+    size_t nodes; /**< Values in this subtree, this one included: the next sibling is that many nodes further on. */
+} dsd_json_span_node;
+
+/**
+ * @brief Find every value of the @p len bytes at @p text, which need no terminator, and copy and decode none.
+ *
+ * The grammar is dsd_json_parse()'s, with these differences: one UTF-8 byte order mark at the start is skipped, a
+ * number may have any length and size, and a string or name may hold an escaped NUL (\u0000). Half a surrogate pair
+ * is no error for either. All members of an object are reported, equal names included.
+ *
+ * The time grows with the length of the text and the scan does not recurse. A text longer than PTRDIFF_MAX exceeds
+ * the limit on bytes whatever @p limits says.
+ *
+ * @param out Receives the root on success, NULL otherwise. Free it with dsd_json_scan_free(). The offsets mean
+ *            nothing without the text, which the caller keeps.
+ * @param err Optional; set on success too.
+ * @return 0 on success, -1 on an error.
+ */
+int dsd_json_scan(const char* text, size_t len, const dsd_json_limits* limits, dsd_json_span_node** out,
+                  dsd_json_scan_error* err);
+
+/** Free a scanned tree by its root. Safe on NULL. */
+void dsd_json_scan_free(dsd_json_span_node* root);
+
+/** The first child of @p node; NULL when it has none. */
+const dsd_json_span_node* dsd_json_span_first(const dsd_json_span_node* node);
+/** The child of @p parent after @p child; NULL after the last. */
+const dsd_json_span_node* dsd_json_span_next(const dsd_json_span_node* parent, const dsd_json_span_node* child);
+
+/**
+ * @brief Whether @p member is called the @p len bytes at @p name once its escapes are decoded.
+ *
+ * @p name is UTF-8 and may hold NULs. Half a surrogate pair in the member's name equals only its own number in UTF-8's
+ * three-byte form (ED A0 80 for \ud800), which no well-formed name holds.
+ */
+int dsd_json_span_name_is(const char* text, const dsd_json_span_node* member, const char* name, size_t len);
+/** The last member of @p obj with that name, the one that counts; NULL when there is none or @p obj is no object. */
+const dsd_json_span_node* dsd_json_span_member(const char* text, const dsd_json_span_node* obj, const char* name,
+                                               size_t len);
+
+#ifdef DSD_NEO_TEST_HOOKS
+/** The parser's and the scan's allocations fail once @p successful more have been made; -1 ends that. */
+void dsd_json_test_alloc_fail_after(long successful);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* DSD_NEO_SRC_API_JSON_H_ */
+#endif /* DSD_NEO_INCLUDE_DSD_NEO_CORE_JSON_H_ */

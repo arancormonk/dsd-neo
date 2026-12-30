@@ -46,6 +46,7 @@ target_sources(
         util/heard_talkgroup.c
         util/nxdn_session.c
         util/id_pattern.c
+        util/json.c
         util/received_identity.c
         util/received_identity_site.c
         util/p25_patch_policy.c
@@ -96,6 +97,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 elseif(MSVC)
     set_source_files_properties(
         frames/dsd_dibit_reliability.c
+        PROPERTIES COMPILE_OPTIONS "/fp:precise"
+    )
+endif()
+
+# The JSON writer turns a NaN or infinite telemetry value into null, and the
+# parser refuses a number that overflows to infinity. These checks must survive
+# the release presets' fast-math. Neither is on a per-sample path.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+        util/json.c
+        PROPERTIES COMPILE_OPTIONS "-fno-fast-math"
+    )
+elseif(MSVC)
+    set_source_files_properties(
+        util/json.c
         PROPERTIES COMPILE_OPTIONS "/fp:precise"
     )
 endif()

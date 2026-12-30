@@ -5,15 +5,15 @@
 
 /**
  * @file
- * @brief Implementation of the small JSON writer/parser declared in json.h.
+ * @brief Implementation of the small JSON writer, parser and scan declared in json.h.
  *
- * Built without fast-math (src/api/CMakeLists.txt): the writer's isfinite() and
+ * Built without fast-math (src/core/CMakeLists.txt): the writer's isfinite() and
  * the parser's overflow check must see real infinities and NaNs. A telemetry
  * value comes from fast-math code, so it passes through dsd_fp_opaque_d() first
  * (docs/code_map.md, "Fast-math and non-finite values").
  */
 
-#include "json.h"
+#include <dsd-neo/core/json.h>
 
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
@@ -21,8 +21,46 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+/*============================================================================
+ * Allocation
+ *============================================================================*/
+
+#ifdef DSD_NEO_TEST_HOOKS
+static long json_alloc_fail_after = -1;
+
+void
+dsd_json_test_alloc_fail_after(long successful) {
+    json_alloc_fail_after = successful;
+}
+#endif
+
+/* Nonzero when a test wants the next allocation to fail. */
+static int
+json_alloc_refused(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (json_alloc_fail_after == 0) {
+        return 1;
+    }
+    if (json_alloc_fail_after > 0) {
+        json_alloc_fail_after--;
+    }
+#endif
+    return 0;
+}
+
+static void*
+json_malloc(size_t bytes) {
+    return json_alloc_refused() ? NULL : malloc(bytes);
+}
+
+static void*
+json_realloc(void* ptr, size_t bytes) {
+    return json_alloc_refused() ? NULL : realloc(ptr, bytes);
+}
 
 /*============================================================================
  * Growable buffer
@@ -105,7 +143,7 @@ dsd_json_buf_reserve(dsd_json_buf* b, size_t extra) {
         cap *= 2U;
     }
     /* Not realloc(): the old block is wiped before it is freed. */
-    char* grown = (char*)malloc(cap);
+    char* grown = (char*)json_malloc(cap);
     if (grown == NULL) {
         b->oom = 1;
         return -1;
@@ -644,9 +682,9 @@ json_hex4(const char* p, unsigned int* out) {
     return 0;
 }
 
-static int
-json_utf8_append(dsd_json_buf* b, unsigned int cp) {
-    char tmp[4];
+/* The UTF-8 form of a code point, half a surrogate pair included (three bytes). Returns its length. */
+static size_t
+json_utf8_encode(unsigned int cp, char tmp[4]) {
     size_t n;
     if (cp <= 0x7FU) {
         tmp[0] = (char)cp;
@@ -667,12 +705,13 @@ json_utf8_append(dsd_json_buf* b, unsigned int cp) {
         tmp[3] = (char)(0x80U | (cp & 0x3FU));
         n = 4U;
     }
-    return dsd_json_buf_append(b, tmp, n);
+    return n;
 }
 
-/* Read a \uXXXX escape (the "\u" already consumed) into a code point. A lone surrogate becomes U+FFFD. */
+/* Read a \uXXXX escape (the "\u" already consumed) into a code point, a surrogate pair into one. A lone surrogate
+   stands for itself. */
 static int
-json_parse_u_escape(json_parse_ctx* c, unsigned int* out) {
+json_read_u_escape(json_parse_ctx* c, unsigned int* out) {
     unsigned int cp = 0U;
     if (c->end - c->p < 4 || json_hex4(c->p, &cp) != 0) {
         json_set_err(c, "bad \\u escape");
@@ -685,24 +724,15 @@ json_parse_u_escape(json_parse_ctx* c, unsigned int* out) {
             && lo <= 0xDFFFU) {
             c->p += 6;
             cp = 0x10000U + ((cp - 0xD800U) << 10) + (lo - 0xDC00U);
-        } else {
-            cp = 0xFFFDU;
         }
-    } else if (cp >= 0xDC00U && cp <= 0xDFFFU) {
-        cp = 0xFFFDU;
-    }
-    if (cp == 0U) {
-        /* Every consumer copies strings as C strings; a NUL would silently cut one short. */
-        json_set_err(c, "NUL in string");
-        return -1;
     }
     *out = cp;
     return 0;
 }
 
-/* The escape after a backslash (already consumed): append its character to @p b. Returns 0, or -1 with c->err set. */
+/* The escape after a backslash (already consumed), as a code point. Returns 0, or -1 with c->err set. */
 static int
-json_parse_escape(json_parse_ctx* c, dsd_json_buf* b) {
+json_read_escape(json_parse_ctx* c, unsigned int* out) {
     static const char k_from[] = "\"\\/bfnrt";
     static const char k_to[] = "\"\\/\b\f\n\r\t";
     if (c->p >= c->end) {
@@ -711,32 +741,61 @@ json_parse_escape(json_parse_ctx* c, dsd_json_buf* b) {
     }
     const char esc = *c->p++;
     const char* hit = (esc != '\0') ? strchr(k_from, esc) : NULL;
-    unsigned int cp = 0U;
     if (hit != NULL) {
-        cp = (unsigned char)k_to[hit - k_from];
-    } else if (esc != 'u') {
+        *out = (unsigned char)k_to[hit - k_from];
+        return 0;
+    }
+    if (esc != 'u') {
         json_set_err(c, "bad escape");
         return -1;
-    } else if (json_parse_u_escape(c, &cp) != 0) {
+    }
+    return json_read_u_escape(c, out);
+}
+
+/* The parser's escape: its character is appended to @p b. Returns 0, or -1 with c->err set. */
+static int
+json_parse_escape(json_parse_ctx* c, dsd_json_buf* b) {
+    unsigned int cp = 0U;
+    if (json_read_escape(c, &cp) != 0) {
         return -1;
     }
-    if (json_utf8_append(b, cp) != 0) {
+    if (cp == 0U) {
+        /* Every consumer copies strings as C strings; a NUL would silently cut one short. */
+        json_set_err(c, "NUL in string");
+        return -1;
+    }
+    if (cp >= 0xD800U && cp <= 0xDFFFU) {
+        cp = 0xFFFDU; /* a lone surrogate is no character */
+    }
+    char utf8[4];
+    const size_t n = json_utf8_encode(cp, utf8);
+    if (dsd_json_buf_append(b, utf8, n) != 0) {
         json_set_err(c, "out of memory");
         return -1;
     }
     return 0;
 }
 
-/* One unescaped character: well-formed UTF-8 and not a control character. Returns 0, or -1 with c->err set. */
-static int
-json_parse_plain_char(json_parse_ctx* c, dsd_json_buf* b) {
+/* Length of the unescaped character at c->p: well-formed UTF-8 and not a control character. 0 with c->err set when it
+   is not that. */
+static size_t
+json_plain_char_len(json_parse_ctx* c) {
     if ((unsigned char)*c->p < 0x20U) {
         json_set_err(c, "control character in string");
-        return -1;
+        return 0U;
     }
     const size_t seq = json_utf8_seq_len((const unsigned char*)c->p, (const unsigned char*)c->end);
     if (seq == 0U) {
         json_set_err(c, "invalid UTF-8 in string");
+    }
+    return seq;
+}
+
+/* The parser's unescaped character: appended to @p b. Returns 0, or -1 with c->err set. */
+static int
+json_parse_plain_char(json_parse_ctx* c, dsd_json_buf* b) {
+    const size_t seq = json_plain_char_len(c);
+    if (seq == 0U) {
         return -1;
     }
     if (dsd_json_buf_append(b, c->p, seq) != 0) {
@@ -793,7 +852,7 @@ json_node_new(json_parse_ctx* c, dsd_json_type type) {
         json_set_err(c, "document too large");
         return NULL;
     }
-    dsd_json_node* n = (dsd_json_node*)calloc(1U, sizeof(*n));
+    dsd_json_node* n = json_alloc_refused() ? NULL : (dsd_json_node*)calloc(1U, sizeof(*n));
     if (n == NULL) {
         json_set_err(c, "out of memory");
         return NULL;
@@ -844,13 +903,14 @@ dsd_json_free(dsd_json_node* node) {
 
 static int
 json_push_item(dsd_json_node* container, char* key, dsd_json_node* value) {
-    dsd_json_node** items = (dsd_json_node**)realloc((void*)container->items, (container->count + 1U) * sizeof(*items));
+    dsd_json_node** items =
+        (dsd_json_node**)json_realloc((void*)container->items, (container->count + 1U) * sizeof(*items));
     if (items == NULL) {
         return -1;
     }
     container->items = items;
     if (container->type == DSD_JSON_OBJECT) {
-        char** keys = (char**)realloc((void*)container->keys, (container->count + 1U) * sizeof(*keys));
+        char** keys = (char**)json_realloc((void*)container->keys, (container->count + 1U) * sizeof(*keys));
         if (keys == NULL) {
             return -1;
         }
@@ -1043,10 +1103,15 @@ json_scan_exponent(json_parse_ctx* c) {
 }
 
 /* RFC 8259 number: -? (0 | [1-9][0-9]*) (\.[0-9]+)? ([eE][+-]?[0-9]+)? */
+static int
+json_scan_number(json_parse_ctx* c) {
+    return (json_scan_int_part(c) == 0 && json_scan_fraction(c) == 0 && json_scan_exponent(c) == 0) ? 0 : -1;
+}
+
 static dsd_json_node*
 json_parse_number(json_parse_ctx* c) {
     const char* start = c->p;
-    if (json_scan_int_part(c) != 0 || json_scan_fraction(c) != 0 || json_scan_exponent(c) != 0) {
+    if (json_scan_number(c) != 0) {
         return NULL;
     }
     const size_t len = (size_t)(c->p - start);
@@ -1054,7 +1119,7 @@ json_parse_number(json_parse_ctx* c) {
         json_set_err(c, "number too long");
         return NULL;
     }
-    char* literal = (char*)malloc(len + 1U);
+    char* literal = (char*)json_malloc(len + 1U);
     if (literal == NULL) {
         json_set_err(c, "out of memory");
         return NULL;
@@ -1292,4 +1357,354 @@ dsd_json_as_bool(const dsd_json_node* n, int* out) {
         return 0;
     }
     return -1;
+}
+
+/*============================================================================
+ * Scan
+ *============================================================================*/
+
+/* No container is open. */
+static const size_t k_json_no_node = (size_t)-1;
+
+/* The parser's reading position with the scan's own bookkeeping around it. Only the layout of objects and arrays is
+   the scan's own: the parser recurses into them and builds a tree of allocations. */
+typedef struct {
+    json_parse_ctx in; /* in.nodes counts the nodes, in.depth the open containers */
+    const char* text;
+    const dsd_json_limits* limits;
+    dsd_json_span_node* nodes;
+    size_t cap;
+    size_t open; /* innermost open container; while it is open, its own count holds the container around it */
+    size_t name_start;
+    size_t name_end;
+    dsd_json_scan_code code;
+} json_scan_ctx;
+
+static int
+json_scan_fail(json_scan_ctx* s, dsd_json_scan_code code, const char* what) {
+    s->code = code;
+    json_set_err(&s->in, what);
+    return -1;
+}
+
+static size_t
+json_scan_pos(const json_scan_ctx* s) {
+    return (size_t)(s->in.p - s->text);
+}
+
+/* Make room for more nodes: twice as many as before, up to the limit. */
+static int
+json_scan_grow(json_scan_ctx* s) {
+    const size_t limit = s->limits->nodes;
+    if (s->cap >= limit) {
+        return json_scan_fail(s, DSD_JSON_SCAN_LIMIT, "too many values");
+    }
+    size_t cap = (s->cap == 0U) ? 64U : limit;
+    if (s->cap != 0U && s->cap < limit / 2U) {
+        cap = s->cap * 2U;
+    }
+    if (cap > limit) {
+        cap = limit;
+    }
+    dsd_json_span_node* nodes = NULL;
+    if (cap <= (size_t)-1 / sizeof(*nodes)) {
+        nodes = (dsd_json_span_node*)json_realloc(s->nodes, cap * sizeof(*nodes));
+    }
+    if (nodes == NULL) {
+        return json_scan_fail(s, DSD_JSON_SCAN_MEMORY, "out of memory");
+    }
+    s->nodes = nodes;
+    s->cap = cap;
+    return 0;
+}
+
+/* Start a node at the reading position, under the name read last. */
+static dsd_json_span_node*
+json_scan_add(json_scan_ctx* s, dsd_json_type type) {
+    if (s->in.nodes == s->cap && json_scan_grow(s) != 0) {
+        return NULL;
+    }
+    dsd_json_span_node* node = &s->nodes[s->in.nodes++];
+    node->type = type;
+    node->start = json_scan_pos(s);
+    node->end = node->start;
+    node->name_start = s->name_start;
+    node->name_end = s->name_end;
+    node->nodes = 1U;
+    s->name_start = 0U;
+    s->name_end = 0U;
+    return node;
+}
+
+/* Step over a string, from its opening quote. An escape that does not fit is left whole, for the error's place. */
+static int
+json_skip_string(json_parse_ctx* c) {
+    c->p++;
+    while (c->p < c->end) {
+        const char* at = c->p;
+        if (*at == '"') {
+            c->p++;
+            return 0;
+        }
+        if (*at == '\\') {
+            unsigned int cp = 0U;
+            c->p++;
+            if (json_read_escape(c, &cp) != 0) {
+                c->p = at;
+                return -1;
+            }
+            continue;
+        }
+        const size_t seq = json_plain_char_len(c);
+        if (seq == 0U) {
+            return -1;
+        }
+        c->p += seq;
+    }
+    json_set_err(c, "unterminated string");
+    return -1;
+}
+
+/* The type of the value that starts with @p ch. Returns 0, or -1 when none does. */
+static int
+json_type_from_first(char ch, dsd_json_type* type) {
+    switch (ch) {
+        case '{': *type = DSD_JSON_OBJECT; return 0;
+        case '[': *type = DSD_JSON_ARRAY; return 0;
+        case '"': *type = DSD_JSON_STRING; return 0;
+        case 't':
+        case 'f': *type = DSD_JSON_BOOL; return 0;
+        case 'n': *type = DSD_JSON_NULL; return 0;
+        default: *type = DSD_JSON_NUMBER; return (ch == '-' || json_is_digit(ch)) ? 0 : -1;
+    }
+}
+
+static int
+json_skip_scalar(json_parse_ctx* c, dsd_json_type type) {
+    if (type == DSD_JSON_STRING) {
+        return json_skip_string(c);
+    }
+    if (type == DSD_JSON_NUMBER) {
+        return json_scan_number(c);
+    }
+    if (json_match_word(c, "true") || json_match_word(c, "false") || json_match_word(c, "null")) {
+        return 0;
+    }
+    json_set_err(c, "unexpected character");
+    return -1;
+}
+
+/* A member's name and the colon after it. */
+static int
+json_scan_name(json_scan_ctx* s) {
+    json_parse_ctx* c = &s->in;
+    json_skip_ws(c);
+    if (!(c->p < c->end) || *c->p != '"') {
+        json_set_err(c, "expected string");
+        return -1;
+    }
+    s->name_start = json_scan_pos(s);
+    if (json_skip_string(c) != 0) {
+        return -1;
+    }
+    s->name_end = json_scan_pos(s);
+    json_skip_ws(c);
+    if (!(c->p < c->end) || *c->p != ':') {
+        json_set_err(c, "expected ':'");
+        return -1;
+    }
+    c->p++;
+    return 0;
+}
+
+/* Open the container whose bracket is at the reading position. *due is cleared when nothing is in it. */
+static int
+json_scan_open(json_scan_ctx* s, dsd_json_type type, int* due) {
+    json_parse_ctx* c = &s->in;
+    if (c->depth >= s->limits->depth) {
+        return json_scan_fail(s, DSD_JSON_SCAN_LIMIT, "nesting too deep");
+    }
+    dsd_json_span_node* node = json_scan_add(s, type);
+    if (node == NULL) {
+        return -1;
+    }
+    c->depth++;
+    node->nodes = s->open;
+    s->open = c->nodes - 1U;
+    c->p++;
+    json_skip_ws(c);
+    if (c->p < c->end && *c->p == ((type == DSD_JSON_OBJECT) ? '}' : ']')) {
+        *due = 0;
+        return 0;
+    }
+    return (type == DSD_JSON_OBJECT) ? json_scan_name(s) : 0;
+}
+
+/* The value that is due at the reading position: a scalar whole, of a container its opening. */
+static int
+json_scan_value(json_scan_ctx* s, int* due) {
+    json_parse_ctx* c = &s->in;
+    if (!(c->p < c->end)) {
+        json_set_err(c, "unexpected end of input");
+        return -1;
+    }
+    dsd_json_type type = DSD_JSON_NULL;
+    if (json_type_from_first(*c->p, &type) != 0) {
+        json_set_err(c, "unexpected character");
+        return -1;
+    }
+    if (type == DSD_JSON_OBJECT || type == DSD_JSON_ARRAY) {
+        return json_scan_open(s, type, due);
+    }
+    dsd_json_span_node* node = json_scan_add(s, type);
+    if (node == NULL || json_skip_scalar(c, type) != 0) {
+        return -1;
+    }
+    node->end = json_scan_pos(s);
+    *due = 0;
+    return 0;
+}
+
+/* What follows a value inside the open container: a comma, after which another is due, or the closing bracket. */
+static int
+json_scan_after_value(json_scan_ctx* s, int* due) {
+    json_parse_ctx* c = &s->in;
+    dsd_json_span_node* node = &s->nodes[s->open];
+    const int is_object = node->type == DSD_JSON_OBJECT;
+    if (c->p < c->end && *c->p == ',') {
+        c->p++;
+        *due = 1;
+        return is_object ? json_scan_name(s) : 0;
+    }
+    if (c->p < c->end && *c->p == (is_object ? '}' : ']')) {
+        c->p++;
+        c->depth--;
+        const size_t around = node->nodes;
+        node->end = json_scan_pos(s);
+        node->nodes = c->nodes - s->open;
+        s->open = around;
+        return 0;
+    }
+    json_set_err(c, is_object ? "expected ',' or '}'" : "expected ',' or ']'");
+    return -1;
+}
+
+/* The whole text: one value, white space around it and nothing else. */
+static int
+json_scan_document(json_scan_ctx* s) {
+    json_parse_ctx* c = &s->in;
+    int due = 1; /* a value must come next; otherwise one has just ended */
+    if (c->end - c->p >= 3 && memcmp(c->p, "\xEF\xBB\xBF", 3U) == 0) {
+        c->p += 3;
+    }
+    while (due || s->open != k_json_no_node) {
+        json_skip_ws(c);
+        if ((due ? json_scan_value(s, &due) : json_scan_after_value(s, &due)) != 0) {
+            return -1;
+        }
+    }
+    json_skip_ws(c);
+    if (c->p != c->end) {
+        json_set_err(c, "trailing content after JSON value");
+        return -1;
+    }
+    return 0;
+}
+
+static int
+json_scan_report(dsd_json_scan_error* err, dsd_json_scan_code code, size_t at, const char* what) {
+    if (err != NULL) {
+        err->code = code;
+        err->at = at;
+        err->what = what;
+    }
+    return (code == DSD_JSON_SCAN_OK) ? 0 : -1;
+}
+
+int
+dsd_json_scan(const char* text, size_t len, const dsd_json_limits* limits, dsd_json_span_node** out,
+              dsd_json_scan_error* err) {
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (text == NULL || limits == NULL || out == NULL) {
+        return json_scan_report(err, DSD_JSON_SCAN_ARGUMENT, 0U, "missing argument");
+    }
+    /* Past PTRDIFF_MAX the distance between two places in the text has no value in C. */
+    const size_t most = limits->bytes < (size_t)PTRDIFF_MAX ? limits->bytes : (size_t)PTRDIFF_MAX;
+    if (len > most) {
+        return json_scan_report(err, DSD_JSON_SCAN_LIMIT, most, "text too long");
+    }
+    json_scan_ctx s;
+    DSD_MEMSET(&s, 0, sizeof(s));
+    s.in.p = text;
+    s.in.end = text + len;
+    s.text = text;
+    s.limits = limits;
+    s.open = k_json_no_node;
+    s.code = DSD_JSON_SCAN_GRAMMAR; /* what the functions shared with the parser report */
+    if (json_scan_document(&s) != 0) {
+        free(s.nodes);
+        return json_scan_report(err, s.code, json_scan_pos(&s), s.in.err);
+    }
+    *out = s.nodes;
+    return json_scan_report(err, DSD_JSON_SCAN_OK, len, "");
+}
+
+void
+dsd_json_scan_free(dsd_json_span_node* root) {
+    free(root);
+}
+
+const dsd_json_span_node*
+dsd_json_span_first(const dsd_json_span_node* node) {
+    return (node->nodes > 1U) ? node + 1 : NULL;
+}
+
+const dsd_json_span_node*
+dsd_json_span_next(const dsd_json_span_node* parent, const dsd_json_span_node* child) {
+    const dsd_json_span_node* next = child + child->nodes;
+    return (next < parent + parent->nodes) ? next : NULL;
+}
+
+int
+dsd_json_span_name_is(const char* text, const dsd_json_span_node* member, const char* name, size_t len) {
+    if (member->name_end == 0U) {
+        return 0;
+    }
+    json_parse_ctx c;
+    DSD_MEMSET(&c, 0, sizeof(c));
+    c.p = text + member->name_start + 1U; /* between the quotes */
+    c.end = text + member->name_end - 1U;
+    size_t seen = 0U;
+    while (c.p < c.end) {
+        char utf8[4] = {*c.p, 0, 0, 0};
+        size_t n = 1U;
+        if (*c.p++ == '\\') {
+            unsigned int cp = 0U;
+            if (json_read_escape(&c, &cp) != 0) {
+                return 0;
+            }
+            n = json_utf8_encode(cp, utf8);
+        }
+        if (len - seen < n || memcmp(name + seen, utf8, n) != 0) {
+            return 0;
+        }
+        seen += n;
+    }
+    return seen == len;
+}
+
+const dsd_json_span_node*
+dsd_json_span_member(const char* text, const dsd_json_span_node* obj, const char* name, size_t len) {
+    const dsd_json_span_node* last = NULL;
+    if (obj->type != DSD_JSON_OBJECT) {
+        return NULL;
+    }
+    for (const dsd_json_span_node* m = dsd_json_span_first(obj); m != NULL; m = dsd_json_span_next(obj, m)) {
+        if (dsd_json_span_name_is(text, m, name, len)) {
+            last = m;
+        }
+    }
+    return last;
 }

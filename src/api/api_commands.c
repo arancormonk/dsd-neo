@@ -26,6 +26,7 @@
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/core/gain_setting.h>
 #include <dsd-neo/core/id_pattern.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
@@ -43,7 +44,6 @@
 #include <string.h>
 
 #include "api_internal.h"
-#include "json.h"
 
 #define API_STR_(x) #x
 #define API_XSTR(x) API_STR_(x)

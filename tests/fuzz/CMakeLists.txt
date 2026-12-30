@@ -73,6 +73,14 @@ dsd_neo_add_fuzzer(
 )
 
 dsd_neo_add_fuzzer(
+  dsd-neo_fuzz_core_json_scan
+  FUZZ_CORE_JSON_SCAN
+  fuzz_core_json_scan.c
+  core_json_scan
+  dsd-neo_core
+)
+
+dsd_neo_add_fuzzer(
   dsd-neo_fuzz_crypto_backup_header
   FUZZ_CRYPTO_BACKUP_HEADER
   fuzz_crypto_backup_header.c

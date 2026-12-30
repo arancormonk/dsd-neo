@@ -2016,6 +2016,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_json
+  HEADERS_PUBLIC_CORE_JSON
+  dsd-neo/core/json.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_json_cxx
+  HEADERS_PUBLIC_CORE_JSON_CXX
+  dsd-neo/core/json.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_core_alias_learn
   HEADERS_PUBLIC_CORE_ALIAS_LEARN
   dsd-neo/core/alias_learn.h
@@ -10047,6 +10059,34 @@ target_include_directories(
 )
 target_link_libraries(dsd-neo_test_core_id_pattern PRIVATE dsd-neo_core)
 add_test(NAME CORE_ID_PATTERN COMMAND dsd-neo_test_core_id_pattern)
+
+# The JSON parser and scan side by side. It compiles json.c itself, for the allocation test hook, so it does not
+# inherit src/core's IEEE property.
+add_executable(
+    dsd-neo_test_core_json_scan
+    core/test_core_json_scan.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/json.c
+)
+target_include_directories(
+    dsd-neo_test_core_json_scan
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_support
+)
+target_compile_definitions(
+    dsd-neo_test_core_json_scan
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(dsd-neo_test_core_json_scan PRIVATE -fno-fast-math)
+elseif(MSVC)
+    target_compile_options(dsd-neo_test_core_json_scan PRIVATE /fp:precise)
+endif()
+target_link_libraries(
+    dsd-neo_test_core_json_scan
+    PRIVATE dsd-neo_runtime dsd-neo_platform
+)
+add_test(NAME CORE_JSON_SCAN COMMAND dsd-neo_test_core_json_scan)
 
 # The system identity received on the carrier being decoded (dsd_state::rx_id)
 add_executable(
@@ -34633,7 +34673,7 @@ if(DSD_ENABLE_API)
     endif()
 
     # The JSON tests feed NaN and infinity to the writer, and the payload test
-    # compiles json.c itself, so it does not inherit src/api's IEEE property.
+    # compiles json.c itself, so it does not inherit src/core's IEEE property.
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         set(_dsd_neo_api_ieee_option -fno-fast-math)
     elseif(MSVC)
@@ -34686,7 +34726,7 @@ if(DSD_ENABLE_API)
         api/test_command_payloads.c
         ${PROJECT_SOURCE_DIR}/src/api/api_commands.c
         ${PROJECT_SOURCE_DIR}/src/api/api_response.c
-        ${PROJECT_SOURCE_DIR}/src/api/json.c
+        ${PROJECT_SOURCE_DIR}/src/core/util/json.c
     )
     target_include_directories(
         dsd-neo_test_api_command_payloads
@@ -34731,7 +34771,7 @@ if(DSD_ENABLE_API)
         dsd-neo_test_api_feed
         api/test_feed.c
         ${PROJECT_SOURCE_DIR}/src/api/api_feed.c
-        ${PROJECT_SOURCE_DIR}/src/api/json.c
+        ${PROJECT_SOURCE_DIR}/src/core/util/json.c
     )
     target_include_directories(
         dsd-neo_test_api_feed

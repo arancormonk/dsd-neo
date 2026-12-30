@@ -5352,6 +5352,23 @@ suite runs under this compiler.
   `dsd_id_pattern_match()` formats the ID once (`dsd_id_decimal()`) and runs an iterative glob, no recursion or
   allocation; lookups format once per lookup (`dsd_id_pattern_match_decimal()`), not per row.
   `dsd_id_pattern_more_specific()` is the tie rule (more literal digits, then no `*`). Tests: `CORE_ID_PATTERN`.
+- API note (JSON, `<dsd-neo/core/json.h>`, `src/core/util/json.c`): a growable buffer, a streaming writer, a strict
+  bounded parser and a scan. The file is built with IEEE semantics so its non-finite checks survive fast-math.
+  - `dsd_json_parse()` reads the control API's untrusted requests: a tree of its own allocations, wiped when freed,
+    at most 4,096 nodes and 32 levels, no NUL in a string. It keeps equal names and finds the first, reads half a
+    surrogate pair as U+FFFD, and converts numbers with `strtod()`, so it needs `LC_NUMERIC` "C".
+  - `dsd_json_scan()` is for larger texts whose values must survive as they stand; nothing calls it yet. It takes a
+    length and its caller's limits (bytes, nodes, depth) and returns one array of `dsd_json_span_node`: type, start and
+    end of each value and of a member's name, in text order. It decodes nothing, so an escaped NUL, half a surrogate
+    pair and a number of any length are no errors; it skips one byte order mark. An error is a grammar error with its
+    place, a limit, missing memory or a missing argument. It does not recurse: an open container's own node remembers
+    the one around it.
+  - All members are reported, equal names too. `dsd_json_span_member()` finds the last with a name, which is the one Qt
+    keeps; `dsd_json_span_name_is()` compares by decoded value, so `"\u0075id"` is `uid`.
+  - Both use the same functions for white space, numbers, words, escapes and UTF-8. Only the layout of objects and
+    arrays is written twice, recursive in the parser and a loop in the scan: a change to that grammar goes into both.
+  - Tests: `CORE_JSON_SCAN` (each case with both answers), `API_JSON`, `FUZZ_CORE_JSON_SCAN` (what the parser accepts
+    the scan accepts, with the same values in the same places).
 - Invariant (group-list row kinds, `<dsd-neo/core/talkgroup_policy.h>`): a row's `kind`
   (`dsd_tg_policy_row_kind`: EXACT, RANGE, PATTERN) says how to read it; a pattern row keeps `id_start = id_end = 0`
   and its text in `pattern`, and is never read as a span (Qt coverage and per-row avoid counts go through the
@@ -10816,7 +10833,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 - Responsibilities: the control and telemetry API, newline-delimited JSON over TCP. Protocol and command reference:
   [docs/api.md](api.md)
   - Public surface: `include/dsd-neo/api/api.h` (`dsd_api_start()`/`dsd_api_stop()` with a `dsd_api_config`). The
-    rest is module-private: `src/api/json.h` (the bounded writer/parser), `src/api/api_internal.h`
+    rest is module-private: `src/api/api_internal.h`. Requests and records go through core's JSON writer and strict
+    parser (`<dsd-neo/core/json.h>`, see Core)
   - `api_server.c`: accept thread, result-pump thread and one thread per session, all on non-blocking sockets waited
     on with `dsd_socket_wait()`. A session's outbox is appended by the feed and the pump; its thread sends it, keeping
     an unsent tail so no line is ever cut, and reaps itself (the accept thread joins finished sessions and frees their
@@ -10893,8 +10911,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     pulled, not pushed: `get {"what":"scan_list_results","after","limit"}` in `api_server.c` copies up to 64 from
     `dsd_app_scan_list_session_results_since()` and formats them on the session thread outside every lock, each code by
     a stable name
-  - `json.c` is built with IEEE semantics so its non-finite checks survive fast-math; request lines, parsed strings
-    and every buffer are wiped before their storage is released, since requests carry keys and tokens
+  - Request lines, parsed strings and every buffer are wiped before their storage is released, since requests carry
+    keys and tokens (`json.c` in core)
 - Threading: commands run on session threads (the queue is multi-producer); telemetry is encoded on the decode thread;
   `dsd_api_stop()` unregisters the observer (synchronous), stops the result pump and reads the results once more
   (the pump may have slept through the last ones), then lets every session send what is queued (bounded, 1 s; no new

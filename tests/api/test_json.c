@@ -3,17 +3,16 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* Unit tests for the API's JSON writer/parser (src/api/json.c), which reads untrusted network input. */
+/* Unit tests for the API's JSON writer/parser (src/core/util/json.c), which reads untrusted network input. */
 
 #include <assert.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/safe_api.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "json.h"
 
 static int
 parses(const char* doc) {

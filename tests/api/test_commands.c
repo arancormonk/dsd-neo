@@ -17,6 +17,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
@@ -33,7 +34,6 @@
 #include "api_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
-#include "json.h"
 
 #ifndef DSD_API_TEST_COMMANDS_H
 #error "DSD_API_TEST_COMMANDS_H must name include/dsd-neo/app_control/commands.h"
