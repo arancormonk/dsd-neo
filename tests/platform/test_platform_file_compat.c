@@ -1659,8 +1659,8 @@ expect_move_helpers_across_directories(void) {
     return ok ? 0 : 1;
 }
 
-/* The moves that sync nothing, @p to_free being dsd_move_to_free() or its fallback: a file or a whole folder only to where
-   nothing is, a file over what is there, and each other kind of source refused. The names are no ASCII. */
+/* The moves that sync nothing, @p to_free being dsd_move_to_free() or its fallback: a file or a whole folder only to
+   where nothing is, a file over what is there, and each other kind of source refused. The names are no ASCII. */
 static int
 expect_moves_in(const char* dir, int (*to_free)(const char* from, const char* to, dsd_path_type type)) {
     enum { size = 128 };
@@ -1697,16 +1697,54 @@ expect_moves_in(const char* dir, int (*to_free)(const char* from, const char* to
     return ok && !dsd_path_exists_nofollow(dir) ? 0 : 1;
 }
 
+/* Whether @p ok, saying @p what when not. */
+static int
+tree_step(int ok, const char* what) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "moves and trees: %s (errno %d)\n", what, errno);
+    }
+    return ok ? 0 : 1;
+}
+
 static int
 expect_moves_without_sync(void) {
-    int rc = expect_moves_in("dsd_neo_moves", dsd_move_to_free);
+    int rc = tree_step(expect_moves_in("dsd_neo_moves", dsd_move_to_free) == 0, "moves");
 #if !DSD_PLATFORM_WIN_NATIVE
-    rc |= expect_moves_in("dsd_neo_moves", dsd_move_to_free_by_link);
+    rc |= tree_step(expect_moves_in("dsd_neo_moves", dsd_move_to_free_by_look) == 0, "moves without the system's");
+    /* Every kind of thing there is in the way of every other, and of itself. */
+    rc |= tree_step(dsd_mkdir("dsd_neo_a", 0700) == 0 && dsd_mkdir("dsd_neo_b", 0700) == 0
+                        && write_text_file("dsd_neo_f", "f") == 0,
+                    "setup");
+    const char* const ways[][2] = {{"dsd_neo_a", "dsd_neo_b"}, {"dsd_neo_a", "dsd_neo_f"}, {"dsd_neo_a", "dsd_neo_a"}};
+    for (size_t i = 0; i < sizeof ways / sizeof ways[0]; i++) {
+        errno = 0;
+        rc |= tree_step(dsd_move_to_free_by_look(ways[i][0], ways[i][1], DSD_PATH_TYPE_DIR) == -1 && errno == EEXIST,
+                        ways[i][1]);
+    }
+    (void)dsd_rmdir("dsd_neo_a");
+    (void)dsd_rmdir("dsd_neo_b");
+    (void)dsd_remove_file("dsd_neo_f");
+#else
+    /* One name that is UTF-8 and one that is not have no call in common that reads both. */
+    rc |= tree_step(write_text_file("dsd_neo_\xC3\xA9", "f") == 0, "setup");
+    errno = 0;
+    rc |= tree_step(dsd_move_to_free("dsd_neo_\xC3\xA9", "dsd_neo_\xE9", DSD_PATH_TYPE_FILE) == -1 && errno == EINVAL,
+                    "a pair in two encodings");
+    errno = 0;
+    rc |= tree_step(dsd_move_over("dsd_neo_\xC3\xA9", "dsd_neo_\xE9") == -1 && errno == EINVAL,
+                    "a pair in two encodings, over");
+    rc |= tree_step(dsd_remove_file("dsd_neo_\xC3\xA9") == 0, "the file stays");
 #endif
+    errno = 0;
+    rc |= tree_step(dsd_move_to_free("dsd_neo_none", "dsd_neo_to", DSD_PATH_TYPE_DIR) == -1 && errno == ENOENT,
+                    "a folder that is not there");
+    errno = 0;
+    rc |= tree_step(dsd_move_to_free("dsd_neo_none", "dsd_neo_to", DSD_PATH_TYPE_FILE) == -1 && errno == ENOENT,
+                    "a file that is not there");
     return rc;
 }
 
-/* The folders of a folder, by their names; all of it synced; all of it removed, but for what a link there leads to. */
+/* Everything in a folder, by name; all of it synced; all of it removed. */
 static int
 expect_trees(void) {
     const char* const root = "dsd_neo_tree";
@@ -1714,23 +1752,96 @@ expect_trees(void) {
     int ok = dsd_mkdir(root, 0700) == 0 && dsd_mkdir("dsd_neo_tree/\xC3\xA4", 0700) == 0;
     ok = ok && dsd_mkdir("dsd_neo_tree/b", 0700) == 0 && dsd_mkdir("dsd_neo_tree/b/c", 0700) == 0;
     ok = ok && write_text_file("dsd_neo_tree/file", "1") == 0 && write_text_file("dsd_neo_tree/b/c/file", "2") == 0;
-    ok = ok && dsd_dir_list_folders(root, dir_list_probe_entry, &probe) == 0 && probe.seen_want == 1
-         && probe.seen_other == 1;
-    ok = ok && dsd_sync_tree(root) == 0 && file_text_is("dsd_neo_tree/b/c/file", "2");
+    ok = ok && dsd_dir_list_all(root, dir_list_probe_entry, &probe) == 0 && probe.seen_want == 1
+         && probe.seen_other == 2;
+    ok = ok && dsd_sync_tree(root) == 0 && dsd_sync_tree("dsd_neo_tree/") == 0;
+    ok = ok && file_text_is("dsd_neo_tree/b/c/file", "2");
     ok = ok && dsd_sync_tree("dsd_neo_tree/none") == -1 && dsd_remove_tree("dsd_neo_tree/none") == -1;
-#if !DSD_PLATFORM_WIN_NATIVE
-    ok = ok && dsd_mkdir("dsd_neo_tree_other", 0700) == 0 && write_text_file("dsd_neo_tree_other/file", "3") == 0;
-    ok = ok && symlink("../../dsd_neo_tree_other", "dsd_neo_tree/b/link") == 0;
-    ok = ok && dsd_remove_tree(root) == -1 && file_text_is("dsd_neo_tree_other/file", "3");
-    ok = unlink("dsd_neo_tree/b/link") == 0 && ok;
-    ok = ok && symlink("dsd_neo_tree_other", "dsd_neo_tree_link") == 0;
-    ok = ok && dsd_remove_tree("dsd_neo_tree_link") == -1 && errno == ENOTDIR;
-    ok = unlink("dsd_neo_tree_link") == 0 && file_text_is("dsd_neo_tree_other/file", "3") && ok;
-    ok = dsd_remove_tree("dsd_neo_tree_other") == 0 && ok;
-#endif
-    ok = dsd_remove_tree(root) == 0 && ok;
-    return ok && !dsd_path_exists_nofollow(root) ? 0 : 1;
+    ok = ok && dsd_sync_tree("dsd_neo_tree/file") == -1 && dsd_remove_tree("dsd_neo_tree/file") == -1;
+    ok = dsd_remove_tree("dsd_neo_tree/") == 0 && ok;
+    return tree_step(ok && !dsd_path_exists_nofollow(root), "a tree");
 }
+
+/* The folder @p depth levels below the working one, each called @p name, made or, not @p make, named. */
+static int
+tree_deep(char* out, size_t size, const char* name, int depth, int make) {
+    size_t at = 0;
+    for (int i = 0; i < depth; i++) {
+        const int n = DSD_SNPRINTF(out + at, size - at, "%s%s", i > 0 ? "/" : "", name);
+        if (n <= 0 || (size_t)n >= size - at) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        at += (size_t)n;
+        if (make && dsd_mkdir(out, 0700) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Nothing in it is left out in silence: not for its long path, nor for how deep it lies. */
+static int
+expect_trees_whole(void) {
+    static char path[4096];
+    static char name[201];
+    int rc = tree_step(tree_deep(path, sizeof path, "dsd_neo_d", 20, 1) == 0, "deep folders");
+    rc |= tree_step(dsd_sync_tree("dsd_neo_d") == -1 && dsd_remove_tree("dsd_neo_d") == -1, "too deep");
+    rc |= tree_step(dsd_path_exists_nofollow(path) == 1, "too deep, and as it was");
+    rc |= tree_step(tree_deep(path, sizeof path, "dsd_neo_d", 10, 0) == 0 && dsd_remove_tree(path) == 0
+                        && dsd_remove_tree("dsd_neo_d") == 0,
+                    "deep folders removed");
+    DSD_MEMSET(name, 'n', sizeof name - 1U);
+    /* Longer than the 1,024 characters dsd_dir_list() looks at, and, where the system takes it, than any path here. */
+    for (int depth = 6; depth <= 11; depth += 5) {
+        const int made = tree_deep(path, sizeof path, name, depth, 1) == 0;
+        if (!made) {
+            (void)tree_step(errno == ENAMETOOLONG || errno == ENOENT, "a long path that cannot be made");
+        }
+        const int fits = depth == 6;
+        rc |= tree_step(!made || (dsd_sync_tree(name) == 0) == fits, "a long path synced");
+        rc |= tree_step((!fits && made) || dsd_remove_tree(name) == 0, "a long path removed");
+        if (!fits && made) {
+            rc |= tree_step(dsd_remove_tree(name) == -1 && errno == ENAMETOOLONG, "a path that is too long");
+            (void)tree_deep(path, sizeof path, name, 5, 0);
+            rc |= tree_step(dsd_test_chdir(path) == 0 && dsd_remove_tree(name) == 0
+                                && dsd_test_chdir("../../../../..") == 0 && dsd_remove_tree(name) == 0,
+                            "it removed in parts");
+        }
+    }
+    return rc;
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+/* No link is followed, however it is spelled, nor passed over; and what cannot be looked at is an error. */
+static int
+expect_trees_and_links(void) {
+    int rc = tree_step(dsd_mkdir("dsd_neo_other", 0700) == 0 && write_text_file("dsd_neo_other/file", "3") == 0
+                           && dsd_mkdir("dsd_neo_tree", 0700) == 0 && dsd_mkdir("dsd_neo_tree/b", 0700) == 0
+                           && symlink("dsd_neo_other", "dsd_neo_link") == 0,
+                       "setup");
+    static const char* const spellings[] = {"dsd_neo_link", "dsd_neo_link/", "dsd_neo_link//"};
+    for (size_t i = 0; i < sizeof spellings / sizeof spellings[0]; i++) {
+        errno = 0;
+        rc |= tree_step(dsd_remove_tree(spellings[i]) == -1 && errno == ENOTDIR, spellings[i]);
+        errno = 0;
+        rc |= tree_step(dsd_sync_tree(spellings[i]) == -1 && errno == ENOTDIR, spellings[i]);
+    }
+    rc |= tree_step(unlink("dsd_neo_link") == 0 && file_text_is("dsd_neo_other/file", "3"), "the link's folder");
+    rc |= tree_step(symlink("../../dsd_neo_other", "dsd_neo_tree/b/link") == 0, "setup");
+    rc |= tree_step(dsd_sync_tree("dsd_neo_tree") == -1 && dsd_remove_tree("dsd_neo_tree") == -1, "a link inside");
+    rc |= tree_step(unlink("dsd_neo_tree/b/link") == 0 && file_text_is("dsd_neo_other/file", "3"), "its folder");
+    if (geteuid() != 0) {
+        rc |=
+            tree_step(write_text_file("dsd_neo_tree/b/file", "4") == 0 && chmod("dsd_neo_tree/b", 0400) == 0, "setup");
+        rc |= tree_step(dsd_sync_tree("dsd_neo_tree") == -1 && dsd_remove_tree("dsd_neo_tree") == -1,
+                        "a folder whose entries cannot be looked at");
+        rc |= tree_step(chmod("dsd_neo_tree/b", 0700) == 0 && file_text_is("dsd_neo_tree/b/file", "4"), "its file");
+    }
+    rc |= tree_step(dsd_remove_tree("dsd_neo_tree") == 0 && dsd_remove_tree("dsd_neo_other") == 0, "all of it removed");
+    return rc;
+}
+#endif
 
 #if DSD_PLATFORM_WIN_NATIVE
 #ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
@@ -2945,6 +3056,11 @@ expect_stream_device_open(void) {
 
 int
 main(void) {
+    /* Everything here is made in a folder of its own: what it finds in another one is not its to remove. */
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsd_neo_file_compat") != 0) {
+        return 1;
+    }
     int rc = 0;
     rc |= expect_posix_compat_wrappers();
     rc |= expect_private_open_closes_on_exec();
@@ -2978,6 +3094,7 @@ main(void) {
     rc |= expect_move_helpers_across_directories();
     rc |= expect_moves_without_sync();
     rc |= expect_trees();
+    rc |= expect_trees_whole();
     rc |= expect_path_exists_nofollow();
     rc |= expect_path_same_file();
     rc |= expect_readable_file();
@@ -2999,10 +3116,12 @@ main(void) {
     rc |= expect_path_exists_nofollow_links_and_unknown();
     rc |= expect_stream_device_open();
     rc |= expect_rejects_symlink();
+    rc |= expect_trees_and_links();
     rc |= expect_move_helpers_refuse_other_volume();
     rc |= expect_rename_noreplace_link_fallback();
     rc |= expect_rename_noreplace_reservation_fallback();
 #endif
+    rc |= dsd_test_temp_cwd_leave(&cwd) == 0 ? 0 : 1; /* nothing is left in it */
     return rc;
 }
 

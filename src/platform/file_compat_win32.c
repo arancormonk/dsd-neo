@@ -918,8 +918,32 @@ dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
     return rc == 0 ? 0 : -1;
 }
 
+/* Whether one call reads @p a and @p b as each is looked up by itself: 0, or -1 with errno set, EINVAL for a UTF-8 name
+   beside one in the ANSI code page. A name in ASCII is the same in both. */
+static int
+dsd_win32_pair_check(const char* a, const char* b) {
+    wchar_t* wide_a = NULL;
+    wchar_t* wide_b = NULL;
+    const int kind_a = dsd_win32_path_wide(a, &wide_a);
+    const int kind_b = kind_a < 0 ? -1 : dsd_win32_path_wide(b, &wide_b);
+    free(wide_a);
+    free(wide_b);
+    const char* p = kind_a > 0 ? a : b;
+    while (kind_b >= 0 && kind_a != kind_b && (unsigned char)*p - 1U < 0x7FU) {
+        p++;
+    }
+    if (kind_b >= 0 && kind_a != kind_b && *p != '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    return kind_b < 0 ? -1 : 0;
+}
+
 int
 dsd_move_over(const char* from, const char* to) {
+    if (dsd_move_source_check(from, DSD_PATH_TYPE_FILE) != 0 || dsd_win32_pair_check(from, to) != 0) {
+        return -1;
+    }
     return dsd_replace_file_with_temp(from, to); /* which syncs no folder here */
 }
 
@@ -969,12 +993,7 @@ dsd_rename_noreplace(const char* from, const char* to, int* out_source_left) {
 
 int
 dsd_move_to_free(const char* from, const char* to, dsd_path_type type) {
-    if (!from || from[0] == '\0' || !to || to[0] == '\0') {
-        errno = EINVAL;
-        return -1;
-    }
-    if (dsd_move_source_is_directory(from) != (type == DSD_PATH_TYPE_DIR)) {
-        errno = type == DSD_PATH_TYPE_DIR ? ENOTDIR : EISDIR;
+    if (dsd_move_source_check(from, type) != 0 || dsd_win32_pair_check(from, to) != 0) {
         return -1;
     }
     /* It moves folders as it does files, while nobody has a file in them open. */
@@ -1630,18 +1649,14 @@ dsd_resolve_existing_local_file(const char* requested, char* out, size_t out_siz
 
 // What a walk of a folder reports, and to whom.
 typedef struct {
-    int folders; // the folders in it, else the files
+    int all; // every name but "." and ".."; else the files alone
     dsd_dir_list_cb cb;
     void* user;
 } dsd_dir_wanted;
 
-// Whether an entry is to be reported: no link to a folder is a folder, and "." and ".." are nothing.
 static int
-dsd_dir_is_wanted(int is_folder, int is_link, const char* name, int folders) {
-    if (!folders || !is_folder) {
-        return !folders && !is_folder;
-    }
-    return !is_link && strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
+dsd_dir_is_wanted(const dsd_dir_wanted* wanted, int is_folder, const char* name) {
+    return wanted->all ? strcmp(name, ".") != 0 && strcmp(name, "..") != 0 : !is_folder;
 }
 
 // Split out of dsd_dir_list() to keep it under the CCN ceiling tools/lizard.sh
@@ -1651,26 +1666,24 @@ dsd_dir_is_wanted(int is_folder, int is_link, const char* name, int folders) {
 // @return 0 to keep walking, non-zero when the callback asked to stop.
 static int
 dsd_dir_report_entry(const struct _finddata_t* data, const dsd_dir_wanted* wanted) {
-    return dsd_dir_is_wanted((data->attrib & _A_SUBDIR) != 0, (data->attrib & FILE_ATTRIBUTE_REPARSE_POINT) != 0,
-                             data->name, wanted->folders)
-               ? wanted->cb(data->name, wanted->user)
-               : 0;
+    return dsd_dir_is_wanted(wanted, (data->attrib & _A_SUBDIR) != 0, data->name) ? wanted->cb(data->name, wanted->user)
+                                                                                  : 0;
 }
 
 // The wide walk's entry, reported by its UTF-8 name. A name with no UTF-8 form
-// (an unpaired surrogate) is skipped: no UTF-8 path could open it.
+// (an unpaired surrogate) is skipped, no UTF-8 path could open it, or, where
+// every name is wanted, ends the walk with -1.
 static int
 dsd_dir_report_wide_entry(const WIN32_FIND_DATAW* data, const dsd_dir_wanted* wanted) {
     // cFileName holds MAX_PATH UTF-16 units, NUL included; each takes at most 3 UTF-8 bytes.
     char name[MAX_PATH * 3];
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data->cFileName, -1, name, (int)sizeof name, NULL, NULL)
         <= 0) {
-        return 0;
+        return wanted->all ? -1 : 0;
     }
-    return dsd_dir_is_wanted((data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
-                             (data->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0, name, wanted->folders)
-               ? wanted->cb(name, wanted->user)
-               : 0;
+    // FILE_ATTRIBUTE_DIRECTORY also covers "." and "..".
+    const int is_folder = (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return dsd_dir_is_wanted(wanted, is_folder, name) && wanted->cb(name, wanted->user) != 0;
 }
 
 wchar_t*
@@ -1740,8 +1753,10 @@ dsd_dir_list_wide(const wchar_t* wide_dir, const dsd_dir_wanted* wanted) {
 
     int list_errno = 0;
     for (;;) {
-        if (dsd_dir_report_wide_entry(&data, wanted) != 0) {
-            break; // the callback stopped the walk; not an error
+        const int reported = dsd_dir_report_wide_entry(&data, wanted);
+        if (reported != 0) {
+            list_errno = reported < 0 ? EILSEQ : 0; // stopped by the callback it is not an error
+            break;
         }
         if (!FindNextFileW(handle, &data)) {
             // ERROR_NO_MORE_FILES is the clean end; anything else a read that failed part-way.
@@ -1820,16 +1835,16 @@ dsd_dir_walk(const char* dir, const dsd_dir_wanted* wanted) {
 // cppcheck-suppress-begin funcArgNamesDifferentUnnamed
 int
 dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
-    const dsd_dir_wanted files = {.folders = 0, .cb = cb, .user = user};
+    const dsd_dir_wanted files = {.all = 0, .cb = cb, .user = user};
     return dsd_dir_walk(dir, &files);
 }
 
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
 
 int
-dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user) {
-    const dsd_dir_wanted folders = {.folders = 1, .cb = cb, .user = user};
-    return dsd_dir_walk(dir, &folders);
+dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
+    const dsd_dir_wanted all = {.all = 1, .cb = cb, .user = user};
+    return dsd_dir_walk(dir, &all);
 }
 
 ssize_t

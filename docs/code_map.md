@@ -2613,9 +2613,11 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   - Moves without a sync, and whole folders: `dsd_move_over()` renames over what is there, `dsd_move_to_free()` a file
     or a folder only to where nothing is, for a caller that moves many and syncs each folder once. The second never
     makes an empty file first, as the last fall-back of `dsd_rename_noreplace()` does: without a rename that spares what
-    is there and without hard links it is ENOTSUP. `src/platform/dir_tree.c` has `dsd_remove_tree()` and
-    `dsd_sync_tree()` for a folder with all in it, over `dsd_dir_list()` and `dsd_dir_list_folders()`; no link is
-    followed. Users: core's `managed_share.c` and `import_change.c` (see UI). Test: `PLATFORM_FILE_COMPAT`
+    is there it looks, and renames right after, so there another program that asks nobody can lose what it puts there in
+    between. `src/platform/dir_tree.c` has `dsd_remove_tree()` and `dsd_sync_tree()` for a folder with all in it, over
+    `dsd_dir_list_all()`, which leaves no name out: a link, more than 16 folders in each other, a path that is too long
+    and what cannot be looked at are errors. Users: core's `managed_share.c` and `import_change.c` (see UI). Test:
+    `PLATFORM_FILE_COMPAT`
   - A readable file: `dsd_path_is_readable_file()` follows links and opens nothing for reading, so a FIFO at the name
     cannot hold it up: `stat()` and `access()` on POSIX (in `file_identity_posix.c`, for the 64-bit time), on Windows
     `CreateFileW()` for the attributes alone, where every file there is counts as readable, as `QFileInfo` has it. Too
