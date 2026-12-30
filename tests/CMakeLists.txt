@@ -1746,6 +1746,18 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/import_change.h
   CXX
 )
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_record
+  HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD
+  dsd-neo/runtime/import_record.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_record_cxx
+  HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD_CXX
+  dsd-neo/runtime/import_record.h
+  CXX
+)
 # Issue #671: which scan the session has, running or paused.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_scan_state_view
@@ -14243,6 +14255,43 @@ target_link_libraries(
     PRIVATE dsd-neo_runtime dsd-neo_test_support
 )
 add_test(NAME RUNTIME_RR_PROVENANCE COMMAND dsd-neo_test_runtime_rr_provenance)
+
+# The record beside an imported file, against the writer and the reader that programs have today. One case per process.
+add_executable(
+    dsd-neo_test_runtime_import_record
+    runtime/test_runtime_import_record.c
+    runtime/rr_provenance_before.c
+)
+target_link_libraries(
+    dsd-neo_test_runtime_import_record
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        same_bytes
+        round_trip
+        policies
+        sites
+        long_texts
+        not_understood
+        unknown_keys
+        long_lines
+        rows
+        not_written
+        line_ends
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME RUNTIME_IMPORT_RECORD_${_case_upper}
+        COMMAND dsd-neo_test_runtime_import_record ${_case}
+    )
+    set_tests_properties(
+        RUNTIME_IMPORT_RECORD_${_case_upper}
+        PROPERTIES TIMEOUT 300
+    )
+endforeach()
 
 add_executable(dsd-neo_test_runtime_scan_mode runtime/test_runtime_scan_mode.c)
 target_link_libraries(

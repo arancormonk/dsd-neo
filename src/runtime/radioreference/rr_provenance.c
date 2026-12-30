@@ -16,9 +16,9 @@
 
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
-#include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
@@ -27,6 +27,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#define RECORD_BYTES_MAX ((size_t)256U * 1024U) /* of a record: what is longer is something else */
 
 static int
 rr_sidecar_path(const char* csv_path, char* out, size_t out_sz) {
@@ -37,47 +39,149 @@ rr_sidecar_path(const char* csv_path, char* out, size_t out_sz) {
     return n > 0 && (size_t)n < out_sz ? 0 : -1;
 }
 
-/* Emits "<key> = <value>\n" with control characters folded to spaces, so a
+/* A record's text as it is made; @c full once something had no room. */
+typedef struct {
+    char* out;
+    size_t size;
+    size_t len;
+    int full;
+} rr_text;
+
+static void
+rr_add_char(rr_text* text, char c) {
+    if (text->len + 1U < text->size) {
+        text->out[text->len++] = c;
+    } else {
+        text->full = 1;
+    }
+}
+
+/* Adds "<key> = <value>\n" with control characters folded to spaces, so a
    system name carrying a newline cannot forge a second key line. */
 static void
-rr_emit_text(FILE* fp, const char* key, const char* value) {
-    DSD_FPRINTF(fp, "%s = ", key);
-    for (const unsigned char* p = (const unsigned char*)value; *p != '\0'; p++) {
-        fputc((*p < 0x20 || *p == 0x7F) ? ' ' : (int)*p, fp);
+rr_add_text(rr_text* text, const char* key, const char* value) {
+    for (const char* p = key; *p != '\0'; p++) {
+        rr_add_char(text, *p);
     }
-    fputc('\n', fp);
+    rr_add_char(text, ' ');
+    rr_add_char(text, '=');
+    rr_add_char(text, ' ');
+    for (const char* p = value; *p != '\0'; p++) {
+        const unsigned char c = (unsigned char)*p;
+        rr_add_char(text, (c < 0x20 || c == 0x7F) ? ' ' : *p);
+    }
+    rr_add_char(text, '\n');
+}
+
+static void
+rr_add_number(rr_text* text, const char* key, long long value) {
+    char digits[32];
+    DSD_SNPRINTF(digits, sizeof digits, "%lld", value);
+    rr_add_text(text, key, digits);
+}
+
+/* Today's keys, in the order in which they have always been. @p no_sites leaves "site_ids" out. */
+static void
+rr_add_provenance(rr_text* text, const dsd_rr_provenance* p, int no_sites) {
+    for (const char* c = "# dsd-neo RadioReference provenance. Regenerated on refresh; do not edit.\n"; *c != '\0';
+         c++) {
+        rr_add_char(text, *c);
+    }
+    rr_add_text(text, "kind", p->kind);
+    rr_add_number(text, "sid", p->sid);
+    if (!no_sites) {
+        rr_add_text(text, "site_ids", p->site_ids);
+    }
+    rr_add_number(text, "partial_enc_as_de", p->partial_enc_as_de ? 1 : 0);
+    rr_add_text(text, "system_name", p->system_name);
+    rr_add_text(text, "site_label", p->site_label);
+    rr_add_number(text, "imported_at", p->imported_at != 0 ? p->imported_at : (long long)dsd_realtime_time());
+
+    /* The re-apply recipe, only when there is one. A sidecar with no recipe (an
+       older file, or one whose protocol a newer build wrote) omits these keys
+       entirely rather than emitting a half-recipe the reader would reject. */
+    const char* token = p->recipe.present ? dsd_rr_protocol_token(p->recipe.protocol) : NULL;
+    if (token != NULL) {
+        rr_add_text(text, "protocol", token);
+        rr_add_number(text, "tune_hz", p->recipe.tune_hz);
+        rr_add_number(text, "trunking", p->recipe.trunking ? 1 : 0);
+        rr_add_number(text, "scan_list", p->recipe.scan_list ? 1 : 0);
+        rr_add_number(text, "simulcast", p->recipe.simulcast ? 1 : 0);
+        rr_add_number(text, "esk", p->recipe.esk ? 1 : 0);
+    }
+}
+
+/* Whether @p id names a bundle's folder as this program makes them. */
+static int
+record_bundle_fits(const char* id) {
+    static const char k_of[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
+    const size_t len = strlen(id);
+    return len > 0U && len < sizeof(((dsd_import_record*)0)->bundle) && id[0] != '.' && strspn(id, k_of) == len;
+}
+
+static int
+record_kind_known(const char* kind) {
+    static const char* const k_kinds[] = {"group",   "chan",   "iden",   "src",    "keysDec",
+                                          "keysHex", "vertex", "tgkeys", "targets"};
+    size_t i = 0;
+    while (i < sizeof k_kinds / sizeof k_kinds[0] && strcmp(k_kinds[i], kind) != 0) {
+        i++;
+    }
+    return i < sizeof k_kinds / sizeof k_kinds[0];
+}
+
+/* Whether @p record can be written without a loss that nobody would see. */
+static int
+record_can_be_written(const dsd_import_record* record) {
+    const dsd_rr_provenance* rr = &record->rr;
+    const int from_rr = rr->sid > 0;
+    return record_kind_known(rr->kind) && rr->sid >= 0 && rr->imported_at >= 0 && record->policy >= 0
+           && !(from_rr && record->sites_left_out && strcmp(rr->kind, "chan") == 0)
+           && (!record->counted || (record->usable >= 0 && record->malformed >= 0))
+           && (record->bundle[0] == '\0' || (!from_rr && record_bundle_fits(record->bundle)));
+}
+
+int
+dsd_import_record_text(const dsd_import_record* record, char* out, size_t out_size) {
+    if (out_size == 0U) {
+        return -1;
+    }
+    out[0] = '\0';
+    if (!record_can_be_written(record)) {
+        return -1;
+    }
+    dsd_rr_provenance rr = record->rr;
+    const int policy = record->policy;
+    if (policy >= DSD_RR_TG_KEEP_ENABLED && policy <= DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL) {
+        rr.partial_enc_as_de = policy == DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
+    }
+    rr_text text = {out, out_size, 0U, 0};
+    rr_add_provenance(&text, &rr, record->sites_left_out);
+    if (policy == DSD_RR_TG_KEEP_ENABLED || policy > DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL) {
+        rr_add_number(&text, "encryption_policy", policy);
+    }
+    if (record->name[0] != '\0') {
+        rr_add_text(&text, "name", record->name);
+    }
+    if (record->counted) {
+        char rows[32];
+        DSD_SNPRINTF(rows, sizeof rows, "%d %d", record->usable, record->malformed);
+        rr_add_text(&text, "rows", rows);
+    }
+    if (record->bundle[0] != '\0') {
+        rr_add_text(&text, "bundle", record->bundle);
+    }
+    out[text.full ? 0U : text.len] = '\0';
+    return text.full ? -1 : 0;
 }
 
 /* Takes ownership of fp: closes it on every path. */
 static int
 rr_provenance_emit(FILE* fp, const dsd_rr_provenance* p) {
-    long long stamp = p->imported_at != 0 ? p->imported_at : (long long)dsd_realtime_time();
-
-    DSD_FPRINTF(fp, "# dsd-neo RadioReference provenance. Regenerated on refresh; do not edit.\n");
-    rr_emit_text(fp, "kind", p->kind);
-    DSD_FPRINTF(fp, "sid = %d\n", p->sid);
-    rr_emit_text(fp, "site_ids", p->site_ids);
-    DSD_FPRINTF(fp, "partial_enc_as_de = %d\n", p->partial_enc_as_de ? 1 : 0);
-    rr_emit_text(fp, "system_name", p->system_name);
-    rr_emit_text(fp, "site_label", p->site_label);
-    DSD_FPRINTF(fp, "imported_at = %lld\n", stamp);
-
-    /* The re-apply recipe, only when there is one. A sidecar with no recipe (an
-       older file, or one whose protocol a newer build wrote) omits these keys
-       entirely rather than emitting a half-recipe the reader would reject. */
-    if (p->recipe.present) {
-        const char* token = dsd_rr_protocol_token(p->recipe.protocol);
-        if (token != NULL) {
-            rr_emit_text(fp, "protocol", token);
-            DSD_FPRINTF(fp, "tune_hz = %lld\n", p->recipe.tune_hz);
-            DSD_FPRINTF(fp, "trunking = %d\n", p->recipe.trunking ? 1 : 0);
-            DSD_FPRINTF(fp, "scan_list = %d\n", p->recipe.scan_list ? 1 : 0);
-            DSD_FPRINTF(fp, "simulcast = %d\n", p->recipe.simulcast ? 1 : 0);
-            DSD_FPRINTF(fp, "esk = %d\n", p->recipe.esk ? 1 : 0);
-        }
-    }
-
-    if (fflush(fp) != 0) {
+    char out[DSD_IMPORT_RECORD_TEXT_MAX];
+    rr_text text = {out, sizeof out, 0U, 0};
+    rr_add_provenance(&text, p, 0);
+    if (text.full || fwrite(out, 1U, text.len, fp) != text.len || fflush(fp) != 0) {
         int saved_errno = errno;
         fclose(fp);
         errno = saved_errno;
@@ -165,35 +269,96 @@ rr_trim(char* s) {
     return s;
 }
 
+/* What a record is read into, with what only dsd_import_record_read_stream() asks. */
+typedef struct {
+    dsd_import_record record;
+    size_t limit;  /* the most bytes that are read; more is an error */
+    int has_sites; /* there is a "site_ids" */
+    int damaged;   /* a key that the readers before it did not know has no value that can be used */
+} rr_reading;
+
+/* Copies @p value to @p out[@p size], cut in front of the letter that does not fit whole. */
+static void
+rr_copy_text(char* out, size_t size, const char* value) {
+    size_t len = strlen(value);
+    if (len >= size) {
+        len = size - 1U;
+        size_t start = len;
+        while (start > 0U && len - start < 3U && ((unsigned char)value[start] & 0xC0U) == 0x80U) {
+            start--;
+        }
+        /* Bytes that are no UTF-8 are cut where the room ends. */
+        len = ((unsigned char)value[start] & 0xC0U) == 0x80U ? len : start;
+    }
+    DSD_MEMCPY(out, value, len);
+    out[len] = '\0';
+}
+
 /* The keys whose value is copied verbatim. Split from rr_provenance_assign()
    so that function stays inside tools/lizard.sh --strict's CCN 15; every key
    here is one more branch in whichever function holds it.
 
+   A kind and a list of ids are never cut: what is left would pass for another
+   one. They read as none then.
+
    @return 1 when @p key was one of them, 0 to keep looking. */
 static int
-rr_provenance_assign_text(dsd_rr_provenance* out, const char* key, const char* value) {
+rr_provenance_assign_text(rr_reading* in, const char* key, const char* value) {
+    dsd_rr_provenance* out = &in->record.rr;
     if (strcmp(key, "kind") == 0) {
-        DSD_STRNCPY(out->kind, value, sizeof out->kind - 1);
+        rr_copy_text(out->kind, sizeof out->kind, strlen(value) < sizeof out->kind ? value : "");
         return 1;
     }
     if (strcmp(key, "site_ids") == 0) {
-        DSD_STRNCPY(out->site_ids, value, sizeof out->site_ids - 1);
+        in->has_sites = 1;
+        (void)dsd_import_record_set_sites(&in->record, value);
         return 1;
     }
     if (strcmp(key, "system_name") == 0) {
-        DSD_STRNCPY(out->system_name, value, sizeof out->system_name - 1);
+        rr_copy_text(out->system_name, sizeof out->system_name, value);
         return 1;
     }
     if (strcmp(key, "site_label") == 0) {
-        DSD_STRNCPY(out->site_label, value, sizeof out->site_label - 1);
+        rr_copy_text(out->site_label, sizeof out->site_label, value);
         return 1;
     }
     return 0;
 }
 
+/* The two counts of "rows". Anything else than two numbers is no count, and they are counted when they are shown. */
+static void
+record_assign_rows(dsd_import_record* record, char* value) {
+    char* second = strchr(value, ' ');
+    if (second != NULL) {
+        *second++ = '\0';
+        record->counted = dsd_parse_int_strict(value, 10, 0, INT_MAX, &record->usable) == 0
+                          && dsd_parse_int_strict(second, 10, 0, INT_MAX, &record->malformed) == 0;
+    }
+}
+
+/* The keys that only dsd_import_record has. A value of one that cannot be used does not stop dsd_rr_provenance_read(),
+   which has always passed over them. */
+static void
+record_assign(rr_reading* in, const char* key, char* value) {
+    dsd_import_record* record = &in->record;
+    if (strcmp(key, "encryption_policy") == 0) {
+        in->damaged |= dsd_parse_int_strict(value, 10, 0, INT_MAX, &record->policy) != 0;
+    } else if (strcmp(key, "name") == 0) {
+        dsd_import_record_set_name(record, value);
+    } else if (strcmp(key, "rows") == 0) {
+        record_assign_rows(record, value);
+    } else if (strcmp(key, "bundle") == 0) {
+        in->damaged |= !record_bundle_fits(value);
+        rr_copy_text(record->bundle, sizeof record->bundle, value);
+    } else {
+        record->unknown++;
+    }
+}
+
 static int
-rr_provenance_assign(dsd_rr_provenance* out, const char* key, const char* value) {
-    if (rr_provenance_assign_text(out, key, value)) {
+rr_provenance_assign(rr_reading* in, const char* key, char* value) {
+    dsd_rr_provenance* out = &in->record.rr;
+    if (rr_provenance_assign_text(in, key, value)) {
         return 0;
     }
     if (strcmp(key, "sid") == 0) {
@@ -217,6 +382,7 @@ rr_provenance_assign(dsd_rr_provenance* out, const char* key, const char* value)
            it resolves to UNSUPPORTED, which rr_provenance_finalize_recipe() reads
            as "no usable recipe" rather than an error. */
         out->recipe.protocol = dsd_rr_protocol_from_token(value);
+        in->record.unknown += out->recipe.protocol == DSD_RR_PROTO_UNSUPPORTED ? 1 : 0;
         return 0;
     }
     if (strcmp(key, "tune_hz") == 0) {
@@ -249,11 +415,12 @@ rr_provenance_assign(dsd_rr_provenance* out, const char* key, const char* value)
     if (strcmp(key, "esk") == 0) {
         return dsd_parse_int_strict(value, 10, 0, 1, &out->recipe.esk);
     }
-    return 0; /* unknown key: ignored so the format can grow */
+    record_assign(in, key, value);
+    return 0; /* an unknown key too, so the format can grow */
 }
 
 static int
-rr_provenance_parse_line(dsd_rr_provenance* out, char* line) {
+rr_provenance_parse_line(rr_reading* in, char* line) {
     char* text = rr_trim(line);
     if (text[0] == '\0' || text[0] == '#') {
         return 0;
@@ -264,33 +431,51 @@ rr_provenance_parse_line(dsd_rr_provenance* out, char* line) {
     }
     *eq = '\0';
     const char* key = rr_trim(text);
-    const char* value = rr_trim(eq + 1);
+    char* value = rr_trim(eq + 1);
     if (key[0] == '\0') {
         return 0;
     }
-    return rr_provenance_assign(out, key, value);
+    return rr_provenance_assign(in, key, value);
+}
+
+/* Reads a line without its end to @p line, 1; 0 when there is none. One that does not fit, or has a NUL in it, gets a
+   '?' where that is: no number, no list of ids and no name of a bundle has one, so that the rest is not missed in
+   silence. */
+static int
+rr_read_line(FILE* fp, size_t* limit, char* line, size_t size) {
+    size_t len = 0;
+    int c = EOF;
+    while (*limit > 0U && (c = fgetc(fp)) != EOF) {
+        --*limit;
+        if (c == '\n') {
+            break;
+        }
+        if (len + 1U < size) {
+            line[len++] = (char)(c == '\0' ? '?' : c);
+        } else {
+            line[len - 1U] = '?';
+        }
+    }
+    line[len] = '\0';
+    return len > 0U || c == '\n';
 }
 
 static int
-rr_provenance_parse(FILE* fp, dsd_rr_provenance* out) {
-    /* COUPLED to dsd_rr_provenance::site_ids. That field is the longest value
-       this writer can emit, so the longest line is "site_ids = " (11) + the
-       value (at most sizeof - 1) + "\n" + NUL. Sized off the field so the two
-       cannot drift: a buffer that is one byte short does not fail loudly, it
-       lets fgets split the line and silently drop the tail, which carries no
-       '=' and is skipped as an unknown key. A hand-edited longer line still
-       splits that way, which is the intended limit. */
+rr_provenance_parse(FILE* fp, rr_reading* in) {
+    /* COUPLED to dsd_rr_provenance::site_ids, the longest value there is: with the key and the blanks around it a list
+       that fits its field fits here too. */
     char line[sizeof(((dsd_rr_provenance*)0)->site_ids) + 32];
+    dsd_rr_provenance* out = &in->record.rr;
     /* Absent protocol key must read as "no recipe", not as enum value 0 (P25).
        Set before the loop so a file with no protocol line finalises to
        UNSUPPORTED / present == 0. */
     out->recipe.protocol = DSD_RR_PROTO_UNSUPPORTED;
-    while (fgets(line, (int)sizeof line, fp) != NULL) {
-        if (rr_provenance_parse_line(out, line) != 0) {
+    while (rr_read_line(fp, &in->limit, line, sizeof line)) {
+        if (rr_provenance_parse_line(in, line) != 0) {
             return -1;
         }
     }
-    if (ferror(fp)) {
+    if (ferror(fp) || in->limit == 0U) {
         return -1;
     }
     /* present is derived, never stored: a recipe is usable only when its
@@ -301,13 +486,48 @@ rr_provenance_parse(FILE* fp, dsd_rr_provenance* out) {
 
 int
 dsd_rr_provenance_read_stream(FILE* fp, dsd_rr_provenance* out) {
-    dsd_rr_provenance parsed;
-    DSD_MEMSET(&parsed, 0, sizeof parsed);
-    if (rr_provenance_parse(fp, &parsed) != 0) {
+    rr_reading in;
+    DSD_MEMSET(&in, 0, sizeof in);
+    in.limit = SIZE_MAX;
+    if (rr_provenance_parse(fp, &in) != 0) {
         return -1; /* leave *out untouched on failure */
     }
-    DSD_MEMCPY(out, &parsed, sizeof parsed);
+    DSD_MEMCPY(out, &in.record.rr, sizeof *out);
     return 0;
+}
+
+int
+dsd_import_record_read_stream(FILE* fp, dsd_import_record* out) {
+    rr_reading in;
+    DSD_MEMSET(&in, 0, sizeof in);
+    DSD_MEMSET(out, 0, sizeof *out);
+    in.limit = RECORD_BYTES_MAX;
+    if (rr_provenance_parse(fp, &in) != 0 || in.damaged || !record_kind_known(in.record.rr.kind)
+        || (in.record.rr.sid > 0 && in.record.bundle[0] != '\0')) {
+        return -1;
+    }
+    dsd_import_record* record = &in.record;
+    record->sites_left_out |= !in.has_sites;
+    if (record->policy == DSD_RR_TG_POLICY_LEGACY) {
+        record->policy = record->rr.partial_enc_as_de ? DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL : DSD_RR_TG_EXCLUDE_FULL;
+    } else if (record->policy <= DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL) {
+        record->rr.partial_enc_as_de = record->policy == DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
+    }
+    DSD_MEMCPY(out, record, sizeof *out);
+    return 0;
+}
+
+int
+dsd_import_record_set_sites(dsd_import_record* record, const char* site_ids) {
+    const int fits = strlen(site_ids) < sizeof record->rr.site_ids;
+    rr_copy_text(record->rr.site_ids, sizeof record->rr.site_ids, fits ? site_ids : "");
+    record->sites_left_out = !fits;
+    return fits || strcmp(record->rr.kind, "chan") != 0 ? 0 : -1;
+}
+
+void
+dsd_import_record_set_name(dsd_import_record* record, const char* name) {
+    rr_copy_text(record->name, sizeof record->name, name);
 }
 
 int
