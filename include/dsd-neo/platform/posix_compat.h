@@ -140,6 +140,14 @@ void dsd_getopt_reset(void);
 int dsd_mkdir(const char* path, int mode);
 
 /**
+ * @brief Remove an empty directory.
+ *
+ * @param path  Path to remove.
+ * @return 0 on success, -1 on error with errno set.
+ */
+int dsd_rmdir(const char* path);
+
+/**
  * @brief Open a serial/control device for write-only output.
  *
  * A NULL or empty path fails with errno EINVAL on every platform. Serial control is not supported on Windows, so there

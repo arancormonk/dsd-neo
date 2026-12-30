@@ -30,6 +30,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/received_identity.h>
@@ -276,6 +277,59 @@ engine_end_open_audio(dsd_opts* opts, const dsd_state* state) {
     return 0;
 }
 
+/* What the engine tells the managed files' lease (dsd-neo/core/managed_share.h), whose thread waits for no other program
+   while it decodes: '1' and '0' for that, 'x' for the end of the session's use of files, 'c' the start hook. */
+static char g_lease_steps[16];
+
+static void
+lease_note(char step) {
+    const size_t n = strlen(g_lease_steps);
+    if (n + 1U < sizeof g_lease_steps) { /* only one test here reads them */
+        g_lease_steps[n] = step;
+        g_lease_steps[n + 1U] = '\0';
+    }
+}
+
+void
+engine_end_session_running(int on) {
+    lease_note(on ? '1' : '0');
+}
+
+void
+engine_end_session_end(void) {
+    lease_note('x');
+}
+
+static int
+start_notes(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    lease_note('c');
+    dsd_exitflag_store(1);
+    return context != NULL ? -1 : 0;
+}
+
+/* From the start of decoding to the clean-up, which may wait again, nothing is waited for; the files are used until
+   the clean-up is over. A start that fails never decodes. */
+static void
+test_managed_files_steps(void) {
+    session s = session_open();
+    dsd_engine_lifecycle_hooks hooks = {.start = start_notes};
+    g_lease_steps[0] = '\0';
+    (void)dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
+    assert(strcmp(g_lease_steps, "c10x") == 0);
+    session_close(&s);
+    s = session_open();
+    hooks.context = &s;
+    g_lease_steps[0] = '\0';
+    assert(dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks) != 0);
+    assert(strcmp(g_lease_steps, "c0x") == 0);
+    g_lease_steps[0] = '\0';
+    dsd_engine_release_outputs(s.opts, s.state);
+    assert(strcmp(g_lease_steps, "x") == 0);
+    session_close(&s);
+}
+
 static void
 end_publish(const dsd_state* state) {
     dsd_call_snapshot call;
@@ -371,6 +425,7 @@ test_playback_end(void) {
 int
 main(void) {
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = count_publish});
+    test_managed_files_steps();
     test_start_and_stop_hooks();
     test_start_hook_only();
     test_start_failure();

@@ -1643,6 +1643,52 @@ config_airspy_values_survive(const char* path, const dsdneoUserConfig* cfg) {
 
 static bool config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size);
 
+static int (*s_config_path_refused)(const char* path, int written);
+
+void
+dsd_user_config_refuse_paths(int (*refused)(const char* path, int written)) {
+    s_config_path_refused = refused;
+}
+
+/* The CSV files a session runs on, none of which may be one made for this start alone. */
+static int
+config_named_files_last(const char* path, const dsdneoUserConfig* cfg) {
+    if (s_config_path_refused == nullptr) {
+        return 1;
+    }
+    int refused = 0;
+    if (cfg->has_trunking) {
+        refused = s_config_path_refused(cfg->trunk_chan_csv, 0) || s_config_path_refused(cfg->trunk_group_csv, 0)
+                  || s_config_path_refused(cfg->trunk_p25_bandplan_csv, 0)
+                  || s_config_path_refused(cfg->trunk_src_csv, 0);
+    }
+    for (int i = 0; cfg->has_trunk_scan && i < DSD_TRUNK_SCAN_MAX_LISTS; i++) {
+        refused |= s_config_path_refused(cfg->trunk_scan_lists[i].path, 0);
+    }
+    if (refused) {
+        LOG_WARN("WARNING: Config not saved to %s: this session runs a list from the library. Save the list as a file "
+                 "first; the config is left as it was.\n",
+                 path);
+    }
+    return !refused;
+}
+
+/* Where @p path says to save, @p save_path. 0, or -1 when that is no path or one for the managed files. */
+static int
+config_save_place(const char* path, char* save_path, size_t size) {
+    if (dsd_path_expand_user(path, save_path, size) != 0) {
+        return -1;
+    }
+    if (s_config_path_refused != nullptr && s_config_path_refused(save_path, 1)) {
+        LOG_WARN(
+            "WARNING: Config not saved to %s: that is among the managed lists, or cannot be told from them. Choose "
+            "another place.\n",
+            path);
+        return -1;
+    }
+    return 0;
+}
+
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
@@ -1651,12 +1697,12 @@ dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     char warn_db[40]; /* checked before the temp file; the render formats and checks it again, writing that text */
     if (!config_quoted_values_survive(path, cfg) || !config_if_values_survive(path, cfg)
         || !config_digital_resample_survives(path, cfg) || !config_airspy_values_survive(path, cfg)
-        || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
+        || !config_numbers_survive(cfg, warn_db, sizeof warn_db) || !config_named_files_last(path, cfg)) {
         return -1;
     }
 
     char save_path[2048];
-    if (dsd_path_expand_user(path, save_path, sizeof save_path) != 0) {
+    if (config_save_place(path, save_path, sizeof save_path) != 0) {
         return -1;
     }
 

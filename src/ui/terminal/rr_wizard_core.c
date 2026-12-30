@@ -16,6 +16,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
@@ -1560,6 +1561,12 @@ rr_refresh_complete(RrWizardCore* w) {
      * this fetched (an edit by hand, or by the running session). It is kept on all three. -4 cannot be told. */
     const int stage_rc = dsd_app_import_replace_checked(w->refresh.path, text, len, is_chan, &w->refresh.identity);
     free(text);
+    if (stage_rc == DSD_APP_IMPORT_NOT_NOW) {
+        char text_now[sizeof w->error_text];
+        (void)DSD_SNPRINTF(text_now, sizeof text_now, "The file was left as it is: it is %s.", dsd_managed_refusal());
+        rr_refresh_fail(w, text_now);
+        return;
+    }
     if (stage_rc != 0) {
         char untold[sizeof w->error_text];
         rr_untold_text(untold, sizeof untold, w->refresh.path, "", "");
@@ -2596,7 +2603,16 @@ rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan
         count++;
     }
     dsd_app_import_left left;
-    if (dsd_app_import_install(files, count, &left) != 0) {
+    const int rc = dsd_app_import_install(files, count, &left);
+    if (rc == DSD_APP_IMPORT_NOT_NOW) {
+        char text[sizeof w->error_text];
+        (void)DSD_SNPRINTF(text, sizeof text, "%s %s%s is %s.", k_rr_err_write,
+                           rr_path_leaf(w->plan.group_csv_text != NULL ? group_path : chan_path),
+                           count > 1U ? " or its channel map" : "", dsd_managed_refusal());
+        rr_core_fail(w, text);
+        return -1;
+    }
+    if (rc != 0) {
         rr_import_fail_left(w, &left);
         return -1;
     }

@@ -120,6 +120,8 @@ target_sources(
         ${PROJECT_SOURCE_DIR}/src/core/util/talkgroup_policy.c
         # talkgroup_policy.c takes the managed-file lock around its group file writes.
         ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+        # Every CSV is put on the session's lease before it is opened.
+        ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
         ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
         # csvDmrTgKeyImport() clears the live map through keyring_dmr_tg_map_reset().
         ${PROJECT_SOURCE_DIR}/src/core/vocoder/keyring.c

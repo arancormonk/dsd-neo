@@ -6,8 +6,10 @@
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/managed_file.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/radioreference_import.h>
@@ -83,11 +85,21 @@ import_file_remove(const char* path) {
     return (dsd_remove_file(path) == 0 || dsd_path_exists_nofollow(path) == 0) ? 0 : -1;
 }
 
-dsd_app_import_removal
-dsd_app_import_remove(const char* csv_path) {
-    if (csv_path == NULL || csv_path[0] == '\0') {
-        return DSD_APP_IMPORT_ABSENT;
+/* Ask to change the CSVs @p paths (dsd_managed_claim()). A sidecar goes with its CSV: no session uses one by itself. 0,
+   or -1 with the log saying why not. */
+static int
+import_claim(const char* const* paths, size_t count, dsd_file_lock** claim) {
+    if (dsd_managed_claim(paths, count, claim) == DSD_MANAGED_OK) {
+        return 0;
     }
+    LOG_ERROR("Imports: %s%s is %s\n", paths[0], (count > 1U) ? " or the file that goes with it" : "",
+              dsd_managed_refusal());
+    return -1;
+}
+
+/* dsd_app_import_remove() of a path that is one, claimed. */
+static dsd_app_import_removal
+import_remove_claimed(const char* csv_path) {
     /* Truncation is rejected rather than shortened: a shortened path names a DIFFERENT file and this hands it straight
        to the delete. dsd_remove_file(), never remove(): on Windows remove() reads the path in the ANSI code page, while
        the listing (dsd_dir_list()) and the writes name a UTF-8 path's file through the wide calls, so remove() would
@@ -105,6 +117,20 @@ dsd_app_import_remove(const char* csv_path) {
         return (there == 0) ? DSD_APP_IMPORT_ORPHAN_LEFT : DSD_APP_IMPORT_SIDECAR_LEFT;
     }
     return (there == 0) ? DSD_APP_IMPORT_ABSENT : DSD_APP_IMPORT_REMOVED;
+}
+
+dsd_app_import_removal
+dsd_app_import_remove(const char* csv_path) {
+    if (csv_path == NULL || csv_path[0] == '\0') {
+        return DSD_APP_IMPORT_ABSENT;
+    }
+    dsd_file_lock* claim = NULL;
+    if (import_claim(&csv_path, 1U, &claim) != 0) {
+        return DSD_APP_IMPORT_KEPT;
+    }
+    const dsd_app_import_removal removal = import_remove_claimed(csv_path);
+    dsd_file_lock_release(claim);
+    return removal;
 }
 
 /* Remove a file of our own, staged or kept aside ("" for none), saying so when it stays. */
@@ -571,8 +597,14 @@ dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_i
         return -1;
     }
     int rc = 0;
+    const char* paths[DSD_APP_IMPORT_INSTALL_MAX] = {NULL};
     for (size_t i = 0; rc == 0 && i < count; i++) {
+        paths[i] = files[i].path;
         rc = import_stage_file(&files[i], &slots[2U * i], &slots[(2U * i) + 1U]);
+    }
+    dsd_file_lock* claim = NULL;
+    if (rc == 0 && import_claim(paths, count, &claim) != 0) {
+        rc = DSD_APP_IMPORT_NOT_NOW;
     }
     if (rc == 0) {
         dsd_managed_file_lock();
@@ -581,6 +613,7 @@ dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_i
             import_leftover_remove(slots[i].backup);
         }
         dsd_managed_file_unlock();
+        dsd_file_lock_release(claim);
     }
     for (size_t i = 0; i < 2U * count; i++) {
         import_leftover_remove(slots[i].staged);
@@ -643,6 +676,31 @@ import_identity_holds(const char* path, const dsd_app_import_identity* expected)
            && now.mtime_s == expected->mtime_s && now.mtime_ns == expected->mtime_ns && now.digest == expected->digest;
 }
 
+/* Swap the staged @p tmp in for @p path, still what @p expected saw: dsd_app_import_replace_checked()'s last step, and its
+   answer. @p staged is the staged file, whose bytes are the @p len of @p text. */
+static int
+import_swap_in(const char* tmp, const char* path, const char* text, size_t len, import_seen* staged,
+               const dsd_app_import_identity* expected) {
+    dsd_file_lock* claim = NULL;
+    if (import_claim(&path, 1U, &claim) != 0) {
+        return DSD_APP_IMPORT_NOT_NOW;
+    }
+    /* The compare and the swap are one step for the decoder's own check and rewrite of the same group list. */
+    dsd_managed_file_lock();
+    int rc = import_identity_holds(path, expected) ? 0 : -3;
+    if (rc == 0) {
+        IMPORT_STOP(DSD_APP_IMPORT_STOP_RENAME, tmp, path);
+        if (dsd_replace_file_with_temp(tmp, path) != 0) {
+            /* A network folder can report a move that happened as failed. */
+            staged->digest = import_digest_add(IMPORT_DIGEST_START, text, len);
+            rc = import_path_has(path, staged) ? 0 : import_path_is(tmp, &staged->mark) ? -1 : -4;
+        }
+    }
+    dsd_managed_file_unlock();
+    dsd_file_lock_release(claim);
+    return rc;
+}
+
 int
 dsd_app_import_replace_checked(const char* path, const char* text, size_t len, int is_chan,
                                const dsd_app_import_identity* expected) {
@@ -667,19 +725,8 @@ dsd_app_import_replace_checked(const char* path, const char* text, size_t len, i
         import_leftover_remove(tmp);
         return -1;
     }
-    /* The compare and the swap are one step for the decoder's own check and rewrite of the same group list. */
-    dsd_managed_file_lock();
-    int rc = import_identity_holds(path, expected) ? 0 : -3;
-    if (rc == 0) {
-        IMPORT_STOP(DSD_APP_IMPORT_STOP_RENAME, tmp, path);
-        if (dsd_replace_file_with_temp(tmp, path) != 0) {
-            /* A network folder can report a move that happened as failed. */
-            staged.digest = import_digest_add(IMPORT_DIGEST_START, text, len);
-            rc = import_path_has(path, &staged) ? 0 : import_path_is(tmp, &staged.mark) ? -1 : -4;
-        }
-    }
-    dsd_managed_file_unlock();
-    if (rc == -1 || rc == -3) {
+    const int rc = import_swap_in(tmp, path, text, len, &staged, expected);
+    if (rc == -1 || rc == -3 || rc == DSD_APP_IMPORT_NOT_NOW) {
         import_leftover_remove(tmp);
     }
     return rc;

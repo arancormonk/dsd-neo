@@ -10,6 +10,7 @@
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -69,6 +70,7 @@
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/scan_options.h>
@@ -78,6 +80,7 @@
 #include <stdint.h>
 extern "C" {
 #include <dsd-neo/core/managed_file.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/timing.h>
@@ -2875,6 +2878,146 @@ test_async_nested_target_bundle() {
     expect("a replaced target revision is reclaimed",
            result.value("ok").toBool() && revisionsOf(root).size() == 1 && revisionsOf(root) != revisions);
     model.remove(model.rowForPath(path));
+}
+
+/* Another program's lease, as it lies on the disk while that program runs. */
+class OtherProgram {
+  public:
+    explicit OtherProgram(const QString& config) : m_slot(config + QStringLiteral("/library.sessions/02")) {
+        QDir().mkpath(m_slot);
+        m_running = dsd_file_lock_take((m_slot + QStringLiteral(".lock")).toUtf8().constData(), 0, 0U, &m_lock)
+                    == DSD_FILE_LOCK_OK;
+        uses({});
+    }
+
+    ~OtherProgram() { dsd_file_lock_release(m_lock); }
+
+    OtherProgram(const OtherProgram&) = delete;
+    OtherProgram& operator=(const OtherProgram&) = delete;
+
+    [[nodiscard]] bool
+    running() const {
+        return m_running;
+    }
+
+    void
+    uses(const QByteArrayList& files) const {
+        QByteArray lease("terminal program");
+        lease.append('\0');
+        for (const QByteArray& file : files) {
+            lease.append(file).append('\0');
+        }
+        lease.append('\0');
+        expect("the other lease is written", write_file(m_slot + QStringLiteral("/files"), lease));
+    }
+
+  private:
+    QString m_slot;
+    dsd_file_lock* m_lock = nullptr;
+    bool m_running = false;
+};
+
+/* Files shared with another program: what it uses is not updated, refreshed, taken back or removed, and says why; a file
+ * of a bundle keeps the whole bundle and its older revisions. In a run of its own: sharing lasts for the process. */
+void
+test_shared_with_another_program() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    dsd_qt::ImportService service(host.importTransport());
+    dsd_qt::ImportedFilesModel model(&host, &service);
+    QTemporaryDir source;
+    const QByteArray before("id,mode,name\n123,A,Original\n");
+    const QByteArray after("id,mode,name\n321,B,Replacement\n");
+    const QString map = source.filePath("map.csv");
+    expect("shared fixtures", write_file(source.filePath("a.csv"), before)
+                                  && write_file(source.filePath("b.csv"), after)
+                                  && write_file(source.filePath("key.csv"), "id,value\n01,0A0A0B0B0C\n")
+                                  && write_file(map, "channel,frequency,mode,keys_hex_csv\n1,851012500,p25,key.csv\n"));
+    const QString list = importAndWait(model, source.filePath("a.csv"), "list.csv", "group").value("path").toString();
+    const QString bundle = importAndWait(model, map, "map.csv", "chan").value("path").toString();
+    const QString root = model.get(model.rowForPath(bundle)).value("bundleRoot").toString();
+    const QString config = QFileInfo(dsd_qt::ImportedFilesModel::libraryRoot()).absolutePath();
+    expect("shared imports", !list.isEmpty() && !root.isEmpty());
+    expect("the files are shared",
+           dsd_managed_share(config.toUtf8().constData(), "desktop window") == DSD_MANAGED_SHARED);
+    const OtherProgram other(config);
+    expect("the other program runs", other.running());
+
+    const auto refused = [](const QVariantMap& result) {
+        return !result.value("ok").toBool() && result.value("error") == "busy"
+               && result.value("detail") == "The file is in use by the terminal program.";
+    };
+    const QString store = dsd_qt::json_store_path("imported_files.json");
+    const QByteArray index = read_file(store);
+    other.uses({"imports/" + QFileInfo(list).fileName().toUtf8()});
+    expect("a used file is not updated",
+           refused(importAndWait(model, source.filePath("b.csv"), "b.csv", "group", list)));
+    expect("a used file is not refreshed",
+           refused(model.refreshGeneratedFile(model.rowForPath(list), source.filePath("b.csv"))));
+    expect("a used file is not removed", !model.remove(model.rowForPath(list)));
+    expect("a used file is not taken back", !model.takeBackAdopted({list}));
+    expect("a used file and its row are as they were", read_file(list) == before && read_file(store) == index);
+
+    // A RadioReference file: what names it is not told to let go, and the index is not written, for an update that is
+    // refused.
+    const QVariantMap origin{{"origin", "radioreference"}, {"rrSid", 12}, {"rrSiteIds", "3"}, {"rrKind", "group"}};
+    const QString site =
+        model.importGeneratedFile(source.filePath("a.csv"), "site.csv", "group", origin).value("path").toString();
+    int asked = 0;
+    model.setBeforeUserReplace([&asked](const QString&) { return ++asked > 0; });
+    const QDateTime longAgo = QDateTime::fromSecsSinceEpoch(1000000000);
+    QFile stored(store);
+    expect("the index's time is set back", !site.isEmpty() && stored.open(QIODevice::ReadWrite)
+                                               && stored.setFileTime(longAgo, QFileDevice::FileModificationTime));
+    stored.close();
+    other.uses({"imports/" + QFileInfo(site).fileName().toUtf8()});
+    expect("a used site's file is not updated",
+           refused(importAndWait(model, source.filePath("b.csv"), "b.csv", "group", site)));
+    expect("nothing was asked to let go of it, and the index was not written",
+           asked == 0 && QFileInfo(store).lastModified() == longAgo
+               && model.fromRadioReference(model.rowForPath(site)));
+    other.uses({});
+    expect("a free site's file is updated",
+           importAndWait(model, source.filePath("b.csv"), "b.csv", "group", site).value("ok").toBool() && asked == 1);
+    model.setBeforeUserReplace({});
+
+    // What a stopped import left: another program may be running from it.
+    const QString left = importsDirPath() + "/bundles/55555555-5555-5555-5555-555555555555";
+    const QString leftFile = importsDirPath() + "/left.csv";
+    expect("left by a stopped import", QDir().mkpath(left) && write_file(left + "/0.csv", "x\n")
+                                           && write_file(leftFile, "x\n")
+                                           && dsd_qt::ImportService::journalAdd({left, leftFile}));
+    other.uses({"imports/bundles/55555555-5555-5555-5555-555555555555/0.csv", "imports/left.csv"});
+    {
+        const dsd_qt::ImportedFilesModel again(&host, &service);
+        waitForWorker(service);
+        expect("what is left stays while it is used", QFile::exists(left + "/0.csv") && QFile::exists(leftFile));
+        expect("and is kept for the next start", journal().contains(left) && journal().contains(leftFile));
+    }
+    other.uses({});
+    {
+        const dsd_qt::ImportedFilesModel again(&host, &service);
+        waitForWorker(service);
+        expect("what is left goes when it is free",
+               !QFileInfo::exists(left) && !QFile::exists(leftFile) && journal().isEmpty());
+    }
+
+    const QStringList revisions = revisionsOf(root);
+    const QByteArray companion = QDir(config).relativeFilePath(firstCompanion(bundle, 3)).toUtf8();
+    other.uses({companion});
+    expect("a bundle with a used file is not removed", !model.remove(model.rowForPath(bundle))
+                                                           && read_file(bundle).contains("851012500")
+                                                           && revisionsOf(root) == revisions);
+    expect("a bundle's own file is updated", importAndWait(model, map, "map.csv", "chan", bundle).value("ok").toBool());
+    waitForWorker(service);
+    expect("its used revision stays", revisionsOf(root).size() == 2 && revisionsOf(root).contains(revisions.value(0)));
+
+    other.uses({});
+    expect("a free file is updated",
+           importAndWait(model, source.filePath("b.csv"), "b.csv", "group", list).value("ok").toBool()
+               && read_file(list) == after);
+    expect("a free file is removed", model.remove(model.rowForPath(list)) && !QFile::exists(list));
+    expect("a free bundle is removed", model.remove(model.rowForPath(bundle)) && !QDir(root).exists());
 }
 
 /* Each copy of a bundle is at most 32 MiB and all of them together at most 64 MiB; a failed copy is a read failure,
@@ -6186,6 +6329,12 @@ main(int argc, char** argv) {
     dsd_test_qt_isolate_paths();
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir(dataDir).removeRecursively();
+
+    if (argc == 2 && qstrcmp(argv[1], "--shared") == 0) {
+        test_shared_with_another_program();
+        QDir(dataDir).removeRecursively();
+        return g_failures == 0 ? 0 : 1;
+    }
 
     {
         TestHost host;

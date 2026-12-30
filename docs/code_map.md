@@ -2595,7 +2595,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     exclusive one. POSIX checks after the lock that the name is still that file, opens it again if not, and unlocks
     before it closes, so a child left by `fork()` does not keep a lock its parent gave up; such a child never unlocks.
     Windows shares no delete, so the name cannot go to another file. "Not supported here" is an answer apart from a
-    failure. The POSIX opens are in `file_compat_posix.c`. Nothing uses the lock yet. Tests: `PLATFORM_FILE_LOCK_*` (two
+    failure. The POSIX opens are in `file_compat_posix.c`. Core's `managed_share.c` uses it. Tests: `PLATFORM_FILE_LOCK_*` (two
     real processes, `tests/test_support/second_process.h`), `PLATFORM_SHARED_FILE_SEAMS`
   - A private folder: `dsd_private_dir()` in `include/dsd-neo/platform/private_dir.h`
     (`src/platform/private_dir_posix.c`, `private_dir_win32.c`) makes or corrects one folder and touches nothing in it; it
@@ -2604,7 +2604,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     GUID path, so any network share, where a list naming this computer's user could shut that user out), -1 not private.
     What is set is read back: owner, no rights for others and on macOS no access list; on Windows a protected list of
     exactly two grants, this user and the system, set with `SetKernelObjectSecurity()`, since `SetSecurityInfo()` would
-    rewrite the lists of everything below. Nothing uses it yet. Tests: `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
+    rewrite the lists of everything below. Core's `managed_share.c` uses it. Tests: `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
     their own source), `PLATFORM_SHARED_FILE_SEAMS`
   - A replacement that reports: `dsd_replace_file_with_temp_report()` renames as `dsd_replace_file_with_temp()` does
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
@@ -4680,7 +4680,8 @@ suite runs under this compiler.
   reconcile untyped fallbacks, then FDMA; scoped before global in each class; typed OTA entries stay) that
   the importer and `p25_update_system_identity()` both apply, and `dsd_p25_bandplan_append_tables()`, the reverse
   direction the export uses. Every core CSV importer shares its token helpers through the module-private
-  `src/core/file/csv_parse_internal.h`; the channel map's key column accepts decimal, `0x` hex and `<iden>-<chan>`
+  `src/core/file/csv_parse_internal.h`, and its opener, which puts a managed file on the session's lease first
+  ("Managed files shared between programs" below); the channel map's key column accepts decimal, `0x` hex and `<iden>-<chan>`
   spellings there.
 - Invariant (key lists and key mappings, `dsd_import.c`, issue #1037): `-k`, `-K`, the Vertex keystream map and the
   DMR TG key ID map split each row with `csv_split_preserve_empty()`, so an empty cell stays a cell and no value
@@ -5515,6 +5516,49 @@ suite runs under this compiler.
     operations only and nothing under it waits for another thread. A guarded save of a 5,000-row list holds it about
     2 ms (the check) and the tick guard about 4 ms longer than an unguarded save (dev-release). Test seam:
     `dsd_managed_file_step_reached()` (`CHECKED`, `INSTALLED`) with `managed_file_test_support.h`.
+  - Managed files shared between programs (`<dsd-neo/core/managed_share.h>`, `src/core/file/managed_share.c`): two
+    programs of one user take turns on what lies below `<config dir>/imports`, `library` and `library.sessions`. **No
+    program calls `dsd_managed_share()` yet**, and without it every function there answers at once that nothing is to be
+    done: no lock, no file, no wait beyond the mutex above.
+    - Which file a path is: `managed_target_of()` goes by the folders themselves, not their names. What is not there yet
+      is placed by the nearest folder that is; what cannot be told (too long, a folder that cannot be looked into) counts
+      as managed and is refused. Writers' paths are taken as they stand, and only a path about to be opened for the user
+      is expanded. A lease names files with `/` on every system. Limits on Windows: a file that is not
+      there, asked for by the 8.3 short name of a folder below these and leased by the long one, is not recognised (one
+      that is there is), nor is a file reached through a link that lies outside these folders and leads into them.
+      Limit where names ignore case: nor is a file that is not there, asked for by another case of a letter outside ASCII.
+    - Changing: `dsd_managed_claim()` takes `library.lock` and then asks the lease of every other running program (its
+      slot's lock is held; an unreadable lease counts as every file). It comes before the mutex and is given back after
+      it, never asked for with the mutex held, and never granted for `library.lock` or in `library.sessions`. Callers: `dsd_app_import_install()`, `_replace_checked()` (both answer
+      `DSD_APP_IMPORT_NOT_NOW`) and `_remove()`, the window's `ManagedFileClaim` (update, refresh, removal, taking back,
+      what a stopped import left, the clean-up of a bundle's revisions; an update asks before it changes the index or
+      what names the file) and the band plan export. An append and a plain read take the mutex alone.
+    - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
+      list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
+      put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
+      `dsd_managed_use_profile()` does it for a decryption profile's reference where a session takes its keys.
+    - Session: `dsd_runtime_bootstrap()` begins it (the lease reads `*`, every file), narrows it to the files used once
+      the options are loaded and before the setup's questions (a start that cannot is refused), and ends it when it
+      starts no session; `engine_cleanup()` and `dsd_engine_release_outputs()` end it otherwise. While
+      `dsd_managed_session_running()` is on (from the lifecycle start to the clean-up), whatever the session's thread asks
+      is tried once and never waited for; every other thread waits up to a second. A session end that cannot be published
+      lets the slot go, which says the same.
+    - Commands: `dsd_app_command_submit()` reserves the files a command will load before it is queued
+      (`src/app_control/command_files.c` has the table, with each text field's own capacity: a name without an end in it
+      refuses the command) and refuses it when it cannot; the two reloads "if it is in use" reserve nothing. The queued
+      command carries the `dsd_managed_command` that came of it: the resolved names, so that letting go asks no file
+      system and may happen with the queue's lock held, and the session they are held in, so that a command submitted to
+      one session is not queued in the next. It ends with the command, run, dropped or cancelled; a file it used stays.
+      An export's one also has what was at its destination, by file, size and time, and that becomes the choice when the
+      command runs (`--p25-bandplan-export` chooses with `dsd_managed_choose()` when the options are read).
+      `dsd_managed_replace_chosen()` replaces only that, or the file its own last export left there; where nothing was
+      chosen it goes only where nothing is. Of two exports to one file queued at the same moment the second is refused,
+      and so is one at the end of that run: they were chosen before the first one wrote.
+    - Generated files: `dsd_managed_session_dir()` makes a new folder of the slot's; it goes when no lease names a file
+      in it. A config that names one is not saved, nor is any at a managed path (`dsd_user_config_refuse_paths()`).
+    - Tests: `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_SESSION_*` (two real processes, a whole session; `..._EVERY_FILE`
+      compares the lease with what Linux saw opened), `UI_QT_IMPORTED_FILES_SHARED`, and `_UNSHARED` of each for the
+      behaviour without sharing.
   - Limits: an outside save that lands between the check and the replace (milliseconds) is lost; an outside edit of
     only unmodelled columns or malformed rows is not seen (a rewrite drops those anyway); each refused save reads the
     file again, quietly, until the list is reloaded.

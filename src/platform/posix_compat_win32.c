@@ -165,6 +165,20 @@ dsd_mkdir(const char* path, int mode) {
 }
 
 int
+dsd_rmdir(const char* path) {
+    wchar_t* wide = NULL;
+    const int kind = dsd_win32_path_wide(path, &wide);
+    if (kind <= 0) {
+        return kind < 0 ? -1 : _rmdir(path);
+    }
+    const int rc = _wrmdir(wide);
+    const int saved_errno = errno;
+    free(wide);
+    errno = saved_errno;
+    return rc;
+}
+
+int
 dsd_open_serial_write(const char* path) {
     if (!path || path[0] == '\0') {
         errno = EINVAL;
