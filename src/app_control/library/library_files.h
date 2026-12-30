@@ -111,8 +111,8 @@ class StagedFile {
     int m_error = 0;
 };
 
-/** The steps of a change, in their order. Lock, Locked and Done do nothing: the lock is about to be asked for, was taken,
- * a store is in place. */
+/** The steps of a change, in their order. Lock, Locked, Done and Remove do nothing: the lock is about to be asked for,
+ * was taken, a store is in place, imports are about to go, which has steps of its own (dsd_app_import_step). */
 enum class FileStep { Stage, Write, Sync, Close, Lock, Locked, Read, Aside, Replace, SyncFolder, Done, Remove };
 
 #ifdef DSD_NEO_TEST_HOOKS

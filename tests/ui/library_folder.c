@@ -30,15 +30,12 @@ dsd_file_lock_status dsd_file_lock_take(const char* path, int shared, uint64_t d
 #undef dsd_private_dir
 int dsd_private_dir(const char* path);
 
-#undef dsd_path_same_file
 #undef dsd_read
 #undef dsd_realtime_mono_ns
 #undef dsd_sleep_ns
-int dsd_path_same_file(const char* a, const char* b, int* same);
 ssize_t dsd_read(int fd, void* buf, size_t count);
 uint64_t dsd_realtime_mono_ns(void);
 
-static int g_same_file_fails;
 static int g_failing_read;
 static uint64_t g_stopped_at; /* 0 while the clock goes */
 static uint64_t g_slept;
@@ -56,20 +53,6 @@ test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock
         return g_broken_locks == 1 ? DSD_FILE_LOCK_UNSUPPORTED : DSD_FILE_LOCK_FAILED;
     }
     return dsd_file_lock_take(path, shared, deadline_ns, out);
-}
-
-int
-test_path_same_file(const char* a, const char* b, int* same) {
-    if (g_same_file_fails) {
-        errno = EACCES;
-        return -1;
-    }
-    return dsd_path_same_file(a, b, same);
-}
-
-void
-library_folder_fail_same_file(int on) {
-    g_same_file_fails = on;
 }
 
 ssize_t

@@ -44,6 +44,12 @@ constexpr const char* kSecond = "0a0b0c0d-0000-4000-8000-000000000002";
 
 /* ---- The folder ---- */
 
+#ifdef _WIN32
+constexpr char kSeparator = '\\';
+#else
+constexpr char kSeparator = '/';
+#endif
+
 /** @brief The path of @p name in the config folder. */
 std::string at(const std::string& name);
 std::string store_file(Store store);
@@ -61,6 +67,23 @@ void make_library();
 void share();
 
 /* ---- Records ---- */
+
+/** The record of an imported file of the user's own. */
+constexpr const char* kOwnRecord = "kind = group\nsid = 0\n";
+
+/** @brief A profile that a start can use. */
+std::string profile(const std::string& uid, const std::string& protocol, const std::string& mode = "automatic");
+/** @brief The system kSystem with the members @p more. */
+std::string system_with(const std::string& more);
+/** @brief Writes three stores, each with the records that are in it. */
+void put_stores(const std::string& systems, const std::string& lists, const std::string& profiles);
+/** @brief The path of the import @p name. */
+std::string import_file(const std::string& name);
+/** @brief A path of this machine, which can have any character in it. */
+Text path_text(const std::string& path);
+dsd_library::PickedFile pick(const std::string& path);
+/** @brief The edit that names @p path in the field @p key. */
+Fields naming(const char16_t* key, const std::string& path);
 
 Text wide(const std::string& ascii);
 std::string narrow(const Text& ascii);
@@ -137,15 +160,31 @@ int profile_removal();
 int files();
 int attached_list();
 int added_together();
-int removed_file();
-int removed_file_stops();
 int pins();
 int heard_and_started();
+int removed_files();
+int removed_agreed();
+int removed_spellings();
+int removed_lists();
+int removed_bundles();
+int removed_unreadable();
+int removed_changed();
+int removed_in_use();
+int removed_damaged();
+int removed_modes();
+int removed_left();
+int removed_left_bundles();
+int removed_races();
+int removed_stops();
+int removed_failures();
+int removed_times();
+int names_handed();
 /** The parts of the second process that they need; -1 for none of them. */
 int faults_part(const std::string& name, const std::string& word);
-int references_part(const std::string& name, const std::string& word);
+int removal_part(const std::string& name, const std::string& word);
 /** @brief Does @p order in the other program (Peer::ask()) if it is one for these cases. */
 bool obey_reference(Library* library, const std::vector<std::string>& order, Status* answer);
+bool obey_removal(Library* library, const std::vector<std::string>& order, Status* answer);
 
 } // namespace library_checks
 

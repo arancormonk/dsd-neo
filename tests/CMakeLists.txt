@@ -5242,23 +5242,28 @@ add_test(
     COMMAND dsd-neo_test_app_control_stored_record
 )
 
-# The shared library between two real programs. Compiles the library's own files with their test hooks, which stop, fail
-# or delay each step of a save, and managed_share.c, with the lock, a folder's rights, reads and the clock taken through the test.
+# The shared library between two real programs. Compiles the library's own files and import_change.c with their test
+# hooks, which stop, fail or delay each step of a save and of a removal, and managed_share.c, with the lock, a folder's
+# rights, reads and the clock taken through the test.
 # One case per process: a program shares the managed files until it ends.
 add_executable(
     dsd-neo_test_app_control_library
     ui/test_app_control_library.cpp
     ui/test_app_control_library_faults.cpp
     ui/test_app_control_library_references.cpp
+    ui/test_app_control_library_removal.cpp
     ui/library_folder.c
     test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_namings.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_operations.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_removal.cpp
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
 )
 target_compile_definitions(
@@ -5267,7 +5272,6 @@ target_compile_definitions(
         DSD_NEO_TEST_HOOKS
         dsd_file_lock_take=test_lock_take
         dsd_private_dir=test_private_dir
-        dsd_path_same_file=test_path_same_file
         dsd_read=test_read
         dsd_realtime_mono_ns=test_mono_ns
         dsd_sleep_ns=test_sleep_ns
@@ -5282,9 +5286,11 @@ target_link_libraries(
     dsd-neo_test_app_control_library
     PRIVATE
         dsd-neo_library
+        dsd-neo_app_control
         dsd-neo_core
         dsd-neo_runtime
         dsd-neo_platform
+        ${LIBS}
         dsd-neo_test_support
 )
 foreach(
@@ -5328,10 +5334,25 @@ foreach(
         files
         attached_list
         added_together
-        removed_file
-        removed_file_stops
         pins
         heard_and_started
+        removed_files
+        removed_agreed
+        removed_spellings
+        removed_lists
+        removed_bundles
+        removed_unreadable
+        removed_changed
+        removed_in_use
+        removed_damaged
+        removed_modes
+        removed_left
+        removed_left_bundles
+        removed_races
+        removed_stops
+        removed_failures
+        removed_times
+        names_handed
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(

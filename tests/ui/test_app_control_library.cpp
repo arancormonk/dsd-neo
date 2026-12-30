@@ -287,7 +287,8 @@ be_peer() {
             CHECK(dsd_managed_lock(0, 0, &held) == DSD_MANAGED_OK);
         } else if (order[0] == "let-go") {
             dsd_file_lock_release(held);
-        } else if (order[0] != "end" && !obey_reference(&library, order, &answer)) {
+        } else if (order[0] != "end" && !obey_reference(&library, order, &answer)
+                   && !obey_removal(&library, order, &answer)) {
             answer = obey(&library, order);
         }
         put_text(beside("answer"), std::to_string(static_cast<int>(answer)));
@@ -1383,9 +1384,13 @@ no_slot() {
         });
         CHECK(save() == Status::ReadOnly);
     }
+    const std::string left = at("imports" SEP "gone.csv.rr");
+    put_text(left, kOwnRecord);
+    CHECK(library.remove_left_records() == Status::ReadOnly && is_there(left));
     CHECK(dsd_managed_has_slot() == 0 && dsd_managed_refusal()[0] != '\0');
     CHECK(dsd_remove_file(at("library.sessions").c_str()) == 0);
     CHECK(save() == Status::Ok && dsd_managed_has_slot() == 1); /* no session began, and nothing was loaded again */
+    CHECK(library.remove_left_records() == Status::Ok && !is_there(left));
     return 0;
 }
 
@@ -1503,16 +1508,34 @@ const Named kCases[] = {{"unshared", unshared},
                         {"files", files},
                         {"attached_list", attached_list},
                         {"added_together", added_together},
-                        {"removed_file", removed_file},
-                        {"removed_file_stops", removed_file_stops},
                         {"pins", pins},
-                        {"heard_and_started", heard_and_started}};
+                        {"heard_and_started", heard_and_started},
+                        {"removed_files", removed_files},
+                        {"removed_agreed", removed_agreed},
+                        {"removed_spellings", removed_spellings},
+                        {"removed_lists", removed_lists},
+                        {"removed_bundles", removed_bundles},
+                        {"removed_unreadable", removed_unreadable},
+                        {"removed_changed", removed_changed},
+                        {"removed_in_use", removed_in_use},
+                        {"removed_damaged", removed_damaged},
+                        {"removed_modes", removed_modes},
+                        {"removed_left", removed_left},
+                        {"removed_left_bundles", removed_left_bundles},
+                        {"removed_races", removed_races},
+                        {"removed_stops", removed_stops},
+                        {"removed_failures", removed_failures},
+                        {"removed_times", removed_times},
+                        {"names_handed", names_handed}};
 
 const Named kParts[] = {{"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}};
 
 /* Removes the library's files, the marks and the folders. */
 void
 clean_up() {
+    for (const char* const folder : {"imports" SEP ".staging", "imports" SEP "bundles"}) {
+        (void)dsd_remove_tree(at(folder).c_str());
+    }
     for (const char* const mark : {"go", "done", "order", "answer", "stays"}) {
         dsd_test_mark_clear(marks(), mark);
     }
@@ -1531,7 +1554,7 @@ run(int argc, char** argv) {
             }
         }
         const int rc = faults_part(argv[2], argv[4]);
-        return rc >= 0 ? rc : references_part(argv[2], argv[4]);
+        return rc >= 0 ? rc : removal_part(argv[2], argv[4]);
     }
     for (const Named& test : kCases) {
         if (argc == 2 && std::strcmp(argv[1], test.name) == 0) {

@@ -15,6 +15,7 @@
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <string>
 #include <vector>
@@ -58,8 +59,24 @@ std::vector<NamedFile> files_of(Store store, const Fields& fields);
 std::function<bool(Saved*)> files_as_picked(Store store, const Fields& before, const Fields& next,
                                             const std::vector<PickedFile>& picked);
 
-/** @brief Whether a record's @p path is the file at @p file, however either is spelled: 1, 0, or -1 when nobody can tell. */
-int names_file(const Text& path, const std::string& file);
+/** Where a path leads. Two are one file when their objects are, however either is spelled. */
+struct NamedPlace {
+    enum class There {
+        No,
+        Yes,
+        /** Nobody can tell where it leads. */
+        Unknown
+    };
+
+    There there = There::Unknown;
+    /** As it is opened, with the links in it resolved when something is there. */
+    std::string path;
+    dsd_file_object_t object = {};
+};
+
+/** @brief Where @p path leads: with @p expanded as a function that opens a file for the user takes it, as a record's
+ * paths are, else as it stands. */
+NamedPlace place_named(const std::string& path, bool expanded);
 
 } // namespace dsd_library
 

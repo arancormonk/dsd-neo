@@ -25,7 +25,7 @@
  *
  * Nothing here throws but the constructor and pick_file(). With too little memory a change is Failed with nothing
  * written, and a store CannotRead: never empty. Records hold keys and passwords (stored_record.h); no message or log line
- * made here has a value in it, but for the name of an imported file that could not be removed.
+ * made here has a value in it, but for the name of an imported file.
  *
  * C++ only.
  */
@@ -33,6 +33,9 @@
 #define DSD_NEO_APP_CONTROL_LIBRARY_H
 
 #include <cstdint>
+#include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/import_naming.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -57,7 +60,7 @@ enum class Status {
     /** A session, of this program or another one, or a record uses what is to go, or it cannot be told whether one does.
         dsd_managed_refusal() says which program, or is empty when it is a record. */
     InUse,
-    /** A file is gone, or is not the one that was picked: that of the fields in Saved::clashes, or the one to remove. */
+    /** A file is gone, or is not the one that was picked: that of the fields in Saved::clashes, or one to remove. */
     FileChanged,
     /** It names a decryption profile that is not there. */
     ProfileMissing,
@@ -91,9 +94,9 @@ struct Clash {
     Text value;
 };
 
-/** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed, but for a Failed
- * Library::remove_file(). What the settings remember of a scan's other lists may be gone all the same, when the scan lists
- * had ids that were missing or came twice. */
+/** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed. What the settings
+ * remember of a scan's other lists may be gone all the same, when the scan lists had ids that were missing or came
+ * twice. */
 struct Saved {
     Status status = Status::Failed;
     /** The record that was added or changed. */
@@ -113,6 +116,47 @@ struct PickedFile {
 
 /** @brief What is at @p path now, which is taken as a function that opens a file for the user takes it. */
 PickedFile pick_file(const Text& path);
+
+/**
+ * Somebody who names an import, or a file of the bundle that goes with it, and what they lose when it goes. The
+ * question to the user is made of these, and Library::remove_files() is handed those that it said.
+ *
+ * A record names the files in its fields, and what a channel map or a target list of the imports that it names has in
+ * it. Lists elsewhere are the user's own and are not looked at, nor are the extra options of a system or of all.
+ */
+struct FileUser {
+    Store store = Store::Systems;
+    /** The record. Empty for a profile without an id. */
+    Text uid;
+    /** Its field that names the file, or the list @c through. Empty: no record, but the import @c through, which cannot
+        be read, so that nobody knows whether the bundle is its own. */
+    Text key;
+    /** The import, as dsd_app_import_entry::path has it. Empty when nobody can tell which file is named: any, then. */
+    std::string file;
+    /** The channel map or target list that has the file in it; empty when it is the field that names it. */
+    std::string through;
+    /** The system also loses the site from RadioReference and the place that came with the file. */
+    bool ends_site = false;
+    /** Whether the record can let go of the file. A decryption profile cannot, nor who names it @c through a list, nor
+        anybody when the import cannot be read or when nobody can tell which file is named. */
+    bool can_let_go = false;
+};
+
+/** What became of Library::remove_files(). */
+struct Removed {
+    /** Ok: all of them are gone. Busy, FileChanged, InUse, CannotRead, ReadOnly, NotShared: nothing was changed. */
+    Status status = Status::Failed;
+    /** InUse: all who name one of the files, also those who may lose it, to ask again; none when a session uses one
+        (dsd_managed_refusal()). Failed, MaybeSaved: those who name one still. */
+    std::vector<FileUser> users;
+    /** FileChanged: the imports that are not as they were picked. InUse: one that a session uses. Failed, MaybeSaved:
+        those of which something is still there. */
+    std::vector<std::string> files;
+    /** Failed, MaybeSaved: somebody has let go of a file already. To remove those in @c files again finishes it. */
+    bool let_go = false;
+    /** Failed: what is not certain to be as it was, and the folder with what was there (dsd_app_import_commit()). */
+    dsd_app_import_left left = {};
+};
 
 /** What was read last. */
 struct Loaded;
@@ -223,16 +267,42 @@ class Library {
      */
     Saved attach_list(const Row& started, const PickedFile& list);
 
+    /* Imports (<dsd-neo/app_control/import_list.h>). Not for the thread that decodes. Where the list of all is needed
+       it is read with a wait of its own (dsd_app_import_list_read()). */
+
+    /** @brief Who names @p files, for the question before remove_files(): Removed::users. Nothing is changed. */
+    Removed users_of(const std::vector<dsd_app_import_entry>& files);
+
     /**
-     * @brief Removes the imported file @p file with its sidecar, once nothing names it any more.
+     * @brief Removes the imports @p files with their records and bundles, all or none, if all is as the user was told.
      *
-     * Not while a session or a decryption profile uses it. Saved systems and scan lists let go of it first; a scan list
-     * without its targets is a draft then. Stopped half way it is done by calling this again, with what is there then.
-     * A file that is named in the extra options of a system or of all is not looked for.
-     * @param describes_site Whether the file came with a site from RadioReference, which the systems that name it are no
-     *                       longer without it. A file that is not their talkgroup list always did.
+     * Each has to be as @p files has it, from dsd_app_import_list_read() or dsd_app_import_read(). No session uses one,
+     * and nobody names one but those in @p may_lose, in the same way. One that is not there at all any more is only let
+     * go of; a file without a record is the user's own and refused. A bundle goes with the last import that has it.
+     *
+     * Saved systems let go of the files first, then scan lists, and one without its target list is a draft then. A
+     * system is no longer the site that a file from RadioReference came with, which the import's record says, or any
+     * file that is not its talkgroup list. Then all files go in one change. Stopped half way, or failed, no record
+     * names a file that is gone, and doing it again with what is there then finishes it.
+     *
+     * Then the records without a file go (remove_left_records()); that this fails is not said.
+     * @param may_lose What the user agreed to (users_of()). Who is in it and names none of the files does no harm.
      */
-    Saved remove_file(const PickedFile& file, bool describes_site);
+    Removed remove_files(const std::vector<dsd_app_import_entry>& files, const std::vector<FileUser>& may_lose);
+
+    /**
+     * @brief Takes away the records of imports whose file is gone. To be called once after a program has started.
+     *
+     * With its bundle, if that is there, when nothing names a file in it, also no list among the imports that no record
+     * names, and no other record has it; else the record stays. So does one that a session uses.
+     * @return Ok also when there was none, or some had to stay.
+     */
+    Status remove_left_records();
+
+    /** @brief Hands every file that a saved system, a scan list or a profile names in a field to
+     * dsd_app_import_names_add(), before a new import gets a name. Those of the records as they were loaded last.
+     * @return CannotRead when a store is not whole: only what could be read of it is handed over. Failed: no memory. */
+    Status add_names(dsd_app_import_names* names) const;
 
   private:
     std::unique_ptr<Loaded> m_loaded;

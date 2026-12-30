@@ -427,18 +427,25 @@ files_as_picked(Store store, const Fields& before, const Fields& next, const std
     };
 }
 
-int
-names_file(const Text& path, const std::string& file) {
-    if (dsd_session::c_text(path) == file) {
-        return 1;
+NamedPlace
+place_named(const std::string& path, bool expanded) {
+    NamedPlace out;
+    char opened[4096];
+    char resolved[4096];
+    out.path = path;
+    if (expanded) {
+        if (dsd_path_expand_user(path.c_str(), opened, sizeof opened) != 0) {
+            return out;
+        }
+        out.path = opened;
     }
-    errno = 0;
-    const std::string opened = opened_path(path);
-    int one_file = 0;
-    if (!opened.empty() && dsd_path_same_file(opened.c_str(), file.c_str(), &one_file) == 0) {
-        return one_file;
+    if (dsd_path_object(out.path.c_str(), &out.object) != 0) {
+        out.there = errno == ENOENT || errno == ENOTDIR ? NamedPlace::There::No : NamedPlace::There::Unknown;
+    } else if (dsd_path_canonical(out.path.c_str(), resolved, sizeof resolved) == 0) {
+        out.there = NamedPlace::There::Yes;
+        out.path = resolved;
     }
-    return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+    return out;
 }
 
 } // namespace dsd_library
