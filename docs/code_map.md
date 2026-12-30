@@ -10596,13 +10596,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   by the bytes of their paths, for which the caller gives the comparison. A recording that `stays`, or is `held` for now
   by the player, an export or an upload, counts, unless all that stay are over the target (`limit / 100 * 95`) by
   themselves: then the others are held to the limit on their own. One in a folder another program holds (`elsewhere`)
-  stays until an hour after its file was written; no caller sets that yet. The walk goes on while
-  `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what each removal came to (gone, no
-  recording any more, not readable, another size, held, refused), and `dsd_app_recording_limit_retry()` tells whether
-  one that was held is the reason to try again. Asking again before each removal what has to stay, and beginning anew
-  when that, what is held or the storage changed, is the caller's part. Tests: `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes,
-  and 20,000 generated sets held to the answers of the window's earlier arithmetic),
-  `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording store" below).
+  stays until an hour after its file was written; `recording_tidy.cpp` sets that, the window does not. The walk goes on
+  while `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what each removal came to
+  (gone, no recording any more, not readable, another size, held, refused), and `dsd_app_recording_limit_retry()` tells
+  whether one that was held is the reason to try again. Asking again before each removal what has to stay, and beginning
+  anew when that, what is held or the storage changed, is the caller's part. Tests: `APP_CONTROL_RECORDING_LIMIT`
+  (edges, order, outcomes, and 20,000 generated sets held to the answers of the window's earlier arithmetic),
+  `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording store" below), and
+  `dsd_app_recording_tidy()` for programs without the window ("The storage limit without the window" below).
   `include/dsd-neo/app_control/config_files.h` and `src/app_control/config_files.c` (issue #672, B11/B18) are the user
   config file's reads and writes the terminal's Config menu asks for (with `import_files` below, so the terminal's menu
   callbacks and actions do no file I/O):
@@ -11250,6 +11251,31 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     of writing `folder.json` go through the test), `RUNTIME_USER_DATA_DIR`, `UI_QT_RECORDING_FOLDER` (names, folders and
     `folder.json` both ways with the window's store, and the lock file in a folder it lists, compacts and empties),
     `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
+- The storage limit without the window: `include/dsd-neo/app_control/recording_tidy.h` (C),
+  `src/app_control/recording_tidy.cpp`. One pass over the recording folders for the terminal, on a thread of its own.
+  Nothing calls it yet, and the window does not take its lock yet.
+  - `tidy.lock` in the recordings folder has one program at a time apply the limit: `dsd_app_recording_tidy_lock()`
+    takes it with one try for as long as the caller wants (the window), `dsd_app_recording_tidy()` for its one pass.
+    Where there are no locks nobody but the window applies the limit.
+  - A count reads every folder with an owner anew: `folder.json`, the journal line by line, and one look at each file
+    it names that never follows a link. What is counted is what `RecordingStore` counts, with the same rules for a
+    line, a name, the last line of an id or a file, and an unfinished file's name; `UI_QT_RECORDING_TIDY` runs both
+    over the same made-up folders. Different on purpose: a file behind a link inside a folder does not count at all,
+    and of a folder that was copied with its journal the last one by name counts (the window keeps one of them,
+    whichever it read last).
+  - The journal is read before the question who has the folder: a recording that was published into it by then belongs
+    to a session that still holds the folder, or needs it no more. In a folder another program holds, unfinished files
+    do not count and nothing goes that was written less than an hour ago. An unfinished file is looked at and removed
+    with the folder's lock held, unless a session of this program has it (`dsd_app_recording_folder_held_here()`).
+  - Before each removal it asks again: the saved systems (read again when a file of the library changed), what the
+    program's sessions play, whether the root is the folder it was, the uploads, each folder on the way, and the
+    file's size and time. When one of these is not as it was counted, or the count is older than two seconds (or than
+    it took to make), everything is counted again, at most 32 times a pass.
+  - It keeps no index between two passes. A journal without the window is rewritten by nobody, so each pass reads the
+    lines of recordings that are long gone as well.
+  - Tests: `APP_CONTROL_RECORDING_TIDY_*` (one case per process, two real programs where the other one matters; locks,
+    opening, removing, uploads and clocks go through the test; `--many 500 100` prints the times for that many folders
+    and files), `UI_QT_RECORDING_TIDY`, `HEADERS_PUBLIC_APP_CONTROL_RECORDING_TIDY[_CXX]`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`,
   `src/app_control/library/CMakeLists.txt`
 
