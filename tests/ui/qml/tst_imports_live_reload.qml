@@ -171,7 +171,7 @@ Item {
                 verify(testContext.blockPath(store, false));
             }
             try {
-                compare(tc.screen.notice, data.first + "The file was updated, but the systems that use it could not be saved. Any that still show a RadioReference site keep it until you remove and re-add them.");
+                compare(tc.screen.notice, data.first + "The file was updated, but the systems that use it could not be saved. Any that still show a RadioReference site keep it until you change their frequency or files, or add them again.");
                 verify(tc.screen.noticeIsProblem);
                 compare(findChild(tc.screen, "importsNotice").Accessible.role, Accessible.AlertMessage);
                 compare(tc.screen.announcements, said + 1);

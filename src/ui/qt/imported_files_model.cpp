@@ -1330,7 +1330,7 @@ ImportedFilesModel::replacementFailed(int row, QList<Row> next, const QStringLis
             result.insert(QStringLiteral("detail"),
                           result.value(QStringLiteral("detail")).toString() + QLatin1Char(' ')
                               + tr("The systems that use it could not be saved. Any that still show a RadioReference "
-                                   "site keep it until you remove and re-add them."));
+                                   "site keep it until you change their frequency or files, or add them again."));
         }
         return result;
     }
