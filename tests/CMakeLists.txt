@@ -5075,23 +5075,36 @@ add_test(
     COMMAND dsd-neo_test_app_control_scan_targets
 )
 
-# The library's stored records: read, compared and made ready to be saved. Compiles json.c itself, with the test hooks,
-# for a scan that gets no memory.
+# The library's stored records: read, compared and made ready to be saved, and what a decryption profile gives. Compiles
+# json.c itself, with the test hooks, for a scan that gets no memory, and stored_profile.cpp.
 add_executable(
     dsd-neo_test_app_control_stored_record
     ui/test_app_control_stored_record.cpp
     ui/test_app_control_stored_record_lists.cpp
     ui/test_app_control_stored_record_memory.cpp
+    ui/test_app_control_stored_record_profiles.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/stored_profile.cpp
     ${PROJECT_SOURCE_DIR}/src/core/util/json.c
+)
+# The question about a file goes through the test, which can have too little memory for it.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/stored_profile.cpp
+    PROPERTIES
+        COMPILE_DEFINITIONS
+            dsd_path_is_readable_file=dsd_test_path_is_readable_file
 )
 target_compile_definitions(
     dsd-neo_test_app_control_stored_record
     PRIVATE DSD_NEO_TEST_HOOKS
 )
+target_include_directories(
+    dsd-neo_test_app_control_stored_record
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/session
+)
 dsd_neo_test_ieee_semantics(dsd-neo_test_app_control_stored_record)
 target_link_libraries(
     dsd-neo_test_app_control_stored_record
-    PRIVATE dsd-neo_library
+    PRIVATE dsd-neo_library dsd-neo_test_support
 )
 add_test(
     NAME APP_CONTROL_STORED_RECORD
@@ -23814,6 +23827,31 @@ if(
     )
 endif()
 
+# dsd_path_is_readable_file() when the system has too little memory to say: access() is the test's.
+if(UNIX)
+    add_executable(
+        dsd-neo_test_platform_readable_file_errors
+        platform/test_platform_readable_file_errors.c
+        ${PROJECT_SOURCE_DIR}/src/platform/file_identity_posix.c
+    )
+    target_compile_definitions(
+        dsd-neo_test_platform_readable_file_errors
+        PRIVATE access=dsd_test_access _TIME_BITS=64
+    )
+    target_include_directories(
+        dsd-neo_test_platform_readable_file_errors
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_platform_readable_file_errors
+        PRIVATE dsd-neo_platform dsd-neo_test_support
+    )
+    add_test(
+        NAME PLATFORM_READABLE_FILE_ERRORS
+        COMMAND dsd-neo_test_platform_readable_file_errors
+    )
+endif()
+
 # Test temp files never default to the working directory.
 add_executable(
     dsd-neo_test_platform_test_tmpdir
@@ -32981,6 +33019,60 @@ if(DSD_ENABLE_QT_UI)
             "UI_QT_DISPLAY_SCALE not registered: Qt6 GuiPrivate (XKB development files on Linux) or Quick not found"
         )
     endif()
+    # What a stored decryption profile gives a start, a scan entry and a running session: the library's against the
+    # window's, from the same JSON text. The bridge's request goes to the test instead of the command queue.
+    add_executable(
+        dsd-neo_test_ui_qt_stored_profile
+        ui/test_ui_qt_stored_profile.cpp
+        ui/stored_record_cases.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/command_bridge.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decryption_profiles_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_status.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_avoid_list_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_stored_profile
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_stored_profile
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_stored_profile
+        PRIVATE
+            QT_NO_KEYWORDS
+            dsd_app_command_submit=dsd_test_stored_profile_submit
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_stored_profile
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_stored_profile)
+    add_test(
+        NAME UI_QT_STORED_PROFILE
+        COMMAND dsd-neo_test_ui_qt_stored_profile
+    )
+
     add_executable(
         dsd-neo_test_ui_qt_controller
         ui/test_ui_qt_controller.cpp

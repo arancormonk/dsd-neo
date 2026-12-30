@@ -31,6 +31,7 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
 #include <iterator>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -359,6 +360,21 @@ tuner_facts(const dsd_session::TunerInput& tuner) {
             {QStringLiteral("app_receiver"), fact(tuner.app_receiver)}};
 }
 
+QString
+profile_fact(const dsd_session::ProfileInput& profile) {
+    const QString values =
+        QStringLiteral("force %1, legacy %2, map clear %3, keys clear %4")
+            .arg(fact(profile.force), fact(profile.legacy), fact(profile.dmr_tg_key_clear), fact(profile.clear_keys));
+    const QString texts =
+        QStringLiteral(", %1, %2, %3, %4, %5, %6, vendor:")
+            .arg(fact(profile.protocol), fact(profile.mode), fact(profile.reference), fact(profile.keys_hex_csv),
+                 fact(profile.keys_dec_csv), fact(profile.dmr_tg_key_csv));
+    return std::accumulate(profile.vendor_args.begin(), profile.vendor_args.end(), values + texts,
+                           [](const QString& facts, const dsd_session::Text& argument) {
+                               return facts + QLatin1Char(' ') + fact(argument);
+                           });
+}
+
 } // namespace
 
 Facts
@@ -379,10 +395,7 @@ input_facts(const dsd_session::SystemInput& input) {
                 {QStringLiteral("key_type"), fact(input.key_type)},
                 {QStringLiteral("key_value"), fact(input.key_value)},
                 {QStringLiteral("force_key"), fact(input.force_key)},
-                {QStringLiteral("profile"),
-                 QStringLiteral("%1 %2 %3 %4")
-                     .arg(fact(input.profile.protocol), fact(input.profile.reference), fact(input.profile.force))
-                     .arg(input.profile.vendor_args.size())},
+                {QStringLiteral("profile"), profile_fact(input.profile)},
                 {QStringLiteral("radio.given"), fact(input.radio.given)},
                 {QStringLiteral("radio.is_map"), fact(input.radio.is_map)},
                 {QStringLiteral("radio.unknown_key"), fact(input.radio.unknown_key)},

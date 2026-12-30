@@ -634,5 +634,6 @@ main() {
     check_memory();
     check_scan_lists();
     check_settings();
+    check_profiles();
     return 0;
 }
