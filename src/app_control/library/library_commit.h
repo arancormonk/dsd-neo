@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The library as it was read last, and the one way a change of it is saved.
+ */
+#ifndef DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_COMMIT_H_
+#define DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_COMMIT_H_
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/stored_record.h>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "library_files.h"
+#include "library_merge.h"
+
+namespace dsd_library {
+
+/** One store as it was read or written last. */
+struct LoadedStore {
+    LoadedStore() { stored.state = StoredRows::State::CannotRead; }
+
+    /** Its rows have ids that the file may not have yet: given. */
+    StoredRows stored;
+    IdsGiven given;
+    FileText::State file = FileText::State::Unreadable;
+    FileLook look;
+    std::uint64_t digest = 0;
+};
+
+struct Loaded {
+    /** Ok, or why nothing could be read. */
+    Status status = Status::CannotRead;
+    /** The library's folder. */
+    std::string dir;
+    /** Empty unless the status is Ok; then no store can be read either. */
+    std::string mark;
+    FileLook mark_look;
+    /** It may not be changed. */
+    bool read_only = true;
+    std::array<LoadedStore, 4> stores;
+
+    const LoadedStore&
+    at(Store store) const {
+        return stores[static_cast<std::size_t>(store)];
+    }
+
+    LoadedStore&
+    at(Store store) {
+        return stores[static_cast<std::size_t>(store)];
+    }
+};
+
+/** What a change comes to on the rows as they are loaded. */
+struct Change {
+    struct Write {
+        Store store = Store::Systems;
+        std::vector<Row> rows;
+    };
+
+    /** The answer once everything is written, or when there is nothing to write. */
+    Saved saved;
+    /** Whole stores, written in this order. */
+    std::vector<Write> writes;
+};
+
+/** Works a change out from the rows. Asked again when it turns out that they are not what is stored. */
+using Prepare = std::function<Change(const Loaded&)>;
+
+/** @brief Reads everything again. @p loaded is replaced unless the answer is Busy; then without rows, if it is not Ok. */
+Status refresh(Loaded* loaded, std::uint64_t deadline_ns);
+
+/** @brief Whether the files are not those of @p loaded, see Library::changed(). */
+bool files_changed(const Loaded& loaded, bool read_again);
+
+/**
+ * @brief Saves what @p prepare makes of the rows. An answer other than a write is given only on rows that were read
+ * during this call, and a write goes in only when all stores still hold what it was worked out on.
+ * @param mark The library the change is meant for; null for whichever is there.
+ */
+Saved commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const Prepare& prepare);
+
+} // namespace dsd_library
+
+#endif /* DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_COMMIT_H_ */

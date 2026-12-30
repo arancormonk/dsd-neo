@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The library's files: read whole, written beside the one they replace, put in place, and what a test needs to
+ * stop or fail each step of that.
+ */
+#ifndef DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_FILES_H_
+#define DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_FILES_H_
+
+#include <cstdint>
+#include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <string>
+#include <vector>
+
+#ifdef DSD_NEO_TEST_HOOKS
+#include <cerrno>
+#endif
+
+namespace dsd_library {
+
+/** What is at a name, by its size and time. */
+struct FileLook {
+    enum class There { No, Yes, Unknown };
+
+    There there = There::Unknown;
+    /** Zero-filled unless something is there. */
+    dsd_file_mark_t mark = {};
+};
+
+FileLook look_at(const std::string& path);
+bool same_look(const FileLook& a, const FileLook& b);
+
+/** A file as one read found it. */
+struct FileText {
+    enum class State {
+        Missing,
+        Read,
+        /** It is there, or may be, and cannot be read, or is larger than any store. */
+        Unreadable
+    };
+
+    State state = State::Unreadable;
+    FileLook look;
+    Json text;
+    /** Tells one content from another; it guards against nobody. */
+    std::uint64_t digest = 0;
+};
+
+/** @brief Reads the regular file at @p path, no link, whole; why it cannot be is in the log. */
+FileText read_file(const std::string& path);
+
+/** @brief read_file() for each of @p paths, in their order. */
+std::vector<FileText> read_files(const std::vector<std::string>& paths);
+
+std::uint64_t digest_of(const Json& text);
+
+/** A private file beside the one it is to replace. It goes with this object unless it was put in place. */
+class StagedFile {
+  public:
+    /** @brief Writes @p text for @p path and syncs it. written() says whether that worked; the log why not. */
+    StagedFile(const std::string& path, const Json& text);
+    ~StagedFile();
+    StagedFile(StagedFile&& other) noexcept;
+    StagedFile(const StagedFile&) = delete;
+    StagedFile& operator=(const StagedFile&) = delete;
+    StagedFile& operator=(StagedFile&&) = delete;
+
+    bool
+    written() const {
+        return !m_name.empty();
+    }
+
+    enum class Arrival {
+        No,
+        Yes,
+        /** Nobody can tell; then the file stays beside the other one. */
+        Unknown
+    };
+
+    /** @brief Renames it over the file it was written for, with the lock between the programs held, and says whether it is
+     * there. On Windows, where a file somebody has open cannot be replaced, tries again until @p deadline_ns. */
+    Arrival replace(std::uint64_t deadline_ns);
+
+    const std::string&
+    path() const {
+        return m_path;
+    }
+
+    /** @brief Renames it to the first free one of "<file>.unreadable-1" to 99, and returns that without the folder; empty
+     * when it could not. */
+    std::string keep_aside();
+
+  private:
+    Arrival arrival() const;
+    void remove();
+
+    std::string m_path;
+    std::string m_name;
+    std::uint64_t m_digest;
+};
+
+/** The steps of a change, in their order. Lock, Locked and Done do nothing: the lock is about to be asked for, was taken,
+ * a store is in place. */
+enum class FileStep { Stage, Write, Sync, Close, Lock, Locked, Read, Aside, Replace, SyncFolder, Done };
+
+#ifdef DSD_NEO_TEST_HOOKS
+enum class StepFate {
+    Go,
+    /** Not done, and it fails with the errno that the hook left. */
+    Fail,
+    /** Done, and reported as failed. */
+    DoneButFails
+};
+/** Called before each step with the file it is about; a test can also end the program there. */
+using StepHook = StepFate (*)(FileStep step, const char* path);
+void step_hook_for_test(StepHook hook);
+StepFate step_fate(FileStep step, const char* path);
+#endif
+
+/** @brief Does @p work, the step @p step, which returns whether it succeeded. */
+template <typename Work>
+bool
+do_step(FileStep step, const std::string& path, const Work& work) {
+#ifdef DSD_NEO_TEST_HOOKS
+    const StepFate fate = step_fate(step, path.c_str());
+    if (fate != StepFate::Go) {
+        const int error = errno;
+        if (fate == StepFate::DoneButFails) {
+            (void)work();
+        }
+        errno = error;
+        return false;
+    }
+#else
+    (void)step;
+    (void)path;
+#endif
+    return work();
+}
+
+} // namespace dsd_library
+
+#endif /* DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_FILES_H_ */

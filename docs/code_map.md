@@ -5538,6 +5538,9 @@ suite runs under this compiler.
       `DSD_APP_IMPORT_NOT_NOW`) and `_remove()`, the window's `ManagedFileClaim` (update, refresh, removal, taking back,
       what a stopped import left, the clean-up of a bundle's revisions; an update asks before it changes the index or
       what names the file) and the band plan export. An append and a plain read take the mutex alone.
+    - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
+      asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_share()` removes
+      the half-written stores of a stopped program when no other one runs.
     - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
       list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
@@ -10949,9 +10952,40 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     parser) and `UI_QT_SCAN_TARGETS_DIFFERENTIAL` (the target file, warnings, refusals, paths and frequencies, and the
     protocol table, each against the window's own, over known lists, every type of value and random lists).
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
-  terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes.
-  Without Qt or the engine: so far it reads, compares and settles stored records. It opens no file, and asks about a
-  profile's key files alone. Nothing uses it yet, and the window still reads its files itself.
+  terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
+  `<config dir>/library`. Without Qt and the engine. Nothing uses it yet, and the window still reads its files itself.
+  - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
+    saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
+    folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
+    library, no line end) is the caller's; a folder without a readable mark is never taken for a first use.
+    - A save works on three records: the one that was opened, that with the edit, and the stored one
+      (`library_merge.cpp`). `differing_fields()` says what each side changed and `fields_clash()` what does not go
+      together; a clash writes nothing and names the fields the other side changed. The edit is settled against the opened
+      record first, so what an editor does not know of an object is no change of its. The mark in the opened record is
+      compared with the one on disk, so a record of a library that was replaced meanwhile is `OtherLibrary`.
+    - `commit()` (`library_commit.cpp`) is the one way to write: a change is worked out on the rows in memory, the new
+      file is written and synced beside the old one, and only then the lock between the programs is taken, all stores are
+      read again and compared by digest with what the change was worked out on. If one is another, it is read and the
+      change is worked out again, until the call's one deadline. So whatever a change asks of the rows holds when it goes
+      in, without a second check. An answer with nothing to write (a clash, a record that is gone) is given only on rows
+      read during the call. Trap: a record handed in can be a row of the library itself, which a commit replaces; copy it
+      before.
+    - Only the file lock is held, never the mutex of `managed_file.h`. The stores are no managed files that a session has
+      open, so an ordinary save asks no lease (`dsd_managed_lock()`, not `dsd_managed_claim()`).
+    - A store that is damaged (`Damaged`) is copied to the first free `<store>.unreadable-N` before a save replaces it; one
+      that cannot be read (`CannotRead`) is not touched. Neither proves that a record is not there or that something is
+      not used. All copies are made before the first store is replaced. A rename that is reported as failed is checked by
+      reading the path; when that cannot tell, the new file stays beside it and the answer is `MaybeSaved`. A rename that
+      worked without its folder being synced is a success with a warning.
+    - A refresh keeps the rows of a store that is the same, and with them ids that could not be saved yet. Before a store
+      is written its text is read back, and it goes in only with the same ids in the same order.
+    - What a program that was stopped left half written (`<store>.tmp.XXXXXX`) is removed by `dsd_managed_share()` when no
+      other program runs, in a private folder that is no link. So a program without a slot saves nothing (`ReadOnly`):
+      others could not see it run. One that got none when it started asks again with every load and save
+      (`dsd_managed_take_slot()`).
+    - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
+      scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
+      cannot be read they are not saved.
   - `include/dsd-neo/app_control/stored_record.h` (C++ only, standard library only): a `Row` keeps each field of a
     record as its JSON text, in storage that is wiped when it is freed (`Json`). `split_rows()` takes a file apart and
     `join_rows()` writes it byte for byte as the window does. `read_system()`, `read_scan_list()` and `read_settings()`
@@ -10996,7 +11030,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     window's models and through the library: fields, builder input, arguments, which fields differ in two records, what
     an edit saves, the file byte for byte), `UI_QT_STORED_PROFILE` (a stored profile through `DecryptionProfilesModel`
     and through `use_profile()`: the start's arguments, the scan entry, the payload that `CommandBridge` submits, each
-    refusal), `HEADERS_PUBLIC_APP_CONTROL_STORED_RECORD_CXX`.
+    refusal), `HEADERS_PUBLIC_APP_CONTROL_{STORED_RECORD,LIBRARY}_CXX`.
+    `APP_CONTROL_LIBRARY_*`: two real programs on one library, one case per process. The test compiles the library's files
+    with `DSD_NEO_TEST_HOOKS`, whose `step_hook_for_test()` is called before each step of a change and can fail it, end
+    the program there or let the other program act; a new step of a save goes through `do_step()`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`,
   `src/app_control/library/CMakeLists.txt`
 

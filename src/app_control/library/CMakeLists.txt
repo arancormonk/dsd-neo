@@ -4,6 +4,11 @@ add_library(dsd-neo_library STATIC)
 target_sources(
     dsd-neo_library
     PRIVATE
+        library.cpp
+        library_change.cpp
+        library_commit.cpp
+        library_files.cpp
+        library_merge.cpp
         record_compare.cpp
         stored_json.cpp
         stored_profile.cpp
