@@ -10733,8 +10733,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out before.
   **Nothing calls it yet.** Numbers go to 9999, for a RadioReference pair one for both halves. A name is made fit for
   every system on each of them (`name_clean()`, at most 237 bytes, cut between two letters). Whether two names are one is
-  asked of the file system: in `imports`, and for a name without a file (a saved system's, one given out, `bundles`) in a
-  folder of `imports/.staging` with an empty file for each. Without that folder, or one of its files, no name is given.
+  asked of the file system for what lies in `imports`. The names without a file (a saved system's, those given out,
+  `bundles`) are in memory: one is taken when it differs in the case of A to Z alone, and, for a saved system's, when both
+  have letters outside of ASCII and the same digits (`can_be_one()`), which a number changes.
   Nothing is reserved: a change that is refused as TAKEN reads the names again. Tests: `APP_CONTROL_IMPORT_LIST_NAMES_*`,
   `HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING[_CXX]`.
 

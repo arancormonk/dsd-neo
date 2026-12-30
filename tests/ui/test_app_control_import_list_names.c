@@ -13,9 +13,7 @@
 #include <dsd-neo/app_control/import_naming.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/import_record.h>
-#include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,42 +21,6 @@
 #include "import_list_checks.h"
 #include "test_env.h"
 #include "test_support.h"
-
-static int g_folds;    /* the file system takes K, which is a letter of its own, for a k, and \xC3\x89 for \xC3\xA9 */
-static int g_no_opens; /* the errno with which no file can be made; 0 for none */
-
-/* @p path as a file system knows it that takes these letters for one. */
-static const char*
-folded(const char* path, char* out, size_t size) {
-    size_t len = 0;
-    for (const char* p = path; *p != '\0'; p++) {
-        assert(len + 2U < size);
-        if (g_folds && strncmp(p, "\xE2\x84\xAA", 3U) == 0) {
-            out[len++] = 'k';
-            p += 2;
-        } else {
-            out[len++] = g_folds && *p == '\x89' && p > path && p[-1] == '\xC3' ? '\xA9' : *p;
-        }
-    }
-    out[len] = '\0';
-    return out;
-}
-
-int
-test_path_exists_nofollow(const char* path) {
-    char at[2 * DSD_TEST_PATH_MAX];
-    return dsd_path_exists_nofollow(folded(path, at, sizeof at));
-}
-
-FILE*
-test_fopen_private(const char* path, const char* mode) {
-    char at[2 * DSD_TEST_PATH_MAX];
-    if (g_no_opens != 0) {
-        errno = g_no_opens;
-        return NULL;
-    }
-    return dsd_fopen_private(folded(path, at, sizeof at), mode);
-}
 
 static dsd_app_import_names*
 names_now(void) {
@@ -117,6 +79,8 @@ case_names_free(void) {
     assert(dsd_app_import_names_add(names, beside("elsewhere.csv")) == 0);
     assert(dsd_app_import_names_add(names, here("imports/sub/deep.csv")) == 0);
     assert(dsd_app_import_names_add(names, "") == 0);
+    assert(dsd_app_import_names_add(names, here("imports/beside.csv.rr")) == 0); /* where a record would go */
+    assert(gives(names, "beside.csv", "beside (2).csv"));
     assert(gives(names, "Named.csv", "Named (2).csv") && gives(names, "elsewhere.csv", "elsewhere.csv")
            && gives(names, "deep.csv", "deep.csv") && gives(names, "half (2) chan.csv", "half (2) chan (2).csv"));
     /* What came since the names were read. */
@@ -282,7 +246,10 @@ case_names_cleaned(void) {
         {"   ", "import (4)"},
         {".csv", "_csv"},
         {"  list.csv . ", "list.csv"},
-        {"~.csv", "~.csv"},
+        {"~.csv", "_.csv"},
+        {"METROL~1", "METROL_1"},
+        {"Road..csv", "Road..csv"},
+        {"Road .csv", "Road .csv"},
         {"CON", "_CON"},
         {"con.csv", "_con.csv"},
         {"Nul .tar.csv", "_Nul .tar.csv"},
@@ -294,8 +261,8 @@ case_names_cleaned(void) {
         {"record.rr", "record.rr.csv"},
         {"record.RR", "record.RR (2).csv"},
         {"rr", "rr"},
-        {"~", "_~"},
-        {" ~ ", "_~ (2)"},
+        {"~", "_"},
+        {" ~ ", "_ (2)"},
         {"bundles", "bundles (2)"},
         {"Bundles", "Bundles (3)"},
         {"a.this ending is far too long for one, it is a sentence",
@@ -318,7 +285,7 @@ case_names_cleaned(void) {
     char group[DSD_APP_IMPORT_PATH_MAX];
     char chan[DSD_APP_IMPORT_PATH_MAX];
     assert(dsd_app_import_names_pair(names, "Site 1/2: \"North\".", group, chan) == 0);
-    assert(strcmp(name_in(group), "Site 1_2_ _North_ group.csv") == 0);
+    assert(strcmp(name_in(group), "Site 1_2_ _North_. group.csv") == 0);
     dsd_app_import_names_free(names);
     return 0;
 }
@@ -336,30 +303,78 @@ is_one_name(const char* a, const char* b) {
     return one;
 }
 
-/* Two names with letters that this file system takes for the same are one, whether or not one has a file yet. */
+/* Puts an import at each of the two paths in one change. */
+static dsd_app_import_outcome
+put_both(const char* one, const char* other) {
+    const dsd_import_record record = record_from(RECORD_OWN);
+    const dsd_app_import_wanted wanted = {.text = "1\n", .len = 2U, .record = &record, .revision = NULL};
+    dsd_app_import_change* change = dsd_app_import_change_new();
+    assert(change != NULL);
+    assert(dsd_app_import_put_record(change, one, NULL, &wanted) == DSD_APP_IMPORT_CHANGE_DONE);
+    assert(dsd_app_import_put_record(change, other, NULL, &wanted) == DSD_APP_IMPORT_CHANGE_DONE);
+    const dsd_app_import_outcome outcome = dsd_app_import_commit(change, NULL);
+    dsd_app_import_change_free(change);
+    return outcome;
+}
+
+/* Which letters are one is the file system's to say. While a saved system's file is missing it cannot be asked, and
+   every name that could be that one gets a number. */
 int
 case_names_letters(void) {
-    static const char* const k_pairs[][2] = {
-        {"\xC3\x89t\xC3\xA9.csv", "\xC3\xA9t\xC3\xA9.csv"}, /* É and é */
-        {"Caf\xC3\xA9.csv", "Cafe\xCC\x81.csv"},            /* é as one letter, and with an accent of its own */
-        {"\xD0\x96.csv", "\xD0\xB6.csv"},                   /* Ж and ж */
-        {"\xE5\x8C\x97.csv", "\xE4\xBA\xAC.csv"},           /* two that are never one */
+    static const struct {
+        const char* saved;
+        const char* wanted;
+        int numbered; /* while the file of the first is missing */
+    } k_pairs[] = {
+        {"\xC3\x89t\xC3\xA9.csv", "\xC3\xA9t\xC3\xA9.csv", 1}, /* É and é */
+        {"Caf\xC3\xA9 12.csv", "Cafe\xCC\x81 12.csv", 1},      /* é as one letter, and with an accent of its own */
+        {"\xE5\x8C\x97.csv", "\xE4\xBA\xAC.csv", 1},           /* never one, but nobody here knows that */
+        {"\xE5\x8C\x97.csv.rr", "\xE4\xBA\xAC.csv", 1},        /* the record would be at its place */
+        {"Caf\xC3\xA9 12.csv", "Caf\xC3\xA8 21.csv", 0},
+        {"Caf\xC3\xA9 1.csv", "Caf\xC3\xA8 12.csv", 0},
+        {"Cafe.csv", "Caf\xC3\xA9.csv", 0},
+        {"Caf\xC3\xA9.csv", "Cafe.csv", 0},
     };
+
     share();
     for (size_t i = 0; i < sizeof k_pairs / sizeof k_pairs[0]; i++) {
-        const int one = is_one_name(k_pairs[i][0], k_pairs[i][1]);
-        for (int named = 0; named < 2; named++) {
-            char path[64];
+        char saved[64];
+        DSD_SNPRINTF(saved, sizeof saved, "imports/%s", k_pairs[i].saved);
+        const int one = is_one_name(k_pairs[i].saved, k_pairs[i].wanted);
+        for (int there = 0; there < 2; there++) {
+            if (there) {
+                put_import(saved, "1\n", NULL);
+            }
             dsd_app_import_names* names = names_now();
-            DSD_SNPRINTF(path, sizeof path, "imports/%s", k_pairs[i][0]);
-            assert(named ? dsd_app_import_names_add(names, here(path)) == 0
-                         : strcmp(file_name(names, k_pairs[i][0], 0), k_pairs[i][0]) == 0);
-            assert((strcmp(file_name(names, k_pairs[i][1], 0), k_pairs[i][1]) == 0) == !one);
-            assert(strcmp(file_name(names, k_pairs[i][0], 0), k_pairs[i][0]) != 0);
+            assert(dsd_app_import_names_add(names, here(saved)) == 0);
+            const char* given = file_name(names, k_pairs[i].wanted, 0);
+            const int record = there && i == 3U; /* a file at the place of its record */
+            assert(record || (strcmp(given, k_pairs[i].wanted) != 0) == (there ? one : k_pairs[i].numbered));
+            assert(strstr(given, " (3)") == NULL);
             dsd_app_import_names_free(names);
         }
+        remove_import(saved);
     }
-    assert(!is_there(here("imports/.staging")) || dsd_rmdir(here("imports/.staging")) == 0); /* empty */
+    /* Two that are given out are not compared; the change sees whether they are one, and does nothing then. */
+    for (size_t i = 0; i < 3U; i++) {
+        char first[DSD_APP_IMPORT_PATH_MAX];
+        char second[DSD_APP_IMPORT_PATH_MAX];
+        dsd_app_import_names* names = names_now();
+        assert(dsd_app_import_names_file(names, k_pairs[i].saved, 0, first) == 0);
+        assert(dsd_app_import_names_file(names, k_pairs[i].wanted, 0, second) == 0);
+        assert(strcmp(name_in(first), k_pairs[i].saved) == 0 && strcmp(name_in(second), k_pairs[i].wanted) == 0);
+        dsd_app_import_names_free(names);
+        const int one = is_one_name(k_pairs[i].saved, k_pairs[i].wanted);
+        assert((put_both(first, second) == DSD_APP_IMPORT_CHANGE_DONE) == !one);
+        dsd_app_import_list list = listed();
+        assert(list.count == (one ? 0U : 2U) && list.gone == 0U);
+        dsd_app_import_list_free(&list);
+        for (int k = 0; k < 2; k++) {
+            char name[64];
+            DSD_SNPRINTF(name, sizeof name, "imports/%s", k == 0 ? k_pairs[i].saved : k_pairs[i].wanted);
+            remove_import(name);
+        }
+    }
     return 0;
 }
 
@@ -414,52 +429,5 @@ case_names_opened(void) {
     assert(gives(names, "Metro group.csv", "Metro group (2).csv"));
     dsd_app_import_names_free(names);
     assert(dsd_test_unsetenv("DSD_NEO_TEST_IMPORT") == 0);
-    return 0;
-}
-
-/* Every name without a file is in the folder where the file system compares them, and is asked for as a file and as a
-   record. */
-int
-case_names_one_folder(void) {
-    share();
-    g_folds = 1;
-    dsd_app_import_names* names = names_now();
-    assert(dsd_app_import_names_add(names, here("imports/K.csv")) == 0);
-    assert(gives(names, "\xE2\x84\xAA.csv", "\xE2\x84\xAA (2).csv"));
-    assert(dsd_app_import_names_add(names, here("imports/\xC3\x89t\xC3\xA9.csv.rr")) == 0);
-    assert(gives(names, "\xC3\xA9t\xC3\xA9.csv", "\xC3\xA9t\xC3\xA9 (2).csv"));
-    g_folds = 0;
-    dsd_app_import_names_free(names);
-    return 0;
-}
-
-/* Without that folder, or a file in it, no name is given: it could be one that a saved system has. */
-int
-case_names_no_folder(void) {
-    char path[DSD_APP_IMPORT_PATH_MAX];
-    struct dsd_test_process* second = start_lock("shared");
-    share();
-    dsd_app_import_names* names = names_now();
-    /* A name that no file can have here is nobody's. */
-    g_no_opens = ENAMETOOLONG;
-    assert(dsd_app_import_names_add(names, here("imports/long.csv")) == 0);
-    g_no_opens = EACCES;
-    assert(dsd_app_import_names_add(names, here("imports/a.csv")) == -1);
-    g_no_opens = 0;
-    assert(dsd_app_import_names_file(names, "b.csv", 0, path) == -1);
-    dsd_app_import_names_free(names);
-
-    lose_slot();
-    go_on();
-    assert(dsd_app_import_names_read(&names) == DSD_APP_IMPORTS_BUSY && names == NULL);
-    let_go(second);
-    names = names_now(); /* takes a slot */
-    assert(gives(names, "a.csv", "a.csv"));
-    dsd_app_import_names_free(names);
-
-    assert(dsd_rmdir(here("imports/.staging")) == 0);
-    put_file(here("imports/.staging"), "");
-    assert(dsd_app_import_names_read(&names) == DSD_APP_IMPORTS_FAILED && names == NULL);
-    assert(dsd_remove_file(here("imports/.staging")) == 0);
     return 0;
 }

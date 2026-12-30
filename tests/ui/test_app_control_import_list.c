@@ -1228,8 +1228,6 @@ static const named_case k_cases[] = {
     {"names_all_taken", case_names_all_taken},
     {"names_refused", case_names_refused},
     {"names_opened", case_names_opened},
-    {"names_one_folder", case_names_one_folder},
-    {"names_no_folder", case_names_no_folder},
 };
 
 /* main(), and what a second process comes to. */

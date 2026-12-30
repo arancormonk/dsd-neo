@@ -12,13 +12,9 @@
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <stddef.h>
-#include <stdio.h>
 
-/* What import_list.c calls for dsd_managed_import_name(), and import_naming.c for the other two (tests/CMakeLists.txt).
- */
+/* What import_list.c calls for dsd_managed_import_name() (tests/CMakeLists.txt). */
 dsd_managed_place test_managed_import_name(const char* path, char* name, size_t size);
-int test_path_exists_nofollow(const char* path);
-FILE* test_fopen_private(const char* path, const char* mode);
 
 #define RECORD_SYSTEM "kind = group\nsid = 7\nsite_ids = 1\n"
 #define RECORD_OWN    "kind = src\nsid = 0\n"
@@ -66,7 +62,5 @@ int case_names_letters(void);
 int case_names_all_taken(void);
 int case_names_refused(void);
 int case_names_opened(void);
-int case_names_one_folder(void);
-int case_names_no_folder(void);
 
 #endif /* DSD_NEO_TESTS_UI_IMPORT_LIST_CHECKS_H */

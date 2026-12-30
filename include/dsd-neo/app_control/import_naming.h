@@ -20,10 +20,17 @@
  *
  * A name is what was asked for, or that with " (2)" to " (9999)" before its ending. It is changed where a system could
  * not have it, on every system alike: "_" is put for a control character, for < > : " / \ | ? * and for bytes that are
- * no UTF-8; for "$", which the readers of a list would expand; for a "." in front; and before the name of a device
- * (CON, NUL, COM1) and a "~" alone. "bundles" is never given: that is a folder. It has at most
- * DSD_APP_IMPORT_NAME_MAX bytes, cut between two letters. The whole name goes to the record
+ * no UTF-8; for "$" and "~", which stand for something else in a path; for a "." in front; and before the name of a
+ * device (CON, NUL, COM1). Blanks in front, and blanks and dots at the end, go. "bundles" is never given: that is a
+ * folder. It has at most DSD_APP_IMPORT_NAME_MAX bytes, cut between two letters. The whole name goes to the record
  * (dsd_import_record_set_name()).
+ *
+ * Which names are one is for the file system to say, and it is asked about all that lies in `imports`. Of names without
+ * a file two are one when they differ in the case of A to Z alone. And while a file that a saved system names is
+ * missing, every name that has letters outside of ASCII too, and the same digits, is taken for it: a number that was
+ * not needed, rather than a file at the place of another. Of two names given out here that differ in the case or the
+ * accents of such letters nothing is said: where the file system takes them for one, a change with both is refused as a
+ * whole, and nothing is lost.
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_NAMING_H_
@@ -42,15 +49,14 @@ extern "C" {
 /** The names that are taken. For one thread, and not for the one that decodes. */
 typedef struct dsd_app_import_names dsd_app_import_names;
 
-/** @brief Be ready to give names: the imports are listed first (dsd_app_import_list_read()). Needs a slot of this
- * program (dsd_managed_take_slot()), for a folder in `imports/.staging` in which the file system compares names.
- * @return As that. BUSY also when another program holds the lock and there is no slot, FAILED also without that folder.
- * @param out Receives what dsd_app_import_names_free() takes; NULL unless this returns DSD_APP_IMPORTS_READ. */
+/** @brief Be ready to give names.
+ * @param out Receives what dsd_app_import_names_free() takes; NULL unless this returns DSD_APP_IMPORTS_READ.
+ * @return As dsd_app_import_list_read(), which is asked whether the imports can be read. */
 dsd_app_imports_answer dsd_app_import_names_read(dsd_app_import_names** out);
 
 /** @brief Take the name of the file @p path too, if it is right in `imports`, whether it is there or not. The path is
  * taken as it stands and as a function that opens a file for the user takes it.
- * @return 0; -1 when it cannot be noted: no name is given any more then. */
+ * @return 0; -1 when there was no memory to note it: no name is given any more then. */
 int dsd_app_import_names_add(dsd_app_import_names* names, const char* path);
 
 /**
@@ -59,7 +65,7 @@ int dsd_app_import_names_add(dsd_app_import_names* names, const char* path);
  * @param file_first The file is written before its record, by somebody who knows nothing of that: a record that is left
  *                   takes the name then, or it would describe the file until its own comes.
  * @param path Receives it, DSD_APP_IMPORT_PATH_MAX bytes.
- * @return 0; -1 when there is none: all numbers are taken, the path is too long, or a name could not be noted.
+ * @return 0; -1 when there is none: all numbers are taken, the path is too long, or too little memory.
  */
 int dsd_app_import_names_file(dsd_app_import_names* names, const char* wanted, int file_first, char* path);
 

@@ -5535,17 +5535,11 @@ target_compile_definitions(
         dsd_path_file_mark=test_path_file_mark
         dsd_fopen_existing_regular_file=test_fopen_existing_regular_file
 )
-# Only these ask through the test where a path leads, and which names the file system has.
+# Only this asks through the test where a path leads.
 set_source_files_properties(
     ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
     PROPERTIES
         COMPILE_DEFINITIONS dsd_managed_import_name=test_managed_import_name
-)
-set_source_files_properties(
-    ${PROJECT_SOURCE_DIR}/src/app_control/import_naming.c
-    PROPERTIES
-        COMPILE_DEFINITIONS
-            "dsd_path_exists_nofollow=test_path_exists_nofollow;dsd_fopen_private=test_fopen_private"
 )
 target_link_libraries(
     dsd-neo_test_app_control_import_list
@@ -5592,8 +5586,6 @@ foreach(
         names_all_taken
         names_refused
         names_opened
-        names_one_folder
-        names_no_folder
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(
