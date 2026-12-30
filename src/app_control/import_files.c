@@ -275,7 +275,8 @@ typedef struct {
     char final_path[DSD_APP_IMPORT_PATH_MAX + 4];
     char staged[DSD_APP_IMPORT_PATH_MAX + 32]; /* the new bytes, "" once moved in */
     char backup[DSD_APP_IMPORT_PATH_MAX + 32]; /* what the path held, "" when it held nothing */
-    const dsd_app_import_file* csv;            /* the CSV whose text was staged; NULL for a sidecar */
+    const char* text;                          /* the CSV text that was staged; NULL for a sidecar */
+    size_t len;                                /* its length */
     import_seen put;                           /* the staged file; a CSV's digest only once a move has failed */
     dsd_file_mark_t kept;                      /* the file the path held */
     dsd_file_mark_t aside;                     /* the file @c backup names: the same one, or a copy */
@@ -294,7 +295,8 @@ import_stage_file(const dsd_app_import_file* file, import_slot* csv, import_slot
     if (n <= 0 || n >= DSD_APP_IMPORT_PATH_MAX || m <= 0 || (size_t)m >= sizeof side->final_path) {
         return -1; /* a shortened path would name a different file */
     }
-    csv->csv = file;
+    csv->text = file->text;
+    csv->len = file->len;
     /* Staged within DSD_APP_IMPORT_PATH_MAX, as a refresh stages it: what installs can be refreshed. */
     if (import_step_fails()
         || import_write_staging(csv->final_path, file->text, file->len, csv->staged, DSD_APP_IMPORT_PATH_MAX) != 0
@@ -403,8 +405,8 @@ import_slot_back_up(import_slot* slot) {
    reported to: it reads the file through. */
 static int
 import_slot_arrived(import_slot* slot) {
-    if (slot->csv != NULL) {
-        slot->put.digest = import_digest_add(IMPORT_DIGEST_START, slot->csv->text, slot->csv->len);
+    if (slot->text != NULL) {
+        slot->put.digest = import_digest_add(IMPORT_DIGEST_START, slot->text, slot->len);
     }
     return import_path_has(slot->final_path, &slot->put);
 }
