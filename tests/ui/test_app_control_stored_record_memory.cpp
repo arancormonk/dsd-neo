@@ -21,9 +21,22 @@
 
 #include "stored_record_checks.h"
 
+/* Where this program can replace operator new. Not with MSVC, and not under the thread sanitizer, which with Clang links
+   operators of its own into the program. */
+#if defined(_MSC_VER) || defined(__SANITIZE_THREAD__)
+#define REPLACES_NEW 0
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define REPLACES_NEW 0
+#endif
+#endif
+#ifndef REPLACES_NEW
+#define REPLACES_NEW 1
+#endif
+
 namespace {
 
-#ifndef _MSC_VER /* there the replaced operators below are left out */
+#if REPLACES_NEW
 /* How many more allocations succeed; -1 for all. */
 long g_successful = -1;
 
@@ -35,7 +48,7 @@ fail_new_after(long successful) {
 
 } // namespace
 
-#ifndef _MSC_VER
+#if REPLACES_NEW
 /* Never inlined: seen from a caller, free() for what some other operator new gave would look like a mistake. */
 #define REPLACED_OPERATOR __attribute__((noinline))
 
@@ -145,7 +158,7 @@ check_with(void (*fail_after)(long)) {
 void
 check_memory() {
     check_with(&dsd_json_test_alloc_fail_after);
-#ifndef _MSC_VER
+#if REPLACES_NEW
     check_with(&fail_new_after);
 #endif
 }
