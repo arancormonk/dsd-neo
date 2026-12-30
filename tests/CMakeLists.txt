@@ -5327,6 +5327,7 @@ foreach(
         profile_removal
         files
         attached_list
+        added_together
         removed_file
         removed_file_stops
         pins

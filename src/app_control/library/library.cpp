@@ -49,24 +49,50 @@ checked(const Loaded& now, Store store, const Text& uid, const Fields& before, c
     return change;
 }
 
+/* A record on its way, with the id it is to have. */
+struct Draft {
+    Text uid;
+    Fields fields;
+};
+
 Change
-added(const Loaded& now, Store store, const Fields& draft, const Text& uid, const std::vector<PickedFile>& files) {
+added(const Loaded& now, Store store, const std::vector<Draft>& drafts, const std::vector<PickedFile>& files) {
     if (unreadable(now, store)) {
         return only(Status::CannotRead);
     }
     std::vector<Row> rows = now.at(store).stored.rows;
-    if (find_row(rows, store, uid) != nullptr) {
-        return only_clashes(clashes_of(store, {u"uid"}, Fields()), uid);
+    std::vector<std::pair<Text, std::function<bool(Saved*)>>> conditions;
+    for (const Draft& draft : drafts) {
+        if (find_row(rows, store, draft.uid) != nullptr) {
+            return only_clashes(clashes_of(store, {u"uid"}, Fields()), draft.uid);
+        }
+        Row row;
+        row.mark = now.mark;
+        row.uid = draft.uid;
+        row.fields = draft.fields;
+        settle(store, Fields(), draft.fields, &row.fields);
+        row.fields[u"uid"] = text_json(draft.uid);
+        const Change change = checked(now, store, draft.uid, Fields(), row.fields, files, only(Status::Ok));
+        if (change.saved.status != Status::Ok) {
+            return change;
+        }
+        if (change.condition) {
+            conditions.emplace_back(draft.uid, change.condition);
+        }
+        rows.push_back(std::move(row));
     }
-    Row row;
-    row.mark = now.mark;
-    row.uid = uid;
-    row.fields = draft;
-    settle(store, Fields(), draft, &row.fields);
-    row.fields[u"uid"] = text_json(uid);
-    rows.push_back(row);
-    (void)give_ids(store, &rows, rows.size() - 1);
-    return checked(now, store, uid, Fields(), row.fields, files, write_rows(store, std::move(rows), uid));
+    (void)give_ids(store, &rows, rows.size() - 1); /* what comes last gives way */
+    Change out = write_rows(store, std::move(rows), drafts.size() == 1 ? drafts.front().uid : Text());
+    if (!conditions.empty()) {
+        out.condition = [conditions](Saved* saved) {
+            return std::all_of(conditions.begin(), conditions.end(), [saved](const auto& condition) {
+                const bool holds = condition.second(saved);
+                saved->uid = holds ? saved->uid : condition.first;
+                return holds;
+            });
+        };
+    }
+    return out;
 }
 
 Change
@@ -220,14 +246,36 @@ Library::find(Store store, const Text& uid) const {
 
 Saved
 Library::add(Store store, const Row& draft, const std::vector<PickedFile>& files) {
+    return guarded([&]() { return add(store, std::vector<Row>(1, draft), files, nullptr, nullptr); });
+}
+
+Saved
+Library::add(Store store, const std::vector<Row>& drafts, const std::vector<PickedFile>& files, const Check& check,
+             std::vector<Text>* uids) {
     if (store == Store::Settings) {
         return Saved();
     }
     return guarded([&]() {
-        const Row row = copy_of(draft);
-        const Text uid = row.uid.empty() ? new_id() : row.uid;
-        return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark,
-                      [&](const Loaded& now) { return added(now, store, row.fields, uid, files); });
+        std::vector<Draft> next;
+        std::transform(drafts.begin(), drafts.end(), std::back_inserter(next),
+                       [](const Row& draft) { return Draft{draft.uid.empty() ? new_id() : draft.uid, draft.fields}; });
+        if (uids != nullptr) {
+            uids->clear();
+            std::transform(next.begin(), next.end(), std::back_inserter(*uids), [](const Draft& d) { return d.uid; });
+        }
+        const std::string from = drafts.empty() ? std::string() : drafts.front().mark;
+        Saved out;
+        if (next.empty()) {
+            out.status = Status::Ok;
+            return out;
+        }
+        if (std::any_of(drafts.begin(), drafts.end(), [&from](const Row& draft) { return draft.mark != from; })) {
+            out.status = Status::OtherLibrary;
+            return out;
+        }
+        return commit(m_loaded.get(), deadline_in(m_wait_ms), &from, [&](const Loaded& now) {
+            return !check || check(*this) ? added(now, store, next, files) : only(Status::Clash);
+        });
     });
 }
 

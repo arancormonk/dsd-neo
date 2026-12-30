@@ -136,6 +136,7 @@ int profiles();
 int profile_removal();
 int files();
 int attached_list();
+int added_together();
 int removed_file();
 int removed_file_stops();
 int pins();

@@ -11195,6 +11195,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       go of a file, then the scan lists, then removes it and last its sidecar, in one hold of the lock: stopped anywhere,
       no record names a file that is gone, and doing it again finishes it. When it cannot be told whether a record means the
       file, nothing is removed. It does not go through `dsd_app_import_remove()`, which would ask for the same lock.
+    - `add()` of several records goes in with one save, each held to what one is. Its `Check` is asked whenever the
+      change is worked out, on the rows it is worked out on, so it holds when they go in.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

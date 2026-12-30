@@ -37,6 +37,7 @@
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -165,6 +166,20 @@ class Library {
      * now, or one that is not in @p files, is not saved. Files elsewhere are the user's own, and not looked at.
      */
     Saved add(Store store, const Row& draft, const std::vector<PickedFile>& files = {});
+
+    /** Asked whenever a change is worked out, on the records it is worked out on, which are those that are stored when
+     * it goes in: false, and it is a Clash without fields. It only reads. */
+    using Check = std::function<bool(const Library& now)>;
+
+    /**
+     * @brief add() of all @p drafts with one save, in their order, or of none.
+     *
+     * Each is held to what add() asks of one, and Saved::uid is the one that was refused. They have one mark.
+     * @param check What else has to be so, for a caller who looked at other records before; null for nothing.
+     * @param uids Optional. Receives the ids they get, also when nothing is saved.
+     */
+    Saved add(Store store, const std::vector<Row>& drafts, const std::vector<PickedFile>& files, const Check& check,
+              std::vector<Text>* uids);
 
     /**
      * @brief Changes the fields of @p draft in the stored record that @p opened is a copy of. A field that @p draft does

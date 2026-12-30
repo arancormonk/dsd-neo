@@ -5,9 +5,11 @@
 
 /** @file
  * @brief APP_CONTROL_LIBRARY_* for what goes over more than one record: decryption profiles and what names them, files
- * and what names them, pins, and what was started and heard last. Each race in both orders, against a second program. */
+ * and what names them, several records in one save, pins, and what was started and heard last. Each race in both
+ * orders, against a second program. */
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdlib>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_input.h>
@@ -765,6 +767,93 @@ removed_file_stops() {
         CHECK(library.remove_file(pick(path), true).status == Status::Ok);
         check_removed(path);
     }
+    return 0;
+}
+
+/* ---- Several records with one save ---- */
+
+static std::vector<Row>
+two(const Row& first, const Row& second) {
+    std::vector<Row> out(1, first);
+    out.push_back(second);
+    return out;
+}
+
+int
+added_together() {
+    make_library();
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    const std::string path = import_file("a.csv");
+    std::vector<Text> uids;
+    const auto drafts = [&path](const std::string& second) {
+        return two(record(kMark, "", object(naming(u"groupCsvPath", path))), record(kMark, "", second));
+    };
+    const auto picked = [&path]() { return std::vector<PickedFile>(1, pick(path)); };
+    const auto stored = [&]() { return library.rows(Store::Systems).size(); };
+    put_stores(system_with(""), "", profile("p", "p25"));
+    put_text(path, "one");
+    int saves = 0;
+    {
+        const Steps steps([&saves](FileStep step, int /*number*/) {
+            saves += step == FileStep::Replace ? 1 : 0;
+            return StepFate::Go;
+        });
+        CHECK(library.add(Store::Systems, drafts(R"({"name":"two"})"), picked(), nullptr, &uids).status == Status::Ok);
+    }
+    CHECK(saves == 1 && stored() == 3 && uids.size() == 2 && uids[0] != uids[1]);
+    CHECK(library.rows(Store::Systems)[1].uid == uids[0] && library.rows(Store::Systems)[2].uid == uids[1]);
+    CHECK(stored_value(Store::Systems, narrow(uids[1]), "name") == "\"two\"");
+    /* One that is refused keeps the others out, whichever it is. */
+    const auto refused = [&](const std::vector<Row>& rows, const std::vector<PickedFile>& files, std::size_t which) {
+        const std::string before = text_at(store_file(Store::Systems));
+        const Saved saved = library.add(Store::Systems, rows, files, nullptr, &uids);
+        CHECK(text_at(store_file(Store::Systems)) == before && uids.size() == rows.size());
+        CHECK(saved.uid == uids[which]);
+        return saved.status;
+    };
+    CHECK(refused(drafts(R"({"decryptionProfileUid":"none"})"), picked(), 1) == Status::ProfileMissing);
+    CHECK(refused(drafts(R"({"decryptionProfileUid":"p","decodeFlag":"-fs"})"), picked(), 1)
+          == Status::ProfileMismatch);
+    CHECK(refused(drafts("{}"), {}, 0) == Status::FileChanged);
+    std::vector<Row> same = drafts("{}");
+    same[1].uid = wide(kSystem);
+    CHECK(refused(same, picked(), 1) == Status::Clash);
+    same = two(record(kMark, kSecond, "{}"), record(kMark, kSecond, "{}"));
+    CHECK(refused(same, {}, 1) == Status::Clash);
+    same = two(record(kMark, "", "{}"), record(kOtherMark, "", "{}"));
+    CHECK(library.add(Store::Systems, same, {}, nullptr, nullptr).status == Status::OtherLibrary);
+    CHECK(library.add(Store::Settings, same, {}, nullptr, nullptr).status == Status::Failed);
+    CHECK(library.add(Store::Systems, std::vector<Row>(), {}, nullptr, nullptr).status == Status::Ok);
+    /* The entries of two new lists with the same ids. */
+    const std::vector<Row> lists =
+        two(record(kMark, "l1", R"({"entries":[{"uid":"e"}]})"), record(kMark, "l2", R"({"entries":[{"uid":"e"}]})"));
+    CHECK(library.add(Store::ScanLists, lists, {}, nullptr, nullptr).status == Status::Ok);
+    CHECK(stored_value(Store::ScanLists, "l1", "entries").find("\"e\"") != std::string::npos);
+    CHECK(stored_value(Store::ScanLists, "l2", "entries").find("\"e\"") == std::string::npos);
+    /* What the caller has to have so is asked at every try, on what is stored then. */
+    int asked = 0;
+    const Library::Check check = [&asked](const Library& now) {
+        asked += 1;
+        const Row* const lead = now.find(Store::Systems, wide(kSystem));
+        return lead != nullptr && lead->fields.count(u"name") == 0;
+    };
+    const std::size_t before = stored();
+    CHECK(library.add(Store::Systems, drafts("{}"), picked(), check, nullptr).status == Status::Ok && asked == 1);
+    const Saved saved =
+        change_while([&]() { return library.add(Store::Systems, drafts("{}"), picked(), check, nullptr); },
+                     [&]() { CHECK(peer.save(Store::Systems, kSystem, R"({"name":"other"})") == Status::Ok); });
+    CHECK(saved.status == Status::Clash && saved.clashes.empty() && asked > 2 && stored() == before + 2);
+    /* Nothing of them is left when the save fails. */
+    {
+        const Steps steps([](FileStep step, int /*number*/) {
+            errno = EIO;
+            return step == FileStep::Replace ? StepFate::Fail : StepFate::Go;
+        });
+        CHECK(library.add(Store::Systems, drafts("{}"), picked(), nullptr, nullptr).status == Status::Failed);
+    }
+    CHECK(library.load() == Status::Ok && stored() == before + 2);
     return 0;
 }
 
