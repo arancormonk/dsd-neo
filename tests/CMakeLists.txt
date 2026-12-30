@@ -1846,6 +1846,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX
+  dsd-neo/app_control/session_scan_protocols.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_session_scan_targets_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_TARGETS_CXX
+  dsd-neo/app_control/session_scan_targets.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_core_wav_journal
   HEADERS_PUBLIC_CORE_WAV_JOURNAL
   dsd-neo/core/wav_journal.h
@@ -4998,6 +5010,20 @@ add_test(
     COMMAND dsd-neo_test_app_control_session_plan
 )
 
+# The file of targets it makes from a scan list, and its table of protocols.
+add_executable(
+    dsd-neo_test_app_control_scan_targets
+    ui/test_app_control_scan_targets.cpp
+)
+target_link_libraries(
+    dsd-neo_test_app_control_scan_targets
+    PRIVATE dsd-neo_session_plan
+)
+add_test(
+    NAME APP_CONTROL_SCAN_TARGETS
+    COMMAND dsd-neo_test_app_control_scan_targets
+)
+
 if(DSD_ENABLE_TERMINAL_UI)
     add_executable(
         dsd-neo_test_ui_ncurses_trunk_display_helpers
@@ -6891,6 +6917,50 @@ if(DSD_ENABLE_QT_UI)
     add_test(
         NAME UI_QT_SCAN_LIST_TARGETS
         COMMAND dsd-neo_test_ui_qt_scan_list_targets
+    )
+
+    # The session plan's file of scan targets and its protocol table against the window's own.
+    add_executable(
+        dsd-neo_test_ui_qt_scan_targets_differential
+        ui/test_ui_qt_scan_targets_differential.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_scan_targets_differential
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_scan_targets_differential
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            dsd-neo_crypto
+            dsd-neo_runtime
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_scan_targets_differential
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_scan_targets_differential
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_scan_targets_differential)
+    add_test(
+        NAME UI_QT_SCAN_TARGETS_DIFFERENTIAL
+        COMMAND dsd-neo_test_ui_qt_scan_targets_differential
     )
 
     # The QML collector policy every process that builds a QML engine applies

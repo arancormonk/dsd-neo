@@ -5,6 +5,7 @@
 
 #include "session_input_qt.h"
 
+#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QMetaType>
@@ -14,8 +15,10 @@
 #include <QVariant>
 #include <QVariantList>
 #include <QtGlobal>
+#include <algorithm>
 #include <cstddef>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_scan_protocols.h>
 #include <string>
 #include <vector>
 
@@ -98,6 +101,73 @@ profile_input(const QVariantMap& system) {
     for (const QString& argument : system.value(QStringLiteral("decryptionVendorArgs")).toStringList()) {
         out.vendor_args.push_back(to_text(argument));
     }
+    return out;
+}
+
+dsd_session::OptionalInt
+text_int(const QVariant& stored) {
+    dsd_session::OptionalInt out;
+    out.value = stored.toString().toInt(&out.valid);
+    return out;
+}
+
+dsd_session::ScanNumber
+scan_number(const QVariant& stored) {
+    return {text_int(stored), stored.toInt()};
+}
+
+// What @p entry names, with the decryption it chooses; empty for a saved system that is not in @p systems.
+QVariantMap
+entry_system(const QVariantMap& entry, const QVariantList& systems, bool frequency) {
+    QVariantMap system;
+    if (frequency) {
+        const dsd_session::ScanProtocol* protocol =
+            dsd_session::scan_protocol_by_id(text_of(entry, QStringLiteral("protocol")));
+        system = entry;
+        system.insert(QStringLiteral("decodeFlag"),
+                      protocol != nullptr ? to_qstring(protocol->decode_flag) : QString());
+        system.insert(QStringLiteral("trunking"), false);
+    } else {
+        const QVariant uid = entry.value(QStringLiteral("systemUid"));
+        const auto found = std::find_if(systems.cbegin(), systems.cend(), [&uid](const QVariant& candidate) {
+            return candidate.toMap().value(QStringLiteral("uid")) == uid;
+        });
+        if (found != systems.cend()) {
+            system = found->toMap();
+        }
+        if (system.isEmpty()) {
+            return system;
+        }
+    }
+    const QVariantMap decryption = entry.value(QStringLiteral("decryptionConfiguration")).toMap();
+    for (auto it = decryption.cbegin(); it != decryption.cend(); ++it) {
+        system.insert(it.key(), it.value());
+    }
+    return system;
+}
+
+dsd_session::ScanEntryInput
+scan_entry_input(const QVariantMap& entry, const QVariantList& systems) {
+    using dsd_session::ScanEntryKind;
+    dsd_session::ScanEntryInput out;
+    out.enabled = entry.value(QStringLiteral("enabled"), true).toBool();
+    const bool frequency = entry.value(QStringLiteral("kind")) == QLatin1String("freq");
+    if (!out.enabled || (!frequency && entry.value(QStringLiteral("kind")) != QLatin1String("system"))) {
+        return out;
+    }
+    const QVariantMap system = entry_system(entry, systems, frequency);
+    out.kind = system.isEmpty() ? ScanEntryKind::MissingSystem : ScanEntryKind::Target;
+    out.id = text_of(entry, QStringLiteral("uid"));
+    out.system = system_input(system);
+    out.system.profile.mode = text_of(system, QStringLiteral("decryptionSelectionMode"));
+    // A scan list never took a QVariantHash for a map, whatever it holds.
+    const QVariant radio = system.value(QStringLiteral("radioSettings"));
+    out.system.radio.is_map = radio.typeId() == QMetaType::QVariantMap;
+    out.system_gain_db = scan_number(system.value(QStringLiteral("gainDb"), -1));
+    out.gain_db = scan_number(entry.value(QStringLiteral("gainDb"), -1));
+    out.dwell_ms = scan_number(entry.value(QStringLiteral("dwellMs"), 0));
+    out.hold_ms = scan_number(entry.value(QStringLiteral("holdMs"), 0));
+    out.modulation = text_of(entry, QStringLiteral("modulation"));
     return out;
 }
 
@@ -204,6 +274,22 @@ scan_list_input(const QVariantMap& list) {
     out.hold_text = text_of(list, QStringLiteral("defaultHoldMs"));
     out.voice_only = list.value(QStringLiteral("voiceOnly")).toBool();
     out.skip_silent = list.value(QStringLiteral("skipSilent")).toBool();
+    return out;
+}
+
+dsd_session::ScanTargetsInput
+scan_targets_input(const QVariantMap& list, const QVariantList& systems) {
+    dsd_session::ScanTargetsInput out;
+    if (list.value(QStringLiteral("sourceType")).typeId() == QMetaType::QString) {
+        out.source = text_of(list, QStringLiteral("sourceType"));
+    }
+    out.dwell_ms = text_int(list.value(QStringLiteral("defaultDwellMs"), 0));
+    out.hold_ms = text_int(list.value(QStringLiteral("defaultHoldMs"), 0));
+    out.group_csv = text_of(list, QStringLiteral("groupCsvPath"));
+    out.source_csv = text_of(list, QStringLiteral("srcCsvPath"));
+    for (const QVariant& entry : list.value(QStringLiteral("entries")).toList()) {
+        out.entries.push_back(scan_entry_input(entry.toMap(), systems));
+    }
     return out;
 }
 

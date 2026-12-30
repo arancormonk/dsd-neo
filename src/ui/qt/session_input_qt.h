@@ -42,6 +42,10 @@ dsd_session::SystemInput system_input(const QVariantMap& system);
 /** @brief The scan list @p list, as a start has resolved it (receiver). */
 dsd_session::ScanListInput scan_list_input(const QVariantMap& list);
 
+/** @brief The scan list @p list and the systems of @p systems that its entries name, for the file of its targets. An entry
+ * holds the decryption it chooses as "decryptionConfiguration", a system its own among its fields. */
+dsd_session::ScanTargetsInput scan_targets_input(const QVariantMap& list, const QVariantList& systems);
+
 } // namespace dsd_qt
 
 #endif /* DSD_NEO_SRC_UI_QT_SESSION_INPUT_QT_H_ */
