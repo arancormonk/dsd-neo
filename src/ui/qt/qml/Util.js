@@ -1071,6 +1071,8 @@ function importMessage(result, context) {
         return result.detail ? formatDetailMessage(result.detail, name) : formatMessage(result.type, name)
     if (error === "stale")
         return qsTr("The imported file changed while the new copy was being made. Nothing was replaced.")
+    if (error === "untold")
+        return result.detail
     // The row an update was picked for went while the picker was up (issue #829).
     if (error === "changed")
         return result.detail || qsTr("That file changed while you were picking. Try again.")

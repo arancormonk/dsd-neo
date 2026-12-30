@@ -6,6 +6,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <errno.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 int
@@ -19,4 +20,30 @@ dsd_file_object_same(const dsd_file_object_t* a, const dsd_file_object_t* b) {
         return -1;
     }
     return a->volume == b->volume && memcmp(a->id, b->id, sizeof a->id) == 0;
+}
+
+int
+dsd_file_mark_same(const dsd_file_mark_t* a, const dsd_file_mark_t* b) {
+    return a != NULL && b != NULL && dsd_file_object_same(&a->object, &b->object) == 1
+           && dsd_file_identity_equal(&a->identity, &b->identity);
+}
+
+int
+dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
+    dsd_file_mark_t mark;
+    const int rc = dsd_path_file_mark(path, out ? &mark : NULL);
+    if (out) {
+        *out = mark.identity;
+    }
+    return rc;
+}
+
+int
+dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out) {
+    dsd_file_mark_t mark;
+    const int rc = dsd_file_stream_mark(fp, out ? &mark : NULL);
+    if (out) {
+        *out = mark.identity;
+    }
+    return rc;
 }

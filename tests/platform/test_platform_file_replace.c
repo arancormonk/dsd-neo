@@ -282,6 +282,22 @@ case_objects(void) {
     dsd_file_object_t other_kind = temp;
     other_kind.kind = temp.kind == 1 ? 2 : 1;
     assert(dsd_file_object_same(&temp, &other_kind) == -1 && errno == EIO);
+
+    /* A mark is one look at the object, the size and the time, and has none of a folder. */
+    dsd_file_mark_t mark;
+    dsd_file_mark_t same;
+    dsd_file_identity_t identity;
+    fp = dsd_fopen_existing_regular_file(g_final, "rb");
+    assert(fp != NULL && dsd_file_stream_mark(fp, &same) == 0 && fclose(fp) == 0);
+    const dsd_file_object_t final = object_of(g_final);
+    assert(dsd_path_file_mark(g_final, &mark) == 0 && dsd_path_file_identity(g_final, &identity) == 0);
+    assert(dsd_file_object_same(&mark.object, &final) == 1);
+    assert(dsd_file_identity_equal(&mark.identity, &identity) == 1);
+    assert(dsd_file_mark_same(&mark, &same) == 1);
+    same.identity.size++;
+    assert(dsd_file_mark_same(&mark, &same) == 0);
+    assert(dsd_path_file_mark(g_dir, &same) == -1 && errno == EISDIR && same.object.kind == 0);
+    assert(dsd_file_mark_same(&same, &same) == 0 && dsd_path_file_mark(g_final, NULL) == -1);
     return 0;
 }
 

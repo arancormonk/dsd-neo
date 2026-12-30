@@ -10464,14 +10464,25 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   directory's reads and writes the terminal's CSV picker, Imported Systems browser and RadioReference wizard ask for:
   `dsd_app_imports_list()` walks a directory and hands a visitor each `.csv` with a readable provenance sidecar (0
   walked or stopped, 1 missing, the first-run state, -1 unreadable), `dsd_app_imports_dir_create()` makes the imports
-  directory, `dsd_app_import_remove()` deletes a CSV and its `.rr` sidecar, `dsd_app_import_install()` puts an
+  directory, `dsd_app_import_remove()` deletes a CSV and, only once it is gone, its `.rr` sidecar (its
+  `dsd_app_import_removal` says what stayed), `dsd_app_import_install()` puts an
   import's CSVs and sidecars in place, all or none: staged through synced private temp siblings, what each path held
   kept aside (a hard link, or a copy where there are none), and every path put back when a step fails (a path another import or a hand-made file holds by then is refused under the
-  lock), `dsd_app_import_replace_checked()` stages
+  lock; one whose file is no longer the one kept aside is refused right before its own move, and the earlier moves are undone). Putting back touches only what is still the installed file
+  (file object, size, time and digest, noted before the lock but for a CSV's digest, which is taken when an install has
+  failed), and puts back only what is still the kept file, told by one look at its object, size and time
+  (`dsd_path_file_mark()`), as every question about it is; anything else stays beside the kept file, and the log and
+  `dsd_app_import_left` name both, which the wizard shows.
+  A move reported as failed counts as done only when the path has the staged file by those same marks (a network folder can
+  report one that happened as failed). One that cannot be told is reported as that: `untold` of an install, -4 of a refresh,
+  `untold` in the window's results. In the window `StagedFile`
+  (`src/ui/qt/staged_file.h`) asks the same for `ImportedFilesModel` and `ImportService::publish()`, by file object, size and
+  time; a replacement that cannot be told keeps the row's RadioReference origin cleared.
+  `dsd_app_import_stop_for_test()` lets a test change a file at each of these moments. `dsd_app_import_replace_checked()` stages
   a refresh, validates it (`dsd_csv_validate_*_file()`, at least one accepted row) and only then swaps it in, if the
   file is still the one `dsd_app_import_identity_read()` saw when the user asked for the refresh (`rr_panel.c` reads both
   of a system's files then, since the second waits for the first's fetch) (-1 not written, -2 not valid, -3
-  changed since; the stored file kept), `dsd_app_import_provenance_read()`/`_write()` read and write a sidecar,
+  changed since; the stored file kept; -4 it cannot be told whether it was replaced), `dsd_app_import_provenance_read()`/`_write()` read and write a sidecar,
   and `dsd_app_import_path_conflicts()` says whether a path holds anything but this import (a hand-made file, another
   system, other sites). They run on the caller's (UI) thread and touch no decoder struct; the terminal keeps the
   grouping, sorting, prompts and every status message. `UI_TERMINAL_FILE_IO_AUDIT`

@@ -19,6 +19,7 @@
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
@@ -95,6 +96,12 @@ rr_provenance_emit(FILE* fp, const dsd_rr_provenance* p) {
     return fclose(fp) == 0 ? 0 : -1;
 }
 
+/* Remove the temp file @p tmp: 0 once nothing is there. A removal can work and be reported as failed (a network folder). */
+static int
+rr_temp_remove(const char* tmp) {
+    return (dsd_remove_file(tmp) == 0 || dsd_path_exists_nofollow(tmp) == 0) ? 0 : -1;
+}
+
 int
 dsd_rr_provenance_stage(const char* csv_path, const dsd_rr_provenance* p, char* tmp, size_t tmp_size) {
     if (!tmp || tmp_size == 0) {
@@ -119,8 +126,9 @@ dsd_rr_provenance_stage(const char* csv_path, const dsd_rr_provenance* p, char* 
     }
 
     if (rr_provenance_emit(fp, p) != 0) {
-        (void)dsd_remove_file(tmp);
-        tmp[0] = '\0';
+        if (rr_temp_remove(tmp) == 0) {
+            tmp[0] = '\0';
+        }
         return -1;
     }
     return 0;
@@ -130,19 +138,20 @@ int
 dsd_rr_provenance_write(const char* csv_path, const dsd_rr_provenance* p) {
     char rr_path[1024];
     char tmp[1088];
-    if (rr_sidecar_path(csv_path, rr_path, sizeof rr_path) != 0
-        || dsd_rr_provenance_stage(csv_path, p, tmp, sizeof tmp) != 0) {
+    if (rr_sidecar_path(csv_path, rr_path, sizeof rr_path) != 0) {
         return -1;
     }
 
     /* dsd_replace_file_with_temp is rename()+dir fsync on POSIX and
        MoveFileEx(MOVEFILE_REPLACE_EXISTING) on Win32; a bare rename() would fail
        on Windows every time the sidecar already exists. */
-    if (dsd_replace_file_with_temp(tmp, rr_path) != 0) {
-        (void)dsd_remove_file(tmp);
-        return -1;
+    if (dsd_rr_provenance_stage(csv_path, p, tmp, sizeof tmp) == 0 && dsd_replace_file_with_temp(tmp, rr_path) == 0) {
+        return 0;
     }
-    return 0;
+    if (tmp[0] != '\0' && rr_temp_remove(tmp) != 0) {
+        LOG_ERROR("RadioReference: the temporary file %s could not be removed\n", tmp);
+    }
+    return -1;
 }
 
 static char*

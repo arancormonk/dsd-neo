@@ -262,7 +262,7 @@ struct RrWizardCore {
     char username[128];
     char password[128];
     char stored_app_key[64];
-    char error_text[256];
+    char error_text[512]; /* room for two file names (rr_import_fail_left()) */
 
     uint64_t pending_ids[RR_WIZ_MAX_PENDING];
     size_t pending_id_count;
@@ -1464,6 +1464,20 @@ rr_refresh_fail(RrWizardCore* w, const char* text) {
     rr_core_fail(w, text);
 }
 
+/** @brief The file name of @p path. */
+static const char*
+rr_path_leaf(const char* path) {
+    const char* slash = strrchr(path, RR_PATH_SEP);
+    return (slash != NULL) ? slash + 1 : path;
+}
+
+/** @brief Say of @p path, and of what was @p kept of it ("" for nothing), that nobody can tell what they hold. */
+static void
+rr_untold_text(char* out, size_t out_sz, const char* path, const char* kept, const char* more) {
+    (void)DSD_SNPRINTF(out, out_sz, "%s may or may not have been replaced: look at it%s%s.%s", rr_path_leaf(path),
+                       (kept[0] != '\0') ? " and at " : "", rr_path_leaf(kept), more);
+}
+
 /**
  * @brief Report the replacement and hand the panel back to the menu.
  *
@@ -1475,8 +1489,7 @@ rr_refresh_fail(RrWizardCore* w, const char* text) {
 static void
 rr_refresh_succeed(RrWizardCore* w, int pushed) {
     char msg[256];
-    const char* slash = strrchr(w->refresh.path, RR_PATH_SEP);
-    const char* leaf = (slash != NULL) ? slash + 1 : w->refresh.path;
+    const char* leaf = rr_path_leaf(w->refresh.path);
 
     /* The leaf is clipped so the second clause survives one status row. */
     if (pushed) {
@@ -1544,19 +1557,17 @@ rr_refresh_complete(RrWizardCore* w) {
     }
 
     /* Staged, validated, then swapped in: -1 not written, -2 written but not valid, -3 the stored file changed while
-     * this fetched (an edit by hand, or by the running session). It is kept on all three. */
+     * this fetched (an edit by hand, or by the running session). It is kept on all three. -4 cannot be told. */
     const int stage_rc = dsd_app_import_replace_checked(w->refresh.path, text, len, is_chan, &w->refresh.identity);
     free(text);
-    if (stage_rc == -1) {
-        rr_refresh_fail(w, "The refreshed file could not be written.");
-        return;
-    }
-    if (stage_rc == -2) {
-        rr_refresh_fail(w, "The refreshed file could not be read back, so the stored copy was kept.");
-        return;
-    }
-    if (stage_rc == -3) {
-        rr_refresh_fail(w, "The file changed while it was refreshing, so it was left as it is.");
+    if (stage_rc != 0) {
+        char untold[sizeof w->error_text];
+        rr_untold_text(untold, sizeof untold, w->refresh.path, "", "");
+        rr_refresh_fail(w, (stage_rc == -1) ? "The refreshed file could not be written."
+                           : (stage_rc == -2)
+                               ? "The refreshed file could not be read back, so the stored copy was kept."
+                           : (stage_rc == -3) ? "The file changed while it was refreshing, so it was left as it is."
+                                              : untold);
         return;
     }
 
@@ -2537,7 +2548,38 @@ rr_import_fill_provenance(const RrWizardCore* w, const char* kind, dsd_rr_proven
     dsd_rr_recipe_from_plan(&w->plan, &p->recipe);
 }
 
-/** @brief Put whichever halves the plan produced in place, both or neither, over an earlier import of the same site. */
+/**
+ * @brief Fail an import whose files could not be put in place, naming what could not be put back either.
+ *
+ * File names only: they are in the imports folder, and two whole paths would not fit the panel. The log, which the
+ * terminal shows when the UI closes, has the paths and every further file.
+ */
+static void
+rr_import_fail_left(RrWizardCore* w, const dsd_app_import_left* left) {
+    char text[sizeof w->error_text];
+    char more[48];
+    if (left->count == 0U) {
+        rr_core_fail(w, k_rr_err_write);
+        return;
+    }
+    more[0] = '\0';
+    if (left->count > 1U) {
+        (void)DSD_SNPRINTF(more, sizeof more, " (%zu more: see the log.)", left->count - 1U);
+    }
+    if (left->untold) {
+        rr_untold_text(text, sizeof text, left->path, left->kept, more);
+    } else if (left->kept[0] != '\0') {
+        (void)DSD_SNPRINTF(text, sizeof text, "%s %s was not put back: what it held before is in %s.%s", k_rr_err_write,
+                           rr_path_leaf(left->path), rr_path_leaf(left->kept), more);
+    } else {
+        (void)DSD_SNPRINTF(text, sizeof text, "%s %s is left from it and could not be removed.%s", k_rr_err_write,
+                           rr_path_leaf(left->path), more);
+    }
+    rr_core_fail(w, text);
+}
+
+/** @brief Put whichever halves the plan produced in place, both or neither, over an earlier import of the same site.
+ * Calls rr_core_fail() itself. */
 static int
 rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan_path) {
     dsd_rr_provenance prov[DSD_APP_IMPORT_INSTALL_MAX];
@@ -2553,7 +2595,9 @@ rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan
         files[count] = (dsd_app_import_file){chan_path, w->plan.chan_csv_text, w->plan.chan_csv_len, &prov[count]};
         count++;
     }
-    if (dsd_app_import_install(files, count) != 0) {
+    dsd_app_import_left left;
+    if (dsd_app_import_install(files, count, &left) != 0) {
+        rr_import_fail_left(w, &left);
         return -1;
     }
     if (w->plan.group_csv_text != NULL) {
@@ -2835,11 +2879,7 @@ rr_import_write_files(RrWizardCore* w) {
         return -1;
     }
 
-    if (rr_import_install_pair(w, group_path, chan_path) != 0) {
-        rr_core_fail(w, k_rr_err_write);
-        return -1;
-    }
-    return 0;
+    return rr_import_install_pair(w, group_path, chan_path);
 }
 
 int

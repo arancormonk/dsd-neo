@@ -393,7 +393,8 @@ int dsd_rr_provenance_write(const char* csv_path, const dsd_rr_provenance* p);
  * @brief Write the sidecar of @p csv_path as dsd_rr_provenance_write() does, but leave it in its private temp file
  * beside "<csv_path>.rr", synced, for the caller to move there with dsd_replace_file_with_temp() or to remove.
  *
- * @param tmp      Receives the temp file's path; "" on failure, when nothing is left to remove.
+ * @param tmp      Receives the temp file's path; on failure "", or the path of one that could not be removed, for the
+ *                 caller to try again and report.
  * @param tmp_size Its size: the CSV path, ".rr" and 12 bytes more.
  * @return 0 on success, -1 on error.
  */

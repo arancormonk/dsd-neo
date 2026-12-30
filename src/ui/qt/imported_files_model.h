@@ -35,6 +35,8 @@
 #include <functional>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 
+#include <dsd-neo/platform/file_compat.h>
+
 namespace dsd_qt {
 struct BundleRevisions;
 struct LibraryFile;
@@ -455,6 +457,8 @@ class ImportedFilesModel : public QAbstractListModel {
         /* In memory only: the library revision of the row's last change (added, replaced, refreshed). A replace
          * commits only over the revision it began against. */
         quint64 revision = 0;
+        /* In memory only: the file as it was staged, for a batch that is taken back (discardPublished()). */
+        dsd_file_mark_t staged{};
     };
 
     static Row rowFromMap(const QVariantMap& map);
@@ -479,10 +483,17 @@ class ImportedFilesModel : public QAbstractListModel {
      * @p taken, at once on the calling thread: {ok, path} with @p row filled (not yet listed), else the failure.
      */
     QVariantMap publishGenerated(const QVariantMap& file, const QSet<QString>& taken, Row* row);
-    /** Remove the files of @p rows a failed batch adopt published; false when one is left (it is then journaled). */
+    /** Remove the files of @p rows a failed batch adopt published, each only while it is what was staged; false when one
+        would not go (it is then journaled). */
     bool discardPublished(const QList<Row>& rows) const;
+    /** @brief Make @p row that of the file @p staged describes: the user's own, unless it is a @p refresh. */
+    static void describeReplacement(Row* row, const QVariantMap& staged, bool refresh);
     /** @brief Take @p next, which replaced row @p row, as the library, and notify. */
     void applyReplacement(int row, QList<Row> next);
+    /* The answer for a replacement that did not go in: @p refused with the index put back as it was, when @p untouched says
+       that the file is the old one for certain. */
+    QVariantMap replacementFailed(int row, QList<Row> next, const QStringList& created, const QVariantMap& refused,
+                                  bool untouched);
     static Row newRow(const QString& path, const QString& type, int accepted, int skipped, const QVariantMap& origin);
     /** @brief A successful import's result for @p row. */
     static QVariantMap rowResult(const Row& row);

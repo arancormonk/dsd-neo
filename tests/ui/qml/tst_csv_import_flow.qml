@@ -1016,6 +1016,7 @@ Item {
                 {tag: "unavailable", result: {ok: false, error: "unavailable", detail: "No compatible file picker on this device. Install a file manager app, then try again."}, text: "No compatible file picker on this device. Install a file manager app, then try again."},
                 {tag: "save", result: {ok: false, error: "save", name: "Map.csv"}, text: "Could not save the list of imported files. Try again."},
                 {tag: "save detail", result: {ok: false, error: "save", name: "Map.csv", detail: "The file could not be replaced, and the library could not be put back as it was."}, text: "The file could not be replaced, and the library could not be put back as it was."},
+                {tag: "untold", result: {ok: false, error: "untold", name: "Map.csv", detail: "Map.csv may or may not have been replaced: look at it before you use it."}, text: "Map.csv may or may not have been replaced: look at it before you use it."},
                 {tag: "path", result: {ok: false, error: "path", name: "Map.csv"}, text: "Cannot replace this imported file."},
                 {tag: "unknown", result: {ok: false, error: "future", name: "Map.csv"}, text: "Could not import Map.csv."},
                 // The file's own size, not the size plus the store's reserve.

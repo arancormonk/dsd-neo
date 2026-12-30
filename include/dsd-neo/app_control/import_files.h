@@ -51,12 +51,22 @@ int dsd_app_imports_list(const char* dir, dsd_app_import_visit_fn visit, void* u
  */
 int dsd_app_imports_dir_create(void);
 
+/** @brief What dsd_app_import_remove() did. */
+typedef enum {
+    DSD_APP_IMPORT_ORPHAN_LEFT = -2, /**< there was no CSV, and the sidecar left without one could not be removed */
+    DSD_APP_IMPORT_KEPT = -1,        /**< the CSV could not be removed; it and its sidecar are as they were */
+    DSD_APP_IMPORT_ABSENT = 0,       /**< there was no CSV; a sidecar left without one is gone too */
+    DSD_APP_IMPORT_REMOVED = 1,      /**< both are gone */
+    DSD_APP_IMPORT_SIDECAR_LEFT = 2, /**< the CSV is gone, its sidecar "<csv path>.rr" could not be removed */
+} dsd_app_import_removal;
+
 /**
- * @brief Delete one stored import: the CSV @p csv_path and its sidecar. A sidecar path that would not fit is left
- * alone rather than shortened, since a shortened path names a different file.
- * @return 1 when the CSV was removed, 0 when it was not (also for a NULL or empty path).
+ * @brief Delete one stored import: the CSV @p csv_path, and only once that is gone its sidecar, without which the
+ * browser would not list a CSV that stayed. The log names what could not be removed. A sidecar path that would not fit
+ * is left alone rather than shortened, since a shortened path names a different file.
+ * @return As dsd_app_import_removal says; DSD_APP_IMPORT_ABSENT for a NULL or empty path.
  */
-int dsd_app_import_remove(const char* csv_path);
+dsd_app_import_removal dsd_app_import_remove(const char* csv_path);
 
 /** @brief One file of an import: @p len bytes of @p text for the CSV @p path, and the sidecar to write beside it. */
 typedef struct {
@@ -69,6 +79,16 @@ typedef struct {
 /** @brief Most files one dsd_app_import_install() takes: an import's group list and its channel map. */
 #define DSD_APP_IMPORT_INSTALL_MAX 2U
 
+/** @brief What a failed dsd_app_import_install() could not put back as it was. */
+typedef struct {
+    size_t count; /**< how many paths, CSVs and sidecars; 0: all are as they were */
+    int untold; /**< of the first: what it holds, or what @c kept holds now, is not certain. Else @c kept has what it held, or,
+                     with none, the import's own file is there and could not be removed. */
+    char path[DSD_APP_IMPORT_PATH_MAX + 4]; /**< the first of them */
+    char
+        kept[DSD_APP_IMPORT_PATH_MAX + 32]; /**< the file kept of what that path held before; "" when it held nothing */
+} dsd_app_import_left;
+
 /**
  * @brief Put an import's CSVs and their sidecars in place, all of them or none.
  *
@@ -76,13 +96,18 @@ typedef struct {
  * Windows). Then, under the managed-file lock (<dsd-neo/core/managed_file.h>), so it never lands inside the decoder's
  * check and rewrite of the same group list, what each path holds is kept aside and the new files are moved in. When
  * any step fails, every path is put back as it was: a re-import that fails leaves the import it would have replaced. A path
- * that holds anything but a regular file (a link, a folder), or that dsd_app_import_path_conflicts() with the file's
- * sidecar, is such a failure. The paths name different files.
- * @return 0 when all are in place; -1 when not, with nothing changed and no temp file left (also for a NULL @p files, a
- * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, or two of one path). Should putting a file
- * back fail too, the log names it and the copy that is kept.
+ * that holds anything but a regular file (a link, a folder), that dsd_app_import_path_conflicts() with the file's
+ * sidecar, or whose file changed since it was kept aside, is such a failure. The paths name different files.
+ *
+ * Putting back touches only what is still the installed file: the same file object, size, time and content. A file someone
+ * edited or put there meanwhile stays, and so does the kept one of what the path held before; the log and @p left name
+ * both, as they do when putting back fails.
+ * @param left Optional. Receives what a failure could not put back; zero-filled otherwise.
+ * @return 0 when all are in place; -1 when not, with nothing changed but what @p left says (also for a NULL @p files, a
+ * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, or two of one path). A temp file that
+ * could not be removed is named in the log.
  */
-int dsd_app_import_install(const dsd_app_import_file* files, size_t count);
+int dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_import_left* left);
 
 /** @brief A stored import's CSV as one read saw it: size, modification time and a digest of its bytes. */
 typedef struct {
@@ -96,7 +121,8 @@ typedef struct {
 /**
  * @brief Read what the stored CSV @p path holds now, for a later dsd_app_import_replace_checked() to compare.
  * Takes the managed-file lock for the read.
- * @return 0 on success; -1 when it is missing, no regular file or not readable whole, with @p out saying so.
+ * @return 0 on success; -1 when it is missing, no regular file, not readable whole or no longer the file at @p path once
+ * read, with @p out saying so.
  */
 int dsd_app_import_identity_read(const char* path, dsd_app_import_identity* out);
 
@@ -106,9 +132,9 @@ int dsd_app_import_identity_read(const char* path, dsd_app_import_identity* out)
  * checked there, then swapped in under the managed-file lock, as dsd_app_import_install() does.
  * @param expected What the file held when the refresh began (dsd_app_import_identity_read()), compared under the lock
  *                 just before the swap; NULL replaces whatever is there.
- * @return 0 when replaced; -1 when the staging file could not be written; -2 when it was written but did not validate;
- * -3 when the file is no longer the @p expected one (edited, replaced or removed since). The stored file is untouched in
- * every failure case.
+ * @return 0 when replaced; -1 when the staging file could not be written or moved; -2 when it was written but did not validate;
+ * -3 when the file is no longer the @p expected one (edited, replaced or removed since); -4 when the move was reported as
+ * failed and it cannot be told whether it happened. The stored file is untouched in every other failure case.
  */
 int dsd_app_import_replace_checked(const char* path, const char* text, size_t len, int is_chan,
                                    const dsd_app_import_identity* expected);
@@ -123,6 +149,20 @@ void dsd_app_import_fail_step_for_test(int n);
 
 /** @brief Install as on a file system with no hard links, by copies, while @p on is set. */
 void dsd_app_import_without_links_for_test(int on);
+
+/** @brief A moment at which dsd_app_import_stop_for_test()'s function is called, with the paths it is given. */
+typedef enum {
+    DSD_APP_IMPORT_STOP_COPYING, /**< a path's file was read for a copy, and is still open: the path, the copy */
+    DSD_APP_IMPORT_STOP_KEPT,    /**< what a path holds was kept aside: the path, the kept file */
+    DSD_APP_IMPORT_STOP_RENAME,  /**< a file is about to be renamed: its name, the new one */
+    DSD_APP_IMPORT_STOP_UNDO,    /**< a path is about to be put back: the path, the kept file or "" */
+    DSD_APP_IMPORT_STOP_READ,    /**< a file was read whole, and is still open: its path, "" */
+} dsd_app_import_stop;
+
+typedef void (*dsd_app_import_stop_fn)(dsd_app_import_stop stop, const char* from, const char* to);
+
+/** @brief Call @p fn at each dsd_app_import_stop from now on; NULL ends it. */
+void dsd_app_import_stop_for_test(dsd_app_import_stop_fn fn);
 #endif
 
 /**

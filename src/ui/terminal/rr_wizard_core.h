@@ -248,8 +248,9 @@ int rr_wizard_core_session_blocked(const RrWizardCore* w);
  *
  * The files go in together (dsd_app_import_install()). When one cannot be
  * written, a previous import of the same site is left as it was, and nothing
- * is left where there was none. A rejected apply is not such a failure: the new
- * files are good and stay.
+ * is left where there was none. A file someone changed at that moment stays as
+ * it is, beside what it replaced, and the error text names both. A rejected
+ * apply is not such a failure: the new files are good and stay.
  *
  * A plan with no file to write (a TETRA system with no usable talkgroups)
  * resolves no imports folder and no stem; it is only applied.

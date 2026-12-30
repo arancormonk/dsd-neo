@@ -90,8 +90,26 @@ dsd_stat_file_identity(const struct stat* st, dsd_file_identity_t* out) {
     return 0;
 }
 
+static void
+dsd_stat_file_object(const struct stat* st, dsd_file_object_t* out) {
+    const uint64_t inode = (uint64_t)st->st_ino;
+    out->kind = 1;
+    out->volume = (uint64_t)st->st_dev;
+    DSD_MEMCPY(out->id, &inode, sizeof inode);
+}
+
+/* The mark in @p st, as dsd_stat_file_identity() answers. */
+static int
+dsd_stat_file_mark(const struct stat* st, dsd_file_mark_t* out) {
+    if (dsd_stat_file_identity(st, &out->identity) != 0) {
+        return -1;
+    }
+    dsd_stat_file_object(st, &out->object);
+    return 0;
+}
+
 int
-dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
+dsd_path_file_mark(const char* path, dsd_file_mark_t* out) {
     if (out) {
         DSD_MEMSET(out, 0, sizeof *out);
     }
@@ -109,11 +127,11 @@ dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
         errno = err == ELOOP ? EMLINK : (err == ENOENT && !dsd_parent_is_folder(path) ? ENOTDIR : err);
         return -1;
     }
-    return dsd_stat_file_identity(&st, out);
+    return dsd_stat_file_mark(&st, out);
 }
 
 int
-dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out) {
+dsd_file_stream_mark(FILE* fp, dsd_file_mark_t* out) {
     if (out) {
         DSD_MEMSET(out, 0, sizeof *out);
     }
@@ -126,7 +144,7 @@ dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out) {
     if (fstat(fd, &st) != 0) {
         return -1;
     }
-    return dsd_stat_file_identity(&st, out);
+    return dsd_stat_file_mark(&st, out);
 }
 
 int
@@ -140,14 +158,6 @@ dsd_fd_regular_file_internal(int fd) {
         return -1;
     }
     return 0;
-}
-
-static void
-dsd_stat_file_object(const struct stat* st, dsd_file_object_t* out) {
-    const uint64_t inode = (uint64_t)st->st_ino;
-    out->kind = 1;
-    out->volume = (uint64_t)st->st_dev;
-    DSD_MEMCPY(out->id, &inode, sizeof inode);
 }
 
 int

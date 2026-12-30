@@ -2055,6 +2055,18 @@ write_staging(const QString& path, const QString& text) {
     return file.commit();
 }
 
+/** @brief What an import answers when its files were not adopted, @p adopted being importGeneratedFiles()'s result. */
+QVariantMap
+not_adopted(const QVariantMap& adopted) {
+    // A file the library could not take back is journaled; its next load removes it. One that may be there after all is
+    // named by the library's own sentence.
+    const bool untold = adopted.value(QStringLiteral("error")).toString() == QLatin1String("untold");
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("error"), untold ? QStringLiteral("untold") : QStringLiteral("import")},
+            {QStringLiteral("detail"), untold ? adopted.value(QStringLiteral("detail")) : QVariant()},
+            {QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed"))}};
+}
+
 } // namespace
 
 /*
@@ -2087,10 +2099,7 @@ RadioReferenceModel::performSiteImports(const QVariantMap& plan, const QString& 
     if (!files.isEmpty()) {
         const QVariantMap adopted = m_importedFiles->importGeneratedFiles(files);
         if (!adopted.value(QStringLiteral("ok")).toBool()) {
-            // A file the library could not take back is journaled; its next load removes it.
-            return {{QStringLiteral("ok"), false},
-                    {QStringLiteral("error"), QStringLiteral("import")},
-                    {QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed"))}};
+            return not_adopted(adopted);
         }
         paths = adopted.value(QStringLiteral("paths")).toStringList();
     }
@@ -2237,9 +2246,7 @@ RadioReferenceModel::performImport(const QVariantMap& plan, const QString& syste
     if (!files.isEmpty()) {
         const QVariantMap adopted = m_importedFiles->importGeneratedFiles(files);
         if (!adopted.value(QStringLiteral("ok")).toBool()) {
-            result.insert(QStringLiteral("error"), QStringLiteral("import"));
-            result.insert(QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed")));
-            return result;
+            return not_adopted(adopted);
         }
         const QStringList paths = adopted.value(QStringLiteral("paths")).toStringList();
         for (qsizetype i = 0; i < keys.size(); i++) {
@@ -2513,6 +2520,8 @@ RadioReferenceModel::completeRefresh() {
     QFile::remove(path);
     if (result.value(QStringLiteral("error")).toString() == QLatin1String("changed")) {
         setError(ConfigError, tr("The file changed while it was refreshing, so it was left as it is."));
+    } else if (result.value(QStringLiteral("error")).toString() == QLatin1String("untold")) {
+        setError(ParseError, result.value(QStringLiteral("detail")).toString());
     } else if (!result.value(QStringLiteral("ok")).toBool()) {
         setError(ParseError, tr("The refreshed file could not be read back, so the stored copy was kept."));
     }
