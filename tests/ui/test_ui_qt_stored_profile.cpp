@@ -27,6 +27,7 @@
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
+#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -55,6 +56,8 @@
 #include "../test_support/qt_test_paths.h"
 #include "command_bridge.h"
 #include "decryption_profiles_model.h"
+#include "json_store.h"
+#include "known_answers.h"
 #include "session_args.h"
 #include "session_input_qt.h"
 #include "stored_record_cases.h"
@@ -63,6 +66,8 @@ namespace {
 
 int g_submissions = 0;
 dsd_app_decryption_payload g_payload;
+/* What the window has given since the last part of the test. */
+QStringList g_answers;
 
 } // namespace
 
@@ -135,6 +140,52 @@ configuration(const Loaded& loaded, const QString& uid) {
     return loaded.window.configuration(uid, &error);
 }
 
+/* The files a profile can name. */
+struct KeyFiles {
+    QTemporaryDir folder;
+
+    QString
+    path(const char* name) const {
+        return folder.filePath(QString::fromUtf8(name));
+    }
+
+    bool
+    write(const char* name, const QByteArray& text) const {
+        QFile file(path(name));
+        return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+    }
+};
+
+/* @p facts on one line. */
+QString
+line_of(const Facts& facts) {
+    QStringList words;
+    for (auto fact = facts.cbegin(); fact != facts.cend(); ++fact) {
+        words << fact.key() + QLatin1Char('=') + fact.value();
+    }
+    return words.join(QLatin1Char(' '));
+}
+
+/* @p text with the folders of this run, and the ids it made up, by a name of their own. */
+QString
+told(const KeyFiles& files, QString text) {
+    static const QRegularExpression made_up(QStringLiteral("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"));
+    text.replace(files.folder.path(), QLatin1String("<files>"));
+    text.replace(dsd_qt::json_store_root(), QLatin1String("<data>"));
+    return text.replace(made_up, QLatin1String("<uuid>"));
+}
+
+/* Holds what the window has given to @p checksum. */
+void
+expect_known(const char* part, const KeyFiles& files, const char* checksum) {
+    QStringList answers;
+    for (const QString& answer : g_answers) {
+        answers << told(files, answer);
+    }
+    known_answers::expect_answers(part, answers, checksum);
+    g_answers.clear();
+}
+
 /* ---- A running session ---- */
 
 Facts
@@ -193,6 +244,7 @@ check_live(const Loaded& loaded, dsd_qt::CommandBridge* bridge, const QString& u
     const QVariantMap result = bridge->applyDecryptionProfile(uid, DSD_APP_KEY_SCOPE_DEFAULTS,
                                                               {{QStringLiteral("session"), QStringLiteral("77")}});
     const QString error = result.value(QStringLiteral("error")).toString();
+    g_answers << QStringLiteral("live ") + (g_submissions == 0 ? error : line_of(payload_facts()));
     EXPECT(error == expected, "a running session's refusal",
            place(loaded, uid) + QStringLiteral(": \"%1\" against the window's \"%2\"").arg(expected, error));
     if (refusal == ProfileRefusal::None && !vendor) {
@@ -246,6 +298,9 @@ check_start(Loaded& loaded, const QVariantMap& base, const QString& uid) {
     dsd_qt::SessionArgsError error = dsd_qt::SessionArgsError::None;
     QString profile_error;
     const QStringList window_args = builder.startCandidate(system, QString(), &error, &profile_error);
+
+    g_answers << QStringLiteral("start %1 ").arg(static_cast<int>(error))
+                     + (profile_error.isEmpty() ? known_answers::line_of(window_args) : profile_error);
 
     SystemInput ours = dsd_qt::system_input(base);
     const ProfileRefusal refusal = dsd_library::use_profile(loaded.ours, dsd_qt::to_text(uid), &ours);
@@ -303,6 +358,7 @@ check_entries(const Loaded& loaded, QVariantMap base, const QString& own, const 
         }
         QVariantMap chosen = entry;
         chosen.insert(QStringLiteral("decryptionConfiguration"), configuration(loaded, uid));
+        g_answers << QStringLiteral("entry ") + line_of(input_facts(entry_system(chosen, system)));
         expect_same_at(__LINE__, input_facts(ours), input_facts(entry_system(chosen, system)),
                        "an entry with a profile", place(loaded, uid));
     }
@@ -359,22 +415,6 @@ json_text(const QString& text) {
     const QByteArray list = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
     return list.mid(1, list.size() - 2);
 }
-
-/* The files a profile can name. */
-struct KeyFiles {
-    QTemporaryDir folder;
-
-    QString
-    path(const char* name) const {
-        return folder.filePath(QString::fromUtf8(name));
-    }
-
-    bool
-    write(const char* name, const QByteArray& text) const {
-        QFile file(path(name));
-        return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
-    }
-};
 
 /* Collects definitions as a restored setup has them: without a compiled form. */
 class Definitions {
@@ -488,6 +528,114 @@ add_vendor(const char* protocol, const KeyFiles& files, Definitions* out) {
               {QStringLiteral("vendorCsvPath"), files.path("vertex.csv")}});
 }
 
+/* What a start on a DMR system and a running session get of each DMR profile of check_compiled_profiles(), in full. */
+const char* const kUses[] = {
+    "[start] --dmr-tg-key-clear --no-decryption-keys --no-force-key --key-profile-ref <uuid> [end] | dec=\"\" fields=7 "
+    "force=0 hex=\"\" map=\"\" profile=\"<uuid>\" source=0 type=-1 value=\"\"",
+    "[start] -K <data>/decryption/profile-12/<uuid>.hex.csv --dmr-tg-key-clear -4 --key-profile-ref <uuid> [end] | "
+    "dec=\"\" fields=7 force=1 hex=\"<data>/decryption/profile-12/<uuid>.hex.csv\" map=\"\" profile=\"<uuid>\" "
+    "source=1 type=-1 value=\"\"",
+    "[start] -k <data>/decryption/profile-13/<uuid>.dec.csv --dmr-tg-key-clear --dmr-force-algid 21 --key-profile-ref "
+    "<uuid> [end] | dec=\"<data>/decryption/profile-13/<uuid>.dec.csv\" fields=7 force=33 hex=\"\" map=\"\" "
+    "profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] -K <data>/decryption/profile-14/<uuid>.hex.csv -k <data>/decryption/profile-14/<uuid>.dec.csv "
+    "--dmr-tg-key-clear --dmr-force-algid ff --key-profile-ref <uuid> [end] | "
+    "dec=\"<data>/decryption/profile-14/<uuid>.dec.csv\" fields=7 force=255 "
+    "hex=\"<data>/decryption/profile-14/<uuid>.hex.csv\" map=\"\" profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] -K <data>/decryption/profile-15/<uuid>.hex.csv --dmr-tg-key-clear --key-profile-ref <uuid> [end] | "
+    "dec=\"\" fields=3 force=none hex=\"<data>/decryption/profile-15/<uuid>.hex.csv\" map=\"\" profile=\"<uuid>\" "
+    "source=1 type=-1 value=\"\"",
+    "[start] -K <data>/decryption/profile-16/<uuid>.hex.csv --dmr-tg-key-clear --no-force-key --key-profile-ref <uuid> "
+    "[end] | dec=\"\" fields=7 force=0 hex=\"<data>/decryption/profile-16/<uuid>.hex.csv\" map=\"\" profile=\"<uuid>\" "
+    "source=1 type=-1 value=\"\"",
+    "[start] -K <data>/decryption/profile-17/<uuid>.hex.csv --dmr-tg-key-clear -4 --key-profile-ref <uuid> [end] | "
+    "dec=\"\" fields=7 force=1 hex=\"<data>/decryption/profile-17/<uuid>.hex.csv\" map=\"\" profile=\"<uuid>\" "
+    "source=1 type=-1 value=\"\"",
+    "[start] -k <data>/decryption/profile-18/<uuid>.dec.csv --dmr-tg-key-clear --dmr-force-algid 21 --key-profile-ref "
+    "<uuid> [end] | dec=\"<data>/decryption/profile-18/<uuid>.dec.csv\" fields=7 force=33 hex=\"\" map=\"\" "
+    "profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] -K <data>/decryption/profile-19/<uuid>.hex.csv -k <data>/decryption/profile-19/<uuid>.dec.csv "
+    "--dmr-tg-key-clear --dmr-force-algid ff --key-profile-ref <uuid> [end] | "
+    "dec=\"<data>/decryption/profile-19/<uuid>.dec.csv\" fields=7 force=255 "
+    "hex=\"<data>/decryption/profile-19/<uuid>.hex.csv\" map=\"\" profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] --dmr-tg-key-clear -b 12 --key-profile-ref <uuid> [end] | dec=\"\" fields=3 force=none hex=\"\" map=\"\" "
+    "profile=\"<uuid>\" source=2 type=0 value=\"12\"",
+    "[start] --dmr-tg-key-clear --no-force-key -b 012 --key-profile-ref <uuid> [end] | dec=\"\" fields=7 force=0 "
+    "hex=\"\" map=\"\" profile=\"<uuid>\" source=2 type=0 value=\"012\"",
+    "[start] --dmr-tg-key-clear -4 -1 0A0A0B0B0C --key-profile-ref <uuid> [end] | dec=\"\" fields=7 force=1 hex=\"\" "
+    "map=\"\" profile=\"<uuid>\" source=2 type=2 value=\"0A0A0B0B0C\"",
+    "[start] --dmr-tg-key-clear --dmr-force-algid 21 -1 0A0A0B0B0C --key-profile-ref <uuid> [end] | dec=\"\" fields=7 "
+    "force=33 hex=\"\" map=\"\" profile=\"<uuid>\" source=2 type=2 value=\"0A0A0B0B0C\"",
+    "[start] --dmr-tg-key-clear --dmr-force-algid ff -H 0A0A0B0B0C --key-profile-ref <uuid> [end] | dec=\"\" fields=7 "
+    "force=255 hex=\"\" map=\"\" profile=\"<uuid>\" source=2 type=1 value=\"0A0A0B0B0C\"",
+    "[start] --dmr-tg-key-clear -H 0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D --key-profile-ref "
+    "<uuid> [end] | dec=\"\" fields=3 force=none hex=\"\" map=\"\" profile=\"<uuid>\" source=2 type=1 "
+    "value=\"0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D\"",
+    "[start] -k <files>/dec.csv --dmr-tg-key-clear --no-force-key --key-profile-ref <uuid> [end] | "
+    "dec=\"<files>/dec.csv\" fields=7 force=0 hex=\"\" map=\"\" profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] -K <files>/hex.csv --dmr-tg-key-clear -4 --key-profile-ref <uuid> [end] | dec=\"\" fields=7 force=1 "
+    "hex=\"<files>/hex.csv\" map=\"\" profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] --dmr-tg-key-clear --dmr-force-algid ff -2 0A0B --key-profile-ref <uuid> [end] | Vendor keystream "
+    "profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear -! 0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D --key-profile-ref <uuid> [end] | Vendor keystream "
+    "profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear --no-force-key -5 \"0A0A0B0B0C0C0D0D 0A0A0B0B0C0C0D0D\" --key-profile-ref <uuid> [end] "
+    "| Vendor keystream profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear -4 -@ 0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D "
+    "--key-profile-ref <uuid> [end] | Vendor keystream profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear --dmr-force-algid 21 --dmr-baofeng-pc5 0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D "
+    "--key-profile-ref <uuid> [end] | Vendor keystream profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear --dmr-force-algid ff --dmr-csi-ee72 0A0A0B0B0C0C0D0D0A --key-profile-ref <uuid> [end] "
+    "| Vendor keystream profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear -9 1234 --key-profile-ref <uuid> [end] | Vendor keystream profiles require Stop and a "
+    "new standalone session.",
+    "[start] --dmr-tg-key-clear --no-force-key -A 0A0B --key-profile-ref <uuid> [end] | Vendor keystream profiles "
+    "require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-clear -4 -S 8:F0:2:3 --key-profile-ref <uuid> [end] | Vendor keystream profiles require Stop "
+    "and a new standalone session.",
+    "[start] --dmr-tg-key-clear --dmr-force-algid 21 --dmr-vertex-ks-csv <files>/vertex.csv --key-profile-ref <uuid> "
+    "[end] | Vendor keystream profiles require Stop and a new standalone session.",
+    "[start] --dmr-tg-key-csv <data>/decryption/profile-124/<uuid>.map.csv --no-decryption-keys --dmr-force-algid ff "
+    "--key-profile-ref <uuid> [end] | dec=\"\" fields=7 force=255 hex=\"\" "
+    "map=\"<data>/decryption/profile-124/<uuid>.map.csv\" profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] --dmr-tg-key-csv <files>/map.csv --no-decryption-keys --key-profile-ref <uuid> [end] | dec=\"\" fields=3 "
+    "force=none hex=\"\" map=\"<files>/map.csv\" profile=\"<uuid>\" source=1 type=-1 value=\"\"",
+    "[start] -K <files>/hex.csv --dmr-tg-key-csv <files>/map.csv --no-force-key --key-profile-ref <uuid> [end] | "
+    "dec=\"\" fields=7 force=0 hex=\"<files>/hex.csv\" map=\"<files>/map.csv\" profile=\"<uuid>\" source=1 type=-1 "
+    "value=\"\""};
+
+void
+check_known_uses(const KeyFiles& files, const Definitions& all) {
+    DecryptionProfilesModel window; // over the file that check_file() left
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    dsd_qt::CommandBridge bridge;
+    bridge.setDecryptionProfiles(&window);
+    builder.setDecryptionProfiles(&window);
+    QStringList answers;
+    for (const QString& uid : all.uids()) {
+        if (window.get(uid).value(QStringLiteral("protocol")).toString() != QLatin1String("dmr")) {
+            continue;
+        }
+        g_submissions = 0;
+        const QVariantMap live = bridge.applyDecryptionProfile(uid, DSD_APP_KEY_SCOPE_DEFAULTS,
+                                                               {{QStringLiteral("session"), QStringLiteral("77")}});
+        QVariantMap system = systems().at(2); // the DMR one
+        system.insert(QStringLiteral("decryptionProfileUid"), uid);
+        dsd_qt::SessionArgsError error = dsd_qt::SessionArgsError::None;
+        QString profile_error;
+        const QStringList args = builder.startCandidate(system, QString(), &error, &profile_error);
+        EXPECT(error == dsd_qt::SessionArgsError::None && profile_error.isEmpty(), "a start with a profile", uid);
+        QString answer = known_answers::line_of(args) + QStringLiteral(" | ");
+        answer.replace(QLatin1String("--frontend none -i rtl:0:851.0125M:30:0:48:0:2 --squelch-analog-default noise+10 "
+                                     "-o pulse"),
+                       QLatin1String("[start]"));
+        answer.replace(QLatin1String("-fs --tg-lockout-persist --enc-lockout -t 2.0"), QLatin1String("[end]"));
+        answer += g_submissions == 0 ? live.value(QStringLiteral("error")).toString() : line_of(payload_facts());
+        answers << told(files, answer);
+    }
+    known_answers::expect_table("uses", answers, kUses);
+}
+
 void
 check_compiled_profiles(const KeyFiles& files) {
     write_store(kFile, "[]");
@@ -516,6 +664,8 @@ check_compiled_profiles(const KeyFiles& files) {
     all.add("p25", "automatic", {});
 
     const std::vector<ProfileRefusal> refusals = check_file("compiled by the window", all.text(), all.uids());
+    expect_known("profiles that the window compiles", files, "3381135a36d41e81");
+    check_known_uses(files, all);
     EXPECT(refusals.size() > 80, "many kinds of profile");
     for (std::size_t i = 0; i < refusals.size(); ++i) {
         EXPECT(refusals[i] == ProfileRefusal::None, "a profile that is right can be used",
@@ -854,9 +1004,13 @@ main(int argc, char** argv) {
            "the key files");
     check_compiled_profiles(files);
     check_refusals(files);
+    expect_known("refused profiles", files, "92f4b5df153efe62");
     check_key_files(files);
+    g_answers.clear(); // which files can be read is the platform's to say, and is expected there
     check_key_format();
+    expect_known("the format of a key file", files, "cadafa502d2bbac7");
     check_generated(files);
+    expect_known("generated profiles", files, "59ebc2c016353589");
     check_known_differences();
-    return failures() == 0 ? 0 : 1;
+    return failures() + known_answers::failures() == 0 ? 0 : 1;
 }

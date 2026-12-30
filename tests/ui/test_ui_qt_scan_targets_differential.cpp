@@ -49,6 +49,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 
+#include "known_answers.h"
 #include "scan_list_targets.h"
 #include "scan_protocol_catalog.h"
 #include "session_input_qt.h"
@@ -64,6 +65,8 @@ QSet<int> g_sentences;
 /* How many lists were compared, and how many of them had a file. */
 int g_compared = 0;
 int g_written = 0;
+/* What the window has given since the last test. */
+QStringList g_answers;
 
 /* @p text with each character that does not print as its number. */
 QByteArray
@@ -131,6 +134,25 @@ live_tetra(const ScanCase& scan) {
     });
 }
 
+/* Everything @p live says on one line, a line feed as "|". */
+QString
+answer_of(const dsd_qt::ScanListTargets& live) {
+    const QString warnings =
+        live.warnings.isEmpty() ? QString() : QStringLiteral(" / warns ") + known_answers::line_of(live.warnings);
+    if (!live.ok) {
+        return live.error + warnings;
+    }
+    const QString file = QString::fromUtf8(live.csv);
+    QString line =
+        file.mid(file.indexOf(QLatin1Char('\n')) + 1).replace(QLatin1Char('\n'), QLatin1Char('|')) + warnings;
+    line += QStringLiteral(" / files ") + known_answers::line_of(live.paths);
+    line += QStringLiteral(" / first ") + live.firstFreqMhz + QStringLiteral(" of");
+    for (const quint32 hz : live.targetHz) {
+        line += QLatin1Char(' ') + QString::number(hz);
+    }
+    return line;
+}
+
 /* The first thing in which two results that have a file differ; empty for none. */
 QString
 file_difference(const dsd_qt::ScanListTargets& live, const dsd_session::BuiltScanTargets& next) {
@@ -155,6 +177,7 @@ difference(const ScanCase& scan) {
     const dsd_session::ScanTargetsInput input = dsd_qt::scan_targets_input(scan.list, scan.systems);
     const dsd_session::BuiltScanTargets next = dsd_session::build_scan_targets(input);
     ++g_compared;
+    g_answers << answer_of(live);
 
     if (dsd_qt::scan_list_settings_error(scan.list)
         != QString::fromUtf8(dsd_session::message_source(dsd_session::scan_list_error(input)))) {
@@ -584,6 +607,11 @@ compare_width_options(const QString& options) {
         const auto next = dsd_session::analog_width_options(to_text(options), kind, &next_words);
         expect(static_cast<std::size_t>(live_words) == next_words, __LINE__, subject);
         expect(static_cast<std::size_t>(live.size()) == next.size(), __LINE__, subject);
+        QString answer = QString::number(live_words) + QLatin1Char(':');
+        for (const auto& found : live) {
+            answer += QStringLiteral(" %1 in %2").arg(found.hz).arg(found.tokens);
+        }
+        g_answers << answer + QStringLiteral(" -> %1").arg(dsd_qt::scan_list_saved_system_width_hz(options, kind));
         for (std::size_t i = 0; i < next.size(); ++i) {
             const auto& own = live.at(static_cast<qsizetype>(i));
             expect(own.hz == next[i].hz && static_cast<std::size_t>(own.tokens) == next[i].words, __LINE__, subject);
@@ -753,7 +781,7 @@ typed_values() {
             300U,
             4294967596LL,
             std::numeric_limits<qulonglong>::max(),
-            0.4,
+            0.6, // not 0.4, which one Qt version takes for "no" and another for "yes"
             1.0,
             155.5,
             155.5F,
@@ -863,6 +891,11 @@ same_protocol(const dsd_qt::ScanProtocol* live, const dsd_session::ScanProtocol*
     }
 }
 
+QString
+name_of(const dsd_qt::ScanProtocol* protocol) {
+    return protocol == nullptr ? QStringLiteral("-") : QString::fromLatin1(protocol->id);
+}
+
 void
 compare_questions(const QString& text) {
     const dsd_session::Text asked = to_text(text);
@@ -871,6 +904,10 @@ compare_questions(const QString& text) {
     same_protocol(dsd_qt::scan_protocol_for_flag(text), dsd_session::scan_protocol_for_flag(asked), subject);
     same_protocol(dsd_qt::scan_protocol_for_type(text), dsd_session::scan_protocol_for_type(asked), subject);
     same_protocol(dsd_qt::scan_protocol_for_mode(text), dsd_session::scan_protocol_for_mode(asked), subject);
+    g_answers << QStringList{name_of(dsd_qt::scan_protocol_by_id(text)), name_of(dsd_qt::scan_protocol_for_flag(text)),
+                             name_of(dsd_qt::scan_protocol_for_type(text)),
+                             name_of(dsd_qt::scan_protocol_for_mode(text))}
+                     .join(QLatin1Char(' '));
 }
 
 void
@@ -1134,25 +1171,115 @@ test_random_lists() {
     expect(g_written - written > 1200 && g_written - written < 4800, __LINE__, share);
 }
 
+/* ---- In full ---- */
+
+/* What each of rule_changes() gives on a P25 system alone, in the same order. */
+const char* const kAlone[] = {
+    "Choose RTL USB, Airspy or RTL-TCP for the scan list.",
+    "Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "CSV paths cannot contain comma, quote, CR or LF.",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",| / files /lists/g.csv /lists/s.csv / first 155.5 of 155500000",
+    "Enable at least one scan-list entry.",
+    "Choose a saved system or a frequency entry.",
+    "A saved system in this list no longer exists.",
+    "Site %1: This decode mode cannot be used in a scan list.",
+    "a1,p25-conventional,155500000,,,,,,,,cqpsk,,\"Site %1\",-^| / files  / first 155.5 of 155500000",
+    "Site %1: This saved system has standalone Extra arguments. Remove them to use it in a manual list, or import a "
+    "target CSV with supported switches in its options column.",
+    "Site %1: This saved system has standalone Extra arguments. Remove them to use it in a manual list, or import a "
+    "target CSV with supported switches in its options column.",
+    "Site %1: This saved system has standalone Extra arguments. Remove them to use it in a manual list, or import a "
+    "target CSV with supported switches in its options column.",
+    "Site %1: This saved system has invalid Radio settings.",
+    "a1,p25-conventional,155500000,,,,,,,,gfsk,,\"Site %1\",| / files  / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",--squelch -60| / warns \"Site %1: the saved squelch level runs "
+    "as -60 dB in the scan list.\" / files  / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",--squelch off| / files  / first 155.5 of 155500000",
+    "a1,p25-trunk,155500000,,,,,,,,,,\"Site %1\",| / files  / first 155.5 of 155500000",
+    "Site %1: Enter a valid frequency in MHz.",
+    "Site %1: Entry IDs must be unique letters, digits, underscores or hyphens (1..63).",
+    "Site %1: remove the channel map or use a trunked type",
+    "Site %1: A P25 band plan requires a P25 trunked type.",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",-G \"-g h.csv\"| / files \"-g h.csv\" / first 155.5 of "
+    "155500000",
+    "Site %1: CSV paths cannot contain comma, quote, CR or LF.",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",| / warns \"Site %1: the list's source aliases replace this "
+    "system's source aliases.\" / files  / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",--key-profile-ref ref-1| / files  / first 155.5 of 155500000",
+    "Site %1: Vendor keystream profiles require a standalone session; scan restoration is unavailable.",
+    "Site %1: P25 entries take no Motorola Basic Privacy key, only a Hytera / AES or RC4 / DES key. Choose another key "
+    "type for this saved system or its decryption profile.",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",-H "
+    "0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D| / files  / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",-1 0A0A0B| / files  / first 155.5 of 155500000",
+    "Site %1: P25 entries take no scrambler key, only a Hytera / AES or RC4 / DES key. Choose another key type for "
+    "this saved system or its decryption profile.",
+    "Site %1: This key type cannot be scoped in a scan list.",
+    "Site %1: Invalid direct key shape for the selected type.",
+    "a1,p25-conventional,155500000,,,,,,/files/k.csv,,,,\"Site %1\",| / files /files/k.csv / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",-K \"/files/h.csv\"| / files /files/h.csv / first 155.5 of "
+    "155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",-k \"/files/d.csv\"| / files /files/d.csv / first 155.5 of "
+    "155500000",
+    "Site %1: P25 entries take no DMR talkgroup key map. Remove it from this saved system's decryption profile.",
+    "Site %1: P25 entries take no forcing. Change the Force key setting of this saved system or its decryption "
+    "profile.",
+    "Site %1: P25 entries take no forcing. Change the Force key setting of this saved system or its decryption "
+    "profile.",
+    "Site %1: Choose force key mode 0, 1, or 2.",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",--no-force-key| / files  / first 155.5 of 155500000",
+    "Site %1: P25 entries take no forcing. Change the Force key setting of this saved system or its decryption "
+    "profile.",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",--no-decryption-keys| / files  / first 155.5 of 155500000",
+    "Site %1: Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "a1,p25-conventional,155500000,,2500,900,,,,,,,\"Site %1\",| / files  / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,gfsk,,\"Site %1\",| / files  / first 155.5 of 155500000",
+    "Site %1: Choose c4fm, cqpsk or gfsk modulation.",
+    "Site %1: Gain must be 0..49 dB, or -1 to inherit.",
+    "a1,p25-conventional,155500000,,,,,,,,,0,\"Site %1\",| / files  / first 155.5 of 155500000",
+    "Site %1: Gain must be 0..49 dB, or -1 to inherit.",
+    "a1,p25-conventional,155500000,,,,,,,,,49,\"Site %1\",| / files  / first 155.5 of 155500000",
+    "a1,p25-conventional,155500000,,,,,,,,,,\"Site %1\",--no-decryption-keys| / files  / first 155.5 of 155500000"};
+
+void
+test_known_rules() {
+    QStringList answers;
+    for (const Change& change : rule_changes()) {
+        const ScanCase scan = scan_of(change);
+        answers << answer_of(dsd_qt::scan_list_targets(scan.list, scan.systems));
+    }
+    known_answers::expect_table("a rule alone", answers, kAlone);
+}
+
+/* Runs @p test, whose answers have the checksum @p checksum. */
+void
+run(const char* name, void (*test)(), const char* checksum) {
+    g_answers.clear();
+    test();
+    known_answers::expect_answers(name, g_answers, checksum);
+}
+
 } // namespace
 
 int
 main() {
-    test_table();
-    test_units_of_names();
-    test_rules_alone_and_in_pairs();
-    test_texts();
-    test_numbers();
-    test_modes_and_radio_settings();
-    test_analog_widths();
-    test_keys();
-    test_several_entries();
-    test_every_field_of_every_type();
+    test_known_rules();
+    run("the table", test_table, "ab04213e7b7c639c");
+    run("units of names", test_units_of_names, "605e72eacbaba535");
+    run("rules in pairs", test_rules_alone_and_in_pairs, "790c2a8cfb4f773a");
+    run("texts", test_texts, "9a53deabf8974bfb");
+    run("numbers", test_numbers, "98ab853523b05799");
+    run("modes and radio settings", test_modes_and_radio_settings, "2fed46ea3f11f969");
+    run("analog widths", test_analog_widths, "c1f6d4384d08a9d6");
+    run("keys", test_keys, "9ea219ed6c4c6712");
+    run("several entries", test_several_entries, "5a76ab7f205d25bb");
+    run("types", test_every_field_of_every_type, "5a13b130ca7b07d7");
     for (int id = static_cast<int>(MessageId::TargetSystemMissing); id <= static_cast<int>(MessageId::ScanListEmpty);
          ++id) {
         expect(g_sentences.contains(id), __LINE__, QStringLiteral("sentence %1 was never given").arg(id));
     }
-    test_random_lists();
+    run("random lists", test_random_lists, "80d79213068eb048");
     (void)std::printf("%d scan lists compared, %d of them written\n", g_compared, g_written);
-    return 0;
+    return known_answers::failures() == 0 ? 0 : 1;
 }
