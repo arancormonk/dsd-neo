@@ -978,7 +978,7 @@ delete_with(const char* group, const char* chan, const char* stuck, const char* 
 static void
 test_delete_says_what_stayed(void) {
     char group[DSD_TEST_PATH_MAX];
-    char chan[DSD_TEST_PATH_MAX];
+    static char chan[DSD_TEST_PATH_MAX]; /* g_gone_meanwhile names it */
     char group_side[DSD_TEST_PATH_MAX + 8];
     char chan_side[DSD_TEST_PATH_MAX + 8];
     assert(dsd_test_path_join(group, sizeof group, g_imports, "Sys group.csv") == 0);

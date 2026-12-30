@@ -119,11 +119,12 @@ dsd_test_fs_keeps_modes(const char* dir) {
 #endif
     assert(dsd_test_path_join(path, sizeof path, dir, "probe") == 0);
     assert(mkdir(path, 0700) == 0);
-    assert(stat(path, &narrow) == 0);
-    const int changed = chmod(path, 0755) == 0;
+    const int fd = open(path, O_RDONLY | O_DIRECTORY);
+    assert(fd >= 0 && fstat(fd, &narrow) == 0);
+    const int changed = fchmod(fd, 0755) == 0;
     assert(changed || dsd_test_errno_is_unsupported(errno));
-    assert(stat(path, &wide) == 0);
-    assert(rmdir(path) == 0);
+    assert(fstat(fd, &wide) == 0);
+    assert(close(fd) == 0 && rmdir(path) == 0);
     return changed && narrow.st_uid == geteuid() && (narrow.st_mode & 0777) == 0700 && (wide.st_mode & 0777) == 0755;
 }
 

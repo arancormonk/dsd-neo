@@ -926,7 +926,8 @@ test_table() {
     for (const char* flag : {"-f1", "-f2", "-mq", "-^", "-ft -^", "-mq -^", "-^ -ft", "-^ -mq", "-^ -^", "-ft -mq"}) {
         names << QString::fromLatin1(flag);
     }
-    for (std::size_t i = 0; i < live.size() && i < next.size(); ++i) {
+    const std::size_t rows = std::min<std::size_t>(live.size(), next.size());
+    for (std::size_t i = 0; i < rows; ++i) {
         same_row(live[i], next[i]);
         for (const char* text :
              {live[i].id, live[i].label, live[i].decodeFlag, live[i].typePrefix, live[i].scanClass}) {

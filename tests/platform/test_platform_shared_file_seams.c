@@ -18,6 +18,7 @@
 #include <dsd-neo/platform/private_dir.h>
 #include <dsd-neo/platform/timing.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -246,8 +247,16 @@ test_lock_thrown_away(void) {
 static unsigned
 mode_of(const char* path) {
     struct stat st;
-    assert(lstat(path, &st) == 0);
+    const int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    assert(fd >= 0 && fstat(fd, &st) == 0 && close(fd) == 0);
     return (unsigned)(st.st_mode & 0777);
+}
+
+/* Let everybody into the folder @p path, behind the seam's back. */
+static void
+open_to_all(const char* path) {
+    const int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    assert(fd >= 0 && real_fchmod(fd, 0755) == 0 && close(fd) == 0);
 }
 
 /* FAT and exFAT: there is nothing to set, and nothing is. */
@@ -268,7 +277,8 @@ test_private_folder(void) {
         g_result = dsd_test_not_checked("private folders: this file system keeps no modes");
         return;
     }
-    assert(mkdir(home, 0700) == 0 && chmod(home, 0755) == 0);
+    assert(mkdir(home, 0700) == 0);
+    open_to_all(home);
     const int free_fd = next_descriptor();
     expect_no_permissions(home, 0x4D44UL);
     expect_no_permissions(home, 0x2011BAB0UL);
@@ -285,7 +295,7 @@ test_private_folder(void) {
     g_other_user = 0;
 
     g_fchmod_gives_away = 1;
-    assert(chmod(home, 0755) == 0);
+    open_to_all(home);
     errno = 0;
     assert(dsd_private_dir(home) == -1 && errno == EPERM); /* everything is asked again after the last change */
     g_fchmod_gives_away = 0;

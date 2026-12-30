@@ -678,7 +678,7 @@ check_settings() {
     Facts facts_before;
     for (int i = 0; i < 300; ++i) {
         QByteArray text = record_text(random, settings_fields(), QByteArray());
-        if (i % 2 == 1) {
+        if (i % 2 != 0) {
             QVariantMap changed = map_of(before);
             changed.insert(edit_of(random, settings_fields()));
             text = QJsonDocument(QJsonObject::fromVariantMap(changed)).toJson(QJsonDocument::Compact);
