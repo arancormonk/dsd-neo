@@ -336,12 +336,18 @@ try_once(Loaded* loaded, std::uint64_t deadline_ns, Change* change) {
         adopt(loaded->dir, now, loaded);
         return Attempt::Outdated;
     }
+    if (change->condition && !change->condition(&change->saved)) {
+        return Attempt::Answered;
+    }
     if (!keep_damaged(now, staged, *loaded, &change->saved.kept_as)) {
         change->saved = answer(Status::Failed);
         return Attempt::Answered;
     }
     /* The record and what was kept are named also when nobody can tell. */
     change->saved.status = put(&staged, dsd_managed_is_decoding() != 0 ? 0 : deadline_ns, loaded);
+    if (change->saved.status == Status::Ok && change->finish && !change->finish()) {
+        change->saved.status = Status::Failed;
+    }
     return Attempt::Answered;
 }
 
@@ -419,7 +425,7 @@ commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const
         } else {
             change.saved.status = Status::OtherLibrary;
         }
-        if (!change.writes.empty()) {
+        if (!change.writes.empty() || change.finish) {
             if (try_once(loaded, deadline_ns, &change) == Attempt::Outdated) {
                 status = after_outdated(*loaded, deadline_ns);
                 continue;

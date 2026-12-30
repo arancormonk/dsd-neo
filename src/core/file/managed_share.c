@@ -452,12 +452,9 @@ managed_lease_read(const char* path, size_t* size) {
     return text;
 }
 
-/* Whether the lease of the program in slot @p number names one of @p targets, saying who that is. */
+/* Whether the lease @p text, for free(), names one of @p targets, saying whose it is. NULL is one nobody can read. */
 static int
-managed_lease_names(int number, const managed_target* targets, size_t count) {
-    char path[MANAGED_PATH_MAX];
-    size_t size = 0;
-    char* text = managed_lease_path(path, number) == 0 ? managed_lease_read(path, &size) : NULL;
+managed_lease_text_names(char* text, size_t size, const managed_target* targets, size_t count) {
     if (text == NULL) {
         DSD_SNPRINTF(t_refusal, sizeof t_refusal, "in use by another program");
         return 1;
@@ -478,6 +475,15 @@ managed_lease_names(int number, const managed_target* targets, size_t count) {
     }
     free(text);
     return named;
+}
+
+/* The same for the lease of the program in slot @p number. */
+static int
+managed_lease_names(int number, const managed_target* targets, size_t count) {
+    char path[MANAGED_PATH_MAX];
+    size_t size = 0;
+    char* text = managed_lease_path(path, number) == 0 ? managed_lease_read(path, &size) : NULL;
+    return managed_lease_text_names(text, size, targets, count);
 }
 
 /* Whether another program uses one of @p targets, or may; with none, whether another one runs. With the lock between the
@@ -724,6 +730,47 @@ managed_lease_text(size_t* size) {
     }
     *size = need;
     return text;
+}
+
+int
+dsd_managed_in_use(const char* const* paths, size_t count) {
+    t_refusal[0] = '\0';
+    if (s_mode == DSD_MANAGED_UNSHARED) {
+        return 0;
+    }
+    managed_target* targets = NULL;
+    size_t managed = 0;
+    if (managed_targets_of(paths, count, AS_WRITTEN, &targets, &managed) != 0) {
+        errno = ENOMEM;
+        (void)managed_refuse(DSD_MANAGED_REFUSED);
+        return 1;
+    }
+    int used = managed_forbidden(targets, managed);
+    if (!used && managed > 0U) {
+        size_t size = 0;
+        dsd_mutex_lock(&s_mu);
+        char* own = managed_lease_text(&size);
+        dsd_mutex_unlock(&s_mu);
+        used = managed_lease_text_names(own, size, targets, managed) || managed_used_by_others(targets, managed);
+    }
+    free(targets);
+    return used;
+}
+
+dsd_managed_place
+dsd_managed_place_of(const char* path, int opened) {
+    managed_target target;
+    if (s_mode == DSD_MANAGED_UNSHARED || !managed_target_of(path, opened ? AS_OPENED : AS_WRITTEN, &target)) {
+        return DSD_MANAGED_ELSEWHERE;
+    }
+    if (target.root == ROOT_UNKNOWN) {
+        return DSD_MANAGED_UNTOLD;
+    }
+    if (target.root == ROOT_IMPORTS || target.root == ROOT_LIBRARY) {
+        const int below = target.name[strlen(k_roots[target.root])] == '/';
+        return !below ? DSD_MANAGED_OWN : target.root == ROOT_IMPORTS ? DSD_MANAGED_IMPORT : DSD_MANAGED_LIBRARY;
+    }
+    return target.root == ROOT_PROFILE ? DSD_MANAGED_ELSEWHERE : DSD_MANAGED_OWN;
 }
 
 /* Put @p text in place as the lease of slot @p number. Not synced: after a power cut no program runs. */

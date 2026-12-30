@@ -70,6 +70,11 @@ struct Change {
     Saved saved;
     /** Whole stores, written in this order. */
     std::vector<Write> writes;
+    /** What else has to hold, asked under the lock before anything is put in place; one that does not says why in
+        @c saved. */
+    std::function<bool(Saved* saved)> condition;
+    /** What is done last, under the same lock. */
+    std::function<bool()> finish;
 };
 
 /** Works a change out from the rows. Asked again when it turns out that they are not what is stored. */

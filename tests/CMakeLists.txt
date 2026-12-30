@@ -5125,6 +5125,7 @@ add_executable(
     dsd-neo_test_app_control_library
     ui/test_app_control_library.cpp
     ui/test_app_control_library_faults.cpp
+    ui/test_app_control_library_references.cpp
     ui/library_folder.c
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library.cpp
@@ -5132,6 +5133,8 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_operations.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
 )
 target_compile_definitions(
@@ -5140,13 +5143,16 @@ target_compile_definitions(
         DSD_NEO_TEST_HOOKS
         dsd_file_lock_take=test_lock_take
         dsd_private_dir=test_private_dir
+        dsd_path_same_file=test_path_same_file
         dsd_read=test_read
         dsd_realtime_mono_ns=test_mono_ns
         dsd_sleep_ns=test_sleep_ns
 )
 target_include_directories(
     dsd-neo_test_app_control_library
-    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/library
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app_control/library
+        ${PROJECT_SOURCE_DIR}/src/app_control/session
 )
 target_link_libraries(
     dsd-neo_test_app_control_library
@@ -5193,6 +5199,14 @@ foreach(
         failures_of_two
         open_elsewhere
         memory
+        profiles
+        profile_removal
+        files
+        attached_list
+        removed_file
+        removed_file_stops
+        pins
+        heard_and_started
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(

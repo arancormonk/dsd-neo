@@ -132,8 +132,19 @@ int failures_reading();
 int failures_of_two();
 int open_elsewhere();
 int memory();
+int profiles();
+int profile_removal();
+int files();
+int attached_list();
+int removed_file();
+int removed_file_stops();
+int pins();
+int heard_and_started();
 /** The parts of the second process that they need; -1 for none of them. */
 int faults_part(const std::string& name, const std::string& word);
+int references_part(const std::string& name, const std::string& word);
+/** @brief Does @p order in the other program (Peer::ask()) if it is one for these cases. */
+bool obey_reference(Library* library, const std::vector<std::string>& order, Status* answer);
 
 } // namespace library_checks
 

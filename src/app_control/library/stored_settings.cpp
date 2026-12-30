@@ -124,16 +124,15 @@ read_pin(const Json& stored, StoredPin* pin) {
     return pin->kind == u"search" || pin->kind == u"explore";
 }
 
-/* Stored as a text that holds a list. The first six count, each once. */
+/* Stored as a text that holds a list. The first of them count, each once. */
 void
 read_pinned(const Json& stored, P* settings) {
-    constexpr std::size_t kMost = 6;
     const std::string text = dsd_session::c_text(value_of(stored).text);
     std::vector<Json> elements;
     (void)parse_list(text.data(), text.size(), &elements);
     for (const Json& element : elements) {
         StoredPin pin;
-        if (settings->pinned.size() < kMost && read_pin(element, &pin)
+        if (settings->pinned.size() < kMostPins && read_pin(element, &pin)
             && std::none_of(settings->pinned.begin(), settings->pinned.end(),
                             [&pin](const StoredPin& p) { return p.kind == pin.kind && p.uid == pin.uid; })) {
             settings->pinned.push_back(pin);

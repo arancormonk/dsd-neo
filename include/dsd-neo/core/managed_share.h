@@ -120,6 +120,24 @@ int dsd_managed_take_slot(uint64_t deadline_ns);
 /** @brief Whether the calling thread is the one that decodes now, which waits for nothing. */
 int dsd_managed_is_decoding(void);
 
+/** @brief Whether a session of any program, this one included, uses one of @p paths or may, for one who holds the lock
+ * between the programs (dsd_managed_lock(), not shared). Paths are taken as for dsd_managed_claim(). What nobody may
+ * change counts as used. @return 1, with dsd_managed_refusal() saying who, or 0. */
+int dsd_managed_in_use(const char* const* paths, size_t count);
+
+/** Where a path leads (dsd_managed_place_of()). */
+typedef enum {
+    DSD_MANAGED_ELSEWHERE = 0, /**< not managed */
+    DSD_MANAGED_IMPORT,        /**< in `imports` */
+    DSD_MANAGED_LIBRARY,       /**< in `library` */
+    DSD_MANAGED_OWN,           /**< what the programs keep themselves, or one of the managed folders itself */
+    DSD_MANAGED_UNTOLD,        /**< nobody can say */
+} dsd_managed_place;
+
+/** @brief Where @p path leads: with @p opened as a function that opens a file for the user takes it (~, $NAME, a link),
+ * else as it stands. Before dsd_managed_share() nothing is managed. */
+dsd_managed_place dsd_managed_place_of(const char* path, int opened);
+
 /** @brief Why this thread's last call here said no, to follow "<the file> is": "in use by the terminal program". "" when
  * it did not. */
 const char* dsd_managed_refusal(void);

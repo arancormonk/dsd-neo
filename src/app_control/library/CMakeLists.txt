@@ -9,6 +9,8 @@ target_sources(
         library_commit.cpp
         library_files.cpp
         library_merge.cpp
+        library_operations.cpp
+        library_references.cpp
         record_compare.cpp
         stored_json.cpp
         stored_profile.cpp
