@@ -138,15 +138,24 @@ record_recipe_fits(const dsd_rr_recipe* recipe) {
     return !recipe->present || (recipe->tune_hz > 0 && dsd_rr_protocol_token(recipe->protocol) != NULL);
 }
 
+/* Whether no number of @p record is below 0. */
+static int
+record_numbers_fit(const dsd_import_record* record) {
+    return record->rr.sid >= 0 && record->rr.imported_at >= 0 && record->policy >= 0
+           && (!record->counted || (record->usable >= 0 && record->malformed >= 0));
+}
+
 /* Whether @p record can be written without a loss that nobody would see. */
 static int
 record_can_be_written(const dsd_import_record* record) {
     const dsd_rr_provenance* rr = &record->rr;
-    const int from_rr = rr->sid > 0;
-    return record_kind_known(rr->kind) && rr->sid >= 0 && rr->imported_at >= 0 && record->policy >= 0
-           && record_recipe_fits(&rr->recipe) && !(from_rr && record->sites_left_out && strcmp(rr->kind, "chan") == 0)
-           && (!record->counted || (record->usable >= 0 && record->malformed >= 0))
-           && (record->bundle[0] == '\0' || (!from_rr && record_bundle_fits(record->bundle)));
+    if (!record_kind_known(rr->kind) || !record_numbers_fit(record) || !record_recipe_fits(&rr->recipe)) {
+        return 0;
+    }
+    if (rr->sid > 0) {
+        return record->bundle[0] == '\0' && !(record->sites_left_out && strcmp(rr->kind, "chan") == 0);
+    }
+    return record->bundle[0] == '\0' || record_bundle_fits(record->bundle);
 }
 
 int
