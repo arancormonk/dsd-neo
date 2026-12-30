@@ -25,9 +25,11 @@
 
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/csv_validate.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/log.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -428,12 +430,9 @@ bp_write_rows(FILE* fp, const p25_bandplan_row_t* rows, int count) {
     return 0;
 }
 
-int
-csvP25BandplanExportRows(const char* path, const p25_bandplan_row_t* rows, int count) {
-    if (!path || path[0] == '\0' || !rows || count <= 0) {
-        LOG_ERROR("P25 band plan export: nothing to write.\n");
-        return -1;
-    }
+/* Write @p rows to @p path, over what was there when it was chosen (dsd_managed_choose()). */
+static int
+bp_write_file(const char* path, const p25_bandplan_row_t* rows, int count) {
     char tmp_path[CSV_IMPORT_PATH_MAX];
     FILE* fp = dsd_fopen_private_temp_for_replace(path, tmp_path, sizeof tmp_path, "w");
     if (fp == NULL) {
@@ -451,16 +450,34 @@ csvP25BandplanExportRows(const char* path, const p25_bandplan_row_t* rows, int c
     if (fclose(fp) != 0) {
         bad = 1;
     }
-    if (!bad && dsd_replace_file_with_temp(tmp_path, path) != 0) {
-        bad = 1;
-    }
-    if (bad) {
+    const int moved = bad ? -1 : dsd_managed_replace_chosen(tmp_path, path);
+    if (moved != 0) {
         (void)dsd_remove_file(tmp_path);
-        LOG_ERROR("P25 band plan export: writing '%s' failed.\n", path);
+        if (moved > 0) {
+            LOG_ERROR("P25 band plan export: '%s' is not what it was when it was chosen; it is left as it is.\n", path);
+        } else {
+            LOG_ERROR("P25 band plan export: writing '%s' failed.\n", path);
+        }
         return -1;
     }
     LOG_INFO("NOTICE: Wrote %d P25 band plan rows to '%s'.\n", count, path);
     return 0;
+}
+
+int
+csvP25BandplanExportRows(const char* path, const p25_bandplan_row_t* rows, int count) {
+    if (!path || path[0] == '\0' || !rows || count <= 0) {
+        LOG_ERROR("P25 band plan export: nothing to write.\n");
+        return -1;
+    }
+    dsd_file_lock* claim = NULL;
+    if (dsd_managed_claim(&path, 1U, &claim) != DSD_MANAGED_OK) {
+        LOG_ERROR("P25 band plan export: '%s' is %s.\n", path, dsd_managed_refusal());
+        return -1;
+    }
+    const int rc = bp_write_file(path, rows, count);
+    dsd_file_lock_release(claim);
+    return rc;
 }
 
 /* Dry run for the import pickers: same parser, counts only, no state touched. */

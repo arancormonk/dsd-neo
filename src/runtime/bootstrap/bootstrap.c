@@ -6,6 +6,7 @@
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -1427,12 +1428,29 @@ bootstrap_note_no_config(const bootstrap_cli_args* args) {
     }
 }
 
+/* Every file the options name is loaded: the session's lease names those now, and no longer every managed file, which
+   must not outlast a question to the user or a wait for a peer (<dsd-neo/core/managed_share.h>). An export written when
+   the session ends goes over what is at its path now. 0, or -1 (said, exit code 1). */
+static int
+bootstrap_narrow_lease(const dsd_opts* opts, int* out_exit_rc) {
+    dsd_managed_choose(opts->p25_bandplan_export_file);
+    if (dsd_managed_session_narrow() == 0) {
+        return 0;
+    }
+    LOG_ERROR("The start was stopped: the list of managed files in use is %s\n", dsd_managed_refusal());
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return -1;
+}
+
 /* The start's last steps: the banner, the warnings, the setup wizard when it runs. */
 static int
 bootstrap_finish_start(const bootstrap_cli_args* args, int argc, int user_cfg_loaded, dsd_opts* opts, dsd_state* state,
                        int* out_exit_rc) {
     bootstrap_log_startup_banner();
     bootstrap_warn_unreachable_names(opts, state);
+    if (bootstrap_narrow_lease(opts, out_exit_rc) != 0) {
+        return DSD_BOOTSTRAP_ERROR;
+    }
     if (bootstrap_maybe_run_interactive(args, argc, user_cfg_loaded, opts, state, out_exit_rc) != 0) {
         return DSD_BOOTSTRAP_ERROR;
     }
@@ -1495,8 +1513,10 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
         bootstrap_reset_output_requests(opts);
         bootstrap_reset_front_end(opts);
     }
+    dsd_managed_session_begin(); /* a start that began one for what it prepared goes on with it, on this thread */
     const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
     if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        dsd_managed_session_end();
         if (state != NULL) {
             dsd_key_set_dmr_ota(state, NULL);
         }

@@ -2143,6 +2143,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_managed_share
+  HEADERS_PUBLIC_CORE_MANAGED_SHARE
+  dsd-neo/core/managed_share.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_managed_share_cxx
+  HEADERS_PUBLIC_CORE_MANAGED_SHARE_CXX
+  dsd-neo/core/managed_share.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_core_talkgroup_policy
   HEADERS_PUBLIC_CORE_TALKGROUP_POLICY
   dsd-neo/core/talkgroup_policy.h
@@ -7330,6 +7342,10 @@ if(DSD_ENABLE_QT_UI)
         NAME UI_QT_IMPORTED_FILES
         COMMAND dsd-neo_test_ui_qt_imported_files_model
     )
+    add_test(
+        NAME UI_QT_IMPORTED_FILES_SHARED
+        COMMAND dsd-neo_test_ui_qt_imported_files_model --shared
+    )
 
     # The configuration backup archive (issue #580): stores built by the real
     # models, sealed, opened, and validated as untrusted input on restore; plus
@@ -10450,6 +10466,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_compile_definitions(
     dsd-neo_test_core_source_alias_fail
@@ -13043,6 +13060,9 @@ target_compile_definitions(
         dsd_drain_digital_output=engine_end_drain_audio
         closeAudioOutput=engine_end_close_audio
         openAudioOutput=engine_end_open_audio
+        # What it tells the managed files' lease is noted as well.
+        dsd_managed_session_running=engine_end_session_running
+        dsd_managed_session_end=engine_end_session_end
 )
 add_test(
     NAME ENGINE_LIFECYCLE_FINALIZE
@@ -13341,6 +13361,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_state_lcn_nav.c
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_state_p25_bandplan.c
     ${PROJECT_SOURCE_DIR}/src/core/file/p25_bandplan_csv.c
+    ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
     ${PROJECT_SOURCE_DIR}/src/core/util/key_set.c
     ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_trunk_diag.c
     ${PROJECT_SOURCE_DIR}/src/dsp/analog_tone_policy.c
@@ -23575,6 +23596,67 @@ foreach(_case IN LISTS _file_lock_cases)
     )
     set_tests_properties(
         PLATFORM_FILE_LOCK_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# Two programs on the managed files, by real processes: claims, leases, slots, generated files. managed_share.c is built
+# here with its lock taken through the test, which sees how long each try may take.
+add_executable(
+    dsd-neo_test_core_managed_share
+    core/test_core_managed_share.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+)
+target_compile_definitions(
+    dsd-neo_test_core_managed_share
+    PRIVATE dsd_file_lock_take=test_lock_take
+)
+target_include_directories(
+    dsd-neo_test_core_managed_share
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_core_managed_share
+    PRIVATE dsd-neo_runtime dsd-neo_platform dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        unshared
+        lease
+        links
+        link_to_file
+        in_use
+        starting
+        generated
+        many
+        decoding
+        not_narrowed
+        idle
+        not_written
+        reserve
+        reserve_moved
+        slot_link
+        places
+        kept
+        separators
+        as_written
+        threads
+        chosen
+        chosen_changed
+        chosen_by_command
+        broken
+        no_locks
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME CORE_MANAGED_SHARE_${_case_upper}
+        COMMAND dsd-neo_test_core_managed_share ${_case}
+    )
+    set_tests_properties(
+        CORE_MANAGED_SHARE_${_case_upper}
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()
@@ -35188,9 +35270,78 @@ if(DSD_ENABLE_API)
         target_link_options(dsd-neo_test_api_feed PRIVATE "LINKER:--as-needed")
     endif()
     unset(_dsd_neo_api_feed_test_deps)
-    unset(_dsd_neo_api_test_deps)
     unset(_dsd_neo_api_ieee_option)
 endif()
+
+# Whole sessions on managed files beside another program, by real processes: starts, imports, remote API commands and
+# exports. Without the API, the commands come from a frontend's submit functions.
+set(_managed_session_cases
+    start_against_replacement
+    two_imports
+    in_use
+    every_file
+    refused_start
+    commands
+    command_of_last_session
+    command_fields
+    export_command
+    export_at_end
+    config
+    unshared
+)
+foreach(_managed IN ITEMS session)
+    set(_managed_target dsd-neo_test_engine_managed_${_managed})
+    add_executable(
+        ${_managed_target}
+        engine/test_engine_managed_${_managed}.c
+        test_support/second_process.c
+    )
+    target_include_directories(
+        ${_managed_target}
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/api
+    )
+    if(DSD_ENABLE_API)
+        target_compile_definitions(
+            ${_managed_target}
+            PRIVATE DSD_TEST_HAS_API=1
+        )
+        target_link_libraries(
+            ${_managed_target}
+            PRIVATE ${_dsd_neo_api_test_deps} dsd-neo_test_support
+        )
+    else()
+        target_link_libraries(
+            ${_managed_target}
+            PRIVATE
+                dsd-neo_app_control
+                dsd-neo_engine
+                ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+                ${LIBS}
+                dsd-neo_test_support
+        )
+    endif()
+    foreach(_case IN LISTS _managed_${_managed}_cases)
+        string(TOUPPER "${_managed}_${_case}" _case_upper)
+        add_test(
+            NAME ENGINE_MANAGED_${_case_upper}
+            COMMAND ${_managed_target} ${_case}
+        )
+        set_tests_properties(
+            ENGINE_MANAGED_${_case_upper}
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        )
+    endforeach()
+endforeach()
+# What a command names is reserved through the test, which can act between that and the queue.
+target_sources(
+    dsd-neo_test_engine_managed_session
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
+)
+target_compile_definitions(
+    dsd-neo_test_engine_managed_session
+    PRIVATE dsd_managed_reserve=test_managed_reserve
+)
+unset(_dsd_neo_api_test_deps)
 
 add_executable(
     dsd-neo_test_app_signal_search_provenance

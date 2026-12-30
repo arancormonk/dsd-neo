@@ -17,6 +17,7 @@ target_sources(
         site_identity_record.c
         analog_width_view.c
         app_command_queue.c
+        command_files.c
         key_commands.c
         dmr_channel_commands.c
         call_view.c

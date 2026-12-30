@@ -36,6 +36,7 @@
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -127,6 +128,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "command_dispatch.h"
+#include "command_files.h"
 #include "commands_internal.h"
 #include "dmr_channel_commands.h"
 #include "key_commands.h"
@@ -344,6 +346,7 @@ dsd_app_command_session_set_open(int open) {
         dsd_app_scan_list_publish_result(&g_q[g_head], DSD_APP_SCAN_LIST_SET_DROPPED, NULL);
         dsd_app_dmr_channel_publish_result(&g_q[g_head], DSD_APP_DMR_CHANNEL_SET_DROPPED, NULL);
         dsd_app_recording_command_resolved(recording_command_id(&g_q[g_head]), DSD_APP_RECORDING_COMMAND_DROPPED);
+        dsd_managed_unreserve(g_q[g_head].files);
         DSD_SECURE_ZERO(&g_q[g_head], sizeof g_q[g_head]);
         g_head = (g_head + 1) % DSD_APP_CMD_Q_CAP;
     }
@@ -354,6 +357,7 @@ dsd_app_command_session_set_open(int open) {
     g_session_open = open != 0;
     atomic_store(&g_overflow_warn_gate, 0);
     dsd_mutex_unlock(&g_mu);
+    dsd_managed_tidy();
 }
 
 // Dispatch commands via per-domain registries
@@ -6182,6 +6186,8 @@ app_command_submit_load_with_ticket(const void* payload) {
     return rc;
 }
 
+static int command_admit(int cmd_id, const void* payload, size_t payload_sz, dsd_managed_command* files);
+
 int
 dsd_app_command_submit(int cmd_id, const void* payload, size_t payload_sz) {
     /* A loaded file's apply without a load ticket takes one first (dsd_app_command_load_config()), whichever entry point
@@ -6196,9 +6202,28 @@ dsd_app_command_submit(int cmd_id, const void* payload, size_t payload_sz) {
             return app_command_submit_load_with_ticket(payload);
         }
     }
+    /* The one door for every producer: a managed file the command loads is protected before it is queued, and before the
+       queue's lock is taken, since that can wait for another program (<dsd-neo/core/managed_share.h>). */
+    dsd_managed_command* files = NULL;
+    if (dsd_app_command_files_reserve(cmd_id, payload, payload_sz, &files) != 0) {
+        return DSD_APP_COMMAND_SUBMIT_REJECTED;
+    }
+    const int rc = command_admit(cmd_id, payload, payload_sz, files);
+    if (rc != DSD_APP_COMMAND_SUBMIT_QUEUED) {
+        dsd_managed_unreserve(files);
+    }
+    dsd_managed_tidy(); /* a rejected command's files, or an evicted one's */
+    return rc;
+}
+
+/* Queue the command with its files (NULL: none), unless the session is closed. They are the queue's only when it answers
+   DSD_APP_COMMAND_SUBMIT_QUEUED. */
+static int
+command_admit(int cmd_id, const void* payload, size_t payload_sz, dsd_managed_command* files) {
     ensure_mu_init();
     dsd_mutex_lock(&g_mu);
-    if (!g_session_open) {
+    /* Its files are protected for the session it was submitted to, not for one that began meanwhile. */
+    if (!g_session_open || !dsd_managed_command_holds(files)) {
         dsd_mutex_unlock(&g_mu);
         return DSD_APP_COMMAND_SUBMIT_REJECTED;
     }
@@ -6228,6 +6253,7 @@ dsd_app_command_submit(int cmd_id, const void* payload, size_t payload_sz) {
         dsd_app_scan_list_publish_result(&g_q[g_head], DSD_APP_SCAN_LIST_SET_DROPPED, NULL);
         dsd_app_dmr_channel_publish_result(&g_q[g_head], DSD_APP_DMR_CHANNEL_SET_DROPPED, NULL);
         dsd_app_recording_command_resolved(recording_command_id(&g_q[g_head]), DSD_APP_RECORDING_COMMAND_DROPPED);
+        dsd_managed_unreserve(g_q[g_head].files);
         // Erase before advancing: the evicted slot is not the slot about to be
         // written, so clearing only the insertion slot leaves a discarded key alive.
         DSD_SECURE_ZERO(&g_q[g_head], sizeof(g_q[g_head]));
@@ -6240,6 +6266,7 @@ dsd_app_command_submit(int cmd_id, const void* payload, size_t payload_sz) {
     }
     struct dsd_app_command* c = &g_q[g_tail];
     ui_cmd_store_payload(c, cmd_id, payload, payload_sz);
+    c->files = files;
     g_tail = (g_tail + 1) % DSD_APP_CMD_Q_CAP;
     dsd_app_recording_command_submitted(recording_command_id(c));
     dsd_mutex_unlock(&g_mu);
@@ -14276,6 +14303,7 @@ apply_cmd(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, ui_
     if (refusal != UI_CMD_REFUSAL_NONE) {
         return ui_cmd_refuse(state, c, refusal, codes);
     }
+    dsd_managed_command_runs(c->files);
     if (command_during_playback(opts)) {
         /* The handler alone. No listed command records, moves the receiver or edits a scan row's settings, and what
            follows a command below may change the mode for an input that playback never reads
@@ -14984,7 +15012,9 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
            effect before this command can start the stream again. */
         dsd_app_take_capture_stopped(opts, state);
         if (!ui_cmd_payload_is_valid(&cmd)) {
+            dsd_managed_unreserve(cmd.files);
             ui_cmd_drop_invalid(opts, state, &cmd);
+            dsd_managed_tidy();
             n_applied++;
             continue;
         }
@@ -15006,7 +15036,9 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         dsd_app_publish_decryption_result(&cmd, codes.refused ? DSD_APP_KEY_UNAVAILABLE : result);
         dsd_app_scan_list_publish_result(&cmd, codes.scan_list, state);
         dsd_app_dmr_channel_publish_result(&cmd, codes.dmr_channel, state);
+        dsd_managed_unreserve(cmd.files);
         DSD_SECURE_ZERO(&cmd, sizeof cmd);
+        dsd_managed_tidy();
         // After applying a command, publish updated snapshots so the UI can
         // render consistent opts/state without racing live structures.
         ui_tick_scan_after_command(opts, state);

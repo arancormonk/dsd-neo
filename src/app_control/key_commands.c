@@ -3,6 +3,7 @@
 #include <dsd-neo/core/dmr_key_map.h>
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
@@ -149,6 +150,9 @@ prepare_keys(const dsd_app_decryption_payload* p, dsd_key_set* keys) {
         }
     } else if (p->source != DSD_APP_KEY_SOURCE_NONE) {
         return DSD_APP_KEY_INVALID;
+    }
+    if (dsd_managed_use_profile(p->profile_ref) < 0) {
+        return DSD_APP_KEY_FILE_ERROR;
     }
     DSD_SNPRINTF(keys->profile_ref, sizeof(keys->profile_ref), "%s", p->profile_ref);
     return DSD_APP_KEY_APPLIED;

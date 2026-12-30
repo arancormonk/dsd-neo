@@ -10,6 +10,7 @@
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/dmr_key_map.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/p25_patch_policy.h>
@@ -1678,6 +1679,10 @@ dsd_trunk_scan_load_targets_csv(const char* path, const dsd_opts* opts, dsd_trun
     }
 
     char resolved_path[2048];
+    if (dsd_managed_use(path) < 0) {
+        scan_set_error(err, err_sz, "trunk scan target CSV '%s' is %s", path, dsd_managed_refusal());
+        return -1;
+    }
     FILE* fp = dsd_path_fopen_user_read_file(path, resolved_path, sizeof resolved_path);
     if (!fp) {
         scan_set_error(err, err_sz, "failed to open trunk scan target CSV '%s'", path);
@@ -3549,6 +3554,11 @@ trunk_scan_build_target_runtime(dsd_trunk_scan_coord* coord, dsd_opts* opts, dsd
             return -1;
         }
         if (have_key_files && trunk_scan_load_target_key_files(opts, rt, err, err_sz) != 0) {
+            return -1;
+        }
+        if (dsd_managed_use_profile(rt->target.row_options.key_profile_ref) < 0) {
+            scan_set_error(err, err_sz, "the decryption profile of trunk scan target '%s' is %s", TRUNK_SCAN_SHOWN(rt),
+                           dsd_managed_refusal());
             return -1;
         }
         DSD_SNPRINTF(rt->keys.profile_ref, sizeof(rt->keys.profile_ref), "%s", rt->target.row_options.key_profile_ref);

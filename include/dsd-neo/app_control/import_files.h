@@ -63,7 +63,7 @@ typedef enum {
 /**
  * @brief Delete one stored import: the CSV @p csv_path, and only once that is gone its sidecar, without which the
  * browser would not list a CSV that stayed. The log names what could not be removed. A sidecar path that would not fit
- * is left alone rather than shortened, since a shortened path names a different file.
+ * is left alone rather than shortened, since a shortened path names a different file. A CSV another program uses stays.
  * @return As dsd_app_import_removal says; DSD_APP_IMPORT_ABSENT for a NULL or empty path.
  */
 dsd_app_import_removal dsd_app_import_remove(const char* csv_path);
@@ -75,6 +75,10 @@ typedef struct {
     size_t len;
     const dsd_rr_provenance* prov;
 } dsd_app_import_file;
+
+/** @brief Nothing was changed: another program uses the file or holds the lock. dsd_managed_refusal()
+ * (<dsd-neo/core/managed_share.h>) says which, to follow "the file is". Only once files are shared between programs. */
+#define DSD_APP_IMPORT_NOT_NOW     (-5)
 
 /** @brief Most files one dsd_app_import_install() takes: an import's group list and its channel map. */
 #define DSD_APP_IMPORT_INSTALL_MAX 2U
@@ -103,7 +107,8 @@ typedef struct {
  * edited or put there meanwhile stays, and so does the kept one of what the path held before; the log and @p left name
  * both, as they do when putting back fails.
  * @param left Optional. Receives what a failure could not put back; zero-filled otherwise.
- * @return 0 when all are in place; -1 when not, with nothing changed but what @p left says (also for a NULL @p files, a
+ * @return 0 when all are in place; DSD_APP_IMPORT_NOT_NOW, with nothing changed; -1 when not, with nothing changed but
+ * what @p left says (also for a NULL @p files, a
  * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, or two of one path). A temp file that
  * could not be removed is named in the log.
  */
@@ -134,7 +139,8 @@ int dsd_app_import_identity_read(const char* path, dsd_app_import_identity* out)
  *                 just before the swap; NULL replaces whatever is there.
  * @return 0 when replaced; -1 when the staging file could not be written or moved; -2 when it was written but did not validate;
  * -3 when the file is no longer the @p expected one (edited, replaced or removed since); -4 when the move was reported as
- * failed and it cannot be told whether it happened. The stored file is untouched in every other failure case.
+ * failed and it cannot be told whether it happened; DSD_APP_IMPORT_NOT_NOW. The stored file is untouched in every other
+ * failure case.
  */
 int dsd_app_import_replace_checked(const char* path, const char* text, size_t len, int is_chan,
                                    const dsd_app_import_identity* expected);

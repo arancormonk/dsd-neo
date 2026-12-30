@@ -46,10 +46,13 @@ may use LTO (below) disables it with the rest.
 `tests/test_support/second_process.h` starts a test again as a second real process on every system (its executable on
 Windows, `fork()` with the close-on-exec descriptors closed on POSIX) and lets the two take turns through marks (empty
 files) instead of sleeps; it can also kill the second one and, on POSIX, stop it. `PLATFORM_FILE_LOCK_*` is the example.
-Those cases, `PLATFORM_PRIVATE_DIR_*` and `PLATFORM_FILE_REPLACE_*` run one per CTest entry: what the file system or the
-user cannot show (no locks, no modes, root) is printed as "NOT CHECKED" and reported as skipped, never as passed, and
-`tests/test_support/file_system_probe.h` asks the system itself for that, so a fault in the code is no skip. Under
-Wine the list cases of `PLATFORM_PRIVATE_DIR_*` are skipped, since Wine keeps no protected lists; only a real Windows runs
+`fork()` copies what the first process has in memory, so a second one that is to share managed files is started before the
+first calls `dsd_managed_share()`. `tests/test_support/managed_folder.h` makes a config folder with managed files and reads
+the leases in it; `managed_host.h` adds a program that runs whole sessions on them (`ENGINE_MANAGED_*`).
+Those cases, `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_*`, `PLATFORM_PRIVATE_DIR_*` and `PLATFORM_FILE_REPLACE_*` run one
+per CTest entry: what the file system or the user cannot show (no locks, no modes, root) is printed as "NOT CHECKED" and
+reported as skipped, never as passed, and `tests/test_support/file_system_probe.h` asks the system itself for that, so a
+fault in the code is no skip. Under Wine the list cases of `PLATFORM_PRIVATE_DIR_*` are skipped, since Wine keeps no protected lists; only a real Windows runs
 them.
 
 ### `--wrap` tests in a build that may use LTO

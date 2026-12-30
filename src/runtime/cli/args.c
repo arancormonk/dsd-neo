@@ -13,6 +13,7 @@
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/lrrp_ports.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/parse.h>
@@ -1022,6 +1023,17 @@ cli_refuse_vendor_key(const char* option, int reason, int* out_exit_rc) {
     dsd_cli_format_bad_key(&chk, msg, sizeof msg);
     LOG_ERROR("%s\n", msg);
     cli_set_exit_rc(out_exit_rc, 1);
+}
+
+/* The session's --key-profile-ref, put on its lease (<dsd-neo/core/managed_share.h>). 0, or -1 (said, exit code 1). */
+static int
+cli_take_key_profile_ref(dsd_state* state, const char* ref, int* out_exit_rc) {
+    if (dsd_managed_use_profile(ref) < 0) {
+        cli_set_exit_rc(out_exit_rc, 1);
+        return -1;
+    }
+    DSD_SNPRINTF(state->key_profile_ref, sizeof(state->key_profile_ref), "%s", ref);
+    return 0;
 }
 
 /* A --key-profile-ref outside the reference grammar, in the value pass's own words (issue #1037 B4). The pass refuses
@@ -4043,8 +4055,8 @@ cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, in
         if (dmr_tg_key_clear_cli) {
             keyring_dmr_tg_map_reset(state);
         }
-        if (key_profile_ref_cli) {
-            DSD_SNPRINTF(state->key_profile_ref, sizeof(state->key_profile_ref), "%s", key_profile_ref_cli);
+        if (key_profile_ref_cli && cli_take_key_profile_ref(state, key_profile_ref_cli, out_exit_rc) != 0) {
+            return DSD_PARSE_ERROR;
         }
         cli_finish_force_options(opts, state, force_choices, long_force, dmr_force_algid_cli != NULL, no_force_key_cli,
                                  strict_crc_cli, long_force_conflict_cli);

@@ -32,8 +32,10 @@
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/managed_file.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/scan_options.h>
 
@@ -111,6 +113,52 @@ struct ManagedFileLock {
     ManagedFileLock(const ManagedFileLock&) = delete;
     ManagedFileLock& operator=(const ManagedFileLock&) = delete;
 };
+
+/* The word of the other program on changing @p paths (dsd_managed_claim()), for one change; taken before
+   ManagedFileLock and given back after it. A bundle's folder stands for all that is in it. */
+class ManagedFileClaim {
+  public:
+    explicit ManagedFileClaim(const QStringList& paths) {
+        QList<QByteArray> names;
+        QList<const char*> list;
+        for (const QString& path : paths) {
+            if (!path.isEmpty()) {
+                names.append(path.toUtf8());
+            }
+        }
+        for (const QByteArray& name : std::as_const(names)) {
+            list.append(name.constData());
+        }
+        m_granted = dsd_managed_claim(list.constData(), static_cast<size_t>(list.size()), &m_lock) == DSD_MANAGED_OK;
+        if (!m_granted) {
+            LOG_WARN("Imports: %s%s is %s\n", names.constFirst().constData(),
+                     names.size() > 1 ? " or another file asked for with it" : "", dsd_managed_refusal());
+        }
+    }
+
+    ~ManagedFileClaim() { dsd_file_lock_release(m_lock); }
+
+    ManagedFileClaim(const ManagedFileClaim&) = delete;
+    ManagedFileClaim& operator=(const ManagedFileClaim&) = delete;
+
+    [[nodiscard]] bool
+    granted() const {
+        return m_granted;
+    }
+
+  private:
+    dsd_file_lock* m_lock = nullptr;
+    bool m_granted = false;
+};
+
+/* What a refused claim answers. */
+QVariantMap
+claim_failure() {
+    auto result = failure(QStringLiteral("busy"));
+    result.insert(QStringLiteral("detail"),
+                  ImportedFilesModel::tr("The file is %1.").arg(QString::fromUtf8(dsd_managed_refusal())));
+    return result;
+}
 
 /* A copy's failure as an import result. */
 QVariantMap
@@ -1164,7 +1212,15 @@ ImportedFilesModel::reclaimRevisions(const QList<BundleRevisions>& bundles) {
     const QList<LibraryFile> library = libraryFiles(m_rows);
     m_imports->submit(
         [bundles, library](const ImportJob&) {
-            clean_bundle_revisions(bundles, library, &ImportService::journalEntries);
+            QStringList roots;
+            for (const BundleRevisions& bundle : bundles) {
+                roots.append(bundle.root);
+            }
+            // Another program may be running from an older revision: then all stay until the next time.
+            const ManagedFileClaim claim(roots);
+            if (claim.granted()) {
+                clean_bundle_revisions(bundles, library, &ImportService::journalEntries);
+            }
             return QVariantMap();
         },
         [](qint64, const QVariantMap&, bool) {});
@@ -1205,6 +1261,12 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
         return failure(QStringLiteral("local"));
     }
     const Row& current = m_rows[row];
+    // Before anything changes, so that a refusal leaves the row, and what names it, as they were.
+    const ManagedFileClaim claim({current.path});
+    if (!claim.granted()) {
+        discard_created(created);
+        return claim_failure();
+    }
     if (!refresh && rowFromRadioReference(current) && m_beforeUserReplace && !m_beforeUserReplace(current.path)) {
         discard_created(created);
         return failure(QStringLiteral("save"));
@@ -1559,7 +1621,8 @@ ImportedFilesModel::takeBackAdopted(const QStringList& paths) {
             continue;
         }
         const Row& item = m_rows.at(row);
-        if (!m_removeFile(item.path)) {
+        const ManagedFileClaim claim({item.path, item.bundleRoot});
+        if (!claim.granted() || !m_removeFile(item.path)) {
             all = false;
             continue;
         }
@@ -1616,7 +1679,8 @@ ImportedFilesModel::removeRow(int row) {
     // again; a row whose index save fails after it names a file already gone, which a retry finishes and the next
     // load prunes. Dropping the row first could leave a copy, keys included, that no row names and nothing deletes.
     // Gone only when confirmed: a lookup that fails (a folder that cannot be searched for now) keeps the row to retry.
-    if (!remove_published(item.path)) {
+    const ManagedFileClaim claim({item.path, item.bundleRoot});
+    if (!claim.granted() || !remove_published(item.path)) {
         return false;
     }
     if (!item.bundleRoot.isEmpty()) {
@@ -1833,6 +1897,13 @@ journaled_leftover_file(const QString& entry) {
     return !info.isDir() && QDir::cleanPath(info.absolutePath()) == QDir::cleanPath(ImportedFilesModel::libraryRoot());
 }
 
+/* Remove @p path with @p removes, unless another program uses it or something in it: then it stays, and false. */
+bool
+remove_claimed(const QString& path, bool (*removes)(const QString& path)) {
+    const ManagedFileClaim claim({path});
+    return claim.granted() && removes(path);
+}
+
 /* Settle the journaled leftover file @p path: removed unless a row or a kept reference names it. False when it stays
    to be tried again at the next load. */
 bool
@@ -1840,7 +1911,9 @@ settle_leftover_file(const QString& path, const QStringList& rowPaths, const QSt
     const QString canonical = QFileInfo(path).canonicalFilePath();
     const bool kept =
         rowPaths.contains(path) || named.contains(path) || (!canonical.isEmpty() && named.contains(canonical));
-    return kept || QFile::remove(path) || json_store_definitely_missing(path);
+    /* Settled as well when nothing is there, whatever another program says: an entry that stays would take a file that
+       is put there later for the leftover. */
+    return kept || remove_claimed(path, &QFile::remove) || json_store_definitely_missing(path);
 }
 } // namespace
 
@@ -1892,7 +1965,7 @@ ImportedFilesModel::recoverJournal(const QList<Row>& rows) {
         const bool owned = owned_bundle_root(dir) || owned_bundle_revision(dir);
         // A crash between a commit's journal entry and its index save left this; nothing names it, so it goes.
         const bool unnamed = !journaled_dir_referenced(dir, bundles) && !holds_named_file(dir, named);
-        if (owned && unnamed && !json_store_remove_tree(dir)) {
+        if (owned && unnamed && !remove_claimed(dir, &json_store_remove_tree)) {
             continue;
         }
         settled.append(dir);

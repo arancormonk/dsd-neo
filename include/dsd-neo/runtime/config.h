@@ -960,6 +960,13 @@ int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 int dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg);
 
 /**
+ * @brief Refuse from now on to save a config that names a file @p refused says yes to with @p written 0: one that will
+ * not be there when the config is loaded; or to save one at a path it says yes to with @p written 1, where the managed
+ * files are (<dsd-neo/core/managed_share.h>). None is refused until this is called.
+ */
+void dsd_user_config_refuse_paths(int (*refused)(const char* path, int written));
+
+/**
  * @brief Whether @p path names a DSD_NEO_ variable (`$DSD_NEO_...` or `${DSD_NEO_...}`, any case).
  *
  * The session sets some of those from its own settings, so such a path may name another file at exit than at the

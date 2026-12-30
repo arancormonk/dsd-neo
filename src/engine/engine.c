@@ -19,6 +19,7 @@
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
@@ -5768,6 +5769,7 @@ dsd_engine_lifecycle_start_if_needed(dsd_opts* opts, dsd_state* state, const dsd
         lifecycle_started->hook_started = 1;
     }
     lifecycle_started->decoding = 1;
+    dsd_managed_session_running(1); /* a file a command or a scan loads from here on is never waited for */
     if (outputs == ENGINE_START_ACTIVATES_OUTPUTS) {
         engine_activate_outputs(opts, state, lifecycle_started);
     }
@@ -5947,6 +5949,7 @@ dsd_engine_release_outputs(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return;
     }
+    dsd_managed_session_end();
     engine_forget_output_requests(opts);
     dsd_engine_cleanup_close_wavs(opts, state);
     /* As in dsd_engine_cleanup(): no visit tag outlives the last recording close (issue #809). */
@@ -5984,6 +5987,7 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     }
 
     dsd_exitflag_store(1);
+    dsd_managed_session_running(0);
 
     // Under trunk scan each target owns a channel map and its ledgers, so the coordinator logs one
     // summary per target from its snapshots as it shuts down. A paused scan's targets are in their
@@ -6048,6 +6052,7 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     m17_end_session(state);
     dsd_state_ext_free_all(state);
     dsd_socket_cleanup();
+    dsd_managed_session_end(); /* the last use of a file was above */
 }
 
 void

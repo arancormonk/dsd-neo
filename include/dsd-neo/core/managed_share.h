@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief Two programs of one user on the files dsd-neo keeps: who may change one, and who is using which.
+ *
+ * Managed files lie below `<config dir>/imports`, `<config dir>/library` and `<config dir>/library.sessions`, however a
+ * path spells that, and those folders are managed themselves. Everything here is nothing until dsd_managed_share() was
+ * called: a claim is granted, a use is not noted, no file is touched, and the mutex of <dsd-neo/core/managed_file.h>
+ * alone orders this program's writers.
+ *
+ * A path is taken as it stands, as the functions that write a file take it; dsd_managed_use() and dsd_managed_reserve()
+ * expand it (~, $NAME), as those that open one for the user do. One nobody can place, too long or behind a folder that
+ * cannot be looked into, counts as managed and is refused.
+ *
+ * Shared, there is one lock file for all programs, and each program holds a numbered slot with its lease, the list of
+ * the managed files its session uses:
+ *
+ *     <config dir>/library.lock              empty; whoever changes a managed file or a lease holds it
+ *     <config dir>/library.sessions/07.lock  empty; held while program 7 runs
+ *     <config dir>/library.sessions/07/files its lease: the program's name, the files, an empty name; each ends in
+ *                                            NUL, and a file is named below the config folder, with '/'
+ *     <config dir>/library.sessions/07/3/    files made for one start of its (dsd_managed_session_dir())
+ *
+ * - Changing a file: dsd_managed_claim(), then the mutex, the change, the mutex, dsd_file_lock_release(). A claim is
+ *   never asked for with the mutex held, so nobody waits for another program behind it. None is granted for library.lock
+ *   and what lies in library.sessions, which the programs keep themselves. An append needs no claim: the list appended
+ *   to is on this program's lease, so no other program replaces it.
+ * - Using a file: the session's thread calls dsd_managed_use() before it opens one. The file is on the lease then, or
+ *   must not be opened. Files stay on it until the session ends.
+ * - The thread that decodes never waits here: while dsd_managed_session_running() is on, everything asked on the
+ *   session's thread is tried once. Everybody else waits up to a second.
+ *
+ * Two computers on one network folder are as safe as the server's locks.
+ */
+
+#ifndef DSD_NEO_INCLUDE_DSD_NEO_CORE_MANAGED_SHARE_H_
+#define DSD_NEO_INCLUDE_DSD_NEO_CORE_MANAGED_SHARE_H_
+
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** How this program shares the managed files, for as long as it runs. */
+typedef enum {
+    DSD_MANAGED_UNSHARED = 0, /**< dsd_managed_share() was not called */
+    DSD_MANAGED_SHARED,       /**< with the lock and a lease */
+    DSD_MANAGED_NO_LOCKS, /**< the file system has no such locks: the library is read-only, imports are as unshared */
+    DSD_MANAGED_BROKEN,   /**< the lock fails otherwise: managed files are neither changed nor used */
+} dsd_managed_mode;
+
+/**
+ * @brief Share the managed files of @p config_dir, a folder that is there, with the other programs of this user.
+ *
+ * Once, before the program starts threads. Takes a slot and publishes an empty lease; without a free slot (64 programs
+ * run) managed files cannot be used, and the rest of the program runs on.
+ *
+ * @param program What the others call this one, to follow "in use by the": "terminal program".
+ */
+dsd_managed_mode dsd_managed_share(const char* config_dir, const char* program);
+
+/** @brief Whether dsd_managed_share() was called, whatever came of it. */
+int dsd_managed_is_shared(void);
+
+/** What became of dsd_managed_claim(). */
+typedef enum {
+    DSD_MANAGED_OK = 0,
+    DSD_MANAGED_BUSY, /**< another program holds the lock: worth another try */
+    DSD_MANAGED_IN_USE, /**< another program uses one of the files, or may be: it is starting, or its lease is unreadable */
+    DSD_MANAGED_REFUSED, /**< the lock cannot be had at all */
+} dsd_managed_status;
+
+/**
+ * @brief Ask to change @p paths: take the lock between the programs, and see that no other one uses any of them.
+ *
+ * Paths outside the managed folders are not looked at; with none inside, nothing is taken. A folder stands for all that
+ * lies in it. A path that begins with DSD_MANAGED_PROFILE names a decryption profile.
+ *
+ * @param claim Receives what the caller gives to dsd_file_lock_release() once the change is done; NULL when nothing was
+ *              taken, which that takes too.
+ * @return DSD_MANAGED_OK, or why not, with dsd_managed_refusal() saying it.
+ */
+dsd_managed_status dsd_managed_claim(const char* const* paths, size_t count, dsd_file_lock** claim);
+
+/** @brief Why this thread's last call here said no, to follow "<the file> is": "in use by the terminal program". "" when
+ * it did not. */
+const char* dsd_managed_refusal(void);
+
+/**
+ * @brief Put the staged file @p tmp at @p path if what is there is the file @p expected (zero-filled: nothing).
+ * @param expected Receives the new file when it went in.
+ * @return 0; 1 when something else is there, or nothing where a file was; -1 when the move failed.
+ */
+int dsd_managed_replace(const char* tmp, const char* path, dsd_file_object_t* expected);
+
+/** @brief Remember what is at the managed file @p path, chosen for an export that is written later: nothing, or which
+ * file with which size and time. Until the session ends or it is chosen again. */
+void dsd_managed_choose(const char* path);
+
+/** @brief dsd_managed_replace() with what dsd_managed_choose() saw at the managed @p path; when it was not chosen, only
+ * where nothing is. Any other path is replaced. */
+int dsd_managed_replace_chosen(const char* tmp, const char* path);
+
+/** What a decryption profile's name begins with where a path is asked for. */
+#define DSD_MANAGED_PROFILE "//profile/"
+
+/**
+ * @brief A session begins on the calling thread: until dsd_managed_session_narrow() every managed file counts as used.
+ *
+ * Before anything is read for it. When that cannot be published, each file asks for its own place on the lease from the
+ * start. Called again before the session ends, it only makes the calling thread the session's.
+ */
+void dsd_managed_session_begin(void);
+
+/** @brief From here on only the files used so far, and those used later, are on the lease. Before any question to the
+ * user and any wait for a network peer. @return 0, or -1: the start must be refused, or every file would count as used
+ * for as long as that takes. */
+int dsd_managed_session_narrow(void);
+
+/** @brief Whether the session decodes: its thread waits for nothing then. */
+void dsd_managed_session_running(int on);
+
+/** @brief The session is over and uses no file any more. When that cannot be published the slot is let go, which says the
+ * same; the next session takes another. */
+void dsd_managed_session_end(void);
+
+/**
+ * @brief A new private folder for files made for this session's start, @p out. Files only, no folders in it.
+ *
+ * It goes when the session ends, or, while another program's session still uses a file in it, when the slot is next
+ * taken or its next session ends.
+ * @return 0, or -1 when there is no slot or it could not be made.
+ */
+int dsd_managed_session_dir(char* out, size_t out_size);
+
+/** @brief Whether @p path lies among the files made for one start (dsd_managed_session_dir()), which do not last. */
+int dsd_managed_is_session_file(const char* path);
+
+/**
+ * @brief The calling thread is about to open @p path: put it on the lease if it is a managed file and this is the
+ * session's thread.
+ * @return 1: a managed file, on the lease. 0: nothing to note. -1: it could not be protected and must not be opened;
+ *         logged, errno EBUSY.
+ */
+int dsd_managed_use(const char* path);
+
+/** @brief dsd_managed_use() for the decryption profile @p id ("" is none). */
+int dsd_managed_use_profile(const char* id);
+
+/** The managed files of one command on its way: held for the session it was given to, and what was where it exports. */
+typedef struct dsd_managed_command dsd_managed_command;
+
+/**
+ * @brief Put @p paths on the running session's lease for a command that will use them, from any thread, and see what is
+ * at @p export_path, NULL when it exports nothing.
+ * @param out Receives what dsd_managed_unreserve() takes, once; NULL when no file of the command is managed.
+ * @return 0, or -1 when they could not be protected: do not send the command.
+ */
+int dsd_managed_reserve(const char* const* paths, size_t count, const char* export_path, dsd_managed_command** out);
+
+/** @brief Whether the session @p command was given to is still the one that runs. No file is asked for this, nor by the
+ * two functions below, so a caller may hold a lock of its own. */
+int dsd_managed_command_holds(const dsd_managed_command* command);
+
+/** @brief The command runs now: what it saw where it exports is what its export may go over (dsd_managed_choose()). */
+void dsd_managed_command_runs(const dsd_managed_command* command);
+
+/** @brief The command is done or never ran: what it did not use leaves the lease, with the next dsd_managed_tidy(). */
+void dsd_managed_unreserve(dsd_managed_command* command);
+
+/** @brief Publish what dsd_managed_unreserve() let go of, if there is something: one try, on any thread. A lease that
+ * could not be written now names the file until it is written next. */
+void dsd_managed_tidy(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DSD_NEO_INCLUDE_DSD_NEO_CORE_MANAGED_SHARE_H_ */

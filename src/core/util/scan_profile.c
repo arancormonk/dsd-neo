@@ -3,6 +3,7 @@
 
 #include <dsd-neo/core/dmr_key_map.h>
 #include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/scan_profile.h>
 #include <dsd-neo/core/talkgroup_policy.h>
@@ -273,6 +274,17 @@ dsd_scan_options_resolve(dsd_scan_options* options, const char* base, char* erro
     return rc;
 }
 
+/* The row's decryption profile put on the session's lease (<dsd-neo/core/managed_share.h>), and its own group list. */
+static int
+scan_profile_load_groups(const dsd_scan_options* options, dsd_scan_row_profile* loaded) {
+    if (dsd_managed_use_profile(options->values.key_profile_ref) < 0) {
+        return -1;
+    }
+    return (options->values.present & DSD_SCAN_OPT_GROUP)
+               ? dsd_tg_policy_load(options->values.group_file, &loaded->groups)
+               : 0;
+}
+
 static int
 scan_profile_load(const dsd_scan_options* options, int show_keys, int preview, dsd_scan_row_profile** profile,
                   dsd_key_set* keys) {
@@ -284,10 +296,7 @@ scan_profile_load(const dsd_scan_options* options, int show_keys, int preview, d
         return -1;
     }
     loaded->values = options->values;
-    int rc = 0;
-    if (options->values.present & DSD_SCAN_OPT_GROUP) {
-        rc = dsd_tg_policy_load(options->values.group_file, &loaded->groups);
-    }
+    int rc = scan_profile_load_groups(options, loaded);
     if (!rc && (options->values.present & DSD_SCAN_OPT_DMR_MAP) && options->values.dmr_map_file[0]) {
         rc = dsd_dmr_key_map_load(options->values.dmr_map_file, &loaded->dmr_map);
     }

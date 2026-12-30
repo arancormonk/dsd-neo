@@ -17,6 +17,7 @@
 
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/id_pattern.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/log.h>
@@ -74,7 +75,9 @@ csv_read_line(FILE* fp, char* buffer, size_t size, int* overlong) {
     return 1;
 }
 
-/* @p quiet logs nothing on failure: a caller whose missing file is expected (a re-read that finds the file deleted)
+/* Every CSV a session loads is opened here, apart from the trunk-scan target list (trunk_scan.c), and so is on this
+ * program's lease before it is read (<dsd-neo/core/managed_share.h>); one that cannot be is refused as unreadable, EBUSY.
+ * @p quiet logs nothing on failure: a caller whose missing file is expected (a re-read that finds the file deleted)
  * reports what it needs from errno itself. */
 static inline FILE*
 csv_open_user_read_file_logged(const char* label, const char* requested, char* resolved, size_t resolved_size,
@@ -86,7 +89,8 @@ csv_open_user_read_file_logged(const char* label, const char* requested, char* r
         return NULL;
     }
 
-    FILE* fp = dsd_path_fopen_user_read_file(requested, resolved, resolved_size);
+    FILE* fp =
+        dsd_managed_use(requested) < 0 ? NULL : dsd_path_fopen_user_read_file(requested, resolved, resolved_size);
     if (fp == NULL) {
         // Callers tell a missing file from an unreadable one by errno; the log must not change it.
         const int open_errno = errno;

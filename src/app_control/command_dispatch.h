@@ -13,6 +13,7 @@
 
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <stddef.h>
@@ -38,6 +39,7 @@ struct dsd_app_command {
     size_t n;
     int id;
     uint8_t payload_truncated;
+    dsd_managed_command* files; /**< the managed files it names, let go once it ran or never will; NULL: none */
     uint8_t data[DSD_APP_CMD_DISPATCH_DATA_MAX];
 };
 

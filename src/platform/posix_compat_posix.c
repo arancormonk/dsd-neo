@@ -48,6 +48,11 @@ dsd_mkdir(const char* path, int mode) {
 }
 
 int
+dsd_rmdir(const char* path) {
+    return rmdir(path);
+}
+
+int
 dsd_open_serial_write(const char* path) {
     if (!path || path[0] == '\0') {
         errno = EINVAL;
