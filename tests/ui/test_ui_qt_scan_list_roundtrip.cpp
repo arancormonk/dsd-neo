@@ -23,7 +23,9 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/init.h>
@@ -40,6 +42,7 @@
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <functional>
+#include <iterator>
 #include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
 #include <stdint.h>
@@ -374,6 +377,70 @@ checkAnalogRateDiagnostic(const QTemporaryDir& dir) {
     check(savedStarter.validate(savedList).value("warnings").toStringList().isEmpty());
 }
 
+/* Who mends a scan that the app's settings @p situation and @p changes to the list @p one keep from starting, and what
+   is said, on each way there: the check of one list, a start of it and a start of two. The sentence tells whose fault it
+   is, so it has to be the same one that the app's options are refused with on their own. */
+static void
+checkWhoMends(const ScanListStarter& starter, QVariantMap one, const QVariantMap& two, const char* situation,
+              const QVariantMap& changes) {
+    static const char* const kHides = "The app's Extra decoder arguments contain \"--\", a word that is no option, or "
+                                      "an option without its value, so the "
+                                      "app receiver can't apply. Fix them in Settings, or set Receiver to As saved.";
+    static const char* const kInput = "The app's Extra decoder arguments choose another input (-r, --iq-replay, -fU, "
+                                      "-fB or -fP), which can't run on the "
+                                      "app receiver. Remove it in Settings, or set Receiver to As saved.";
+    static const char* const kRecordings =
+        "The app decides where call recordings are saved and when they are deleted. Remove -7, --wav-journal and "
+        "--rdio-api-delete-after-upload from the extra decoder arguments.";
+    static const char* const kUnknown = "The Extra decoder arguments in Settings were refused: Unrecognized option "
+                                        "(argument 1). Edit them, then tap Retry.";
+    static const char* const kTuner =
+        "Enter whole-number tuner settings: gain -1..49, bandwidth -1 or nonnegative, bias tee -1..1.";
+
+    static const struct {
+        const char* situation;
+        const char* category;
+        const char* error;
+        /* Whether a start of two names the list. The app receiver's refusals are the whole session's. */
+        bool names_list;
+    } kKnown[] = {
+        {"receiver", "appExtras", kHides, false},
+        {"receiver input", "appExtras", kInput, false},
+        {"recordings", "appExtras", kRecordings, true},
+        {"recordings and list", "appExtras", kRecordings, true},
+        {"unknown option", "appExtras", kUnknown, true},
+        {"unknown option and list", "item", kTuner, true},
+        {"list", "item", kTuner, true},
+        {"PPM the app receiver replaces", "", "", false},
+        {"damaged", "receiver",
+         "The receiver chosen in Settings can't be read. Choose it again in Settings, or set Receiver to As saved.",
+         false},
+    };
+
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        one.insert(it.key(), *it);
+    }
+    const auto known = std::find_if(std::begin(kKnown), std::end(kKnown), [situation](const auto& row) {
+        return std::strcmp(row.situation, situation) == 0;
+    });
+    check(known != std::end(kKnown));
+    const QVariantMap validated = starter.validate(one);
+    const QVariantMap started = starter.start(one, nullptr);
+    const QVariantMap both = starter.startLists({one, two}, nullptr);
+    const auto row = [](const QVariantMap& answer) {
+        return answer.value("category").toString() + QLatin1Char('|') + answer.value("error").toString();
+    };
+    const QString expected = QString::fromUtf8(known->category) + QLatin1Char('|') + QString::fromUtf8(known->error);
+    const QString expected_both = QString::fromUtf8(known->category) + QLatin1Char('|')
+                                  + QString::fromUtf8(known->names_list ? "\u201CUSB list\u201D: " : "")
+                                  + QString::fromUtf8(known->error);
+    check(row(validated) == expected && row(started) == expected && row(both) == expected_both);
+    for (const QVariantMap& answer : {validated, started, both}) {
+        check(answer.value("ok").toBool() == expected.startsWith(QLatin1Char('|')));
+        check(answer.value("ok").toBool() || answer.value("args").toStringList().isEmpty());
+    }
+}
+
 /* Issue #924: every scan operation runs its lists on the app receiver while one is set, resolved once: lists saved on
    different tuners join, a gain or other session setting that differs still refuses, the rate checks and warnings judge
    the receiver the session runs on, the argv carries the receiver last and the RTL gain stays the list's (an Airspy's
@@ -448,13 +515,26 @@ checkAppReceiver() {
     prefs.setExtraArgs(QStringLiteral("stray"));
     const QVariantMap appExtras = starter.validate(usb);
     check(!appExtras.value("ok").toBool() && appExtras.value("category") == "appExtras");
+    checkWhoMends(starter, usb, tcp, "receiver", {});
+    prefs.setExtraArgs(QStringLiteral("-r a"));
+    checkWhoMends(starter, usb, tcp, "receiver input", {});
+    prefs.setExtraArgs(QStringLiteral("-7 a"));
+    checkWhoMends(starter, usb, tcp, "recordings", {});
+    /* The app's options come before what is wrong with the list, whose own faults are its own to mend. */
+    checkWhoMends(starter, usb, tcp, "recordings and list", {{"gainDb", 50}});
+    prefs.setExtraArgs(QStringLiteral("--bogus"));
+    checkWhoMends(starter, usb, tcp, "unknown option", {});
+    checkWhoMends(starter, usb, tcp, "unknown option and list", {{"gainDb", 50}});
     prefs.setExtraArgs(QString());
+    checkWhoMends(starter, usb, tcp, "list", {{"gainDb", 50}});
+    checkWhoMends(starter, usb, tcp, "PPM the app receiver replaces", {{"ppm", "x"}});
     QSettings(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
               AppPrefs::settingsApplication())
         .setValue("receiver/choice", R"({"kind":"soapy"})");
     const QVariantMap damaged = starter.validate(usb);
     check(!damaged.value("ok").toBool() && damaged.value("category") == "receiver");
     check(starter.startLists({usb, tcp}, nullptr).value("category") == "receiver");
+    checkWhoMends(starter, usb, tcp, "damaged", {});
     QSettings stored(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
                      AppPrefs::settingsApplication());
     stored.remove(QStringLiteral("receiver/choice"));

@@ -106,6 +106,8 @@ target_sources(
         spectrum_trace_geometry.cpp
         screen_reader_state.cpp # Issue #782
         session_args.cpp
+        session_args_bridge.cpp
+        session_input_qt.cpp
         settings_recovery.cpp # Issue #828
         store_notices.cpp # Issue #828
         rr_saved_password.cpp
@@ -316,6 +318,7 @@ target_link_libraries(
     PRIVATE
         dsd-neo_warnings
         dsd-neo_app_control
+        dsd-neo_session_plan
         dsd-neo_core
         dsd-neo_crypto
         dsd-neo_runtime

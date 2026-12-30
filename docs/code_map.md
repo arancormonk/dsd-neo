@@ -7190,7 +7190,7 @@ suite runs under this compiler.
     session a start runs reads it (`dsd_env_copy_below(DSD_ENV_LAYER_SESSION, ...)`, which the bootstrap's clear makes
     the same value, leaving the running session's layer as it is); the bootstrap runs it after the runtime config's
     publication and before the `--no-config` notice, any load and `-h`, `dsd_runtime_check_start_argv()` after its two
-    checks, and Qt's `argv_structure_error()` after its two (`refusal_numbers_its_option()` numbers the three inside the
+    checks, and the session plan's `argv_error()` after its two (`gives_position()` numbers the three inside the
     user's field). The walk goes on past a value
     refusal (`values_walk`), so
     whichever of the first refused value and the first unpaired setting comes first is reported; a structural refusal
@@ -10446,7 +10446,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   Qt/Android switch, so a frontend acting on a snapshot one command behind cannot turn it the wrong way); the scan
   scope's capture and restore copy the pair as it is. The terminal's Relaxed CRC row reads the view, and so do Qt's
   `relaxedCrcConfigured`/`relaxedCrcEffective`/`relaxedCrcRowOverride` (Settings → Decoding → Relaxed CRC, an
-  `AppPrefs::relaxedCrc` preference `session_args.cpp` turns into `-F` for every app-started session unless the
+  `AppPrefs::relaxedCrc` preference the session plan turns into `-F` for every app-started session unless the
   Extra decoder arguments name `-F` or `--strict-crc`). Tests: `APP_CONTROL_CRC_POLICY`, `UI_QT_SESSION_ARGS`,
   `UI_QT_QML_CALL_LISTS` (`tst_settings_relaxed_crc.qml`).
   `include/dsd-neo/app_control/dmr_ras_view.h` and `src/app_control/dmr_ras_view.c` are the DMR RAS indicator:
@@ -10750,8 +10750,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 - Session plan: `src/app_control/session`, target `dsd-neo_session_plan`, namespace `dsd_session`. A library of its own
   under app-control, which links it publicly: what a start is made from and the rules for it, without Qt, the engine or a
   receiver, so that the terminal can start a saved system as the window does. It holds the inputs, the text rules, the
-  rules for single fields and for typed options, the sentences and the whole start of a saved system and of a scan. No
-  program calls them yet: the window's starts are still built by `src/ui/qt/session_args.cpp`.
+  rules for single fields and for typed options, the sentences and the whole start of a saved system and of a scan. The
+  window and the Android app build every start with it.
   - `include/dsd-neo/app_control/session_input.h` (C++ only, standard library only): `SystemInput` and `ScanListInput`,
     one member per field of a saved system or a scan list as a start has resolved it. Each field is already read the way
     its rule reads it, and what the rules tell apart stays apart: left out and empty (`OptionalText`), a number and one
@@ -10791,21 +10791,27 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     takes from here, and the sentences, each a `MessageId` with arguments. `error_message()` gives a refusal's own
     sentence, `message_text()` puts the arguments into a sentence, English or translated. A new value of either enum
     needs its row there; static_asserts hold both tables.
-  - `src/ui/qt/session_args_bridge.cpp` and `session_args_next.h`: the same rules under the names and types the window
-    has, in `dsd_qt::next`. Only the differential test compiles them. They apply Qt's case mapping where a function
-    returns, measures or compares mapped text, make the side files of two lists absolute before those are compared, and
-    write an app receiver's fields into the caller's map with the window's types.
-  - `src/ui/qt/session_input_qt.{h,cpp}` fills the structs from the window's `QVariantMap`, each field by the expression
-    `session_args.cpp` uses, so every Qt version keeps its own answers. Only tests compile it.
-  - A change to how `session_args.cpp` reads a field needs the same change there and in its test. A change to a rule or
-    a sentence of the window's that the library has too needs the same change in the library, or
-    `UI_QT_SESSION_ARGS_DIFFERENTIAL` fails.
-  - Tests: `APP_CONTROL_SESSION_TEXT` and `APP_CONTROL_SESSION_PLAN` (fixed examples, no Qt), `UI_QT_SESSION_INPUT`
-    (every text rule for every code unit and for random texts, every field for each type of value, against Qt's own
-    answers), `UI_QT_SESSION_ARGS_DIFFERENTIAL` and, for scans, `UI_QT_SESSION_ARGS_DIFFERENTIAL_SCANS` (the same input
-    to each rule of the window and to the library's, from `tests/ui/session_args_cases.{h,cpp}`: every refusal alone and
-    with those after it, starts and scans with every argument, pairs of lists, random ones; it also fails when a
-    sentence is never given, a rule always answers the same, or too few random starts or scans give arguments),
+  - `src/ui/qt/session_args_bridge.cpp`: the same rules with the window's names and types, declared in `session_args.h`,
+    `app_receiver.h`, `site_groups.h` (`receiver_identity()`), `radio_settings.h`, `app_squelch_default.h`,
+    `decode_mode_flag.h`, `freq_mhz.h` and `iq_capture_name.h`. It applies Qt's case mapping where a function returns,
+    measures or compares mapped text, makes the side files of two lists absolute before those are compared, reads
+    `DSD_NEO_CONFIG`, and writes an app receiver's fields into the caller's map with the window's types. Nothing to
+    say is a null `QString`, and what a record holds is handed on as it is, so null and empty stay apart. A question
+    that a screen asks for each row or key press reads only the fields it needs (`receiver_choice()`, `option_prefs()`
+    and the like), not the whole record. A new rule belongs in the library, not here.
+  - `src/ui/qt/session_input_qt.{h,cpp}` fills the structs from the window's `QVariantMap`, each field by one `QVariant`
+    conversion, so every Qt version keeps its own answers. `UI_QT_SESSION_INPUT` holds each to that expression, and each question
+    that reads a part of a record to the plan's answer for the whole one.
+  - What stays in the window: `session_args.cpp` (the app's settings, the desktop flag, `SessionArgsBuilder` with the
+    keys, the profile and the files of a start) and `app_receiver.cpp` (the types a stored value may have, the stored JSON
+    text). A test program that compiles a window source which asks a rule links `dsd-neo_test_qt_session_rules`
+    (`tests/CMakeLists.txt`), which brings the bridge.
+  - Tests: `APP_CONTROL_SESSION_TEXT` and `APP_CONTROL_SESSION_PLAN` (fixed examples, no Qt; a table of fields and options
+    in `test_app_control_session_plan_rules.cpp`), `UI_QT_SESSION_INPUT` (every text rule for every code unit and for
+    random texts, every field for each type of value, against Qt's own answers), `UI_QT_SESSION_ARGS`
+    (`test_ui_qt_session_args_known.cpp`: each refusal with its sentence and who mends it, the order of the refusals,
+    whole argument lists of starts and scans, pairs of lists, null against empty, what the builder tells QML, and
+    checksums over many more starts, scans and fields; `DSD_NEO_TEST_PRINT_ANSWERS=1` prints what a checksum covers),
     `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,PLAN,MESSAGE}_CXX`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`
 
@@ -22632,7 +22638,7 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     its initial reading. A later modulation request waits for the pending decoder choice to be confirmed. Pending
     requests survive closing Radio but end with the session; Explore, signal search, scan-list sessions and
     per-channel edits do not write a saved system. The typed `radioSettings` map is validated by `radio_settings.h`
-    and appended after advanced arguments in `session_args.cpp`, so a confirmed choice wins on restart.
+    and appended after advanced arguments by the session plan, so a confirmed choice wins on restart.
     The saved decoder flag also updates wizard/list metadata; a later wizard preset replaces its saved live
     decoder/modulation override. Manual scan lists inherit saved squelch and modulation (an entry's explicit
     modulation wins; the squelch as each row runs it, below). `SavedSystemsModel::clearRadioSetting(uid, key)` takes one
@@ -22680,7 +22686,7 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `noise+N`, N 3..30, `app_squelch_default_valid()` in `app_squelch_default.h`; `noise+10` when absent or damaged, a
     refused write writes nothing, a valid one repairs damage; a backup without it restores the default) maps to
     `SessionArgPrefs::squelchDefault`, which `session_args_build()` passes as `--squelch-analog-default <pref>` with
-    every session it builds, whatever its saved source (`append_squelch_default_args()`; saved systems, Explore, pins,
+    every session it builds, whatever its saved source (`append_host_args()`; saved systems, Explore, pins,
     scan lists through `session_args_scan_build_lists()`, Explore here): the decoder applies it only on a radio
     input, and an Advanced `-i` or `--iq-replay` can make an audio system's input one. A default of `off` passes no
     option (the decoder takes only `auto[+N]` or `noise[+N]`). It goes right after the input and before the extra
@@ -25457,15 +25463,13 @@ Qt Quick frontend (`src/ui/qt`):
     (`radioTunerNote`: "An I/Q stream has no tuner controls: adjust the radio in the sending program.", or a replay's
     "An I/Q replay has no tuner controls: it plays what was recorded."); audio input keeps them. `radioSourceView()`
     maps a replay or stream to no `sourceType`: no dedicated saved-system source type selects one. The extra arguments
-    are checked separately (D4 a): `session_args_extra_error()` refuses an `-i iqtcp:` / `-i iqudp:` / `-i ifaudio`
-    among a system's or the app's extra options (`extra_fixed_stream_kind()`, which reads each `-i` as getopt reads it
+    are checked separately (D4 a): the session plan's `extra_refusal()` refuses an `-i iqtcp:` / `-i iqudp:` / `-i ifaudio`
+    among a system's or the app's extra options (`stream_option_refusal()`, which reads each `-i` as getopt reads it
     and names the kind) with `SessionArgsError::FixedStreamInput` (start-screen category `fixed-stream-input`; the
-    sentence names the input, `fixed_stream_extra_text()`), and so is a saved `file` source whose `filePath` the
-    decoder would open as one (`fixed_stream_file_error()`); `./ifaudio` stays a file. Both are asked on two paths,
-    which a change to either reaches: the build (`build_refusal()`) calls `session_args_extra_error()` and then
-    `fixed_stream_file_error()` itself, and the start's preflight (`session_args_preflight_error()`) calls
-    `fixed_stream_refusal()`, which asks `extra_fixed_stream_kind()` and `fixed_stream_file_error()`, so the start
-    screen gives that reason before it asks for USB access or judges the file's mode.
+    sentence names the input), and so is a saved `file` source whose `filePath` the
+    decoder would open as one (`stream_file_refusal()`); `./ifaudio` stays a file. Both are asked on two paths,
+    which a change to either reaches: the build (`build_refusal()`) and the start's preflight (`preflight()`), so the
+    start screen gives that reason before it asks for USB access or judges the file's mode.
     Tests: `UI_QT_METRICS_MODEL`, `UI_QT_SESSION_ARGS`, `UI_QT_QML_CALL_LISTS`
     (`tst_spectrum_screen.qml`, `tst_radio_gain_override.qml`).
   - Scan pause (issue #671): `MetricsModel::fillScanControlView()` reads the app-control scan-state view
@@ -25663,7 +25667,7 @@ Qt Quick frontend (`src/ui/qt`):
   them that is no long option's value, `long_options_end()`): the CLI keeps the last occurrence, so the saved channels
   win over one the user named, and the engine applies the file only to a session that decodes DMR frames and runs no
   trunk scan (any other starts without it, with a notice). The two Extra arguments fields (the system's and the app's)
-  are checked each on its own before anything is appended (`session_args_extra_error()`,
+  are checked each on its own before anything is appended (the session plan's `extra_refusal()`,
   `session_args_extra_incomplete()`, walked as the decoder walks its argv): one that ends on an option still waiting
   for its value (`--profile`, `-C`) or holds a bare `--` that is no long option's value refuses the start with
   `SessionArgsError::ExtraIncomplete`, so no such field takes `--dmr-chan-overrides` as a value or ends the options
@@ -27230,7 +27234,7 @@ Qt Quick frontend (`src/ui/qt`):
   `site_group_key()` (`site_groups.cpp`): `"<rrSid>"`, the RadioReference system alone, so a system's sites on two
   receivers are one group and one card. The receiver a row is saved on is `receiver_identity()` (the source, then an
   Airspy's serial without case, a USB dongle's `rtlSerial` exactly when it names one (plain `usb` otherwise), an
-  rtl_tcp or TCP host without case or blanks and its port, a UDP port or a file path; `session_args.cpp` joins scan
+  rtl_tcp or TCP host without case or blanks and its port, a UDP port or a file path; the session plan joins scan
   lists on the same identity; `SavedSystemsModel::receiverIdentity(row)` gives it to QML). It is no part of the group:
   GPS roaming keeps to one receiver's sites of a group (`site_roam_peer(row, groupKey, receiver)`: same key, same
   identity), cards count it (`receiverCount`), Add sites checks the lead's, and the quick receiver edit refuses a
@@ -27269,7 +27273,7 @@ Qt Quick frontend (`src/ui/qt`):
   `SignalSearchModel::systemForHit()`'s system that `rtlSerial`, so Save as system and Explore here keep the dongle
   (the wizard's `openForFound()` takes a USB session's `rtlSerial`, so the Spectrum's Save after Explore here keeps it
   too; a detection's own wins). The
-  extra options' fixed live stream check (`extra_fixed_stream_kind()`) reads each `-i` value with its scheme normalized
+  extra options' fixed live stream check (`stream_option_refusal()`) reads each `-i` value with its scheme normalized
   (`dsd_input_spec_normalize_scheme()`), as the decoder's `-i` does.
   `SavedSystemsModel::groupKey(row)` reads that key from the row's fields (no field map built); `siblingRows()`,
   `nearestRow()`, `siteCount()`, the site chooser and `ListenPins` all group by it. Every site distance is
@@ -27367,7 +27371,7 @@ Qt Quick frontend (`src/ui/qt`):
   checks are wired in `qt_ui.cpp` `wire_saved_systems()`: the option check is
   `SessionArgsBuilder::receiverOptionConflict()` → `session_args_receiver_option_conflict(system, kind, prefs)`, which
   reads the decode flag, the row's extras and the Settings extras field by field as an As saved start would
-  (`typed_input_chosen()`'s reading: `-i`, `--iq-replay`, `-r`, `-fU`/`-fB`/`-fP`), plus `--airspy-serial` for an
+  (`-i`, `--iq-replay`, `-r`, `-fU`/`-fB`/`-fP`), plus `--airspy-serial` for an
   Airspy; an `-i` a field ends on, with no value, counts as that field's (the start writes generated options after
   the decode flag, which would become its value). Then the two extra fields, which the start writes one after the
   other, joined for an option split across them (named as the extras'); unrelated options are left alone. The no-op
@@ -27377,7 +27381,7 @@ Qt Quick frontend (`src/ui/qt`):
   (`test_ui_qt_session_args_receiver_edit.cpp`: option conflicts per field, `updateReceiver()` through the real builder
   checks), `UI_QT_RADIO_REFERENCE` (`rr_site_freqs_hz()`, each import path carrying its site's list),
   `UI_QT_SCAN_LIST_TARGETS` (a receiver switch leaves a scan list's own receiver and inherited gain).
-- `freq_mhz.h` (header only, no link of its own) is a saved frequency field read as the Hz a start tunes:
+- `freq_mhz.h` (`session_args_bridge.cpp`) is a saved frequency field read as the Hz a start tunes:
   `freq_mhz_hz(text)` trims, needs a finite number above 0, then reads `"<text>M"` with the runtime's
   `dsd_parse_freq_hz()` (exact decimal rounding, 1..UINT32_MAX), the way the start splices it into the rtl spec, so
   "851.0125", "851.01250" and "+851.0125" are one frequency and "851.0125M" or "" are none; 0 is none.
@@ -28202,7 +28206,7 @@ Qt Quick frontend (`src/ui/qt`):
     `UI_QT_SESSION_ARGS` and `tst_session_initialized.qml`.
     `listen/pinned` (issue #801): its round trip in `UI_QT_BACKUP_ARCHIVE`; in `UI_QT_BACKUP_APPLY`, a backup without
     it restores no pins and a rolled-back apply keeps them.
-- Decryption profile key material (`decryption_profiles_model.{h,cpp}`, `session_args.{h,cpp}`):
+- Decryption profile key material (`decryption_profiles_model.{h,cpp}`, `session_args.h`):
   - One hex contract: `session_args_key_hex_normalize()` drops every `QChar::isSpace()` character, `-` and `:` and a
     leading `0x`/`0X`, for the hex direct types (`session_args_key_type_hex()`: hex, rc4, m17Scrambler, m17Aes) and the
     managed hex formats only. `session_args_key_value_normalize()` is the per-type form every argv and live-apply path
@@ -28223,7 +28227,7 @@ Qt Quick frontend (`src/ui/qt`):
     wiped on every exit): a NUL is refused before it reaches C, more than `DSD_STATIC_KS_MAX_TEXT` bytes is
     `DSD_STATIC_KS_TOO_LONG`, then `dsd_vendor_key_check()` gives the `-S` reason the message names. A Vertex path
     that is empty or holds a `QChar::Other_Control` character (NUL included) is refused before
-    `dsd_csv_validate_vertex_file()` opens it (`vertexPathUsable()`); `stored_path_arg()` still prefixes a
+    `dsd_csv_validate_vertex_file()` opens it (`vertexPathUsable()`); `path_value()` still prefixes a
     dash-leading relative path. Save and the definition-only compile at load share these checks; the editor's own
     `QString`s stay implicitly shared and unwiped (documented limit).
   - An attached key CSV (`keySource` `csv`, `ProfileCompiler::automatic()`) must be readable and pass
@@ -30732,7 +30736,7 @@ row and fails the baseline commit (`key_set.c` built there with `DSD_NEO_TEST_HO
 key is the session's alone, and flattened it would read as a dPMR or NXDN scrambler key or an AES key. An active row retains its
 signalled key IDs and the scalar/AES state activated since row entry. `CORE_KEY_DIRECT` exercises the
 helper, real CLI parser, real command queue, and keyed/unkeyed rotation together.
-Qt's `session_args.cpp` validates saved string key types and emits discrete argv;
+The session plan (`src/app_control/session`) validates saved string key types and emits discrete argv;
 `SessionArgsBuilder::build` returns only non-secret validation metadata. Its `start` operation resolves retained
 keys and sends the arguments directly to `DecoderHost` in C++, returning only validation and acceptance status.
 
@@ -31436,7 +31440,7 @@ One app-wide receiver replaces the receiver of every radio start while it is set
 QtCore) holds the `AppReceiver` value (kind "" As saved, "usb", "airspy" or "rtltcp"; each kind's own fields; `damaged`)
 and the field rules every editor and start share: the endpoint rule (`app_receiver_endpoint_error()`, exposed as
 `session_args_endpoint_error()` and `SessionArgsBuilder::endpointError()`: host `^[A-Za-z0-9_.-]+$` after trim,
-decimal port 1..65535, "1e3" none; the scan list's `validateScanEndpoint()` delegates), the RTL-SDR serial rule, the
+decimal port 1..65535, "1e3" none; the session plan's `endpoint_error()`, which a scan list asks too), the RTL-SDR serial rule, the
 Airspy serial grammar (empty or 16 hex digits, `airspy_config.c`) and the canonical Airspy values the scan join compares
 (`app_receiver_airspy_value()`). `AppPrefs` stores the whole choice as one portable preference, `receiver/choice`
 (gate r3 R21): a compact JSON object text {kind, rtlSerial, host, port, airspy}, each kind's fields kept in it
@@ -31455,7 +31459,7 @@ marks the map `appReceiver: true`; a marked map, a damaged or unset receiver and
 are. `session_args_build()` applies it first; on a marked start the receiver's options (`-i` and, for an Airspy, every
 `--airspy-*` key, the engine default for one left out (`app_receiver_airspy_defaults()`), the serial always,
 `--airspy-serial=` for any Airspy so no extra or config file picks the device) come after the decode flag
-and both extra options fields (`build_session_args()`' receiver tail; the scan builder appends it after the app extras
+and both extra options fields (`append_host_args()` hands them back for the end; the scan builder appends it after the app extras
 it adds), so the decoder's last `-i`/last value of each option is the receiver's. An unmarked start's argv is as
 before. `session_args_preflight_error()` (also inside both builders; `SessionArgsBuilder::preflightError()` returns
 `{code, category, message}`) refuses a damaged receiver on a radio start (`ReceiverDamaged`); on a marked start a "--",
@@ -31469,7 +31473,7 @@ in its `onStart`, so a check after a USB wait judges those, not ranges edited me
 scan targets: `app_receiver_airspy_tunes()`, `app_receiver_airspy_range_text()`). `session_args_error_owner()` names who
 fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
 Main's `receiverIdentity()` compares an Airspy by `sessionArgs.effectiveAirspy()` (`session_args_effective_airspy()`:
-every setting with the engine's defaults filled, as `append_airspy_args()` writes them, the serial upper-cased), so a
+every setting with the engine's defaults filled, as `append_airspy_settings()` writes them, the serial upper-cased), so a
 default left out and the same default saved keep a USB wait (r5z). `session_args_receiver_of_map()` gives the receiver a resolved start map runs on, from its own fields ({kind,
 rtlSerial, host, port, airspy}, a file's `filePath`; gate r4 R22: nothing is read back from an argv); start results
 carry it as "receiver".
@@ -31584,7 +31588,7 @@ shows the site in full at the top of the form while the title is cut short).
 
 Gate rules (r1-r5). A receiver field of the wrong type (`{"serial":{}}`, a number for an RTL serial) is malformed,
 never "any": the stored choice is damaged, a saved row with such an Airspy serial refused
-(`app_receiver_airspy_map_serial_valid()`), and `setAppReceiver()` refuses such a choice. An Airspy serial is exactly
+(`AirspyInput::serial_is_text`), and `setAppReceiver()` refuses such a choice. An Airspy serial is exactly
 16 hex digits (no trailing newline); a saved row's port that is no whole number (a JSON true, 1234.6) loads as no port
 (`map_take_port()`), which the endpoint rule refuses; a port is exactly whole (`QJsonValue::toInteger()`, r4 K7). Only
 a QString is the stored `receiver/choice` text (r4 K1: bytes, even of valid JSON, read as damaged), and a stored
@@ -31605,7 +31609,7 @@ the engine's default port), and a host at most `kAppReceiverHostMax` (1023) char
 hold (r5y). The checks before USB judge the receiver the app builds (R19): the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
 themselves (an `-i` there, or an input that opens no receiver: `--iq-replay`, `-r`'s MBE playback, `-fU`, `-fB`,
-`-fP`, as `chooses_other_input()` classifies them for a replaced start, r5f/r5m; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
+`-fP`, as `chooses_other_input()` classifies them for a replaced start, r5f/r5m; `chooses_input()`), its serial, endpoint, Airspy 24..1700 MHz range
 and AM/TETRA needs are left to the decoder at start, as before the app receiver, on an audio source too (r5m; a radio
 source's frequency is still checked). The tokens are read by the app's getopt walk, which reads options past an
 operand, as the decoder does on every C library since compaction moves the options ahead of the operands (issue
@@ -31647,27 +31651,27 @@ no tee-off command (as As saved); auto-start with an attached serial it cannot r
 The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) and its
 value check (`dsd_cli_check_values()`: file names starting with `-`, `-o` outputs and the other values it covers) will,
 on the
-argv the Android service would hand the bootstrap (`Utf8Argv` in `session_args.cpp`: the program name first, each
+argv the Android service would hand the bootstrap (`Utf8Argv` in the session plan's `argv_structure.cpp`: the program name first, each
 element by `dsd_utf16_to_utf8()`, an unpaired surrogate U+FFFD, U+0000 refused as unreadable, every copy erased). Every
 Qt argv starts `--frontend none`, so the bootstrap's lone-`.ini` shortcut never applies. It runs at the end of
 `session_args_build()` (the app receiver's tail, a recording folder and the DMR channels path included) and of
 `session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged (stored paths
-starting with `-` are written `./-name` by `stored_path_arg()`, and a saved system's channels file too long for the
+starting with `-` are written `./-name` by `path_value()`, and a saved system's channels file too long for the
 decoder is left out of the check as the start leaves it out); a held scan's
 argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsError::ExtraStructure`
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence
 (`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
-(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting, vendor key
-or key profile reference (`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app
+(`ArgRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting, vendor key
+or key profile reference (`gives_position()`) is numbered inside its typed field too, and one the app
 generated names its option alone. An argument the decryption profile generated (its key files and key-set switches
-from `append_profile_args()`, `TypedRuns::profileFiles`; its vendor options and `--key-profile-ref`,
-`TypedRuns::profile`; both kept through later insertions; a direct key between them may be the source's own legacy
+from `profile_file_args()`, `ArgRuns::profile_files`; its vendor options and `--key-profile-ref`,
+`ArgRuns::profile`; both kept through later insertions; a direct key between them may be the source's own legacy
 key and is not in either, nor is a source's own legacy key file) that the check refuses, or that holds
 U+0000, is told by its place before any position is counted and is `SessionArgsError::ProfileArguments` instead
 (issue #1037 B4): the "encryption" category with the profile's sentence as `profileError`
 (`kDecryptionProfileResaveText`, `decryption_profile_provider.h`), as a profile `configuration()` refuses. The run moves
-with every later insertion (`TypedRuns::shift()`): a generated `--` among the vendor options ends the decoder's options
+with every later insertion (`shift()` in `start_args.cpp`): a generated `--` among the vendor options ends the decoder's options
 there, so a saved system's DMR channels path goes in before it and the reference after it moves on by two.
 `session_args_structure_text()` gives the card's sentence
 and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
@@ -31676,13 +31680,13 @@ reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
 
 The argv's own split of each typed field is kept as it always was, and the gates read exactly its tokens (B7, B9): a
 start's two extra-options fields are joined by a space, the whole trimmed and split on ASCII whitespace, each token
-the field's it starts in (`joined_extra_tokens()`); a scan splits the app's without trimming (`scan_extra_tokens()`,
-`session_args_scan_extras()`); the decode flag is trimmed and split (`typed_tokens()`); a lone surrogate is U+FFFD
-first. `typed_inputs()` and `typed_scan_prefs()` rewrite the fields to those tokens at every entry point, the decode
+the field's it starts in (`typed_fields()`); a scan splits the app's without trimming (`scan_extras()`); the decode
+flag is trimmed and split (`typed_words()`); a lone surrogate is U+FFFD
+first. `typed_start()` and `scan_extras()` rewrite the fields to those tokens at every entry point, the decode
 flag and its radio settings' copy included, so no gate and the argv ever read a field differently. The decode options
 get the extra options' completeness gate (B8): a `--` or a value option left at their end would change how the app's
 own options after them read. A stored relative path that starts with `-` (a CSV, a scan's target file, the file
-source, the Vertex keystream file) is passed as `./path` (`stored_path_arg()`, B10), so no stored value reads as an
+source, the Vertex keystream file) is passed as `./path` (`path_value()`, B10), so no stored value reads as an
 option. With those, a typed field can no
 longer end the options or take what follows it; a refusal outside any field is the item's. Limits: an optional value
 (`--config` then a file in the next field) and `-r` playback can still span fields, judged on the whole argv, and when
@@ -31714,11 +31718,11 @@ QtCore generator with no filesystem or engine dependency. `scan_list_starter`
 checks imported paths, atomically writes the private CSV, validates through
 `app_control/trunk_scan_validate.h` (`dsd_app_trunk_scan_validate_target_lists()` is the several-file form, errors
 named by display name; issue #697), and delegates argv assembly to
-`session_args.cpp`. `Main.qml` shares the existing USB permission gate and extends
+the session plan (`session_args_scan_build_lists()`). `Main.qml` shares the existing USB permission gate and extends
 the single `sessionInitialized` recency handler. Every public `ScanListStarter` operation resolves the primary and
 companion lists with the app receiver once (`resolvedList()`/`resolvedLists()` over one `SessionArgPrefs` snapshot)
 before joins, CSV preparation, rate checks and argv; the scan builder appends the receiver's options after the app
-extras `appendScanOptions()` adds (see "Qt app receiver (issue #924)").
+extras `append_scan_options()` adds (see "Qt app receiver (issue #924)").
 
 Limit (issue #1037): a manual list's save (`validateAndStoreCsv()`, behind `validate()`, `validateSaved()` and
 `build()`) checks the generated target CSV's structure only (`dsd_app_trunk_scan_validate_targets_csv()`), not the
@@ -31796,7 +31800,7 @@ A list's session switches sit in the editor's Advanced section (`ScanListScreen.
 `PlexCheckBox` whose help hangs under its label and is read as its `Accessible.description` (the help `Text` is
 `Accessible.ignored`). `normalize()` (`scan_lists_model.cpp`) copies both and defaults a missing one to off, so a list
 saved before a switch existed starts with it off and writes it at its next save; a backup carries `scan_lists.json`
-whole. `appendScanOptions()` sends each flag once per session, from the first list, and sends it off too
+whole. `append_scan_options()` sends each flag once per session, from the first list, and sends it off too
 (`--no-scan-voice-only`, `--no-scan-skip-silent` for an unchecked or missing box), so each box wins over an INI that a
 `--config` in the Extra decoder arguments loads, which the decoder reads before the command line
 (`UI_QT_SESSION_ARGS_PARSE`). The scan-list Extra decoder arguments gate (`session_args_scan_extra_safe()`) refuses
@@ -31824,7 +31828,7 @@ Several lists in one session (issue #697):
   (`dsd_fopen_private_temp_for_replace()`, `dsd_replace_file_with_temp()`, `dsd_remove_file()`) and the engine's reader
   (`dsd_path_fopen_user_read_file()`) take a UTF-8 path through the wide calls (`dsd_win32_path_wide()`), so a
   list named in any script keeps its name.
-- Who can join: `session_args_scan_join_conflict()` (`session_args.cpp`; QML asks `ScanListStarter::joinConflict()`)
+- Who can join: `session_args_scan_join_conflict()` (the session plan's `scan_join_conflict()`; QML asks `ScanListStarter::joinConflict()`)
   compares the primary list with another after the app defaults and path resolution and names the first setting that
   differs, in this order (`Different radio source`, `Different gain`, `Different PPM correction`, `Different bandwidth`,
   `Different bias tee`, `Different Airspy settings`, `Different voice-only setting`, `Different skip-silent setting`

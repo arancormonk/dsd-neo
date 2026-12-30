@@ -5,8 +5,6 @@
 
 #include "app_receiver.h"
 
-#include <QByteArray>
-#include <QChar>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -17,12 +15,7 @@
 #include <QRegularExpression>
 #include <QtGlobal>
 #include <algorithm>
-#include <cctype>
 #include <utility>
-
-#include <dsd-neo/core/airspy_config.h>
-#include <dsd-neo/runtime/airspy_config.h>
-#include <dsd-neo/runtime/input_spec.h>
 
 #include "stored_int.h"
 
@@ -84,68 +77,8 @@ app_receiver_airspy_keys() {
 }
 
 bool
-app_receiver_rtl_serial_valid(const QString& serial) {
-    if (serial.contains(QChar(u'\0'))) {
-        return false;
-    }
-    const QByteArray bytes = serial.toUtf8();
-    return dsd_rtl_serial_is_valid(bytes.constData()) != 0;
-}
-
-bool
-app_receiver_airspy_serial_valid(const QString& serial) {
-    // Exactly 16 hexadecimal digits (gate r3 H9: "$" also matched before a trailing newline).
-    return serial.isEmpty()
-           || (serial.size() == 16 && std::all_of(serial.cbegin(), serial.cend(), [](QChar c) {
-                   return c.unicode() < 0x80 && std::isxdigit(static_cast<unsigned char>(c.unicode())) != 0;
-               }));
-}
-
-QString
-app_receiver_endpoint_error(const QString& host, const QVariant& port) {
-    static const QRegularExpression shape(QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z0-9_.-]+")));
-    const QString trimmed = host.trimmed();
-    // Gate r5y: no longer than the decoder's host fields hold with their terminator (ASCII only: one byte each).
-    if (!shape.match(trimmed).hasMatch() || trimmed.size() > static_cast<qsizetype>(kAppReceiverHostMax)) {
-        return QString::fromLatin1(kAppReceiverHostText);
-    }
-    return port_valid(port) ? QString() : QString::fromLatin1(kAppReceiverPortText);
-}
-
-bool
 app_receiver_port_valid(const QVariant& port) {
     return port_valid(port);
-}
-
-QString
-app_receiver_airspy_value(const QString& key, const QVariant& value) {
-    QString text = value.toString().trimmed().toLower();
-    if (key == QLatin1String("gain_mode")) {
-        return text;
-    }
-    if (key == QLatin1String("sample_rate") && text == QLatin1String("auto")) {
-        return QStringLiteral("0");
-    }
-    const bool isSwitch =
-        key == QLatin1String("lna_agc") || key == QLatin1String("mixer_agc") || key == QLatin1String("bias_tee");
-    if (isSwitch && (text == QLatin1String("true") || text == QLatin1String("on") || text == QLatin1String("yes"))) {
-        return QStringLiteral("1");
-    }
-    if (isSwitch && (text == QLatin1String("false") || text == QLatin1String("off") || text == QLatin1String("no"))) {
-        return QStringLiteral("0");
-    }
-    bool ok = false;
-    const qlonglong number = text.toLongLong(&ok);
-    return ok ? QString::number(number) : value.toString();
-}
-
-bool
-app_receiver_airspy_map_serial_valid(const QVariantMap& airspy) {
-    const auto serial = airspy.constFind(QStringLiteral("serial"));
-    if (serial == airspy.cend()) {
-        return true;
-    }
-    return serial->typeId() == QMetaType::QString && app_receiver_airspy_serial_valid(serial->toString());
 }
 
 QVariant
@@ -172,56 +105,6 @@ app_receiver_airspy_serial_text(const QVariant& serial) {
         }
         default: return noText;
     }
-}
-
-QString
-app_receiver_airspy_error(const QVariantMap& airspy) {
-    if (!app_receiver_airspy_map_serial_valid(airspy)) {
-        return QString::fromLatin1(kAppReceiverAirspySerialText);
-    }
-    dsd_airspy_config config;
-    dsd_airspy_config_defaults(&config);
-    for (const QString& key : app_receiver_airspy_keys()) {
-        if (!airspy.contains(key)) {
-            continue;
-        }
-        const QByteArray name = (QStringLiteral("airspy_") + key).toUtf8();
-        const QByteArray value = airspy.value(key).toString().toUtf8();
-        if (value.contains('\0') || dsd_airspy_config_set(&config, name.constData(), value.constData()) != 0) {
-            return QString::fromLatin1(kAppReceiverAirspySettingsText);
-        }
-    }
-    return dsd_airspy_config_valid(&config) != 0 ? QString() : QString::fromLatin1(kAppReceiverAirspySettingsText);
-}
-
-QVariantMap
-app_receiver_airspy_defaults() {
-    dsd_airspy_config d;
-    dsd_airspy_config_defaults(&d);
-    const char* modes[] = {"sensitivity", "linearity", "manual"};
-    const int mode = d.gain_mode >= 0 && d.gain_mode <= 2 ? d.gain_mode : 0;
-    return {{QStringLiteral("sample_rate"), QString::number(d.sample_rate)},
-            {QStringLiteral("gain_mode"), QString::fromLatin1(modes[mode])},
-            {QStringLiteral("sensitivity_gain"), QString::number(d.sensitivity_gain)},
-            {QStringLiteral("linearity_gain"), QString::number(d.linearity_gain)},
-            {QStringLiteral("lna_gain"), QString::number(d.lna_gain)},
-            {QStringLiteral("mixer_gain"), QString::number(d.mixer_gain)},
-            {QStringLiteral("vga_gain"), QString::number(d.vga_gain)},
-            {QStringLiteral("lna_agc"), QString::number(d.lna_agc)},
-            {QStringLiteral("mixer_agc"), QString::number(d.mixer_agc)},
-            {QStringLiteral("bias_tee"), QString::number(d.bias_tee)}};
-}
-
-bool
-app_receiver_airspy_tunes(quint32 hz) {
-    return hz >= kAppReceiverAirspyMinHz && hz <= kAppReceiverAirspyMaxHz;
-}
-
-QString
-app_receiver_airspy_range_text(const QString& subject) {
-    return QStringLiteral("%1 is outside the 24 to 1700 MHz an Airspy tunes. Choose another receiver, or a frequency "
-                          "in that range.")
-        .arg(subject);
 }
 
 QVariantMap

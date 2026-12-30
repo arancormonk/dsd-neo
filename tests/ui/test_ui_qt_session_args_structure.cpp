@@ -396,7 +396,7 @@ test_profile_arguments_refused(void) {
                    && dsd_qt::session_args_error_code(built) == QStringLiteral("encryption"));
     }
 
-    /* A profile's generated key files are the profile's too (append_profile_args()); the same option a source names
+    /* A profile's generated key files are the profile's too (profile_file_args()); the same option a source names
        itself (its legacy key file) keeps its own sentence. */
     const QString longPath = QStringLiteral("/data/") + QString(1100, QLatin1Char('a')) + QStringLiteral(".csv");
     {

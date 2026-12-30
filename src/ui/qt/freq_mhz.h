@@ -12,12 +12,8 @@
 #ifndef DSD_NEO_SRC_UI_QT_FREQ_MHZ_H_
 #define DSD_NEO_SRC_UI_QT_FREQ_MHZ_H_
 
-#include <QByteArray>
 #include <QString>
 #include <QtGlobal>
-#include <cmath>
-
-#include <dsd-neo/runtime/freq_parse.h>
 
 namespace dsd_qt {
 
@@ -33,17 +29,7 @@ constexpr qint64 kSiteFreqMaxHz = 2147483647;
  * (dsd_parse_freq_hz(): exact decimal rounding, 1..UINT32_MAX), the way the start splices it into the rtl input spec.
  * So "+851.0125", "851.01250" and "851.0125" are one frequency, and "851.0125M" or "" are none.
  */
-inline quint32
-freq_mhz_hz(const QString& freqMhz) {
-    const QString text = freqMhz.trimmed();
-    bool ok = false;
-    const double mhz = text.toDouble(&ok);
-    if (!ok || !std::isfinite(mhz) || mhz <= 0.0) {
-        return 0U;
-    }
-    const QByteArray spec = text.toLatin1() + 'M';
-    return dsd_parse_freq_hz(spec.constData());
-}
+quint32 freq_mhz_hz(const QString& freqMhz);
 
 } // namespace dsd_qt
 

@@ -9,7 +9,8 @@
  * the rules a receiver's fields follow wherever they are typed or stored.
  *
  * Pure and Qt-Core only, so AppPrefs (which stores the choice) and the session builder (which applies it) share one
- * set of rules without either depending on the other.
+ * set of rules without either depending on the other. The rules on text are the session plan's, through
+ * session_args_bridge.cpp; what type a stored value must have, and the stored JSON text, are app_receiver.cpp's.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_APP_RECEIVER_H_
@@ -21,6 +22,7 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <algorithm>
 #include <cstddef>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -74,10 +76,6 @@ QString app_receiver_endpoint_error(const QString& host, const QVariant& port);
  */
 QString app_receiver_airspy_value(const QString& key, const QVariant& value);
 
-/** @brief Whether the serial of Airspy settings @p airspy names an Airspy: absent, or text that
- *         app_receiver_airspy_serial_valid() takes. A serial that is no text (a restored `{"serial":{}}`) names none:
- *         read as text it would be empty, any Airspy. */
-bool app_receiver_airspy_map_serial_valid(const QVariantMap& airspy);
 /**
  * @brief Gate r5m: a stored Airspy serial @p serial as the text an editor shows and saves, or a null QVariant (nullptr, QML null) when no
  * text names it: a string as it is; none (an invalid QVariant) as "" (any Airspy); a whole number from 0 to 2^53 - 1,
@@ -94,11 +92,7 @@ QString app_receiver_airspy_error(const QVariantMap& airspy);
  *         AirspyControls key, as the option values a start writes. */
 QVariantMap app_receiver_airspy_defaults();
 
-/* The Airspy's tuning range, in Hz: the native input's (airspy_config.c) and its retune's. */
-constexpr quint32 kAppReceiverAirspyMinHz = 24000000U;
-constexpr quint32 kAppReceiverAirspyMaxHz = 1700000000U;
-
-/** @brief Whether an Airspy tunes @p hz (kAppReceiverAirspyMinHz..kAppReceiverAirspyMaxHz). */
+/** @brief Whether an Airspy tunes @p hz: 24 to 1700 MHz. */
 bool app_receiver_airspy_tunes(quint32 hz);
 
 /** @brief The one refusal of a frequency an Airspy cannot tune, @p subject naming the item and its frequency
@@ -141,9 +135,7 @@ QVariantMap app_receiver_to_map(const AppReceiver& receiver);
 /* Gate r5y: the longest host an endpoint takes, in characters: what dsd_opts' rtl_tcp and TCP host fields hold with
    their terminator, the smaller of the two. */
 constexpr std::size_t kAppReceiverHostMax =
-    (sizeof(dsd_opts::rtltcp_hostname) < sizeof(dsd_opts::tcp_hostname) ? sizeof(dsd_opts::rtltcp_hostname)
-                                                                        : sizeof(dsd_opts::tcp_hostname))
-    - 1U;
+    std::min(sizeof(dsd_opts::rtltcp_hostname), sizeof(dsd_opts::tcp_hostname)) - 1U;
 
 /** @brief Whether @p port is a port (1..65535: decimal digits, or a number exactly whole), as the endpoint rule reads
  *         it (app_receiver_endpoint_error()); a UDP input's port is judged by it too (gate r5y). */
@@ -151,11 +143,8 @@ bool app_receiver_port_valid(const QVariant& port);
 
 /* Texts the editors and the start refusals share. */
 constexpr const char* kAppReceiverHostText = "Enter a host name or IPv4 address.";
-constexpr const char* kAppReceiverPortText = "Enter a port from 1 to 65535.";
 constexpr const char* kAppReceiverRtlSerialText =
     "Enter an RTL-SDR serial of up to 127 printable ASCII characters, with no : or \" and no space at either end.";
-constexpr const char* kAppReceiverAirspySerialText =
-    "Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy.";
 constexpr const char* kAppReceiverAirspySettingsText = "Check the Airspy settings.";
 constexpr const char* kAppReceiverKindText = "Choose As saved, RTL-SDR, Airspy or RTL-TCP.";
 

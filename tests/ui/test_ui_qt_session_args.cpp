@@ -61,6 +61,7 @@
 #include "saved_systems_model.h"
 #include "session_args.h"
 #include "test_ui_qt_session_args_add_sites.h"
+#include "test_ui_qt_session_args_known.h"
 #include "test_ui_qt_session_args_receiver.h"
 #include "test_ui_qt_session_args_receiver_edit.h"
 #include "test_ui_qt_session_args_structure.h"
@@ -4081,6 +4082,7 @@ main(int argc, char** argv) {
     g_failures += session_args_add_sites_tests();
     g_failures += session_args_receiver_edit_tests();
     g_failures += session_args_structure_tests();
+    g_failures += session_args_known_tests();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
         return 1;

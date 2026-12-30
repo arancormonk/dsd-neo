@@ -7,11 +7,11 @@
  * @file
  * @brief The decode-chip flag to preset-enum mapping, shared with the QML tests.
  *
- * Header-only and free of every Qt UI type but QString, so the QML test can
- * compile the real thing rather than keep a second copy of it. A copy is what
- * this replaces: the test double used to answer with numbers that were not the
- * enum's, which made the case asserting "the DMR chip sends DMR" pass on a value
- * DSDCFG_MODE_DMR has never had.
+ * Free of every Qt UI type but QString, so the QML test can compile the real
+ * thing (session_args_bridge.cpp) rather than keep a second copy of it. A copy
+ * is what this replaces: the test double used to answer with numbers that were
+ * not the enum's, which made the case asserting "the DMR chip sends DMR" pass on
+ * a value DSDCFG_MODE_DMR has never had.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_DECODE_MODE_FLAG_H_
@@ -25,9 +25,6 @@
 #include <Qt>
 #include <algorithm>
 
-#include <dsd-neo/runtime/config.h>
-#include <dsd-neo/runtime/decode_mode.h>
-
 namespace dsd_qt {
 
 /**
@@ -40,22 +37,7 @@ namespace dsd_qt {
  * @param flag The chip's flag text; empty means the engine's own default.
  * @return A `dsdneoUserDecodeMode` value, or -1 when the flag selects no preset.
  */
-inline int
-decode_mode_for_flag(const QString& flag) {
-    const QStringList tokens = flag.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    for (const QString& token : tokens) {
-        if (!token.startsWith(QLatin1String("-f")) || token.size() != 3) {
-            continue;
-        }
-        dsdneoUserDecodeMode mode = DSDCFG_MODE_UNSET;
-        if (dsd_decode_mode_from_cli_preset(token.at(2).toLatin1(), &mode) == 0) {
-            return static_cast<int>(mode);
-        }
-    }
-    /* An empty flag is the engine's own default, the Auto preset (-fa: NXDN and every other digital mode
-       except TETRA). */
-    return flag.trimmed().isEmpty() ? static_cast<int>(DSDCFG_MODE_AUTO) : -1;
-}
+int decode_mode_for_flag(const QString& flag);
 
 /**
  * @brief Whether @p token is one the app itself writes into a saved decode flag.
