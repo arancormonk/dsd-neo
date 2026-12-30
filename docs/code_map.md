@@ -5556,6 +5556,21 @@ suite runs under this compiler.
       and so is one at the end of that run: they were chosen before the first one wrote.
     - Generated files: `dsd_managed_session_dir()` makes a new folder of the slot's; it goes when no lease names a file
       in it. A config that names one is not saved, nor is any at a managed path (`dsd_user_config_refuse_paths()`).
+    - The talkgroup list, when its file is a managed one: a rewrite and an append go only to the very file the list was
+      read from or last put there (`baseline.guard`, a number shared by every list read from that file; a file that was
+      not there may be made, one that is gone is not made again), else nothing is written and the user gets the refusals
+      above. A rewrite that finds the lock busy is owed (`dsd_tg_policy_save_owed()`): a flag in the store, for the whole
+      table and the baseline's path. `dsd_app_drain_cmds()` tries it once a second and before every command, so before
+      anything can replace, clear or export the list; a silent input's wait and a TCP reconnect leave for it
+      (`DSD_RUNTIME_PENDING_SAVE`); `engine_cleanup()` tries last, once the scans are left, and waits a second. A list held
+      aside by a row's own gets it too. After any other refusal, a learned name's included, the list is not rewritten by
+      itself until it is reloaded or exported, since the change the user was told stays in this session would go in with
+      the next one. A list replaced while it still owed says so with the command's toast. An export's file is on the
+      lease only once it was written. Where the mode forbids changes (`dsd_managed_forbids()`), no name is appended.
+      Limits: a list named by two spellings (a `/./` in one) can be told "changed" without need, since a baseline is
+      found by its path as text. A TCP server lost in the middle of an M17 frame holds the owed write until it is back or
+      the session ends. While the other program holds the lock, which it does for moments, the retry every second can
+      restart a reconnect's back-off that is longer than that. Tests: `ENGINE_MANAGED_TALKGROUPS_*`.
     - Tests: `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_SESSION_*` (two real processes, a whole session; `..._EVERY_FILE`
       compares the lease with what Linux saw opened), `UI_QT_IMPORTED_FILES_SHARED`, and `_UNSHARED` of each for the
       behaviour without sharing.
@@ -8411,12 +8426,14 @@ every 50 ms. The drain asks the frontends to redraw (`dsd_telemetry_request_redr
 after a command and at a retry that lands a put-off one, never while the snapshot is still the one before it. On a
 silent input the decode loop runs no pass, so the inputs that wait in slices leave their wait for it as for a queued
 command: app-control registers the query `dsd_runtime_publish_pending()` asks (runtime `control_pump.h`), true while a
-publication is put off and the tick has left the guard (`p25_sm_tick_guard_busy()`), and the UDP hunt wait
+publication is put off and the tick has left the guard (`p25_sm_tick_guard_busy()`; `DSD_RUNTIME_PENDING_PUBLISH`), and
+the UDP hunt wait
 (`dsd_symbol.c`), the M17 encoder's UDP wait and the RTL read with no stream ask it beside
 `dsd_runtime_controls_pending()`. A put-off publication on a silent UDP input reaches the frontends within a stream
 pause (`DSD_ANALOG_STREAM_PAUSE_MIN_MS`) of the silence or one wait slice (100 ms) after the tick ends, whichever is
 later; on an RTL device with no stream, at the read's next empty poll after the tick. It is not folded into the
-controls-pending query, whose signal-search and TCP-reconnect callers it would cut. A connected TCP or stdin input
+controls-pending query, whose signal-search and TCP-reconnect callers it would cut. A talkgroup list's owed save is the
+query's other answer (`DSD_RUNTIME_PENDING_SAVE`), and the TCP reconnect does leave for that one. A connected TCP or stdin input
 waits in the same slices (issue #667 D12), except Windows console stdin and a regular file, which block in their read.
 The hold is one copy long, and a watchdog tick that meets it waits for its next period.
 
@@ -29514,11 +29531,12 @@ Shared command IDs 592/593/594 are the talkgroup row set, remove and export (`ap
 `policy_context` and `policy_generation` match the list (`tg_edit_check_version()`). The row `fields` mask selects
 listen/priority/preempt/name/tags/record (record applied after a mode change in the same edit). Set and remove refuse a
 learned alias row, rewrite the group file (outside a scan row; `tg_listen_persist()` keeps the edit for the session when
-the write returns 1 or 2, Core "the group file stands for the list") and end an active group call the edit newly blocks
+the write is refused, Core "the group file stands for the list") and end an active group call the edit newly blocks
 (by mode or allow list) as a lockout does, returning to the control channel (`tg_listen_release_blocked_calls()`; so do
 a group list import, reload and clear whose global list judges the calls, read before the scoped suspend and released
 after the resume, `ui_group_list_calls_before()`); export is refused for a scan row's list, an incomplete list, or a
-list whose own file changed on disk, writes the list to the given path and makes it the session's group file. IDs
+list whose own file changed on disk (`dsd_tg_policy_export_group_file()`), writes the list to the given path and makes it
+the session's group file. IDs
 652/653 are a typed, bounded direct key (`apply_cmd_key_direct()`: each key type's CLI parsing through
 `dsd_scan_keys_apply_direct()`, keeping an active scan row's signalled key IDs, key loader and profile) and an int32
 force-key mode 0/1/2 (`apply_cmd_force_key()`; a change bumps the key epoch). Force-key and the export run against the

@@ -20,6 +20,32 @@ dsd_managed_use(const char* path) {
     return 0;
 }
 
+int
+dsd_managed_hold_written(const char* path, dsd_managed_command** held) {
+    (void)path;
+    *held = NULL;
+    return 0;
+}
+
+void
+dsd_managed_keep(dsd_managed_command* held) {
+    (void)held;
+}
+
+void
+dsd_managed_unreserve(dsd_managed_command* command) {
+    (void)command;
+}
+
+void
+dsd_managed_tidy(void) {}
+
+int
+dsd_managed_forbids(const char* path) {
+    (void)path;
+    return 0;
+}
+
 dsd_managed_status
 dsd_managed_claim(const char* const* paths, size_t count, dsd_file_lock** claim) {
     (void)paths;

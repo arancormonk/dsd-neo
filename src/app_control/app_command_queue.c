@@ -322,6 +322,11 @@ recording_command_id(const struct dsd_app_command* c) {
    clears it before every dispatch, so it never outlives one apply. Decoder thread only. */
 static int g_config_recording_applied;
 
+/* Whether the session's list owes its file a write (dsd_tg_policy_save_owed()), and when that is tried next, on the
+   real-time clock: read by an input that waits (dsd_app_tg_save_due()), set on the decoder's thread. */
+static atomic_int g_tg_save_owed;
+static dsd_atomic_u64 g_tg_save_next_ms;
+
 /* What a command with a retained result did, handed back along apply_cmd() for the drain to publish: scan_list for a
    DSD_APP_CMD_SCAN_LIST_SET (dsd_app_scan_list_set_code), dmr_channel for a DSD_APP_CMD_DMR_CHANNEL_SET
    (dsd_app_dmr_channel_set_code). Other commands leave both as apply_cmd() set them. refused is 1 for a command
@@ -355,6 +360,7 @@ dsd_app_command_session_set_open(int open) {
         dsd_app_scan_list_note_session_open();
     }
     g_session_open = open != 0;
+    atomic_store(&g_tg_save_owed, 0); /* what is owed when the session ends, the engine's clean-up makes up */
     atomic_store(&g_overflow_warn_gate, 0);
     dsd_mutex_unlock(&g_mu);
     dsd_managed_tidy();
@@ -9069,34 +9075,82 @@ tg_listen_apply(dsd_state* state, uint32_t id_start, uint32_t id_end, int listen
     return dsd_tg_policy_set_mode(state, id_start, id_end, listen ? "A" : "B");
 }
 
+enum { TG_SAVE_RETRY_MS = 1000 };
+
+int
+dsd_app_tg_save_due(void) {
+    return atomic_load(&g_tg_save_owed) != 0
+           && dsd_realtime_mono_ms() >= dsd_atomic_u64_load_relaxed(&g_tg_save_next_ms);
+}
+
+static void
+tg_save_note_owed(void) {
+    dsd_atomic_u64_store_relaxed(&g_tg_save_next_ms, dsd_realtime_mono_ms() + TG_SAVE_RETRY_MS);
+    atomic_store(&g_tg_save_owed, 1);
+}
+
+/* Says why the list in force was not saved to @p path, for the write result @p rc. Returns the toast, or NULL when
+   nothing is lost: it was saved, or will be. */
+static const char*
+tg_save_say(dsd_state* state, const char* path, int rc) {
+    static char k_refused[sizeof state->ui_msg]; /* the decoder's thread alone comes here */
+    const char* refusal = NULL;
+    switch (rc) {
+        case 0: return NULL;
+        case DSD_TG_POLICY_WRITE_OWED: tg_save_note_owed(); return NULL;
+        case DSD_TG_POLICY_WRITE_INCOMPLETE:
+            LOG_WARN("WARNING: Talkgroup change not saved to '%s': the group list loaded incomplete. Reload the list, "
+                     "then make the change again.\n",
+                     path);
+            refusal = "Talkgroup change kept for this session only; group list incomplete, reload it";
+            break;
+        case DSD_TG_POLICY_WRITE_CHANGED:
+            LOG_WARN("WARNING: Talkgroup change not saved to '%s': the file changed on disk since dsd-neo last read or "
+                     "wrote it. Reload the list, then make the change again (the reload drops changes not saved).\n",
+                     path);
+            refusal = "Talkgroup change kept for this session only; group list changed on disk, reload it";
+            break;
+        case DSD_TG_POLICY_WRITE_REFUSED:
+            LOG_WARN("WARNING: Talkgroup change not saved to '%s': the file is %s. Reload the list, or export it.\n",
+                     path, dsd_managed_refusal());
+            DSD_SNPRINTF(k_refused, sizeof k_refused, "Kept for this session only: the talkgroup list is %s",
+                         dsd_managed_refusal());
+            refusal = k_refused;
+            break;
+        case DSD_TG_POLICY_WRITE_HELD:
+            refusal = "Kept for this session only: reload the talkgroup list, or export it to save its changes";
+            break;
+        default:
+            LOG_WARN("WARNING: Talkgroup list changes could not be written to '%s'.\n", path);
+            refusal = "Talkgroup change kept for this session only";
+            break;
+    }
+    ui_set_toast(state, 4, "%s", refusal);
+    return refusal;
+}
+
+/* One try to write what the session's list owes its file. What comes of it is said once; only a lock that is still busy
+   leaves it owed. 1 when the change stays unsaved for good. */
+static int
+tg_save_make_up(dsd_state* state) {
+    atomic_store(&g_tg_save_owed, 0);
+    char path[sizeof(((dsd_opts*)0)->group_in_file)] = "";
+    const char* owed = dsd_tg_policy_owed_path(state);
+    if (owed) {
+        DSD_SNPRINTF(path, sizeof path, "%s", owed);
+    }
+    return tg_save_say(state, path, dsd_tg_policy_save_owed(state)) != NULL;
+}
+
 /* Saves the list in force to its file. Returns the toast a refused save set (the change stays for the session), for
    a later toast of the same command to keep in view (tg_listen_release_blocked_calls()), or NULL when nothing was
    refused. */
 static const char*
-tg_listen_persist(dsd_opts* opts, dsd_state* state) {
+tg_listen_persist(const dsd_opts* opts, dsd_state* state) {
     if (dsd_scan_groups_row_active(state)) {
         return NULL;
     }
-    const int rc = dsd_tg_policy_write_group_file(opts, state);
-    const char* refusal = NULL;
-    if (rc == 1) {
-        LOG_WARN("WARNING: Talkgroup change not saved to '%s': the group list loaded incomplete. Reload the list, then "
-                 "make the change again.\n",
-                 opts->group_in_file);
-        refusal = "Talkgroup change kept for this session only; group list incomplete, reload it";
-    } else if (rc == 2) {
-        LOG_WARN("WARNING: Talkgroup change not saved to '%s': the file changed on disk since dsd-neo last read or "
-                 "wrote it. Reload the list, then make the change again (the reload drops changes not saved).\n",
-                 opts->group_in_file);
-        refusal = "Talkgroup change kept for this session only; group list changed on disk, reload it";
-    } else if (rc != 0) {
-        LOG_WARN("WARNING: Talkgroup list changes could not be written to '%s'.\n", opts->group_in_file);
-        refusal = "Talkgroup change kept for this session only";
-    }
-    if (refusal) {
-        ui_set_toast(state, 4, "%s", refusal);
-    }
-    return refusal;
+    return tg_save_say(state, opts->group_in_file, dsd_tg_policy_write_group_file(opts, state));
 }
 
 static int
@@ -9333,26 +9387,30 @@ apply_cmd_tg_list_export(dsd_opts* opts, dsd_state* state, const struct dsd_app_
         ui_set_toast(state, 3, "Talkgroup export refused in scan-row context");
         return UI_CMD_APPLY_FAILED;
     }
-    /* Only the output path is needed; do not copy unrelated options or secrets. */
-    dsd_opts* output = calloc(1, sizeof(*output));
-    if (!output) {
-        ui_set_toast(state, 3, "Talkgroup export failed: out of memory");
-        return UI_CMD_APPLY_FAILED;
+    int own = 0;
+    const int rc = dsd_tg_policy_export_group_file(path, state, &own);
+    if (own != 0 && own != DSD_TG_POLICY_WRITE_OWED) {
+        svc_note_group_list_unsaved(); // said behind the export's own answer
     }
-    DSD_SNPRINTF(output->group_in_file, sizeof output->group_in_file, "%s", path);
-    int rc = dsd_tg_policy_write_group_file(output, state);
-    free(output);
-    if (rc == 1) {
+    if (rc == DSD_TG_POLICY_WRITE_INCOMPLETE) {
         // The export would become the list's file, and the list is missing rows of the one it came from.
         ui_set_toast(state, 4, "Talkgroup export refused: group list incomplete; reload it");
         return UI_CMD_APPLY_FAILED;
     }
-    if (rc == 2) {
+    if (rc == DSD_TG_POLICY_WRITE_CHANGED) {
         // Exporting over the list's own file would overwrite the edits made to it outside dsd-neo.
         LOG_WARN("WARNING: Talkgroup list not exported to '%s': the file changed on disk since dsd-neo last read or "
                  "wrote it. Reload the list, or export to another file.\n",
                  path);
         ui_set_toast(state, 4, "Talkgroup export refused: group list changed on disk; reload it");
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (rc == DSD_TG_POLICY_WRITE_REFUSED) {
+        ui_set_toast(state, 4, "Talkgroup export refused: the file is %s", dsd_managed_refusal());
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (rc == DSD_TG_POLICY_WRITE_NOT_CHOSEN) {
+        ui_set_toast(state, 4, "Talkgroup export refused: the file there is not the one you chose");
         return UI_CMD_APPLY_FAILED;
     }
     if (rc != 0) {
@@ -9702,7 +9760,7 @@ apply_cmd_tg_listen(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
 
 /* The lockout's toast and save; returns a refused save's toast (tg_listen_persist()), else NULL. */
 static const char*
-tg_lockout_report(dsd_opts* opts, dsd_state* state, unsigned int tg) {
+tg_lockout_report(const dsd_opts* opts, dsd_state* state, unsigned int tg) {
     const char* suffix = !opts->persist_tg_lockouts                                     ? " for this session"
                          : !opts->group_in_file[0] || dsd_scan_groups_row_active(state) ? " in current list (not saved)"
                                                                                         : "";
@@ -14972,6 +15030,32 @@ ui_apply_drained_cmd(dsd_opts* opts, dsd_state* state, const struct dsd_app_comm
 #endif
 }
 
+/* A talkgroup change that stays unsaved, said with what the command said (@p msg_seq_before the status line's count
+   before it): @p refused, which was said already, or a list that owed its file a write and was replaced by the
+   command. */
+static void
+ui_say_unsaved_talkgroups(dsd_state* state, int refused, uint32_t msg_seq_before) {
+    const int replaced = svc_take_group_list_unsaved();
+    if (dsd_tg_policy_owed_path(state) == NULL) {
+        atomic_store(&g_tg_save_owed, 0); /* the command dropped the list that owed, or nothing is owed */
+    }
+    if (!refused && !replaced) {
+        return;
+    }
+    if (ui_msg_seq_now(state) != msg_seq_before) {
+        ui_toast_append_whole(state, "; an earlier talkgroup change was not saved");
+    } else if (replaced) {
+        ui_set_toast(state, 5, "An earlier talkgroup change was not saved");
+    }
+}
+
+/* A list that owes its file a write gets the last try before any command: one may replace the list, export it or clear
+   it, by whatever way. 1 when it was refused for good. */
+static int
+ui_save_owed_talkgroups(dsd_state* state) {
+    return atomic_load(&g_tg_save_owed) != 0 && tg_save_make_up(state);
+}
+
 int
 dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     int n_applied = 0;
@@ -14979,6 +15063,11 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     ensure_mu_init();
     ui_publish_deferred_snapshots(opts, state);
     ui_show_stream_notice(opts, state);
+    int refused = dsd_app_tg_save_due() && tg_save_make_up(state); /* the next command's message says it too */
+    if (refused) {
+        dsd_telemetry_publish_snapshot(state);
+        ui_request_redraw_if_published();
+    }
     svc_scan_entry_settle(state); /* an entry's late failure, or the hold its landing set (issue #644) */
     cfg_judge_saved_composition_once(opts, state); /* a start that already holds it (issue #1027) */
     for (;;) {
@@ -15019,10 +15108,13 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
             continue;
         }
         ui_cmd_result_codes codes = {DSD_APP_SCAN_LIST_SET_INVALID, DSD_APP_DMR_CHANNEL_SET_INVALID, 0};
+        refused |= ui_save_owed_talkgroups(state);
         const uint32_t msg_seq_before = cfg_begin_config_command(state);
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
         const int result = ui_apply_drained_cmd(opts, state, &cmd, &codes, msg_seq_before);
+        ui_say_unsaved_talkgroups(state, refused, msg_seq_before);
+        refused = 0;
         dsd_engine_receiver_gate_hold(0);
         cfg_finish_config_command(state, &cmd, msg_seq_before);
         (void)cfg_note_put_backs_since(state, &put_backs_seen);

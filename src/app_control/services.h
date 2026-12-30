@@ -399,6 +399,11 @@ int svc_import_keys_hex(dsd_opts* opts, dsd_state* state, const char* path);
 int svc_clear_channel_map(dsd_opts* opts, dsd_state* state);
 /** @brief Drop every loaded talkgroup entry, then forget the list's file; a failure keeps both. */
 int svc_clear_group_list(dsd_opts* opts, dsd_state* state);
+/** @brief Whether, since the last call, a list was replaced or cleared that still owed its file a write
+ * (dsd_tg_policy_save_owed()), so that a change the user made is lost. Decoder thread. */
+int svc_take_group_list_unsaved(void);
+/** @brief A change of the list was not saved to its own file, for good: the next svc_take_group_list_unsaved() says so. */
+void svc_note_group_list_unsaved(void);
 /** Clear the source alias list and its recorded path. */
 int svc_clear_src_list(dsd_opts* opts, dsd_state* state);
 /** @brief Drop the keyring and disarm the key loader (covers dec and hex). */

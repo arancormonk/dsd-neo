@@ -10503,6 +10503,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_compile_definitions(
     dsd-neo_test_core_tg_policy_alloc_fail
@@ -17682,6 +17683,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_link_libraries(
     dsd-neo_test_dmr_t3_sm_clamp
@@ -17717,6 +17719,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_link_libraries(
     dsd-neo_test_dmr_t3_sm_release
@@ -17752,6 +17755,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_link_libraries(
     dsd-neo_test_dmr_t3_sm_return_to_cc_matrix
@@ -17791,6 +17795,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_link_libraries(
     dsd-neo_test_dmr_t3_shim
@@ -17826,6 +17831,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_trunk_sm.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/dmr_carrier_leave_stubs.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_csbk.c
@@ -17883,6 +17889,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_trunk_sm.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/dmr_carrier_leave_stubs.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_csbk.c
@@ -17934,6 +17941,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_trunk_sm.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/dmr_carrier_leave_stubs.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_csbk.c
@@ -17989,6 +17997,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_trunk_sm.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/dmr_carrier_leave_stubs.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_csbk.c
@@ -20518,6 +20527,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     test_support/call_state_stubs.c
@@ -20562,6 +20572,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     test_support/call_state_stubs.c
@@ -20604,6 +20615,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     test_support/call_state_stubs.c
@@ -20644,10 +20656,16 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_include_directories(
     dsd-neo_test_dmr_talker_alias_header_len
     PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+# The test's own answer, beside the runtime's that the log asks.
+target_compile_definitions(
+    dsd-neo_test_dmr_talker_alias_header_len
+    PRIVATE dsd_unicode_supported=dsd_test_unicode_supported
 )
 target_link_libraries(
     dsd-neo_test_dmr_talker_alias_header_len
@@ -20672,6 +20690,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_include_directories(
     dsd-neo_test_dmr_talker_alias_utf16
@@ -20700,6 +20719,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_include_directories(
     dsd-neo_test_dmr_talker_alias_utf8
@@ -20725,6 +20745,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
 )
 target_include_directories(
     dsd-neo_test_core_apx_embedded_alias_utf16
@@ -21180,6 +21201,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/tests/test_support/csv_import_stub.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/scan_groups_stub.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_file.c
+    ${PROJECT_SOURCE_DIR}/tests/test_support/managed_share_stub.c
     ${PROJECT_SOURCE_DIR}/src/runtime/state_ext.c
 )
 target_include_directories(
@@ -35274,7 +35296,7 @@ if(DSD_ENABLE_API)
 endif()
 
 # Whole sessions on managed files beside another program, by real processes: starts, imports, remote API commands and
-# exports. Without the API, the commands come from a frontend's submit functions.
+# exports; and what becomes of the talkgroup list. Without the API, the commands come from a frontend's submit functions.
 set(_managed_session_cases
     start_against_replacement
     two_imports
@@ -35289,7 +35311,27 @@ set(_managed_session_cases
     config
     unshared
 )
-foreach(_managed IN ITEMS session)
+set(_managed_talkgroups_cases
+    saved
+    owed
+    owed_then_refused
+    in_use
+    list_switch
+    scan_row
+    one_file_two_lists
+    other_file
+    name_refused
+    name_not_added
+    other_place
+    no_locks
+    export
+    export_after_refusal
+    shutdown
+    silent_input
+    reconnect
+    unshared
+)
+foreach(_managed IN ITEMS session talkgroups)
     set(_managed_target dsd-neo_test_engine_managed_${_managed})
     add_executable(
         ${_managed_target}
@@ -35332,6 +35374,15 @@ foreach(_managed IN ITEMS session)
         )
     endforeach()
 endforeach()
+# The lock between the programs is taken through the test, which can play a file system without locks.
+target_sources(
+    dsd-neo_test_engine_managed_talkgroups
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+)
+target_compile_definitions(
+    dsd-neo_test_engine_managed_talkgroups
+    PRIVATE dsd_file_lock_take=test_lock_take
+)
 # What a command names is reserved through the test, which can act between that and the queue.
 target_sources(
     dsd-neo_test_engine_managed_session

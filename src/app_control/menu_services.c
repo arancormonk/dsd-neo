@@ -1054,15 +1054,44 @@ svc_clear_channel_map(dsd_opts* opts, dsd_state* state) {
     return 0;
 }
 
+/* Whether a list that still owed its file a write was replaced or cleared; the decoder's thread alone. */
+static int s_group_list_unsaved;
+
+int
+svc_take_group_list_unsaved(void) {
+    const int unsaved = s_group_list_unsaved;
+    s_group_list_unsaved = 0;
+    return unsaved;
+}
+
+void
+svc_note_group_list_unsaved(void) {
+    s_group_list_unsaved = 1;
+    LOG_WARN("WARNING: A talkgroup change was not saved: the list's file changed, is in use or could not be "
+             "written.\n");
+}
+
+/* After the state's list was replaced: @p owed is whether the session's owed its file a write before. */
+static void
+group_list_note_unsaved(dsd_state* state, int owed) {
+    if (owed && dsd_tg_policy_owed_path(state) == NULL) {
+        s_group_list_unsaved = 1;
+        LOG_WARN("WARNING: A talkgroup change was not saved: another program held the lock until the list was "
+                 "replaced.\n");
+    }
+}
+
 int
 svc_clear_group_list(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return -1;
     }
+    const int owed = dsd_tg_policy_owed_path(state) != NULL;
     // The path goes only with the rows: a failed clear keeps the list, and the file it is saved to.
     if (dsd_tg_policy_clear(state) != 0) {
         return -1;
     }
+    group_list_note_unsaved(state, owed);
     opts->group_in_file[0] = '\0';
     return 0;
 }
@@ -1149,7 +1178,9 @@ svc_install_group_list(dsd_opts* opts, dsd_state* state, const char* path, dsd_t
     }
     // The retained table and its save destination change together.
     DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", path);
+    const int owed = dsd_tg_policy_owed_path(state) != NULL;
     dsd_tg_policy_adopt_group_file(state, loaded);
+    group_list_note_unsaved(state, owed);
 }
 
 int

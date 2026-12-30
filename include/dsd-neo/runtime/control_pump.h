@@ -60,13 +60,20 @@ int dsd_runtime_controls_pending(void);
  */
 void dsd_runtime_set_publish_pending(dsd_controls_pending_fn fn);
 
+/** What dsd_runtime_publish_pending() waits for. */
+enum {
+    DSD_RUNTIME_PENDING_PUBLISH = 1, /**< a frontend publication that was put off */
+    DSD_RUNTIME_PENDING_SAVE = 2,    /**< a talkgroup list's write to its file, which another program held up */
+};
+
 /**
- * @brief Whether a frontend publication was put off and waits for the decode loop's next pass: 1 when the registered
- * query says so, 0 without one.
+ * @brief Whether a frontend publication was put off, or a save, and waits for the decode loop's next pass: a set of
+ * DSD_RUNTIME_PENDING_* as the registered query says, 0 without one.
  *
  * A snapshot publication that meets a P25 watchdog tick holding the tick guard is put off, and the next control pump
  * retries it. Asked only where an input waits on a silent source in slices, beside dsd_runtime_controls_pending(), so
- * the decoder leaves the wait and the pump publishes it; never by a decoder that is reading samples.
+ * the decoder leaves the wait and the pump publishes it; never by a decoder that is reading samples. A wait to reconnect
+ * an input leaves for a save alone: it can last for as long as the server is away.
  */
 int dsd_runtime_publish_pending(void);
 

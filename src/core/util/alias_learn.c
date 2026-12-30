@@ -4,11 +4,15 @@
  */
 
 #include <dsd-neo/core/alias_learn.h>
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/utf16.h>
+#include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/log.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -21,6 +25,16 @@
  * group file: the file is append-only and its first row for an ID and scope is the one a reload keeps, so a rename
  * stays session-only. A row learned with no scope is appended as a plain row, as every learned row was before scopes.
  */
+/* Say, once for each list, that learned names stay in this session: the group list @p why. */
+static void
+alias_say_not_saved(const dsd_opts* opts, dsd_state* state, const char* why) {
+    LOG_WARN("WARNING: Learned names not saved to '%s': the file %s. Reload the list to go on saving them.\n",
+             opts->group_in_file, why);
+    DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg,
+                 "Learned names kept for this session only; group list %s, reload it", why);
+    dsd_state_toast_publish(state, dsd_realtime_time() + 4);
+}
+
 int
 dsd_alias_learn_radio(const dsd_opts* opts, dsd_state* state, const dsd_alias_scope* scope, uint32_t rid,
                       const char* utf8_name, const char* metadata) {
@@ -43,7 +57,12 @@ dsd_alias_learn_radio(const dsd_opts* opts, dsd_state* state, const dsd_alias_sc
     const dsd_tg_policy_learn_result learned = dsd_tg_policy_learn_exact(state, &entry);
     // The append refuses an incomplete list's file (dsd_tg_policy_incomplete()) and keeps the list's baseline in step.
     if (learned == DSD_TG_POLICY_LEARN_ADDED) {
-        (void)dsd_tg_policy_append_group_file_row(opts, state, &entry, metadata);
+        const int saved = dsd_tg_policy_append_group_file_row(opts, state, &entry, metadata);
+        if (saved == DSD_TG_POLICY_WRITE_CHANGED) {
+            alias_say_not_saved(opts, state, "changed on disk");
+        } else if (saved == DSD_TG_POLICY_WRITE_HELD) {
+            alias_say_not_saved(opts, state, "cannot be written");
+        }
     }
     return (int)learned;
 }

@@ -169,6 +169,13 @@ dsd_app_commands_need_frame_loop(const dsd_state* state) { // NOLINT(misc-use-in
     return 0;
 }
 
+static int g_save_due;
+
+int
+dsd_app_tg_save_due(void) {
+    return g_save_due;
+}
+
 int
 dsd_app_commands_pending(void) { // NOLINT(misc-use-internal-linkage)
     return 0;
@@ -245,6 +252,16 @@ main(void) {
     g_guard_busy = 0;
     assert(g_publish_pending() == 1);
     g_opts_snapshot_pending = 0;
+    /* ... or a talkgroup list's owed save, told apart from a publication, and whoever holds the guard: it is not needed
+       for that. */
+    g_save_due = 1;
+    assert(g_publish_pending() == DSD_RUNTIME_PENDING_SAVE);
+    g_guard_busy = g_snapshot_pending = 1;
+    assert(g_publish_pending() == DSD_RUNTIME_PENDING_SAVE);
+    g_guard_busy = 0;
+    assert(g_publish_pending() == (DSD_RUNTIME_PENDING_SAVE | DSD_RUNTIME_PENDING_PUBLISH));
+    g_save_due = g_snapshot_pending = 0;
+    assert(g_publish_pending() == 0);
     /* The stream's notices (a stalled RTL-SDR recovered) reach the decoder's drain while the session runs, from an
        empty slot: whatever an earlier session left there was cleared first. */
     assert(g_stream_notice_sink == dsd_app_stream_notice_post);

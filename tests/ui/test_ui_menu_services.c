@@ -559,6 +559,12 @@ dsd_tg_policy_adopt_group_file(dsd_state* state, dsd_tg_policy_store* loaded) {
     (void)loaded;
 }
 
+const char*
+dsd_tg_policy_owed_path(dsd_state* state) {
+    (void)state;
+    return NULL;
+}
+
 /* Counts calls rather than returning a canned value: what svc_clear_group_list()
  * owes the caller is that the policy was asked to empty itself, and the emptying
  * itself belongs to CORE_TALKGROUP_POLICY. */
