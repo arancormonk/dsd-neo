@@ -19,6 +19,7 @@
 #include <Qt>
 #include <algorithm>
 #include <cmath>
+#include <dsd-neo/app_control/session_scan_protocols.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/channel_label.h>
 #include <dsd-neo/core/csv_validate.h>
@@ -584,7 +585,7 @@ amMode(const QString& mode) {
 static double
 modeWidth(const QString& mode) {
     const ScanProtocol* protocol = scan_protocol_for_mode(mode);
-    return protocol != nullptr ? protocol->widthHz : 12500;
+    return protocol != nullptr ? protocol->width_hz : 12500;
 }
 
 /* The width option of @p mode's analog kind: an AM channel's --am-bandwidth-hz, an NFM channel's --nfm-bandwidth-hz;

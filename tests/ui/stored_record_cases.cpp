@@ -219,7 +219,8 @@ record_text(Random& random, const std::vector<FieldCases>& fields, const QByteAr
         append_member(random, &out, field->key, value_for(random, *field));
     }
     if (random.percent(20)) {
-        append_member(random, &out, random.percent(50) ? "zNew" : "Another", one_of(random, odd_values()));
+        const char* const name = random.percent(50) ? "zNew" : "Another";
+        append_member(random, &out, name, one_of(random, odd_values()));
     }
     return out + '}';
 }

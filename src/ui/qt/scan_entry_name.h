@@ -18,7 +18,11 @@
 
 #include <QLatin1String>
 #include <QString>
+#include <dsd-neo/app_control/session_scan_protocols.h>
+#include <dsd-neo/app_control/session_scan_targets.h>
+#include <string>
 #include "scan_protocol_catalog.h"
+#include "session_input_qt.h"
 
 namespace dsd_qt {
 
@@ -27,7 +31,7 @@ namespace dsd_qt {
 inline QString
 scan_entry_protocol_for_flag(const QString& decodeFlag) {
     const ScanProtocol* protocol = scan_protocol_for_flag(decodeFlag);
-    return protocol ? QString::fromLatin1(protocol->id) : QString();
+    return protocol ? to_qstring(protocol->id) : QString();
 }
 
 /** @p protocol (a scan-list protocol id) as the scan list editor names it (ScanProtocol::label); empty for an id the
@@ -35,7 +39,7 @@ scan_entry_protocol_for_flag(const QString& decodeFlag) {
 inline QString
 scan_entry_protocol_label(const QString& protocol) {
     const ScanProtocol* found = scan_protocol_by_id(protocol);
-    return found ? QString::fromLatin1(found->label) : QString();
+    return found ? to_qstring(found->label) : QString();
 }
 
 /** The label of the protocol engine target type @p type names ("tetra-dmo-conventional" is "TETRA DMO";
@@ -43,7 +47,7 @@ scan_entry_protocol_label(const QString& protocol) {
 inline QString
 scan_entry_type_label(const QString& type) {
     const ScanProtocol* found = scan_protocol_for_type(type);
-    return found ? QString::fromLatin1(found->label) : QString();
+    return found ? to_qstring(found->label) : QString();
 }
 
 /** The label a saved system's decode flag @p decodeFlag goes by (issue #748): the scan list's for the protocol it runs,
@@ -58,16 +62,7 @@ scan_entry_system_label(const QString& decodeFlag) {
 /** @p name when it has one, else @p label (a protocol label) and @p freqMhz: "DMR · 455.5000 MHz". */
 inline QString
 scan_entry_labelled_name(const QString& name, const QString& label, const QString& freqMhz) {
-    QString named = name.trimmed();
-    if (!named.isEmpty()) {
-        return named;
-    }
-    const QString mhz = freqMhz.trimmed();
-    if (mhz.isEmpty()) {
-        return label;
-    }
-    return label.isEmpty() ? mhz + QStringLiteral(" MHz")
-                           : label + QStringLiteral(" · ") + mhz + QStringLiteral(" MHz");
+    return to_qstring(dsd_session::scan_entry_name(to_text(name), to_text(label), to_text(freqMhz)));
 }
 
 /** @p name when it has one, else @p protocol (a scan-list protocol id) and @p freqMhz as the scan list shows them. */

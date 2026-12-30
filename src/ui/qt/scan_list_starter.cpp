@@ -21,6 +21,8 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_scan_protocols.h>
+#include <dsd-neo/app_control/session_scan_targets.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
@@ -29,6 +31,7 @@
 #include <functional>
 #include <stddef.h>
 #include <stdint.h>
+#include <string>
 #include <utility>
 #include <vector>
 #include "app_receiver.h"
@@ -41,6 +44,7 @@
 #include "scan_list_targets.h"
 #include "scan_protocol_catalog.h"
 #include "session_args.h"
+#include "session_input_qt.h"
 
 #ifdef DSD_NEO_TEST_HOOKS
 #include <QHash>
@@ -107,9 +111,9 @@ collectCsvAnalogTarget(const dsd_app_scan_csv_target* target, void* context) {
 int
 configuredAnalogWidthHz(const QString& extraArgs, int kind) {
     // Issue #1044: read as the scan's argv carries them.
-    const QList<ScanListWidthOption> found =
-        scan_list_width_options(session_args_scan_extras(extraArgs), kind, nullptr);
-    return found.isEmpty() ? 0 : found.back().hz;
+    const std::vector<dsd_session::AnalogWidthOption> found =
+        dsd_session::analog_width_options(to_text(session_args_scan_extras(extraArgs)), kind, nullptr);
+    return found.empty() ? 0 : found.back().hz;
 }
 
 /*
@@ -191,7 +195,7 @@ entryResolvesSystemKeys(const QVariantMap& entry, const SavedSystemsModel* syste
 
 /* The enabled analog entries of a manual list, each named as the editor shows it: a saved system by its name, a
    frequency entry by its name, else its frequency. A saved system's own width is the one its Extra arguments carry
-   into the list (scan_list_saved_system_width_hz(), issue #890); a frequency entry sets none. */
+   into the list (dsd_session::saved_analog_width_hz(), issue #890); a frequency entry sets none. */
 QList<AnalogTarget>
 manualAnalogTargets(const QVariantMap& list, const SavedSystemsModel* systems) {
     QList<AnalogTarget> analog;
@@ -205,7 +209,7 @@ manualAnalogTargets(const QVariantMap& list, const SavedSystemsModel* systems) {
         const QVariantMap saved = system ? systems->getByUid(entry.value("systemUid").toString()) : QVariantMap();
         const QString name = system ? saved.value("name").toString() : entry.value("name").toString();
         analog.append({name.isEmpty() ? entry.value("freqMhz").toString() + QStringLiteral(" MHz") : name, kind,
-                       scan_list_saved_system_width_hz(saved.value("extraArgs").toString(), kind)});
+                       dsd_session::saved_analog_width_hz(to_text(saved.value("extraArgs").toString()), kind)});
     }
     return analog;
 }
@@ -389,10 +393,10 @@ collectCsvTargetType(const dsd_app_scan_csv_target* target, void* context) {
     static_cast<QStringList*>(context)->append(QString::fromUtf8(target->type));
 }
 
-/* Whether @p protocol is TETRA DMO. */
+/* Whether @p protocol is TETRA DMO; null is not. */
 bool
 isTetraDmo(const ScanProtocol* protocol) {
-    return protocol != nullptr && QLatin1String(protocol->id) == QLatin1String("tetra_dmo");
+    return protocol == dsd_session::scan_protocol_by_id(u"tetra_dmo");
 }
 
 QVariantMap
@@ -401,8 +405,7 @@ absolutePaths(QVariantMap map) {
         const QString path = map.value(field).toString();
         // Leave invalid text intact for the pure generator's rejection. Resolve
         // legitimate relative saved paths before changing the CSV's directory.
-        if (!path.isEmpty() && !path.contains(QRegularExpression(QStringLiteral("[,\"\\r\\n]")))
-            && !path.contains(QChar(0))) {
+        if (!path.isEmpty() && dsd_session::scan_path_fits(to_text(path))) {
             map[field] = QFileInfo(path).absoluteFilePath();
         }
     }

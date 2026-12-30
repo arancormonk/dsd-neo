@@ -5,6 +5,8 @@
 
 #include "session_input_qt.h"
 
+#include <QByteArray>
+#include <QCoreApplication>
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
@@ -18,6 +20,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_scan_protocols.h>
 #include <string>
 #include <vector>
@@ -105,15 +108,15 @@ profile_input(const QVariantMap& system) {
 }
 
 dsd_session::OptionalInt
-text_int(const QVariant& stored) {
+whole_number(const QVariant& stored) {
     dsd_session::OptionalInt out;
-    out.value = stored.toString().toInt(&out.valid);
+    out.value = whole_text(stored).toInt(&out.valid);
     return out;
 }
 
 dsd_session::ScanNumber
 scan_number(const QVariant& stored) {
-    return {text_int(stored), stored.toInt()};
+    return {whole_number(stored), stored.toInt()};
 }
 
 // What @p entry names, with the decryption it chooses; empty for a saved system that is not in @p systems.
@@ -182,6 +185,15 @@ QString
 to_qstring(const dsd_session::Text& text) {
     // Not QString::fromStdU16String(), which drops a leading U+FEFF.
     return QStringView(text).toString();
+}
+
+QString
+session_sentence(const dsd_session::Message& message) {
+    if (message.id == dsd_session::MessageId::None) {
+        return {};
+    }
+    const QString source = QCoreApplication::translate("Session", dsd_session::message_source(message.id));
+    return to_qstring(dsd_session::message_text(source.toUtf8().constData(), message.args));
 }
 
 dsd_session::AirspyInput
@@ -270,8 +282,8 @@ scan_list_input(const QVariantMap& list) {
     out.bias_text = to_text(list.value(QStringLiteral("biasTee"), -1).toString());
     out.dwell_ms = optional_int(list.value(QStringLiteral("defaultDwellMs")));
     out.hold_ms = optional_int(list.value(QStringLiteral("defaultHoldMs")));
-    out.dwell_text = text_of(list, QStringLiteral("defaultDwellMs"));
-    out.hold_text = text_of(list, QStringLiteral("defaultHoldMs"));
+    out.dwell_text = to_text(whole_text(list.value(QStringLiteral("defaultDwellMs"))));
+    out.hold_text = to_text(whole_text(list.value(QStringLiteral("defaultHoldMs"))));
     out.voice_only = list.value(QStringLiteral("voiceOnly")).toBool();
     out.skip_silent = list.value(QStringLiteral("skipSilent")).toBool();
     return out;
@@ -283,8 +295,8 @@ scan_targets_input(const QVariantMap& list, const QVariantList& systems) {
     if (list.value(QStringLiteral("sourceType")).typeId() == QMetaType::QString) {
         out.source = text_of(list, QStringLiteral("sourceType"));
     }
-    out.dwell_ms = text_int(list.value(QStringLiteral("defaultDwellMs"), 0));
-    out.hold_ms = text_int(list.value(QStringLiteral("defaultHoldMs"), 0));
+    out.dwell_ms = whole_number(list.value(QStringLiteral("defaultDwellMs"), 0));
+    out.hold_ms = whole_number(list.value(QStringLiteral("defaultHoldMs"), 0));
     out.group_csv = text_of(list, QStringLiteral("groupCsvPath"));
     out.source_csv = text_of(list, QStringLiteral("srcCsvPath"));
     for (const QVariant& entry : list.value(QStringLiteral("entries")).toList()) {

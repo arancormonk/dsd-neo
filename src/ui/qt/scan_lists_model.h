@@ -12,6 +12,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <array>
+#include <dsd-neo/app_control/session_scan_protocols.h>
 #include <functional>
 #include <utility>
 #include "scan_protocol_catalog.h"
@@ -115,7 +116,7 @@ class ScanListsModel : public QAbstractListModel {
     QVariantMap
     protocolEntry(const ScanProtocol* protocol) const {
         return protocol != nullptr
-                   ? m_protocols.value(static_cast<qsizetype>(protocol - scan_protocols().data())).toMap()
+                   ? m_protocols.value(static_cast<qsizetype>(protocol - dsd_session::scan_protocols().data())).toMap()
                    : QVariantMap();
     }
 

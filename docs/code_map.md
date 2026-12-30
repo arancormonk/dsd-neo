@@ -10918,11 +10918,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     chooses already in one `SystemInput`; a frequency entry is a system that is not trunked. A `ScanNote` is a sentence
     and the name of the entry it is about. The file is text: who looks for the files it names, writes it and has the
     engine check it is the caller's. It can hold keys, and the result erases it. A number of an entry is checked by its
-    text and written by its value (`ScanNumber`). Nothing uses it yet: the window writes its file in
-    `scan_list_targets.cpp` (see "Qt scan-list start path"), and a change there belongs here too.
+    text and written by its value (`ScanNumber`). `scan_entry_name()` names an entry without a name of its own, and
+    `scan_path_fits()` says which paths a row can hold. The window's files come from here too (see "Qt scan-list start
+    path").
   - `include/dsd-neo/app_control/session_scan_protocols.h` (`scan_protocols.cpp`): the table of the protocols a scan can
-    have and the look-ups by id, decode flag, target type and channel mode, the same as `scan_protocol_catalog.h` of the
-    window. The look-ups that ignore case take the long s and the kelvin sign for an s and a k, as Qt does.
+    have and the look-ups by id, decode flag, target type and channel mode, which the window asks through
+    `scan_protocol_catalog.h`. The look-ups that ignore case take the long s and the kelvin sign for an s and a k, as
+    Qt does.
   - `include/dsd-neo/app_control/session_message.h` (`session_message.cpp`): `SessionArgsError`, which `session_args.h`
     takes from here, and the sentences, each a `MessageId` with arguments. `error_message()` gives a refusal's own
     sentence, `message_text()` puts the arguments into a sentence, English or translated. A new value of either enum
@@ -10936,8 +10938,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     that a screen asks for each row or key press reads only the fields it needs (`receiver_choice()`, `option_prefs()`
     and the like), not the whole record. A new rule belongs in the library, not here.
   - `src/ui/qt/session_input_qt.{h,cpp}` fills the structs from the window's `QVariantMap`, each field by one `QVariant`
-    conversion, so every Qt version keeps its own answers. `UI_QT_SESSION_INPUT` holds each to that expression, and each question
-    that reads a part of a record to the plan's answer for the whole one.
+    conversion, so every Qt version keeps its own answers. A dwell or hold time that came as a floating-point number is
+    read as its digits (`whole_text()`): the editor's 600000 has the text "6e+05". `session_sentence()` is a message as
+    the window shows it, translated in the context `Session`. `UI_QT_SESSION_INPUT` holds each field to that expression,
+    and each question that reads a part of a record to the plan's answer for the whole one.
   - What stays in the window: `session_args.cpp` (the app's settings, the desktop flag, `SessionArgsBuilder` with the
     keys, the profile and the files of a start) and `app_receiver.cpp` (the types a stored value may have, the stored JSON
     text). A test program that compiles a window source which asks a rule links `dsd-neo_test_qt_session_rules`
@@ -10950,11 +10954,15 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     checksums over many more starts, scans and fields; `DSD_NEO_TEST_PRINT_ANSWERS=1` prints what a checksum covers),
     `HEADERS_PUBLIC_APP_CONTROL_SESSION_{INPUT,FIELDS,PLAN,MESSAGE,SCAN_PROTOCOLS,SCAN_TARGETS}_CXX`,
     `APP_CONTROL_SCAN_TARGETS` (fixed rows and refusals, and the key switches of the table against the engine's option
-    parser) and `UI_QT_SCAN_TARGETS_DIFFERENTIAL` (the target file, warnings, refusals, paths and frequencies, and the
-    protocol table, each against the window's own, over known lists, every type of value and random lists).
+    parser), `UI_QT_SCAN_TARGETS_KNOWN` (the target file, warnings, refusals, paths and frequencies, and the look-ups of
+    the table, over known lists, every type of value and random lists) and `UI_QT_SCAN_START_KNOWN` (stored lists through
+    `ScanListStarter`, `ScanListsModel::protocols`, the names and widths of `KnownFrequencyIndex`). Both hold what the
+    window gives to answers that were written down while it still had its own code (`tests/ui/known_answers.h`): a table
+    in full, the rest by checksums that `DSD_NEO_TEST_PRINT_ANSWERS=1` prints the answers of.
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
   terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
-  `<config dir>/library`. Without Qt and the engine. Nothing uses it yet, and the window still reads its files itself.
+  `<config dir>/library`. Without Qt and the engine. Of all this the window uses `use_profile()`; it still reads and
+  writes its files itself.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
@@ -11031,12 +11039,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     where Qt differs are in `check_known_differences()` of the test.
   - `stored_profile.cpp`: `use_profile()` puts what the decoder takes of a saved decryption profile into the
     `SystemInput` of a start, a scan entry or a running session, or refuses it: missing, to be saved again, or a key
-    file that cannot be read, asked in that order. It is `DecryptionProfilesModel::configuration()` with what its
-    callers do with the answer, so a change of either belongs here too. A profile is used by its compiled form alone,
-    which the window makes when it saves or loads one; only a direct key is read from the record, as it was typed. A
-    field that the compiled form leaves out stays as the system had it. `LiveProfile` has what
-    `CommandBridge::applyDecryptionProfile()` asks beyond that, and leaves the refusal of a vendor's keystream to its
-    caller. `is_readable_file()` is the default answer about a file; a test gives its own.
+    file that cannot be read, asked in that order. `DecryptionProfilesModel::configuration()` asks it for the window: it
+    hands over the record as JSON and gives what came of it by the names of a saved system's fields, without those that
+    the compiled form leaves out, and the refusal as a translated sentence. A record the library cannot read at all is
+    one to be saved again. A profile is used by its compiled form alone, which the window makes when it saves or loads one; only a direct key is read from the record, as it was typed. A
+    field that the compiled form leaves out stays as the system had it, and one that is no key is not read. `LiveProfile`
+    has what `CommandBridge::applyDecryptionProfile()` asks beyond that, and leaves the refusal of a vendor's keystream
+    to its caller. `is_readable_file()` is the default answer about a file; a test gives its own.
   - `record_compare.cpp`: `differing_fields()` compares what the readers make of two whole records, `settle()` makes an
     edited record ready to be saved. Trap: fields hang on each other (a key's kind stored as 0, the site's fields
     without a site, a position's halves, a list's file and its entries, radio settings under another mode). Where an
@@ -11050,9 +11059,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     is `Damaged`, without rows.
   - Tests: `APP_CONTROL_STORED_RECORD` (fixed examples, no Qt), `UI_QT_STORED_RECORD` (the same JSON text through the
     window's models and through the library: fields, builder input, arguments, which fields differ in two records, what
-    an edit saves, the file byte for byte), `UI_QT_STORED_PROFILE` (a stored profile through `DecryptionProfilesModel`
-    and through `use_profile()`: the start's arguments, the scan entry, the payload that `CommandBridge` submits, each
-    refusal), `HEADERS_PUBLIC_APP_CONTROL_{STORED_RECORD,LIBRARY}_CXX`.
+    an edit saves, the file byte for byte), `UI_QT_STORED_PROFILE` (a stored profile through `DecryptionProfilesModel`:
+    the start's arguments, the scan entry, the payload that `CommandBridge` submits and each refusal, held to known
+    answers as in `UI_QT_SCAN_TARGETS_KNOWN`), `HEADERS_PUBLIC_APP_CONTROL_{STORED_RECORD,LIBRARY}_CXX`.
     `APP_CONTROL_LIBRARY_*`: two real programs on one library, one case per process. The test compiles the library's files
     with `DSD_NEO_TEST_HOOKS`, whose `step_hook_for_test()` is called before each step of a change and can fail it, end
     the program there or let the other program act; a new step of a save goes through `do_step()`.
@@ -28394,14 +28403,14 @@ Qt Quick frontend (`src/ui/qt`):
     set), with `readPortable()`/`replacePortable()`; a new key must be classed there. `DecryptionProfilesModel` compiles at load
     any row without a compiled form, which every restored row is, and persists once; a row that cannot compile is kept,
     and `configuration()` refuses it ("Open this decryption profile and save it again."). So does a compiled row whose
-    `runtimeRef` or compiled `decryptionProfileRef` is no reference (`usableCompiled()`, `validReference()`: all of its
+    `runtimeRef` or compiled `decryptionProfileRef` is no reference (`use_profile()`, `validReference()`: all of its
     UTF-8 bytes, no U+0000, `dsd_key_profile_ref_valid()`; issue #1037 B4, rule Q): it is kept as stored, never
     recompiled at load, until a user save gives it a fresh `runtimeRef`; `compileLoadedRows()` does not compile a
     definition-only row whose `runtimeRef` is no reference, `""` included (only one without the field gets a fresh one). The profile
     file is trusted as written otherwise (documented limit). Its key files are written only
     below `<root>/decryption` reached through no symlink or junction (`privateWrite()`), so a link left under
     `decryption/` refuses the compile, at load or on save, instead of placing keys elsewhere. `-fp` (ProVoice) reads as
-    `mixed` in `Util.js` `decryptionProtocol()`, `session_args_profile_compatible()` and the legacy key migration.
+    `mixed` in `Util.js` `decryptionProtocol()`, `dsd_session::profile_compatible()` and the legacy key migration.
     `json_store_root()` is the data root every store path builds on. A file-source system without its recording, as
     every restored replay system arrives, is refused before it starts (`SessionArgsError::RecordingMissing`, start
     category `recording-missing`), checked after AM's source rule (AM needs a radio whatever the file) and before
@@ -28454,8 +28463,9 @@ Qt Quick frontend (`src/ui/qt`):
 - Decryption profile key material (`decryption_profiles_model.{h,cpp}`, `session_args.h`):
   - One hex contract: `session_args_key_hex_normalize()` drops every `QChar::isSpace()` character, `-` and `:` and a
     leading `0x`/`0X`, for the hex direct types (`session_args_key_type_hex()`: hex, rc4, m17Scrambler, m17Aes) and the
-    managed hex formats only. `session_args_key_value_normalize()` is the per-type form every argv and live-apply path
-    uses (decimal types trimmed). Vendor grammars keep their own (`vendorHexNormalize()`: ASCII whitespace and `0x`).
+    managed hex formats only. `dsd_session::key_value_normalize()` is the per-type form every argv, scan row
+    and profile uses (decimal types trimmed), and `session_args_key_value_normalize()` the same with Qt's types and case
+    mapping for the keys typed into a running session (`CommandBridge`). Vendor grammars keep their own (`vendorHexNormalize()`: ASCII whitespace and `0x`).
     `configuration()` returns a direct profile's value normalised, the stored row keeps what was typed, so
     `CommandBridge::applyDecryptionProfile()` never submits a grouped key past the 72-byte command field.
   - `session_args_key_protocol_error()` is the profile protocol's direct-key rule (P25 hex never 10 digits, NXDN hex
@@ -28483,7 +28493,7 @@ Qt Quick frontend (`src/ui/qt`):
     afresh. The check runs on the editor's (GUI) thread, at save and at restore: a very large attached CSV can pause
     the editor briefly (documented limit; no worker thread). `migrateLegacySystems()` leaves a system whose profile cannot be made (such a CSV) as it was, logs its
     reference and the reason, migrates the others and returns false; the next start tries it again.
-  - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `session_args_profile_compatible()` and the
+  - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `dsd_session::profile_compatible()` and the
     legacy migration's `protocolFor()`.
   - A profile that cannot be used says why with `configuration()`'s own sentence (a key file gone, the profile gone,
     one to save again), never "Choose one encryption key type.": `SessionArgsBuilder::savedRowError()` returns it;
@@ -31959,8 +31969,9 @@ check (`nativeCheckArgv`, kind 15) stays as the backstop. Tests: `UI_QT_SESSION_
 #### Qt scan-list start path
 
 `scan_lists_model.{h,cpp}` persists list/entry UIDs and saved-system references
-through `json_store` (`scan_lists.json`). `scan_list_targets.{h,cpp}` is a pure
-QtCore generator with no filesystem or engine dependency. `scan_list_starter`
+through `json_store` (`scan_lists.json`). `scan_list_targets.{h,cpp}` gives the target CSV
+with Qt's types: `scan_targets_input()` reads the list and its systems, and the session plan's `build_scan_targets()`
+makes the file or says why it cannot, without a file system or the engine. A new rule belongs there. `scan_list_starter`
 checks imported paths, atomically writes the private CSV, validates through
 `app_control/trunk_scan_validate.h` (`dsd_app_trunk_scan_validate_target_lists()` is the several-file form, errors
 named by display name; issue #697), and delegates argv assembly to
@@ -31980,16 +31991,17 @@ and channel map and refuses the start, naming the target. An imported list's com
 A manual list refuses a saved system with Extra arguments, with one exception (issue #890): an analog system whose
 Extra arguments are exactly its own kind's width option (`--nfm-bandwidth-hz N` for `-fA`, `--am-bandwidth-hz N` for
 `-fM`, or the `=N` form), which is how a Signal search save keeps its measured width.
-`scan_list_saved_system_width_hz()` reads that width, checked by the target options parser
+`saved_analog_width_hz()` (`session_scan_targets.h`) reads that width, checked by the target options parser
 (`dsd_scan_options_parse()`) so its bounds are the row's own. It shares its token matching
-(`scan_list_width_options()`) with the starter's configured width (`configuredAnalogWidthHz()`): the saved width must be
+(`analog_width_options()`) with the starter's configured width (`configuredAnalogWidthHz()`): the saved width must be
 the only option and fill every token, while the configured width is the last option, as on the command line. The
 generator writes it to the row's `options` column, and the starter's DSP-rate warning (`analogRateWarning()`) holds the
 entry to it. Any other text, the other kind's
 option, or a digital system with any Extra arguments stays refused (`UI_QT_SCAN_LIST_TARGETS`,
 `UI_QT_SCAN_LIST_ROUNDTRIP`). A standalone start passes the same text through unchanged.
 
-The protocols a list scans are one catalog (`scan_protocol_catalog.h`, issue #890): per protocol its frequency-entry id,
+The protocols a list scans are one catalog (the session plan's `session_scan_protocols.h`, which the window reads
+through `scan_protocol_catalog.h`, issue #890): per protocol its frequency-entry id,
 decode flag (exact case), engine type prefix, channel-map scan class, label, channel width and capabilities (trunked
 type, modulation choice, keys). Picker order, which `ScanListsModel::protocols` gives QML (`ScanListScreen.qml`'s
 pickers and preview, `ScanEntryRow.qml`; `protocolForFlag()` and `protocolForType()` look one up): P25 (`-ft`; `-f1`,
@@ -32000,16 +32012,16 @@ starter read it; app-control's document inspection (`trunk_scan_document.cpp`) s
 Qt. dPMR, D-STAR, YSF, M17 and TETRA DMO are conventional only: a saved system of theirs with trunking on is refused
 (`<label> entries are conventional only`), so is a channel map, and their rows never write a modulation (the editor
 hides the choice, an entry's hidden one is not written, a modulation saved in the system's Radio settings is refused).
-The key matrix is one table: each catalog protocol's `keySwitches` (`ScanKeySwitch` bits) are the key and force switches
+The key matrix is one table: each catalog protocol's `key_switches` (`ScanKeySwitch` bits) are the key and force switches
 the engine's scoped options give its class (`scan_options.c` with the issue #890 matrix): P25 `-H` (32 or 64 hex
 digits), `-1`, `-K`, `-k`; DMR every DMR switch (`-b`, `-H`, `-1`, `-K`, `-k`, `--dmr-tg-key-csv`, `--dmr-tg-key-clear`,
 `-4`, `-0`, `--dmr-force-algid`); NXDN48 and NXDN96 `-H` (64 hex digits), `-1`, `-R`, `-K`, `-k`, `-4`; dPMR `-R` and
 `-4`; every keyed class `--no-decryption-keys`, `--key-profile-ref`, `--no-force-key`; every digital class `-G`.
-`keyMatrixError()` reads the switches a saved system's key settings would write (`requestedKeySwitches()`, the legacy
+`append_decoding()` reads the switches a saved system's key settings would write (`wanted_switches()`, the legacy
 key columns as key files) and refuses, by name and before any file is written, any its protocol's row does not take
-(`refusedKeySwitchError()`: "<label> entries take no <type> key, only ...", "... no key file", "... no DMR talkgroup key
+(`refused_switch()`: "<label> entries take no <type> key, only ...", "... no key file", "... no DMR talkgroup key
 map", "... privacy forcing only, not an algorithm fallback", "... no forcing"); the hex width follows
-`session_args_key_protocol_error()`. M17 takes none of its own (a saved system with any key setting, a profile's force
+`key_protocol_error()`. M17 takes none of its own (a saved system with any key setting, a profile's force
 value included, is refused, naming the session's keys); YSF, D-STAR and TETRA DMO, like NFM and AM, decrypt nothing, so
 the editor hides the decryption choice, the starter resolves none of their profiles (an entry's hidden profile is no
 use, `DecryptionProfilesModel::useCount()`), and their rows pass only the talkgroup file. `UI_QT_SCAN_LIST_TARGETS`
@@ -32151,7 +32163,7 @@ removals, a target two imported lists share).
 Frequency entries take the protocols `p25`, `dmr`, `nxdn48`, `nxdn`, and the analog `nfm` and `am` (issue #526), which
 map to `-fA`/`-fM` and on to `nfm-conventional`/`am-conventional`; saved analog systems map the same way (exactly `-fA`
 or `-fM`, `scan_list_entry_analog_kind()`) and are refused when trunked or given a channel map. An analog target
-(`Target::analog`) carries no modulation, keys, key files or group file, a saved analog system's included (so none of
+(`ScanProtocol::analog_kind` of 0 or more) carries no modulation, keys, key files or group file, a saved analog system's included (so none of
 those retained paths is checked or has to exist), and `ScanEntryRow.qml` hides its modulation and decryption controls
 (`Util.decodeFlagIsAnalog()`, the same exact-flag rule, for a saved system's flags). `scan_list_starter` resolves,
 checks and retains no decryption profile for an analog entry, so a choice the editor hides can never block the list. Its

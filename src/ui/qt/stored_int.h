@@ -6,8 +6,11 @@
 #ifndef DSD_NEO_SRC_UI_QT_STORED_INT_H_
 #define DSD_NEO_SRC_UI_QT_STORED_INT_H_
 
+#include <QMetaType>
+#include <QString>
 #include <QVariant>
 #include <QtGlobal>
+#include <cmath>
 #include <limits>
 
 namespace dsd_qt {
@@ -33,6 +36,18 @@ stored_int(const QVariant& raw, int* value) {
     }
     *value = static_cast<int>(wide);
     return true;
+}
+
+/** @brief @p raw as text, a whole number as its digits: QVariant's own text of the floating-point 600000 is "6e+05". */
+inline QString
+whole_text(const QVariant& raw) {
+    if (raw.typeId() == QMetaType::Double || raw.typeId() == QMetaType::Float) {
+        const double value = raw.toDouble();
+        if (std::fabs(value) <= std::numeric_limits<int>::max() && !(std::fabs(value - std::trunc(value)) > 0.0)) {
+            return QString::number(static_cast<int>(value));
+        }
+    }
+    return raw.toString();
 }
 
 /** @brief The int @p raw holds, else @p fallback; text that is not a number included. */

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
+#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -42,6 +43,7 @@
 #include <dsd-neo/app_control/scan_row_view.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/app_control/squelch_view.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
@@ -1255,29 +1257,25 @@ CommandBridge::applyDecryptionProfile(const QString& uid, int scope, const QVari
         return refused({});
     }
     QString error;
-    const auto config = m_profiles->configuration(uid, &error);
+    dsd_library::LiveProfile live;
+    const auto config = m_profiles->configuration(uid, &error, &live);
     if (!error.isEmpty() || config.isEmpty()) {
         return refused(error);
     }
-    if (config.value("decryptionSelectionMode").toString() == "vendor") {
+    if (live.vendor) {
         return refused(tr("Vendor keystream profiles require Stop and a new standalone session."));
     }
-    const QString type = config.value("encKeyType").toString();
-    const int source = config.value("decryptionSelectionMode").toString() == "automatic" ? DSD_APP_KEY_SOURCE_COLLECTION
-                       : type.isEmpty()                                                  ? DSD_APP_KEY_SOURCE_NONE
-                                                                                         : DSD_APP_KEY_SOURCE_DIRECT;
-    const int force = config.value("decryptionForce", -1).toInt();
     const QString request =
         submitDecryption({{"fields", DSD_APP_DECRYPTION_MATERIAL | DSD_APP_DECRYPTION_MAP
-                                         | (force >= 0 ? static_cast<uint32_t>(DSD_APP_DECRYPTION_FORCE) : 0U)},
-                          {"source", source},
-                          {"type", type},
+                                         | (live.force.valid ? static_cast<uint32_t>(DSD_APP_DECRYPTION_FORCE) : 0U)},
+                          {"source", live.source},
+                          {"type", config.value("encKeyType")},
                           {"value", config.value("encKeyValue")},
-                          {"force", force},
+                          {"force", live.force.valid ? live.force.value : -1},
                           {"hex", config.value("keysHexCsvPath")},
                           {"dec", config.value("keysDecCsvPath")},
                           {"map", config.value("dmrTgKeyCsvPath")},
-                          {"profile", config.value("decryptionProfileRef", uid)}},
+                          {"profile", config.value("decryptionProfileRef")}},
                          scope, context);
     if (!request.isEmpty()) {
         m_profiles->retainForSession(uid);

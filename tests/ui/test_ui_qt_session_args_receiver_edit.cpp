@@ -46,7 +46,7 @@ expect(const char* what, bool ok) {
 class Profiles : public dsd_qt::DecryptionProfileProvider {
   public:
     QVariantMap
-    configuration(const QString& uid, QString* error) const override {
+    configuration(const QString& uid, QString* error, dsd_library::LiveProfile* /*live*/) const override {
         if (error != nullptr) {
             error->clear();
         }

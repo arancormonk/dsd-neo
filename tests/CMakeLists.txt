@@ -6606,6 +6606,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_decryption_profiles
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             Qt6::Qml
@@ -7157,10 +7158,10 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_scan_list_targets
     )
 
-    # The session plan's file of scan targets and its protocol table against the window's own.
+    # What the window writes for a scan list and finds in the table of protocols, by known answers.
     add_executable(
-        dsd-neo_test_ui_qt_scan_targets_differential
-        ui/test_ui_qt_scan_targets_differential.cpp
+        dsd-neo_test_ui_qt_scan_targets_known
+        ui/test_ui_qt_scan_targets_known.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
@@ -7176,11 +7177,11 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
     )
     target_include_directories(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
     )
     target_link_libraries(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PRIVATE
             dsd-neo_test_qt_session_rules
             Qt6::Gui
@@ -7188,17 +7189,17 @@ if(DSD_ENABLE_QT_UI)
             dsd-neo_runtime
     )
     target_compile_definitions(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PRIVATE QT_NO_KEYWORDS
     )
     set_target_properties(
-        dsd-neo_test_ui_qt_scan_targets_differential
+        dsd-neo_test_ui_qt_scan_targets_known
         PROPERTIES AUTOMOC ON
     )
-    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_scan_targets_differential)
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_scan_targets_known)
     add_test(
-        NAME UI_QT_SCAN_TARGETS_DIFFERENTIAL
-        COMMAND dsd-neo_test_ui_qt_scan_targets_differential
+        NAME UI_QT_SCAN_TARGETS_KNOWN
+        COMMAND dsd-neo_test_ui_qt_scan_targets_known
     )
 
     # The QML collector policy every process that builds a QML engine applies
@@ -8156,6 +8157,7 @@ if(DSD_ENABLE_QT_UI)
         target_link_libraries(
             dsd-neo_test_ui_qt_qml
             PRIVATE
+                dsd-neo_library
                 dsd-neo_test_qt_session_rules
                 Qt6::Gui
                 Qt6::Qml
@@ -33149,8 +33151,8 @@ if(DSD_ENABLE_QT_UI)
             "UI_QT_DISPLAY_SCALE not registered: Qt6 GuiPrivate (XKB development files on Linux) or Quick not found"
         )
     endif()
-    # What a stored decryption profile gives a start, a scan entry and a running session: the library's against the
-    # window's, from the same JSON text. The bridge's request goes to the test instead of the command queue.
+    # What a stored decryption profile gives a start, a scan entry and a running session, by known answers. The bridge's
+    # request goes to the test instead of the command queue.
     add_executable(
         dsd-neo_test_ui_qt_stored_profile
         ui/test_ui_qt_stored_profile.cpp
@@ -33260,6 +33262,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_controller
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
@@ -34593,6 +34596,57 @@ if(DSD_ENABLE_QT_UI)
     add_test(
         NAME UI_QT_SCAN_LIST_ROUNDTRIP
         COMMAND dsd-neo_test_ui_qt_scan_list_roundtrip
+    )
+
+    # What the window makes of stored scan lists: arguments, target files, refusals, and the names and widths it takes
+    # from the table of protocols.
+    add_executable(
+        dsd-neo_test_ui_qt_scan_start_known
+        ui/test_ui_qt_scan_start_known.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_starter.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decryption_profiles_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/known_frequency_index.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_scan_start_known
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_scan_start_known
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_scan_start_known
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_scan_start_known
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_scan_start_known)
+    add_test(
+        NAME UI_QT_SCAN_START_KNOWN
+        COMMAND dsd-neo_test_ui_qt_scan_start_known
     )
 endif()
 

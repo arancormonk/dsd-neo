@@ -111,7 +111,7 @@ keyMuteRotation(bool unmuteP25) {
     systems << QVariantMap{{"uid", "plain"}, {"trunking", true}, {"decodeFlag", "-fs"}, {"freqMhz", "480"}};
     entries << QVariantMap{{"uid", "plain"}, {"kind", "system"}, {"systemUid", "plain"}};
     auto generated = dsd_qt::scan_list_targets({{"sourceType", "usb"}, {"entries", entries}}, systems);
-    check(generated.ok && generated.targetCount == systems.size());
+    check(generated.ok && generated.targetHz.size() == systems.size());
     const QString path = dir.path() + "/mute-targets.csv";
     QFile file(path);
     check(file.open(QIODevice::WriteOnly));
@@ -194,7 +194,7 @@ p25CandidateRotation(int configured) {
         entries << QVariantMap{{"uid", uid}, {"kind", "system"}, {"systemUid", uid}};
     }
     const auto generated = dsd_qt::scan_list_targets({{"sourceType", "usb"}, {"entries", entries}}, systems);
-    check(generated.ok && generated.targetCount == 3);
+    check(generated.ok && generated.targetHz.size() == 3);
     QFile file(dir.filePath("p25.csv"));
     check(file.open(QIODevice::WriteOnly));
     check(file.write(generated.csv) == generated.csv.size());
@@ -249,7 +249,7 @@ writeGenerated(const QTemporaryDir& dir, const QString& file, const QVariantList
         entries << QVariantMap{{"uid", uid}, {"kind", "system"}, {"systemUid", uid}, {"enabled", true}};
     }
     const auto generated = dsd_qt::scan_list_targets({{"sourceType", "usb"}, {"entries", entries}}, systems);
-    check(generated.ok && generated.targetCount == uids.size());
+    check(generated.ok && generated.targetHz.size() == uids.size());
     QFile out(dir.filePath(file));
     check(out.open(QIODevice::WriteOnly));
     check(out.write(generated.csv) == generated.csv.size());
@@ -364,7 +364,7 @@ twoGeneratedLists() {
 static QString
 writeEntries(const QTemporaryDir& dir, const QString& file, const QVariantList& systems, const QVariantList& entries) {
     const auto generated = dsd_qt::scan_list_targets({{"sourceType", "usb"}, {"entries", entries}}, systems);
-    check(generated.ok && generated.targetCount == entries.size());
+    check(generated.ok && generated.targetHz.size() == entries.size());
     if (!generated.ok) {
         std::fprintf(stderr, "%s: %s\n", file.toUtf8().constData(), generated.error.toUtf8().constData());
     }
@@ -710,7 +710,7 @@ mixedAnalogRotation() {
         QVariantMap{{"uid", "ops"}, {"kind", "freq"}, {"protocol", "nfm"}, {"freqMhz", "154.43"}},
         QVariantMap{{"uid", "guard"}, {"kind", "freq"}, {"protocol", "am"}, {"freqMhz", "121.5"}}};
     auto generated = dsd_qt::scan_list_targets({{"sourceType", "usb"}, {"entries", entries}}, systems);
-    check(generated.ok && generated.targetCount == 4);
+    check(generated.ok && generated.targetHz.size() == 4);
     check(generated.csv.contains("tower,am-conventional,118300000,")
           && generated.csv.contains("ops,nfm-conventional,154430000,")
           && generated.csv.contains("guard,am-conventional,121500000,"));
@@ -910,7 +910,7 @@ generatedRowSquelch(const QString& extraArgs, bool radio, const QList<RowSquelch
             << QVariantMap{{"uid", "plant"}, {"kind", "freq"}, {"protocol", "dmr"}, {"freqMhz", "461.1125"}};
     const QVariantMap list{{"sourceType", "usb"}, {"entries", entries}};
     const auto generated = dsd_qt::scan_list_targets(list, systems);
-    check(generated.ok && generated.targetCount == rows.size());
+    check(generated.ok && generated.targetHz.size() == rows.size());
     const QString path = dir.filePath("squelch.csv");
     QFile file(path);
     check(file.open(QIODevice::WriteOnly) && file.write(generated.csv) == generated.csv.size());
@@ -1062,7 +1062,7 @@ main(int argc, char** argv) {
         entries << QVariantMap{{"uid", uid}, {"kind", "system"}, {"systemUid", uid}, {"enabled", true}};
     }
     auto generated = dsd_qt::scan_list_targets({{"sourceType", "usb"}, {"entries", entries}}, systems);
-    check(generated.ok && generated.targetCount == 3);
+    check(generated.ok && generated.targetHz.size() == 3);
     QString path = dir.path() + "/targets.csv";
     QFile file(path);
     check(file.open(QIODevice::WriteOnly));

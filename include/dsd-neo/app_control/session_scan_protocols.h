@@ -7,7 +7,7 @@
  * @file
  * @brief The protocols a scan list can scan: one table for every place that names, converts or measures one.
  *
- * UI_QT_SCAN_TARGETS_DIFFERENTIAL holds it to the window's own table, src/ui/qt/scan_protocol_catalog.h.
+ * The window reads it through src/ui/qt/scan_protocol_catalog.h.
  *
  * C++ only, and nothing but the standard library.
  */
@@ -48,7 +48,12 @@ enum ScanKeySwitch : unsigned {
     ScanKeyForceAlgid = 1U << 12,   /**< --dmr-force-algid. */
     ScanKeyNoForce = 1U << 13,      /**< --no-force-key. */
     ScanKeyGroup = 1U << 14,        /**< -G: the talkgroup file. */
+    /** Past the last switch: a new one goes before it, so kScanKeyAllSwitches takes it in. */
+    ScanKeySwitchEnd = 1U << 15,
 };
+
+/** Every ScanKeySwitch bit. */
+constexpr unsigned kScanKeyAllSwitches = ScanKeySwitchEnd - 1U;
 
 /** One protocol. Every text is ASCII. */
 struct ScanProtocol {

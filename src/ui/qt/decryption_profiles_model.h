@@ -34,7 +34,8 @@ class DecryptionProfilesModel : public QAbstractListModel, public DecryptionProf
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     void setReferences(SavedSystemsModel* systems, ScanListsModel* scans);
-    QVariantMap configuration(const QString& uid, QString* error) const override;
+    using DecryptionProfileProvider::configuration;
+    QVariantMap configuration(const QString& uid, QString* error, dsd_library::LiveProfile* live) const override;
     Q_INVOKABLE QVariantMap get(const QString& uid) const;
     Q_INVOKABLE QVariantMap forRuntimeReference(const QString& reference) const;
     Q_INVOKABLE void retainForSession(const QString& uid) override;

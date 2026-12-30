@@ -318,6 +318,7 @@ target_link_libraries(
     PRIVATE
         dsd-neo_warnings
         dsd-neo_app_control
+        dsd-neo_library
         dsd-neo_session_plan
         dsd-neo_core
         dsd-neo_crypto

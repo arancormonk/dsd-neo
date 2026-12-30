@@ -10,7 +10,7 @@
 #include <Qt>
 #include <QtGlobal>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
-#include <stddef.h>
+#include <string>
 #include <utility>
 #include "decryption_profiles_model.h"
 #include "json_store.h"
@@ -18,12 +18,14 @@
 #include "scan_list_targets.h"
 #include "scan_lists_model.h"
 #include "session_args.h"
+#include "session_input_qt.h"
 #include "stored_int.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
@@ -31,6 +33,9 @@
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
+#include <cstddef>
+#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/dmr_key_map.h>
 #include <dsd-neo/core/keyring.h>
@@ -39,6 +44,7 @@
 #include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/log.h>
 #include <iterator>
+#include <vector>
 
 namespace dsd_qt {
 namespace {
@@ -118,7 +124,7 @@ privateWrite(const QString& path, const QByteArray& bytes) {
 
 QString
 protocolFor(const QString& flags) {
-    // -mq is the P25 Simulcast preset, as Util.decryptionProtocol() and session_args_profile_compatible() read it.
+    // -mq is the P25 Simulcast preset, as Util.decryptionProtocol() and dsd_session::profile_compatible() read it.
     if (flags.contains("-ft") || flags.contains("-f1") || flags.contains("-f2") || flags.contains("-mq")) {
         return "p25";
     }
@@ -161,12 +167,56 @@ validReference(const QString& reference) {
     return !bytes.contains('\0') && dsd_key_profile_ref_valid(bytes.constData()) != 0;
 }
 
-/* A compiled row the decoder may be given (rule Q, T4): its runtime reference and its compiled reference are both
-   references. A row that fails is kept as stored, definition and reference, until a user save gives it a fresh one. */
-bool
-usableCompiled(const QVariantMap& row) {
-    return hasCompiled(row) && validReference(row.value("runtimeRef").toString())
-           && validReference(row.value("compiled").toMap().value("decryptionProfileRef").toString());
+/* What a use of the stored @p row reads of it, as the library keeps a record; none when it cannot read it. A row that
+   fails is kept as stored, definition and reference, until a user save gives it a fresh one. A direct key only in the mode
+   that uses it: in another one nothing shows what is wrong with it, and saving again would not help. */
+std::vector<dsd_library::Row>
+recordOf(const QVariantMap& row) {
+    QJsonObject record;
+    const bool direct = row.value("mode").toString() == QStringLiteral("direct");
+    for (const char* key : {"mode", "directValue", "runtimeRef", "compiled"}) {
+        if (row.contains(QLatin1String(key)) && (direct || qstrcmp(key, "directValue") != 0)) {
+            record.insert(QLatin1String(key), QJsonValue::fromVariant(row.value(QLatin1String(key))));
+        }
+    }
+    QByteArray text = QJsonDocument(QJsonArray{record}).toJson(QJsonDocument::Compact);
+    std::vector<dsd_library::Row> rows = dsd_library::split_rows(dsd_library::Store::Profiles, text.constData(),
+                                                                 static_cast<std::size_t>(text.size()), {})
+                                             .rows;
+    DSD_SECURE_ZERO(text.data(), static_cast<std::size_t>(text.size()));
+    for (dsd_library::Row& found : rows) {
+        found.uid = to_text(row.value("uid").toString());
+    }
+    return rows;
+}
+
+QVariant
+numberOf(const dsd_session::OptionalInt& number) {
+    return number.valid ? QVariant(number.value) : QVariant();
+}
+
+/* What a profile put into @p system, by the names of a saved system's fields. */
+QVariantMap
+fieldsOf(const dsd_session::SystemInput& system) {
+    const dsd_session::ProfileInput& profile = system.profile;
+    QStringList vendorArgs;
+    std::transform(profile.vendor_args.begin(), profile.vendor_args.end(), std::back_inserter(vendorArgs), to_qstring);
+    return {{"encKeyType", to_qstring(system.key_type)},
+            {"encKeyValue", to_qstring(system.key_value)},
+            {"encForceKey", numberOf(system.force_key)},
+            {"keyCsvPath", to_qstring(system.key_csv)},
+            {"keyCsvHex", system.key_csv_hex},
+            {"keysHexCsvPath", to_qstring(profile.keys_hex_csv)},
+            {"keysDecCsvPath", to_qstring(profile.keys_dec_csv)},
+            {"dmrTgKeyCsvPath", to_qstring(profile.dmr_tg_key_csv)},
+            {"dmrTgKeyClear", profile.dmr_tg_key_clear},
+            {"decryptionProtocol", to_qstring(profile.protocol)},
+            {"decryptionProfileRef", to_qstring(profile.reference)},
+            {"decryptionSelectionMode", to_qstring(profile.mode)},
+            {"decryptionClearKeys", profile.clear_keys},
+            {"decryptionLegacy", profile.legacy},
+            {"decryptionForce", numberOf(profile.force)},
+            {"decryptionVendorArgs", vendorArgs}};
 }
 
 void
@@ -1237,38 +1287,39 @@ DecryptionProfilesModel::saveDraft(const QVariantMap& draft, KeyFileAdmissions* 
 }
 
 QVariantMap
-DecryptionProfilesModel::configuration(const QString& uid, QString* error) const {
+DecryptionProfilesModel::configuration(const QString& uid, QString* error, dsd_library::LiveProfile* live) const {
+    using dsd_library::ProfileRefusal;
+    const int at = rowForUid(uid);
+    const QVariantMap row = at < 0 ? QVariantMap() : m_rows[at];
+    dsd_session::SystemInput system;
+    const std::vector<dsd_library::Row> record = at < 0 ? std::vector<dsd_library::Row>() : recordOf(row);
+    // A row that the library cannot read (nested too deep, or too little memory) is there all the same.
+    const ProfileRefusal refusal = at >= 0 && record.empty()
+                                       ? ProfileRefusal::SaveAgain
+                                       : dsd_library::use_profile(record, to_text(uid), &system, live);
+    QString reason;
+    switch (refusal) {
+        case ProfileRefusal::None: break;
+        case ProfileRefusal::Missing: reason = tr("The decryption profile is missing. Select another profile."); break;
+        case ProfileRefusal::SaveAgain: reason = tr(kDecryptionProfileResaveText); break;
+        case ProfileRefusal::KeyFile:
+            reason = tr("A profile file is missing. Edit the profile and reselect its key source.");
+            break;
+    }
     if (error) {
-        error->clear();
+        *error = std::move(reason);
     }
-    const int row = rowForUid(uid);
-    if (row < 0) {
-        if (error) {
-            *error = tr("The decryption profile is missing. Select another profile.");
-        }
+    if (refusal != ProfileRefusal::None) {
         return {};
     }
-    if (!usableCompiled(m_rows[row])) {
-        if (error) {
-            *error = tr(kDecryptionProfileResaveText);
-        }
-        return {};
-    }
-    auto result = m_rows[row].value("compiled").toMap();
-    if (m_rows[row].value("mode").toString() == "direct") {
-        // The stored row keeps what was typed; the session and a live apply take the material as the decoder does.
-        result.insert("encKeyValue", session_args_key_value_normalize(result.value("encKeyType").toString(),
-                                                                      m_rows[row].value("directValue").toString()));
-    }
-    for (const auto* key : {"keysHexCsvPath", "keysDecCsvPath", "dmrTgKeyCsvPath"}) {
-        const QString path = result.value(key).toString();
-        if (!path.isEmpty() && (!QFileInfo(path).isFile() || !QFileInfo(path).isReadable())) {
-            if (error) {
-                *error = tr("A profile file is missing. Edit the profile and reselect its key source.");
-            }
-            return {};
-        }
-    }
+    // What the profile leaves out stays as the system that uses it has it. A direct key is in the row, not in what was
+    // compiled.
+    const QVariantMap compiled = row.value("compiled").toMap();
+    const bool direct = row.value("mode").toString() == QStringLiteral("direct");
+    QVariantMap result = fieldsOf(system);
+    result.removeIf([&compiled, direct](const QVariantMap::iterator& field) {
+        return !compiled.contains(field.key()) && !(direct && field.key() == QStringLiteral("encKeyValue"));
+    });
     return result;
 }
 

@@ -8,7 +8,7 @@
  * @brief The file of targets a scan reads (docs/csv-formats.md), made from the entries of a scan list.
  *
  * Nothing here opens, writes or looks for a file: who writes the text and where is the caller's.
- * UI_QT_SCAN_TARGETS_DIFFERENTIAL holds it to the window's own writer, src/ui/qt/scan_list_targets.h.
+ * The window calls it through src/ui/qt/scan_list_targets.h.
  *
  * C++ only, and nothing but the standard library.
  */
@@ -27,8 +27,8 @@ namespace dsd_session {
 /** A sentence about a scan list or one of its entries. */
 struct ScanNote {
     Message message;
-    /** The name of the entry it is about, which can be empty; a frontend shows it with ": " before the sentence. Not
-        present for one about the whole list or an entry that names nothing. */
+    /** The name of the entry it is about, or its frequency ("155.5 MHz") when it has none; a frontend shows it with ": "
+        before the sentence. Not present for one about the whole list or an entry that names nothing. */
     OptionalText name;
 };
 
@@ -60,9 +60,10 @@ struct BuiltScanTargets {
 /**
  * @brief The targets of @p list's entries that are switched on, or why they cannot be written.
  *
- * A squelch goes to a row as the row can run it, so that a saved one never refuses the list: a dynamic one becomes "off"
- * in a digital row and "auto" in an AM one, and a level becomes whole dB, with a warning when that is not the level
- * itself. A row without one takes the session's.
+ * A squelch goes to a row as the row can run it, so that a saved one never refuses the list (issue #899): a dynamic one
+ * becomes "off" in a digital row, which a level among the session's extra options must not gate either, and "auto" in an
+ * AM one, as the engine runs it there; a level becomes whole dB, with a warning when that is not the level itself. A row
+ * without one takes the session's, an analog one the app's default (--squelch-analog-default) while nothing sets one.
  *
  * As in build_start(), what is dropped is erased, but not every shorter-lived text.
  */
@@ -71,6 +72,13 @@ BuiltScanTargets build_scan_targets(const ScanTargetsInput& list);
 /** @brief Why no scan can run with the settings of @p list, whatever its targets, those of an imported file included:
  * ScanListSource, TargetTiming, TargetPath or None. */
 MessageId scan_list_error(const ScanTargetsInput& list);
+
+/** @brief Whether a cell of the file can hold @p path: it has no comma, quote, line break or NUL. */
+bool scan_path_fits(const Text& path);
+
+/** @brief The name an entry or a saved system goes by (issue #782): @p name without the blanks around it, or without one
+ * @p label, its protocol's, and @p freq_mhz: "DMR · 455.5000 MHz". One of the two when the other is empty. */
+Text scan_entry_name(const Text& name, const Text& label, const Text& freq_mhz);
 
 /** One use of an analog width option among extra options. */
 struct AnalogWidthOption {

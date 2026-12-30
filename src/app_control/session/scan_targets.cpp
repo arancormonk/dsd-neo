@@ -126,18 +126,20 @@ has_word(const Text& text, const char16_t* word) {
     return std::find(given.begin(), given.end(), word) != given.end();
 }
 
-/* Whether a cell can hold @p path. A comma or the like passes beside half of a surrogate pair, as in the window. */
-bool
-path_fits(const Text& path) {
-    return path.find(u'\0') == Text::npos && (has_lone_surrogate(path) || path.find_first_of(u",\"\r\n") == Text::npos);
-}
-
-/* One newline at the end passes, as in the window. */
 bool
 id_fits(const Text& id) {
-    const std::size_t size = !id.empty() && id.back() == u'\n' ? id.size() - 1 : id.size();
-    return size >= 1 && size <= 63
-           && id.find_first_not_of(u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") >= size;
+    return !id.empty() && id.size() <= 63
+           && id.find_first_not_of(u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == Text::npos;
+}
+
+/* Who a note about @p system is about: its name, or without one its frequency. */
+OptionalText
+note_name(const SystemInput& system) {
+    if (!trim(system.name).empty()) {
+        return {true, system.name};
+    }
+    const Text mhz = scan_entry_name({}, {}, system.tuner.freq_mhz);
+    return {!mhz.empty(), mhz};
 }
 
 bool
@@ -216,7 +218,7 @@ find_paths(const Target& target, std::vector<Text>* paths) {
         }
     }
     for (const Text* path : named) {
-        if (!path_fits(*path)) {
+        if (!scan_path_fits(*path)) {
             return {MessageId::TargetPath, {}};
         }
         if (!path->empty()) {
@@ -486,10 +488,7 @@ width_option(int kind) {
 /* The name the target is heard by, never empty, in one quoted cell: the engine shortens it. */
 Text
 label_cell(const Target& target) {
-    Text name = trim(target.system.name);
-    if (name.empty()) {
-        name = target.protocol->label + Text(u" \u00B7 ") + target.freq_mhz + u" MHz";
-    }
+    Text name = scan_entry_name(target.system.name, target.protocol->label, target.freq_mhz);
     std::replace(name.begin(), name.end(), u'"', u'\'');
     std::replace(name.begin(), name.end(), u'\r', u' ');
     std::replace(name.begin(), name.end(), u'\n', u' ');
@@ -533,7 +532,7 @@ row_text(const Target& target, const Args& options) {
 void
 write_target(const Target& target, Args* options, Writer* writer) {
     BuiltScanTargets& out = writer->out;
-    const OptionalText name{true, target.system.name};
+    const OptionalText name = note_name(target.system);
     if (target.width_hz > 0) {
         options->emplace_back(width_option(target.protocol->analog_kind));
         options->push_back(number(target.width_hz));
@@ -585,7 +584,7 @@ add_target(const ScanEntryInput& entry, Writer* writer) {
         write_target(target, &options, writer);
     }
     erase_args(&options);
-    return error.id == MessageId::None ? ScanNote{} : ScanNote{std::move(error), {true, entry.system.name}};
+    return error.id == MessageId::None ? ScanNote{} : ScanNote{std::move(error), note_name(entry.system)};
 }
 
 void
@@ -632,6 +631,25 @@ refused_targets(ScanNote refusal, std::vector<ScanNote> warnings) {
 
 BuiltScanTargets::~BuiltScanTargets() { erase_text(&csv); }
 
+bool
+scan_path_fits(const Text& path) {
+    return path.find(u'\0') == Text::npos && path.find_first_of(u",\"\r\n") == Text::npos;
+}
+
+Text
+scan_entry_name(const Text& name, const Text& label, const Text& freq_mhz) {
+    Text out = trim(name);
+    if (!out.empty()) {
+        return out;
+    }
+    const Text mhz = trim(freq_mhz);
+    if (mhz.empty()) {
+        return label;
+    }
+    out = label.empty() ? Text() : label + u" \u00B7 ";
+    return out + mhz + u" MHz";
+}
+
 MessageId
 scan_list_error(const ScanTargetsInput& list) {
     if (list.source != u"usb" && list.source != u"airspy" && list.source != u"rtltcp") {
@@ -640,7 +658,7 @@ scan_list_error(const ScanTargetsInput& list) {
     if (!timing_fits(list.dwell_ms) || !timing_fits(list.hold_ms)) {
         return MessageId::TargetTiming;
     }
-    return path_fits(list.group_csv) && path_fits(list.source_csv) ? MessageId::None : MessageId::TargetPath;
+    return scan_path_fits(list.group_csv) && scan_path_fits(list.source_csv) ? MessageId::None : MessageId::TargetPath;
 }
 
 BuiltScanTargets

@@ -377,7 +377,7 @@ watch(std::atomic<int>* done) {
 QString
 writeList(const QTemporaryDir& dir, const QVariantMap& list, const QVariantList& systems) {
     const auto generated = dsd_qt::scan_list_targets(list, systems);
-    if (!generated.ok || generated.targetCount != 2) {
+    if (!generated.ok || generated.targetHz.size() != 2) {
         DSD_FPRINTF(stderr, "running receiver: the list did not generate\n");
         return QString();
     }
