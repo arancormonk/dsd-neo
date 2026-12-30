@@ -2670,8 +2670,9 @@ rr_import_stem_paths(const char* dir, const char* stem, char* group_out, size_t 
 #define RR_STEM_NAME_BUDGET  40
 #define RR_STEM_SITE_BUDGET  24
 
-/* Stems tried before an import gives up: the bare stem, then " (2)".." (9)". */
-#define RR_STEM_MAX_ATTEMPTS 9
+/* Stems tried before an import gives up: the bare stem, then " (2)".." (9999)". Every pair of repeaters of one network
+ * has the same name. */
+#define RR_STEM_MAX_ATTEMPTS 9999
 
 /**
  * @brief Compose "<system> - <site>", or "<system>" when the site names nothing.

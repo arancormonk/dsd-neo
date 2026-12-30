@@ -2287,27 +2287,72 @@ test_import_now_stem_is_pair_atomic(void) {
     run_collision_case("pair: a blocked chan half suffixes the group half too", 9340, 1);
 }
 
-/* Both candidate stems taken by files this wizard did not write: refuse, and
- * write nothing. Never a second suffix, never an overwrite. */
+static int write_text_file(const char* path, const char* text, size_t len);
+
+/* The group list's path under the import's name with the number @p i. */
+static int
+numbered_group_path(const imp_case* ic, char* out, size_t out_sz, int i) {
+    char suffix[32];
+    (void)DSD_SNPRINTF(suffix, sizeof(suffix), " (%d) group.csv", i);
+    return imp_leaf_path(ic, out, out_sz, suffix);
+}
+
+/* Put an empty file of the user's own at the import's name, and at each with a number up to @p last. */
+static void
+seed_names(const imp_case* ic, int last) {
+    char path[DSD_TEST_PATH_MAX];
+    int seeded = write_text_file(ic->group_path, "", 0U) == 0;
+    for (int i = 2; i <= last; i++) {
+        seeded += numbered_group_path(ic, path, sizeof(path), i) == 0 && write_text_file(path, "", 0U) == 0;
+    }
+    expect_ll("names: all taken", seeded, last);
+}
+
+/* Remove those with a number, each as it was; the first goes with the case. */
+static void
+remove_names(const imp_case* ic, int last) {
+    char path[DSD_TEST_PATH_MAX];
+    int untouched = 0;
+    for (int i = 2; i <= last; i++) {
+        dsd_stat_t st;
+        if (numbered_group_path(ic, path, sizeof(path), i) == 0) {
+            untouched += dsd_stat_path(path, &st) == 0 && st.st_size == 0;
+            (void)remove(path);
+        }
+    }
+    expect_ll("names: untouched", untouched, (long long)last - 1);
+}
+
+/* Names are not used up by nine imports: "2 repeaters" of one network is the name of every pair of them. With all 9999
+ * taken by files this wizard did not write it refuses, and writes nothing. */
+static void
+test_import_now_takes_the_next_free_number(void) {
+    static imp_case ic;
+    if (!imp_case_open(&ic)) {
+        return;
+    }
+    seed_names(&ic, 9);
+    expect("tenth: imported", rr_wizard_core_import_now(ic.c.core) == 0);
+    char want[DSD_TEST_PATH_MAX];
+    expect("tenth: path built", imp_leaf_path(&ic, want, sizeof(want), " (10) group.csv") == 0);
+    expect("tenth: the group half", strcmp(rr_wizard_core_last_group_path(ic.c.core), want) == 0);
+    expect("tenth: path built", imp_leaf_path(&ic, want, sizeof(want), " (10) chan.csv") == 0);
+    expect("tenth: the chan half", strcmp(rr_wizard_core_last_chan_path(ic.c.core), want) == 0);
+    expect_ll("tenth: applied", g_hook_apply_count, 1);
+    expect_file_matches("tenth: the first name untouched", ic.group_path, "", 0U);
+    remove_names(&ic, 9);
+    imp_remove_pair(&ic, " (10) group.csv");
+    imp_remove_pair(&ic, " (10) chan.csv");
+    imp_case_close(&ic);
+}
+
 static void
 test_import_now_hard_collision(void) {
     static imp_case ic;
     if (!imp_case_open(&ic)) {
         return;
     }
-    /* Every candidate: the bare stem and each numbered one it would escalate to.
-     * Seeding one short of the ladder would prove nothing - the import would
-     * simply take the next number, which is the intended behaviour. */
-    char candidates[9][DSD_TEST_PATH_MAX];
-    seed_foreign_csv(ic.group_path, 0, "group");
-    (void)DSD_SNPRINTF(candidates[0], sizeof(candidates[0]), "%s", ic.group_path);
-    for (int i = 2; i <= 9; i++) {
-        char suffix[32];
-        (void)DSD_SNPRINTF(suffix, sizeof(suffix), " (%d) group.csv", i);
-        expect("hard: numbered path built", imp_leaf_path(&ic, candidates[i - 1], sizeof(candidates[0]), suffix) == 0);
-        seed_foreign_csv(candidates[i - 1], 0, "group");
-    }
-
+    seed_names(&ic, 9999);
     expect("hard: import refused", rr_wizard_core_import_now(ic.c.core) == -1);
     expect("hard: error step", rr_wizard_core_step(ic.c.core) == RR_STEP_ERROR);
     expect("hard: name-taken message",
@@ -2316,12 +2361,8 @@ test_import_now_hard_collision(void) {
     dsd_stat_t st;
     expect("hard: nothing written", dsd_stat_path(ic.chan_path, &st) != 0);
     expect_ll("hard: apply never called", g_hook_apply_count, 0);
-    for (int i = 0; i < 9; i++) {
-        expect_file_matches("hard: candidate stem untouched", candidates[i], k_seed_bytes, sizeof(k_seed_bytes) - 1U);
-    }
-    for (int i = 1; i < 9; i++) {
-        (void)remove(candidates[i]);
-    }
+    expect_file_matches("hard: the first name untouched", ic.group_path, "", 0U);
+    remove_names(&ic, 9999);
     imp_case_close(&ic);
 }
 
@@ -4042,6 +4083,7 @@ main(void) {
     test_import_now_collides_with_other_system();
     test_import_now_never_overwrites_a_handmade_file();
     test_import_now_stem_is_pair_atomic();
+    test_import_now_takes_the_next_free_number();
     test_import_now_hard_collision();
     test_trunk_scan_blocks_the_preview();
     test_import_now_rechecks_the_session_gate();

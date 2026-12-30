@@ -630,7 +630,7 @@ can match (341) is refused a refresh rather than rebuilt from part of them.
 
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
 out of the name. Anything else already holding a candidate name — another system, or a file of your own
-— pushes the import onto ` (2)`, ` (3)` and so on, up to nine tries before it refuses; both halves of one
+— pushes the import onto ` (2)`, ` (3)` and so on, up to ` (9999)` before it refuses; both halves of one
 import always share a name. A file with no readable sidecar is treated as yours and is never
 overwritten.
 
