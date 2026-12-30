@@ -574,6 +574,8 @@ Selecting a system offers three actions:
   that names the system *and* the site, since several rows can share a system name.
   A running session that already loaded a deleted file keeps decoding its in-memory copy; a saved config
   that references the deleted path will fail to load it on the next launch.
+  A CSV that cannot be deleted keeps its sidecar, so the system stays in the browser and can be deleted again; the
+  status line says which files are still there. The log has their paths.
 
 "Use this system" is possible because each generated file's sidecar now records *how* the import was
 applied — the protocol, the start frequency, and the trunking, scanning, simulcast and ESK answers — next
@@ -635,6 +637,16 @@ overwritten.
 An import's files are put in place together. If one of them cannot be written, the others are put back as they were, so
 a re-import that fails leaves the files you had, your edits included. A symbolic link in place of a stored file is not
 replaced: the import says the files could not be written.
+
+Putting back touches only what the import itself wrote. A file that something else changed or replaced in that moment (an
+editor, another program) is left as it is, and what the path held before stays beside it, under the same name with
+`.bak.1` (or another number) or `.tmp.` and six characters at its end. The import then names both: "The import files could not
+be written. `<file>` was not put back: what it held before is in `<kept file>`." Compare the two, keep the one you want
+under the CSV's name, and delete the other. The log has the full paths; the terminal UI shows it when it closes. A stored
+file that changes while an import is about to replace it stops the import too: it stays, and the others are put back.
+
+On a network folder a file can be replaced and the system still report a failure. When nothing shows which it was, an
+import, a refresh and the app say that the file "may or may not have been replaced" and name what to look at.
 
 A refresh rewrites a file **in place** and never renames it, so a site that RadioReference has since
 renamed shows its new name in the browser while its file keeps the old one.

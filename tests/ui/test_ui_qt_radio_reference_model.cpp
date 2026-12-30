@@ -46,6 +46,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <dsd-neo/core/safe_api.h>
@@ -79,6 +80,24 @@
 #ifndef DSD_NEO_TEST_RR_FIXTURE_DIR
 #error "DSD_NEO_TEST_RR_FIXTURE_DIR must be defined by the build"
 #endif
+
+/* The library's sources are built to call this for dsd_rename_noreplace() (tests/CMakeLists.txt): a move that is reported as
+ * failed, with another file at the new path, so that nothing shows whether it happened. */
+#undef dsd_rename_noreplace
+extern "C" int dsd_rename_noreplace(const char* from, const char* to, int* out_source_left);
+
+static bool g_moves_untold = false;
+
+extern "C" int
+import_test_rename_noreplace(const char* from, const char* to, int* out_source_left) {
+    const int rc = dsd_rename_noreplace(from, to, out_source_left);
+    if (rc != 0 || !g_moves_untold) {
+        return rc;
+    }
+    QFile file(QString::fromUtf8(to));
+    errno = file.open(QIODevice::WriteOnly) && file.write("mine\n") == 5 ? EIO : EINVAL;
+    return -1;
+}
 
 namespace {
 
@@ -780,6 +799,31 @@ library_rows_of(const dsd_qt::ImportedFilesModel& library, const QString& kind) 
         count += library.get(i).value(QStringLiteral("type")).toString() == kind ? 1 : 0;
     }
     return count;
+}
+
+/* An import whose file may be in the library after all says so and names it, for one site and for a batch: "could not be
+ * added" would be a guess. */
+void
+test_an_import_that_cannot_be_told() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const int before = h.library.rowCount();
+    for (const bool batch : {false, true}) {
+        const auto plan = h.model.buildImportPlan({0}, {{"eachSite", batch}});
+        expect("untold import: the plan", plan.value("ok").toBool() && plan.value("batch").toBool() == batch);
+        g_moves_untold = true;
+        const auto result = h.model.performImport(plan, "Untold System", -1);
+        g_moves_untold = false;
+        expect("untold import: refused", !result.value("ok").toBool() && result.value("error") == "untold");
+        const QString detail = result.value("detail").toString();
+        const QString name = detail.section(QStringLiteral(" may or may not"), 0, 0);
+        expect_str("untold import: the sentence", detail,
+                   name + QStringLiteral(" may or may not have been replaced: look at it before you use it."));
+        QFile file(dsd_qt::ImportedFilesModel::libraryRoot() + QLatin1Char('/') + name);
+        expect("untold import: it names the file", name.startsWith("Untold System") && file.exists() && file.remove());
+        expect_int("untold import: nothing is listed", h.library.rowCount(), before);
+    }
 }
 
 void
@@ -1983,7 +2027,8 @@ test_refresh_leaves_a_changed_file_alone(void) {
                          finishes++;
                      });
     /* A fresh import's stored path of @p type, refreshed with @p meanwhile run between the request and its reply. */
-    const auto refreshAround = [&](const QString& type, const std::function<void(const QString&)>& meanwhile) {
+    const auto refreshAround = [&](const QString& type, const std::function<void(const QString&)>& meanwhile,
+                                   bool untold = false) {
         expect("changed: import ok",
                h.model.performImport(plan, QStringLiteral("Test System"), -1).value(QStringLiteral("ok")).toBool());
         QString path;
@@ -2000,9 +2045,12 @@ test_refresh_leaves_a_changed_file_alone(void) {
         pump(h.model);
         expect_int("changed: one answer", finishes, 1);
         expect("changed: reported as not refreshed",
-               !finished.value(QStringLiteral("ok")).toBool() && finished.value(QStringLiteral("error")) == "changed");
+               !finished.value(QStringLiteral("ok")).toBool()
+                   && finished.value(QStringLiteral("error")) == (untold ? "untold" : "changed"));
         expect_str("changed: the reason", h.model.errorText(),
-                   QStringLiteral("The file changed while it was refreshing, so it was left as it is."));
+                   untold ? QFileInfo(path).fileName()
+                                + QStringLiteral(" may or may not have been replaced: look at it before you use it.")
+                          : QStringLiteral("The file changed while it was refreshing, so it was left as it is."));
         return path;
     };
 
@@ -2024,6 +2072,20 @@ test_refresh_leaves_a_changed_file_alone(void) {
     expect("changed: the new file's bytes stay", read_stored(reused) == chanBytes);
     expect_str("changed: the new file is the user's",
                h.library.get(h.library.rowForPath(reused)).value(QStringLiteral("origin")).toString(), QString());
+
+    // The new file went in, that was reported as failed, and it is another one by now: nothing is said to have been kept.
+    h.library.setReplaceFile([&](const QString& staged, const QString& stored) {
+        expect("untold: moved",
+               dsd_replace_file_with_temp(staged.toUtf8().constData(), stored.toUtf8().constData()) == 0
+                   && write_bytes(stored, groupBytes));
+        errno = EIO;
+        return -1;
+    });
+    const QString uncertain = refreshAround(QStringLiteral("group"), [](const QString&) {}, true);
+    expect("untold: the file stays", read_stored(uncertain) == groupBytes);
+    h.library.setReplaceFile([](const QString& staged, const QString& stored) {
+        return dsd_replace_file_with_temp(staged.toUtf8().constData(), stored.toUtf8().constData());
+    });
 
     // The running session wrote a talkgroup edit into the list.
     const QByteArray edited("DEC,Mode,Name\n101,B,Edited by the session\n");
@@ -3424,6 +3486,7 @@ main(int argc, char** argv) {
     test_conventional_system();
     test_import_lands_in_the_library();
     test_per_site_import();
+    test_an_import_that_cannot_be_told();
     test_site_freqs_from_record();
     test_import_carries_site_freqs();
     test_batch_preview_is_compact();

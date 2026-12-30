@@ -3305,6 +3305,165 @@ test_failed_reimport_keeps_the_stored_import(void) {
     imp_case_close(&again);
 }
 
+/* What is written to while a failed import is undone: this list and, for two, its sidecar. */
+static const char* g_undo_path;
+static int g_undo_files;
+
+static void
+edit_during_the_undo(dsd_app_import_stop stop, const char* from, const char* to) {
+    (void)to;
+    const size_t len = strlen(g_undo_path);
+    if (stop != DSD_APP_IMPORT_STOP_UNDO || strncmp(from, g_undo_path, len) != 0
+        || (g_undo_files == 1 && from[len] != '\0')) {
+        return;
+    }
+    FILE* fp = dsd_fopen_append_existing_regular(from);
+    expect("left behind: opened", fp != NULL);
+    if (fp != NULL) {
+        expect("left behind: written", fputs("9,A,Mine\n", fp) >= 0);
+        expect("left behind: closed", fclose(fp) == 0);
+    }
+}
+
+/* What an import keeps aside is neither a list nor a sidecar by its name. */
+typedef struct {
+    int count;
+    char names[2][320];
+} kept_names;
+
+static int
+kept_names_cb(const char* name, void* user) {
+    kept_names* kept = (kept_names*)user;
+    const char* end = strrchr(name, '.');
+    if (end == NULL || strcmp(end, ".csv") == 0 || strcmp(end, ".rr") == 0) {
+        return 0;
+    }
+    if (kept->count < 2) {
+        (void)DSD_SNPRINTF(kept->names[kept->count], sizeof kept->names[0], "%s", name);
+    }
+    kept->count++;
+    return 0;
+}
+
+/* The user is told which file a failed import could not put back, and which one has what it held. */
+static void
+failed_reimport_names_what_it_left(const char* scratch, int files) {
+    static const char k_edited[] = "id,mode,name\n100,B,Edited by hand\n";
+    static imp_case again;
+    static kept_names kept;
+    static char want[1024];
+    if (!imp_case_open_in(&again, scratch)) {
+        expect("left behind: second session", 0);
+        return;
+    }
+    expect("left behind: list edited", write_text_file(again.group_path, k_edited, strlen(k_edited)) == 0);
+    g_undo_path = again.group_path;
+    g_undo_files = files;
+    dsd_app_import_stop_for_test(edit_during_the_undo);
+    dsd_app_import_fail_step_for_test(RR_LAST_INSTALL_STEP);
+    expect("left behind: failed", rr_wizard_core_import_now(again.c.core) == -1);
+    dsd_app_import_fail_step_for_test(-1);
+    dsd_app_import_stop_for_test(NULL);
+    expect("left behind: error step", rr_wizard_core_step(again.c.core) == RR_STEP_ERROR);
+
+    DSD_MEMSET(&kept, 0, sizeof kept);
+    expect("left behind: walked", dsd_dir_list(scratch, kept_names_cb, &kept) == 0);
+    expect_ll("left behind: the kept files", (long long)kept.count, files);
+    /* A sidecar is undone before its list, so of the two it is the one named. */
+    const char* suffix = (files == 1) ? " group.csv" : " group.csv.rr";
+    const int named = strstr(kept.names[0], ".rr.") != NULL ? files == 1 : files != 1;
+    (void)DSD_SNPRINTF(want, sizeof want,
+                       "The import files could not be written. %s%s was not put back: what it held before is in %s.%s",
+                       again.stem, suffix, kept.names[named], (files == 1) ? "" : " (1 more: see the log.)");
+    expect("left behind: the message", strcmp(rr_wizard_core_error_text(again.c.core), want) == 0);
+    for (int i = 0; i < kept.count && i < 2; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        expect("left behind: kept path", dsd_test_path_join(path, sizeof path, scratch, kept.names[i]) == 0);
+        if (strstr(kept.names[i], ".rr.") == NULL) {
+            expect_file_matches("left behind: what the list held", path, k_edited, strlen(k_edited));
+        }
+        expect("left behind: the kept file removed", remove(path) == 0);
+    }
+    imp_case_close_keep_files(&again);
+}
+
+/* Put another file in the place of the kept one, written beside it first so that it gets a number of its own. */
+static void
+replace_the_kept_file(dsd_app_import_stop stop, const char* from, const char* to) {
+    if (stop != DSD_APP_IMPORT_STOP_UNDO || strcmp(from, g_undo_path) != 0) {
+        return;
+    }
+    char beside[DSD_TEST_PATH_MAX + 32];
+    (void)DSD_SNPRINTF(beside, sizeof beside, "%s.new", to);
+    expect("left behind: another file made", write_text_file(beside, "mine\n", 5U) == 0);
+    expect("left behind: put in the kept one's place", dsd_replace_file_with_temp(beside, to) == 0);
+}
+
+/* The same where no earlier import was: someone wrote to the new list, which is not called the import's own. And where
+   the kept file is no longer the one kept, it is not said to have what the list held. */
+static void
+test_failed_import_says_whose_file_is_left(void) {
+    static imp_case ic;
+    static char want[1024];
+    static kept_names kept;
+    char path[DSD_TEST_PATH_MAX];
+    if (!imp_case_open(&ic)) {
+        return;
+    }
+    g_undo_path = ic.group_path;
+    g_undo_files = 1;
+    dsd_app_import_stop_for_test(edit_during_the_undo);
+    dsd_app_import_fail_step_for_test(RR_LAST_INSTALL_STEP);
+    expect("whose: failed", rr_wizard_core_import_now(ic.c.core) == -1);
+    dsd_app_import_fail_step_for_test(-1);
+    dsd_app_import_stop_for_test(NULL);
+    (void)DSD_SNPRINTF(want, sizeof want, "%s group.csv may or may not have been replaced: look at it.", ic.stem);
+    expect("whose: not the import's", strcmp(rr_wizard_core_error_text(ic.c.core), want) == 0);
+    imp_case_close(&ic);
+
+    if (!imp_case_open(&ic)) {
+        return;
+    }
+    char scratch[DSD_TEST_PATH_MAX];
+    (void)DSD_SNPRINTF(scratch, sizeof scratch, "%s", ic.scratch);
+    expect("whose: first import", rr_wizard_core_import_now(ic.c.core) == 0);
+    imp_case_close_keep_files(&ic);
+    if (!imp_case_open_in(&ic, scratch)) {
+        expect("whose: second session", 0);
+        return;
+    }
+    g_undo_path = ic.group_path;
+    dsd_app_import_stop_for_test(replace_the_kept_file);
+    dsd_app_import_fail_step_for_test(RR_LAST_INSTALL_STEP);
+    expect("whose: failed again", rr_wizard_core_import_now(ic.c.core) == -1);
+    dsd_app_import_fail_step_for_test(-1);
+    dsd_app_import_stop_for_test(NULL);
+    DSD_MEMSET(&kept, 0, sizeof kept);
+    expect("whose: walked", dsd_dir_list(scratch, kept_names_cb, &kept) == 0);
+    expect_ll("whose: one kept file", (long long)kept.count, 1);
+    (void)DSD_SNPRINTF(want, sizeof want, "%s group.csv may or may not have been replaced: look at it and at %s.",
+                       ic.stem, kept.names[0]);
+    expect("whose: the kept one was changed", strcmp(rr_wizard_core_error_text(ic.c.core), want) == 0);
+    expect("whose: kept path", dsd_test_path_join(path, sizeof path, scratch, kept.names[0]) == 0);
+    expect("whose: it is still there", remove(path) == 0);
+    imp_case_close(&ic);
+}
+
+static void
+test_failed_reimport_names_what_it_left(void) {
+    static imp_case first;
+    if (!imp_case_open(&first)) {
+        return;
+    }
+    expect("left behind: first import", rr_wizard_core_import_now(first.c.core) == 0);
+    imp_case_close_keep_files(&first);
+    failed_reimport_names_what_it_left(first.scratch, 1);
+    failed_reimport_names_what_it_left(first.scratch, 2);
+    imp_remove_pair(&first, " group.csv");
+    imp_remove_pair(&first, " chan.csv");
+    expect_scratch_removed(first.scratch);
+}
+
 /* A file edited while its refresh fetches (by hand, or by the running session's
  * talkgroup lockout) keeps the edit: the refresh says so and changes nothing. */
 static void
@@ -3329,6 +3488,35 @@ test_refresh_keeps_a_file_edited_while_it_fetched(void) {
     expect_ll("edited: sidecar still readable", (long long)dsd_rr_provenance_read(rc.csv_path, &after), 0);
     expect_ll("edited: sidecar timestamp untouched", after.imported_at, 1700000000LL);
     expect_ll("edited: no temp left behind", (long long)count_temp_files(rc.scratch), 0);
+    ref_case_close(&rc);
+}
+
+/* The new file is moved in, that is reported as failed, and someone writes to it before it is looked at. */
+static void
+move_and_edit(dsd_app_import_stop stop, const char* from, const char* to) {
+    if (stop == DSD_APP_IMPORT_STOP_RENAME) {
+        expect("untold: moved", dsd_replace_file_with_temp(from, to) == 0);
+        expect("untold: edited", write_text_file(to, "mine\n", 5U) == 0);
+    }
+}
+
+/* A refresh whose outcome cannot be told says that, and not that anything was kept or could not be written. */
+static void
+test_refresh_that_cannot_be_told(void) {
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "chan", 9340, "36087,36085", 1);
+    if (!ref_case_open(&rc, "iowa chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
+        return;
+    }
+    dsd_app_import_stop_for_test(move_and_edit);
+    expect("untold: refresh finished", ref_drive(&rc));
+    dsd_app_import_stop_for_test(NULL);
+    expect("untold: lands on the error step", rr_wizard_core_step(rc.c.core) == RR_STEP_ERROR);
+    expect("untold: says so",
+           strcmp(rr_wizard_core_error_text(rc.c.core), "iowa chan.csv may or may not have been replaced: look at it.")
+               == 0);
+    expect_file_matches("untold: the file stays", rc.csv_path, "mine\n", 5U);
     ref_case_close(&rc);
 }
 
@@ -3855,6 +4043,8 @@ main(void) {
     test_no_file_import_needs_no_name();
     test_import_now_unwinds_a_failed_write();
     test_failed_reimport_keeps_the_stored_import();
+    test_failed_reimport_names_what_it_left();
+    test_failed_import_says_whose_file_is_left();
     test_import_now_keeps_files_when_apply_is_rejected();
     test_refresh_needs_a_sidecar();
     test_refresh_needs_a_parsable_site_id();
@@ -3866,6 +4056,7 @@ main(void) {
     test_refresh_skips_a_vanished_site();
     test_refresh_keeps_the_file_when_no_site_matches();
     test_refresh_keeps_a_file_edited_while_it_fetched();
+    test_refresh_that_cannot_be_told();
     test_refresh_keeps_a_file_edited_while_it_was_queued();
     test_refresh_needs_the_file();
     test_refresh_keeps_the_file_when_one_site_survives();

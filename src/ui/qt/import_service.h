@@ -32,6 +32,8 @@
 #include <functional>
 #include <memory>
 
+#include <dsd-neo/platform/file_compat.h>
+
 #include "document_import_transport.h"
 
 class QDir;
@@ -109,10 +111,12 @@ class ImportService : public QObject {
      * the move fails: a file a batch publishes before its index is saved is then the next load's to remove should the
      * app stop in between (ImportedFilesModel::importGeneratedFiles() drops the entries once the index names them).
      *
-     * @return true with @p published set, else false (no free name, or the move failed); @p staged is then left.
+     * @return true with @p published set, else false (no free name, or the move failed). @p published is then set only when
+     * something is at that path and it cannot be told whether it is the file. @p mark, optional, receives what was staged,
+     * which a published file is known by.
      */
     static bool publish(const QString& staged, const QDir& dir, const QString& name, const QSet<QString>& reserved,
-                        QString* published, bool journal = false);
+                        QString* published, bool journal = false, dsd_file_mark_t* mark = nullptr);
 
     /**
      * @brief Queue a request: @p stage runs on the worker (requests run one at a time, in order), then @p commit on

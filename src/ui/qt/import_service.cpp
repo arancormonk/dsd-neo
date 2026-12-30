@@ -30,6 +30,7 @@
 #include "decoder_host.h"
 #include "import_names.h"
 #include "json_store.h"
+#include "staged_file.h"
 #include "teardown_trace.h"
 
 namespace dsd_qt {
@@ -175,7 +176,11 @@ ImportService::journalPath() {
 
 bool
 ImportService::publish(const QString& staged, const QDir& dir, const QString& name, const QSet<QString>& reserved,
-                       QString* published, bool journal) {
+                       QString* published, bool journal, dsd_file_mark_t* mark) {
+    const StagedFile file(staged);
+    if (mark != nullptr) {
+        *mark = file.mark();
+    }
     QSet<QString> skipped = reserved;
     for (int attempt = 0; attempt < kPublishAttempts; attempt++) {
         const QString destination = unique_import_destination(dir, name, skipped);
@@ -186,8 +191,7 @@ ImportService::publish(const QString& staged, const QDir& dir, const QString& na
         if (journal && !journalAdd({claimed})) {
             break;
         }
-        int sourceLeft = 0;
-        if (dsd_rename_noreplace(staged.toUtf8().constData(), destination.toUtf8().constData(), &sourceLeft) == 0) {
+        if (file.moveToNew(destination)) {
             *published = destination;
             return true;
         }
@@ -196,6 +200,9 @@ ImportService::publish(const QString& staged, const QDir& dir, const QString& na
             (void)journalRemove({claimed});
         }
         if (moveError != EEXIST) {
+            if (dsd_path_exists_nofollow(destination.toUtf8().constData()) != 0) {
+                *published = destination; // the file, a claim of its name, or someone else's: it cannot be told
+            }
             break;
         }
         skipped.insert(dir.absoluteFilePath(QFileInfo(destination).fileName()));

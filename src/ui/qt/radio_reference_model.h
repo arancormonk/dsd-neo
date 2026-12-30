@@ -377,7 +377,8 @@ class RadioReferenceModel : public QObject {
      * @return The saved-system field map for QML to merge into a wizard-shaped
      *         map, plus {ok, error}; a per-site batch returns {ok, error, rows, adoptedPaths}:
      *         one talkgroup file shared by every row (or the reused list), each row its own
-     *         channel map; a stale token is {ok: false, error: "state"}.
+     *         channel map; a stale token is {ok: false, error: "state"}. When it cannot be told whether a file was
+     *         stored, {ok: false, error: "untold", detail} with the sentence to show.
      *         Every single-site row carries the RR database IDs and position.
      *         Never calls savedSystems.add() itself.
      */

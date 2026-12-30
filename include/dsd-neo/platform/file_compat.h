@@ -466,6 +466,21 @@ int dsd_path_file_identity(const char* path, dsd_file_identity_t* out);
  */
 int dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out);
 
+/** @brief A regular file as one look saw it: which one it is, and its size and time then. */
+typedef struct {
+    dsd_file_object_t object;
+    dsd_file_identity_t identity;
+} dsd_file_mark_t;
+
+/** @brief dsd_path_file_identity(), never following a link at @p path, with the file's object from the same look. */
+int dsd_path_file_mark(const char* path, dsd_file_mark_t* out);
+
+/** @brief dsd_file_stream_identity(), with the file's object from the same look. */
+int dsd_file_stream_mark(FILE* fp, dsd_file_mark_t* out);
+
+/** @brief Whether @p a and @p b saw one file (dsd_file_object_same()) with one size and time: 1 or 0. */
+int dsd_file_mark_same(const dsd_file_mark_t* a, const dsd_file_mark_t* b);
+
 /** @brief Whether @p a and @p b are one regular file unchanged, as far as a read can tell: both read, with the same
  * size and modification time (seconds and nanoseconds). Two zero-filled identities are not equal. */
 int dsd_file_identity_equal(const dsd_file_identity_t* a, const dsd_file_identity_t* b);

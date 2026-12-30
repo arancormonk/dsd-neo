@@ -25,6 +25,7 @@ Item {
             fake.busy = false;
             fake.discarded = [];
             fake.discardOk = true;
+            fake.importFailure = null;
             while (savedSystems.count)
                 savedSystems.remove(0);
             var csv = testContext.writeFixtureCsv("add-sites-groups.csv", "id,mode,name\n1001,A,Dispatch\n");
@@ -95,6 +96,28 @@ Item {
             var chooser = findChild(app, "siteChooserSheet");
             tryVerify(function () { return chooser.visible; });
             compare(chooser.notice, "Added 2 sites.");
+        }
+
+        // A file that may be in the library after all is named, whether sites are added or a system is imported.
+        function test_an_import_that_cannot_be_told_names_the_file_data() {
+            return [{tag: "add sites", add: true}, {tag: "import", add: false}];
+        }
+
+        function test_an_import_that_cannot_be_told_names_the_file(data) {
+            app.openAddSites(0);
+            var screen = findChild(app, "radioReferenceScreen");
+            if (!data.add)
+                screen.addTarget = null;
+            compare(screen.addMode, data.add);
+            screen.plan = {ok: true, freqMhz: "852.5", decodeFlag: "-ft", trunking: true, scanList: false, warnings: []};
+            var text = "Test chan.csv may or may not have been replaced: look at it before you use it.";
+            fake.importFailure = {ok: false, error: "untold", detail: text, cleanupFailed: false};
+            screen.doImport();
+            compare(screen.notice, text);
+            verify(screen.noticeIsProblem);
+            fake.importFailure = {ok: false, error: "import", cleanupFailed: false};
+            screen.doImport();
+            compare(screen.notice, "The generated files could not be added to your library.");
         }
 
         function test_a_refusal_keeps_the_screen_and_takes_the_files_back() {

@@ -600,14 +600,17 @@ dsd_rename_noreplace_by_reservation(const char* from, const char* to) {
     if (fd < 0) {
         return -1;
     }
-    (void)close(fd);
-    if (rename(from, to) != 0) {
-        const int err = errno;
+    /* Open until the end, so that its number cannot go to another file. A rename can have happened although it was reported
+       as failed (a network folder): only the claim itself is removed, and only while it is empty. */
+    const int rc = rename(from, to) == 0 ? 0 : -1;
+    const int err = errno;
+    struct stat claim;
+    if (rc != 0 && dsd_fd_is_at_path_internal(fd, to) == 1 && fstat(fd, &claim) == 0 && claim.st_size == 0) {
         (void)unlink(to);
-        errno = err;
-        return -1;
     }
-    return 0;
+    (void)close(fd);
+    errno = err;
+    return rc;
 }
 
 int

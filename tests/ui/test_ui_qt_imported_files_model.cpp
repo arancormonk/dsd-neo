@@ -72,6 +72,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/scan_options.h>
+#include <functional>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <qflags.h>
 #include <stdint.h>
@@ -96,6 +97,42 @@ extern "C" {
 #include "platform_path.h"
 #include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
+
+/* The library's sources are built to call these for dsd_rename_noreplace() and dsd_path_file_mark() (tests/CMakeLists.txt): a
+ * move that happens and is reported as failed, as a network folder can, and staged files that cannot be looked at. */
+#undef dsd_rename_noreplace
+#undef dsd_path_file_mark
+extern "C" int dsd_rename_noreplace(const char* from, const char* to, int* out_source_left);
+extern "C" int dsd_path_file_mark(const char* path, dsd_file_mark_t* out);
+
+static std::atomic<bool> g_moves_reported_failed{false};
+static std::atomic<bool> g_staging_unseen{false};
+/* What happens right after a move, given its new path (Qt thread only). */
+static std::function<void(const QString&)> g_after_move;
+
+extern "C" int
+import_test_rename_noreplace(const char* from, const char* to, int* out_source_left) {
+    const int rc = dsd_rename_noreplace(from, to, out_source_left);
+    if (rc == 0 && g_after_move) {
+        g_after_move(QString::fromUtf8(to));
+    }
+    if (rc == 0 && g_moves_reported_failed) {
+        errno = EIO;
+        return -1;
+    }
+    return rc;
+}
+
+extern "C" int
+import_test_path_file_mark(const char* path, dsd_file_mark_t* out) {
+    if (g_staging_unseen
+        && QString::fromUtf8(path).startsWith(dsd_qt::ImportService::stagingRoot() + QLatin1Char('/'))) {
+        *out = dsd_file_mark_t{};
+        errno = EIO;
+        return -1;
+    }
+    return dsd_path_file_mark(path, out);
+}
 
 namespace {
 
@@ -1466,6 +1503,14 @@ test_user_replace_lets_go_first() {
     };
     const auto letGo = [&systems](const QString& stored) { return systems.invalidatePathProvenance(stored); };
     const QString url = QUrl::fromLocalFile(replacement).toString();
+    const auto importedAgain = [&](dsd_qt::ImportedFilesModel& library) {
+        const QVariantMap origin{{"origin", "radioreference"}, {"rrSid", 12}, {"rrSiteIds", "3"}, {"rrKind", "group"}};
+        library.remove(library.rowForPath(path));
+        dsd_qt::ImportedFilesModel again(&host);
+        expect("lets go: imported again",
+               again.importGeneratedFile(original, "SARA group.csv", "group", origin).value("path") == path);
+        expect("lets go: the site once more", systems.update(0, site) && systems.setAvoidSite(0, true) && grouped());
+    };
 
     {
         // A RadioReference refresh is trusted: the rows keep their site.
@@ -1513,6 +1558,54 @@ test_user_replace_lets_go_first() {
         expect("lets go: the rows stay cleared", cleared());
     }
     expect("lets go: the site again", systems.update(0, site) && systems.setAvoidSite(0, true) && grouped());
+    {
+        // The install happened and was reported as failed (possible on a network folder): the file is the user's own by
+        // then, and must not go on as RadioReference's, whose refresh would write over it.
+        dsd_qt::ImportedFilesModel library(&host);
+        library.setBeforeUserReplace(letGo);
+        library.setReplaceFile([](const QString& staged, const QString& stored) {
+            const int rc = dsd_replace_file_with_temp(staged.toUtf8().constData(), stored.toUtf8().constData());
+            errno = EIO;
+            return rc == 0 ? -1 : rc;
+        });
+        const QVariantMap updated = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+        expect("lets go: an install reported as failed lands",
+               updated.value("ok").toBool() && read_file(path) == after);
+        expect("lets go: its file is the user's own", library.get(library.rowForPath(path)).value("origin") == "");
+        importedAgain(library);
+    }
+    {
+        // It happened, was reported as failed, and cannot be told any more: someone else's file is there by then.
+        dsd_qt::ImportedFilesModel library(&host);
+        library.setBeforeUserReplace(letGo);
+        library.setReplaceFile([](const QString& staged, const QString& stored) {
+            const bool done = dsd_replace_file_with_temp(staged.toUtf8().constData(), stored.toUtf8().constData()) == 0
+                              && write_file(stored, "id,mode,name\n1,A,Theirs\n");
+            errno = done ? EIO : EINVAL;
+            return -1;
+        });
+        const QVariantMap untold = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+        expect("lets go: an install that cannot be told is reported",
+               untold.value("error") == "untold"
+                   && untold.value("detail").toString().startsWith(QFileInfo(path).fileName() + " may or may not"));
+        expect("lets go: its file does not go on as RadioReference's",
+               library.get(library.rowForPath(path)).value("origin") == "");
+        dsd_qt::ImportedFilesModel reloaded(&host);
+        expect("lets go: nor after a restart", reloaded.get(reloaded.rowForPath(path)).value("origin") == "");
+        importedAgain(library);
+    }
+    {
+        // Without a look at the staged file no outcome could be told, so nothing is begun.
+        dsd_qt::ImportedFilesModel library(&host);
+        library.setBeforeUserReplace(letGo);
+        g_staging_unseen = true;
+        const QVariantMap refused = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+        g_staging_unseen = false;
+        expect("lets go: an unseen staged file is refused", refused.value("error") == "local");
+        expect("lets go: with the file and the rows as they were",
+               read_file(path) == before && grouped()
+                   && library.get(library.rowForPath(path)).value("origin") == "radioreference");
+    }
     {
         dsd_qt::ImportedFilesModel library(&host);
         library.setBeforeUserReplace(letGo);
@@ -2371,6 +2464,144 @@ test_replace_double_failure() {
     }
 }
 
+/* New files whose moves into the library are reported as failed although they happened: a single file, and a bundle with
+ * its companion. They are found where they were put, so they get their rows, and no file is left that no row names. */
+void
+test_new_file_move_reported_as_failed() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    dsd_qt::ImportService service(host.importTransport());
+    dsd_qt::ImportedFilesModel model(&host, &service);
+    QTemporaryDir source;
+    const QByteArray keys("keyid,value\n02,ABCDE\n");
+    const QString groups = source.filePath("groups.csv");
+    const QString bundled = source.filePath("bundled.csv");
+    expect("lost reply fixtures",
+           write_file(groups, "TG,Mode,Name\n1,D,One\n") && write_file(source.filePath("keys.csv"), keys)
+               && write_file(bundled, "channel,frequency,mode,keys_hex_csv\n1,851012500,p25,keys.csv\n"));
+    g_moves_reported_failed = true;
+    const QVariantMap single = importAndWait(model, groups, "groups.csv", "group");
+    const QVariantMap bundle = importAndWait(model, bundled, "bundled.csv", "chan");
+    g_moves_reported_failed = false;
+    expect("lost reply: the file is imported",
+           single.value("ok").toBool() && read_file(single.value("path").toString()) == read_file(groups));
+    expect("lost reply: under its own name, once", libraryHoldsOnly({"groups.csv"}));
+    const QString map = bundle.value("path").toString();
+    expect("lost reply: the bundle is imported", bundle.value("ok").toBool() && QFileInfo::exists(map));
+    expect("lost reply: with its companion", !map.isEmpty() && read_file(firstCompanion(map, 3)) == keys);
+    expect("lost reply: two rows", model.count() == 2);
+    waitForWorker(service);
+    while (model.count() > 0) {
+        model.remove(0);
+    }
+
+    // The same, and by the time it is looked at the file is another: the user is told where to look.
+    g_moves_reported_failed = true;
+    g_after_move = [](const QString& path) { write_file(path, "mine\n"); };
+    const QVariantMap untold = importAndWait(model, groups, "groups.csv", "group");
+    g_after_move = nullptr;
+    expect("untold: said so", untold.value("error") == "untold"
+                                  && untold.value("detail").toString().startsWith("groups.csv may or may not"));
+    expect("untold: no row", model.count() == 0 && libraryHoldsOnly({"groups.csv"}));
+    expect("untold: the file stays",
+           read_file(importsDirPath() + "/groups.csv") == "mine\n" && QFile::remove(importsDirPath() + "/groups.csv"));
+
+    // A staged file that cannot be looked at is not moved: nothing could tell what became of it.
+    g_staging_unseen = true;
+    const QVariantMap unseen = importAndWait(model, groups, "groups.csv", "group");
+    g_staging_unseen = false;
+    g_moves_reported_failed = false;
+    expect("unseen: refused", unseen.value("error") == "local");
+    expect("unseen: nothing in the library", model.count() == 0 && libraryHoldsOnly({}));
+    waitForWorker(service);
+}
+
+/* What a refresh finds at the stored path when it was read through: replaced by @p g_twin, a file of the same size and
+ * time. Windows replaces no file that is open, and there the read stands. */
+QString g_twin;
+QString g_twin_target;
+bool g_twin_placed = false;
+
+void
+place_twin(dsd_managed_file_step step) {
+    if (step == DSD_MANAGED_FILE_STEP_READ && !g_twin.isEmpty()) {
+        g_twin_placed =
+            dsd_replace_file_with_temp(g_twin.toUtf8().constData(), g_twin_target.toUtf8().constData()) == 0;
+        g_twin.clear();
+        g_staging_unseen = true; // a refusal is certain, whatever can be seen of the staged file by then
+    }
+}
+
+/* The stored file is written to once it was read through. */
+void
+append_when_read(dsd_managed_file_step step) {
+    if (step == DSD_MANAGED_FILE_STEP_READ) {
+        QFile file(g_twin_target);
+        g_twin_placed = file.open(QIODevice::Append) && file.write("9,A,Mine\n") > 0;
+    }
+}
+
+void
+test_refresh_finds_a_twin() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    dsd_qt::ImportedFilesModel library(&host);
+    QTemporaryDir source;
+    const QByteArray theirs("id,mode,name\n123,B,Original\n");
+    const QString original = source.filePath("original.csv");
+    const QString refreshed = source.filePath("refreshed.csv");
+    expect("twin fixtures", write_file(original, "id,mode,name\n123,A,Original\n")
+                                && write_file(refreshed, "id,mode,name\n321,A,Refreshed\n"));
+    const QVariantMap origin{{"origin", "radioreference"}, {"rrSid", 12}, {"rrSiteIds", "3"}, {"rrKind", "group"}};
+    const QString path =
+        library.importGeneratedFile(original, "Twin group.csv", "group", origin).value("path").toString();
+    g_twin = path + QStringLiteral(".twin");
+    g_twin_target = path;
+    expect("twin made", write_file(g_twin, theirs));
+    {
+        QFile twin(g_twin);
+        expect("twin has the stored file's time",
+               twin.open(QIODevice::ReadWrite)
+                   && twin.setFileTime(QFileInfo(path).lastModified(), QFileDevice::FileModificationTime));
+    }
+    {
+        // Both to a whole millisecond, as Qt sets a time: a file system may keep more of the first one.
+        QFile stored(path);
+        expect("the stored file has it too",
+               stored.open(QIODevice::ReadWrite)
+                   && stored.setFileTime(QFileInfo(g_twin).lastModified(), QFileDevice::FileModificationTime));
+    }
+    dsd_file_identity_t a{};
+    dsd_file_identity_t b{};
+    expect("twin: the same size and time", dsd_path_file_identity(path.toUtf8().constData(), &a) == 0
+                                               && dsd_path_file_identity(g_twin.toUtf8().constData(), &b) == 0
+                                               && dsd_file_identity_equal(&a, &b) != 0);
+    const QVariantMap seen = library.refreshSnapshot(library.rowForPath(path));
+    dsd_managed_file_test_set_hook(place_twin);
+    const QVariantMap result = library.refreshGeneratedFile(seen, refreshed);
+    dsd_managed_file_test_set_hook(nullptr);
+    g_staging_unseen = false;
+#ifndef _WIN32
+    expect("twin placed", g_twin_placed);
+#endif
+    expect("twin: the refresh is refused", !g_twin_placed || result.value("error") == "changed");
+    expect("twin: the file put there stays", read_file(path) == (g_twin_placed ? theirs : read_file(refreshed)));
+    expect("twin: the index is as it was",
+           !g_twin_placed
+               || library.refreshSnapshot(library.rowForPath(path)).value("revision") == seen.value("revision"));
+    QFile::remove(path + QStringLiteral(".twin"));
+
+    const QVariantMap again = library.refreshSnapshot(library.rowForPath(path));
+    const QByteArray held = read_file(path);
+    dsd_managed_file_test_set_hook(append_when_read);
+    const QVariantMap appended = library.refreshGeneratedFile(again, refreshed);
+    dsd_managed_file_test_set_hook(nullptr);
+    expect("appended: made", g_twin_placed);
+    expect("appended: the refresh is refused", appended.value("error") == "changed");
+    expect("appended: the edit stays", read_file(path) == held + "9,A,Mine\n");
+    library.remove(library.rowForPath(path));
+}
+
 /* A copy that ignores its cancel (a provider blocked in a read): Cancel is answered at once, exactly once; the copy
  * publishes nothing when it returns, and the next import waits behind it, then runs. */
 void
@@ -2945,6 +3176,38 @@ test_generated_batch_adopt() {
 
     // The cleanup cannot remove a file: reported, journaled, and gone at the next load.
     QStringList refused;
+
+    // Someone changes the first file of a batch, right after its own move or while the second goes in, and the index cannot
+    // be saved: only the second is taken back, now and at the next start. A link that leads nowhere is a change too.
+    struct Change {
+        int at; // after this many moves
+        bool link;
+    };
+
+    for (const Change change : {Change{1, false}, Change{2, false}, Change{1, true}}) {
+        QStringList moves;
+        g_after_move = [&moves, &source, change](const QString& path) {
+            moves.append(path);
+            if (moves.size() == change.at) {
+                const QString& first = moves.at(0);
+                expect("batch: changed",
+                       change.link ? QFile::remove(first) && dsd_test_qt_symlink(source.filePath("nowhere.csv"), first)
+                                   : write_file(first, "mine\n"));
+            }
+        };
+        expect("batch: block the index for a changed file", blockIndex());
+        const QVariantMap changed = model.importGeneratedFiles(
+            {generatedEntry(group, "Changed group.csv", "group"), generatedEntry(group, "Same group.csv", "group")});
+        g_after_move = nullptr;
+        expect("batch: unblock the index for a changed file", unblockIndex());
+        expect("batch: refused with a changed file", changed.value("error") == "save" && moves.size() == 2);
+        expect("batch: what was put there stays",
+               change.link ? QFileInfo(moves.value(0)).isSymLink() : read_file(moves.value(0)) == "mine\n");
+        expect("batch: the other is gone", !QFile::exists(moves.value(1)));
+        expect("batch: neither is journaled", journal().isEmpty());
+        QFile::remove(moves.value(0));
+    }
+
     model.setRemoveFile([&refused](const QString& path) {
         refused.append(path);
         return false;
@@ -5943,6 +6206,8 @@ main(int argc, char** argv) {
     }
     test_metadata_failure_keeps_file();
     test_user_replace_lets_go_first();
+    test_new_file_move_reported_as_failed();
+    test_refresh_finds_a_twin();
     test_update_waits_for_decoder_rewrite(false);
     test_update_waits_for_decoder_rewrite(true);
     test_failed_update_leaves_the_file(false);

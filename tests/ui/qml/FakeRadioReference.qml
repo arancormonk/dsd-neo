@@ -38,6 +38,7 @@ QtObject {
     property string accountMessage: ""
     readonly property bool checkingAccount: accountState === 1
     property int accountChecks: 0
+    property var importFailure: null // what a failing import answers, instead of a success
     property int passwordCommits: 0
     property int imports: 0
     property int savedRow: -2
@@ -109,6 +110,8 @@ QtObject {
     function performImport(plan, name, row) {
         imports++;
         savedRow = row;
+        if (importFailure)
+            return importFailure;
         return {ok: true, name: name, freqMhz: plan.freqMhz,
                 decodeFlag: plan.decodeFlag, trunking: plan.trunking,
                 rrSid: systemDetails.sid, rrSiteId: 1};

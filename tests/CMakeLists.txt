@@ -4915,11 +4915,14 @@ add_test(
 )
 
 # Issue #672: the imports directory reads and writes the terminal's CSV picker, Imported Systems browser and
-# RadioReference wizard ask app-control for, on a real scratch directory.
+# RadioReference wizard ask app-control for, on a real scratch directory. The sidecar's writer is compiled in as well, so
+# that both sources call the test's removal, sync and lookup; every symbol it defines is then the test's, and the linker never
+# pulls the library's own.
 add_executable(
     dsd-neo_test_app_control_import_files
     ui/test_app_control_import_files.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_files.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_provenance.c
 )
 target_include_directories(
     dsd-neo_test_app_control_import_files
@@ -4927,7 +4930,11 @@ target_include_directories(
 )
 target_compile_definitions(
     dsd-neo_test_app_control_import_files
-    PRIVATE DSD_NEO_TEST_HOOKS
+    PRIVATE
+        DSD_NEO_TEST_HOOKS
+        dsd_remove_file=import_test_remove_file
+        dsd_fsync=import_test_fsync
+        dsd_path_file_mark=import_test_path_file_mark
 )
 target_link_libraries(
     dsd-neo_test_app_control_import_files
@@ -7308,6 +7315,9 @@ if(DSD_ENABLE_QT_UI)
             DSD_NEO_TEST_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples"
             # The bundle import's peak reference count (csv_bundle_import.h).
             DSD_NEO_TEST_BUNDLE_HOOKS
+            # Moves reported as failed, and files that cannot be looked at.
+            dsd_rename_noreplace=import_test_rename_noreplace
+            dsd_path_file_mark=import_test_path_file_mark
     )
     set_target_properties(
         dsd-neo_test_ui_qt_imported_files_model
@@ -7503,6 +7513,8 @@ if(DSD_ENABLE_QT_UI)
             QT_NO_KEYWORDS
             DSD_QML_UI_DIR="${PROJECT_SOURCE_DIR}/src/ui/qt/qml"
             "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
+            # A move into the library that is reported as failed.
+            dsd_rename_noreplace=import_test_rename_noreplace
     )
     set_target_properties(
         dsd-neo_test_ui_qt_radio_reference_model
@@ -23687,6 +23699,33 @@ if(
     set_tests_properties(
         PLATFORM_SHARED_FILE_SEAMS
         PROPERTIES SKIP_RETURN_CODE 77
+    )
+endif()
+
+# A rename that happened and is reported as failed, where a name is claimed by an empty file first.
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+)
+    add_executable(
+        dsd-neo_test_platform_rename_claim
+        platform/test_platform_rename_claim.c
+    )
+    target_include_directories(
+        dsd-neo_test_platform_rename_claim
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/platform
+    )
+    target_link_libraries(
+        dsd-neo_test_platform_rename_claim
+        PRIVATE dsd-neo_platform dsd-neo_test_support
+    )
+    target_link_options(
+        dsd-neo_test_platform_rename_claim
+        PRIVATE -Wl,--wrap=rename
+    )
+    add_test(
+        NAME PLATFORM_RENAME_CLAIM
+        COMMAND dsd-neo_test_platform_rename_claim
     )
 endif()
 

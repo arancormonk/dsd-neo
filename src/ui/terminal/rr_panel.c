@@ -290,6 +290,7 @@ rr_panel_refresh_queue_start_next(void) {
    session refusal is a sentence of its own, without a name: the longest
    (about 60 columns) takes the menu's two rows, as the panel's status does. */
 #define RR_STATUS_NAME_MAX       28
+#define RR_STATUS_SHORT_NAME_MAX 18
 
 /* Columns the chooser spends on itself: a border either side and two columns of
    padding either side (menu_prompts.c draws items at x = 2). */
@@ -415,22 +416,40 @@ rr_browse_apply(const RrLibrarySystem* s) {
     }
 }
 
+/* The file a removal left, "" for none. A CSV that stayed keeps its sidecar, and with it its row, to be deleted again. */
+static const char*
+rr_browse_leftover(dsd_app_import_removal removal, const char* csv, const char* sidecar) {
+    switch (removal) {
+        case DSD_APP_IMPORT_KEPT: return csv;
+        case DSD_APP_IMPORT_SIDECAR_LEFT:
+        case DSD_APP_IMPORT_ORPHAN_LEFT: return sidecar;
+        default: return "";
+    }
+}
+
 /* Remove both halves of a system and their sidecars, through app-control (dsd_app_import_remove()). */
 static void
 rr_browse_delete(const RrLibrarySystem* s) {
     char named[RR_BROWSE_TITLE_MAX];
     rr_library_display_name(s, named, sizeof named);
-    int removed = 0;
-    if (s->has_group) {
-        removed += dsd_app_import_remove(s->group_path);
-    }
-    if (s->has_chan) {
-        removed += dsd_app_import_remove(s->chan_path);
-    }
+    const dsd_app_import_removal group = s->has_group ? dsd_app_import_remove(s->group_path) : DSD_APP_IMPORT_ABSENT;
+    const dsd_app_import_removal chan = s->has_chan ? dsd_app_import_remove(s->chan_path) : DSD_APP_IMPORT_ABSENT;
+    const int removed = (group > DSD_APP_IMPORT_ABSENT) + (chan > DSD_APP_IMPORT_ABSENT);
+    char what[48];
     if (removed > 0) {
-        ui_statusf("Deleted %.*s (%d file%s).", RR_STATUS_NAME_MAX, named, removed, (removed == 1) ? "" : "s");
+        (void)DSD_SNPRINTF(what, sizeof what, " (%d file%s)", removed, (removed == 1) ? "" : "s");
     } else {
-        ui_statusf("Could not delete %.*s.", RR_STATUS_NAME_MAX, named);
+        what[0] = '\0';
+    }
+    const char* verb = (removed > 0) ? "Deleted" : "Could not delete";
+    const char* group_left = rr_browse_leftover(group, "group.csv", "group.csv.rr");
+    const char* chan_left = rr_browse_leftover(chan, "chan.csv", "chan.csv.rr");
+    if (group_left[0] == '\0' && chan_left[0] == '\0') {
+        ui_statusf("%s %.*s%s.", verb, RR_STATUS_NAME_MAX, named, what);
+    } else {
+        /* By the ends of their names, which tell them apart, so that both fit the status rows; the log has the paths. */
+        ui_statusf("%s %.*s%s; still there: %s%s%s.", verb, RR_STATUS_SHORT_NAME_MAX, named, what, group_left,
+                   (group_left[0] != '\0' && chan_left[0] != '\0') ? ", " : "", chan_left);
     }
 }
 
@@ -935,8 +954,11 @@ rr_panel_draw_options(WINDOW* win, int h, int body_w, const dsd_rr_import_option
     mvwaddnstr(win, h - 9, 2, line, body_w);
 }
 
-/* Widest block this panel wraps: the error view offers four rows. */
-#define RR_PANEL_WRAP_ROWS_MAX 4
+/* Tallest block this panel wraps: an error that names two files. */
+#define RR_PANEL_WRAP_ROWS_MAX  6
+/* What the error view has at least, and one line of the plan's note at most. */
+#define RR_PANEL_ERROR_ROWS_MIN 4
+#define RR_PANEL_NOTE_ROWS_MAX  4
 
 /**
  * @brief Draw @p text wrapped into at most @p max_rows rows.
@@ -982,8 +1004,8 @@ rr_panel_note_rows(const dsd_rr_import_plan* plan, int body_w) {
     const size_t n = rr_panel_plan_note(plan, lines, RR_PANEL_NOTE_LINES_MAX);
     int rows = 0;
     for (size_t i = 0; i < n; i++) {
-        UiTextSlice slices[RR_PANEL_WRAP_ROWS_MAX];
-        rows += ui_text_wrap(lines[i], body_w, RR_PANEL_WRAP_ROWS_MAX, slices, NULL);
+        UiTextSlice slices[RR_PANEL_NOTE_ROWS_MAX];
+        rows += ui_text_wrap(lines[i], body_w, RR_PANEL_NOTE_ROWS_MAX, slices, NULL);
     }
     return rows;
 }
@@ -1143,32 +1165,50 @@ rr_panel_render_fetching(void) {
     wnoutrefresh(win);
 }
 
+/* Rows the error view gives @p text at @p body_w: as many as it wraps to, within what @p scr_h leaves. */
+static int
+rr_panel_error_rows(const char* text, int body_w, int scr_h) {
+    UiTextSlice slices[RR_PANEL_WRAP_ROWS_MAX];
+    int rows = ui_text_wrap(text, body_w, RR_PANEL_WRAP_ROWS_MAX, slices, NULL);
+    if (rows > scr_h - 8) {
+        rows = scr_h - 8;
+    }
+    return (rows > RR_PANEL_ERROR_ROWS_MIN) ? rows : RR_PANEL_ERROR_ROWS_MIN;
+}
+
 static void
 rr_panel_render_error(void) {
     const char* text = rr_wizard_core_error_text(g_rr_panel.core);
+    if (text == NULL || text[0] == '\0') {
+        text = "Unknown error.";
+    }
     int scr_h = 0;
     int scr_w = 0;
     getmaxyx(stdscr, scr_h, scr_w);
-    const int h = 10;
     int w = RR_PANEL_ERROR_W;
     if (w > scr_w - 2) {
         w = scr_w - 2;
     }
-    if (scr_h < h + 2 || w < 24) {
+    if (w < 24) {
+        return;
+    }
+    const int body_w = w - 4;
+    const int rows = rr_panel_error_rows(text, body_w, scr_h);
+    const int h = rows + 6;
+    if (scr_h < h + 2) {
         return;
     }
     WINDOW* win = rr_panel_ensure_window(h, w, rr_panel_center_axis(scr_h, h), rr_panel_center_axis(scr_w, w));
     if (win == NULL) {
         return;
     }
-    const int body_w = w - 4;
     werase(win);
     box(win, 0, 0);
     /* The w < 24 guard above already rules out the narrow case rr_panel_draw_title() has to
        clamp for, so no ternary here - cppcheck --strict rejects the always-true condition. */
     mvwaddnstr(win, 0, 2, " RadioReference: could not continue ", w - 6);
     wattron(win, COLOR_PAIR(RR_PANEL_CP_ERROR) | A_BOLD);
-    (void)rr_panel_draw_wrapped(win, 2, 4, body_w, (text != NULL && text[0] != '\0') ? text : "Unknown error.", NULL);
+    (void)rr_panel_draw_wrapped(win, 2, rows, body_w, text, NULL);
     wattroff(win, COLOR_PAIR(RR_PANEL_CP_ERROR) | A_BOLD);
     rr_panel_draw_status(win, h, body_w);
     mvwaddnstr(win, h - 2, 2, "Esc/Left=Back", body_w);

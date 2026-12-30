@@ -1324,8 +1324,20 @@ dsd_win32_identity_errno(DWORD err, int kind, const wchar_t* wide, const char* p
     return dsd_path_errno(err);
 }
 
+/* The mark of the regular file open at @p h, zero-filled when either half cannot be read; keeps errno. */
+static int
+dsd_handle_file_mark(HANDLE h, dsd_file_mark_t* out) {
+    if (dsd_handle_file_identity(h, &out->identity) == 0 && dsd_handle_object(h, &out->object) == 0) {
+        return 0;
+    }
+    const int saved_errno = errno;
+    DSD_MEMSET(out, 0, sizeof *out);
+    errno = saved_errno;
+    return -1;
+}
+
 int
-dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
+dsd_path_file_mark(const char* path, dsd_file_mark_t* out) {
     if (out) {
         DSD_MEMSET(out, 0, sizeof *out);
     }
@@ -1353,18 +1365,15 @@ dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
         return -1;
     }
     free(wide);
-    const int rc = dsd_handle_file_identity(h, out);
+    const int rc = dsd_handle_file_mark(h, out);
     const int saved_errno = errno;
     CloseHandle(h);
-    if (rc != 0) {
-        DSD_MEMSET(out, 0, sizeof *out);
-    }
     errno = saved_errno;
     return rc;
 }
 
 int
-dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out) {
+dsd_file_stream_mark(FILE* fp, dsd_file_mark_t* out) {
     if (out) {
         DSD_MEMSET(out, 0, sizeof *out);
     }
@@ -1374,13 +1383,7 @@ dsd_file_stream_identity(FILE* fp, dsd_file_identity_t* out) {
         errno = EINVAL;
         return -1;
     }
-    const int rc = dsd_handle_file_identity(h, out);
-    if (rc != 0) {
-        const int saved_errno = errno;
-        DSD_MEMSET(out, 0, sizeof *out);
-        errno = saved_errno;
-    }
-    return rc;
+    return dsd_handle_file_mark(h, out);
 }
 
 int

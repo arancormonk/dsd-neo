@@ -39,6 +39,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
@@ -912,6 +913,118 @@ test_exit_over_real_overlays(void) {
     free(opts);
 }
 
+/* Put a folder with something in it in the place of the file @p path: it is removed as no file is, on every system. */
+static void
+make_unremovable(const char* path) {
+    char inside[DSD_TEST_PATH_MAX + 16];
+    assert(remove(path) == 0);
+    assert(dsd_mkdir(path, 0700) == 0);
+    assert(dsd_test_path_join(inside, sizeof inside, path, "x") == 0);
+    write_text(inside, "x\n");
+}
+
+static void
+clear_unremovable(const char* path) {
+    char inside[DSD_TEST_PATH_MAX + 16];
+    assert(dsd_test_path_join(inside, sizeof inside, path, "x") == 0);
+    assert(remove(inside) == 0);
+    assert(dsd_test_rmdir(path) == 0);
+}
+
+static int
+is_there(const char* path) {
+    dsd_stat_t st;
+    return dsd_stat_path(path, &st) == 0;
+}
+
+static const char* g_gone_meanwhile; /* a file another program deletes once the browser is open */
+
+/* Delete the one system there is, over the group list and the channel map given here, once @p stuck will not go. */
+static void
+delete_with(const char* group, const char* chan, const char* stuck, const char* also_stuck, const char* want) {
+    static const char* const kinds[2] = {"group", "chan"};
+    const char* const paths[2] = {group, chan};
+    for (int i = 0; i < 2; i++) {
+        write_text(paths[i], i == 0 ? "1,A,One\n" : "1,851012500\n");
+        dsd_rr_provenance p;
+        DSD_MEMSET(&p, 0, sizeof p);
+        DSD_SNPRINTF(p.kind, sizeof p.kind, "%s", kinds[i]);
+        p.sid = 100;
+        DSD_SNPRINTF(p.system_name, sizeof p.system_name, "%s", "Sys");
+        p.imported_at = 1755500000LL;
+        assert(dsd_rr_provenance_write(paths[i], &p) == 0);
+    }
+    open_level(3);
+    if (stuck != NULL) {
+        make_unremovable(stuck);
+    }
+    if (also_stuck != NULL) {
+        make_unremovable(also_stuck);
+    }
+    if (g_gone_meanwhile != NULL) {
+        assert(remove(g_gone_meanwhile) == 0);
+    }
+    g_status[0] = '\0';
+    assert(ui_chooser_handle_key(KEY_DOWN) == 1); /* "Delete permanently" */
+    assert(ui_chooser_handle_key('\n') == 1);
+    expect_gone();
+    if (strcmp(g_status, want) != 0) {
+        DSD_FPRINTF(stderr, "delete: got \"%s\" want \"%s\"\n", g_status, want);
+        assert(0);
+    }
+}
+
+/* Deleting an import says which of its files stayed, and a list that stayed keeps the sidecar that lists it. */
+static void
+test_delete_says_what_stayed(void) {
+    char group[DSD_TEST_PATH_MAX];
+    char chan[DSD_TEST_PATH_MAX];
+    char group_side[DSD_TEST_PATH_MAX + 8];
+    char chan_side[DSD_TEST_PATH_MAX + 8];
+    assert(dsd_test_path_join(group, sizeof group, g_imports, "Sys group.csv") == 0);
+    assert(dsd_test_path_join(chan, sizeof chan, g_imports, "Sys chan.csv") == 0);
+    (void)DSD_SNPRINTF(group_side, sizeof group_side, "%s.rr", group);
+    (void)DSD_SNPRINTF(chan_side, sizeof chan_side, "%s.rr", chan);
+
+    delete_with(group, chan, NULL, NULL, "Deleted Sys (2 files).");
+    assert(!is_there(group) && !is_there(group_side) && !is_there(chan) && !is_there(chan_side));
+
+    delete_with(group, chan, group, NULL, "Deleted Sys (1 file); still there: group.csv.");
+    assert(is_there(group_side) && !is_there(chan) && !is_there(chan_side));
+    clear_unremovable(group);
+    assert(remove(group_side) == 0);
+
+    delete_with(group, chan, chan, NULL, "Deleted Sys (1 file); still there: chan.csv.");
+    assert(is_there(chan_side) && !is_there(group) && !is_there(group_side));
+    clear_unremovable(chan);
+    assert(remove(chan_side) == 0);
+
+    delete_with(group, chan, group, chan, "Could not delete Sys; still there: group.csv, chan.csv.");
+    assert(is_there(group_side) && is_there(chan_side));
+    clear_unremovable(group);
+    clear_unremovable(chan);
+    assert(remove(group_side) == 0 && remove(chan_side) == 0);
+
+    delete_with(group, chan, chan_side, NULL, "Deleted Sys (2 files); still there: chan.csv.rr.");
+    assert(!is_there(group) && !is_there(group_side) && !is_there(chan));
+    clear_unremovable(chan_side);
+
+    delete_with(group, chan, group_side, chan_side, "Deleted Sys (2 files); still there: group.csv.rr, chan.csv.rr.");
+    clear_unremovable(group_side);
+    clear_unremovable(chan_side);
+
+    delete_with(group, chan, group, chan_side, "Deleted Sys (1 file); still there: group.csv, chan.csv.rr.");
+    clear_unremovable(group);
+    clear_unremovable(chan_side);
+    assert(remove(group_side) == 0);
+
+    /* The channel map went by another hand; its sidecar will not. Only the group list was deleted. */
+    g_gone_meanwhile = chan;
+    delete_with(group, chan, chan_side, NULL, "Deleted Sys (1 file); still there: chan.csv.rr.");
+    g_gone_meanwhile = NULL;
+    clear_unremovable(chan_side);
+}
+
 /* One scratch directory for the process: the config path is resolved once. */
 static void
 test_browser_and_exit(void) {
@@ -981,6 +1094,7 @@ main(void) {
     assert(rr_panel_active() == 0);
 
     with_one_import(test_browser_and_exit);
+    test_delete_says_what_stayed();
     browser_teardown();
 
     printf("UI_RR_PANEL_KEYS: OK\n");

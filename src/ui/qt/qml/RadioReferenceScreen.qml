@@ -717,7 +717,7 @@ Item {
         // it is the half that knows whether it is editing a row or adding one.
         var result = radioReference.performImport(screen.plan, screen.addMode ? screen.addTarget.title : screen.systemName(), -1);
         if (result.ok !== true) {
-            screen.notice = result.error === "import" ? qsTr("The generated files could not be added to your library.") : qsTr("The import could not be completed.");
+            screen.notice = result.error === "untold" ? result.detail : result.error === "import" ? qsTr("The generated files could not be added to your library.") : qsTr("The import could not be completed.");
             // A batch whose rollback left files behind: the library removes them at its next start (#962).
             if (result.cleanupFailed === true)
                 screen.notice += " " + qsTr("Some of them could not be removed yet; they are removed the next time DSD-neo starts.");

@@ -33,6 +33,9 @@ typedef enum {
     DSD_MANAGED_FILE_STEP_CHECKED = 1,
     /** A frontend installed a replacement and has not yet committed it or rolled it back. */
     DSD_MANAGED_FILE_STEP_INSTALLED = 2,
+    /** A frontend read the file it is about to replace, and has it open still, but has not asked again whether it is the
+        one at the path. */
+    DSD_MANAGED_FILE_STEP_READ = 3,
 } dsd_managed_file_step;
 
 /** Mark @p step, with the lock held. Does nothing unless a test drives the interleavings at these points. */
