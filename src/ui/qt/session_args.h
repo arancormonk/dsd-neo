@@ -12,6 +12,10 @@
  * assembly lives here, in host-testable C++, rather than in QML-side JavaScript.
  * The pure function takes plain values; the QObject wrapper reads the live
  * AppPrefs and is what QML calls.
+ *
+ * The rules are the session plan's (app_control/session_plan.h), which has no
+ * Qt; session_args_bridge.cpp hands it the window's records and turns its
+ * answers into the types here.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_SESSION_ARGS_H_
@@ -227,7 +231,7 @@ QString session_args_endpoint_error(const QString& host, const QVariant& port);
 /**
  * @brief Whether one extra-options field @p tokens would change what follows it in the argv (issue #899, B17).
  *
- * Walked as the decoder walks its argv (option_tokens()): a "--" its long-option pass reaches, which is no long
+ * Walked as the decoder walks its argv: a "--" its long-option pass reaches, which is no long
  * option's value ("--api-token --" is one, "-c --" is not: the long pass stops at it), ends the options there, and a
  * long option that takes a value (dsd_cli_long_option_arity() DSD_CLI_LONG_NEXT) or a short one written apart from its
  * value (dsd_cli_short_option_takes_value()) as the field's last option would take the first token after the field,
@@ -456,7 +460,7 @@ QString session_args_saved_row_error(const QVariantMap& system, const SessionArg
 /**
  * @brief Why the options typed for saved system @p system would choose another input than the receiver @p kind
  * ("usb", "rtltcp" or "airspy") a quick receiver edit writes (SavedSystemsModel::updateReceiver()), or an empty map:
- * {field, message}. As an As saved start reads them (typed_input_chosen()): an -i or --iq-replay, or an input that
+ * {field, message}. As an As saved start reads them: an -i or --iq-replay, or an input that
  * opens no receiver (-r, -fU, -fB, -fP), in its decode flag (field "decodeFlag"), its extra options ("extraArgs") or
  * the app's extra options of @p prefs ("appExtraArgs"), the first field that holds one named; for an Airspy also an
  * --airspy-serial, which would replace the serial chosen. An -i a field ends on counts as that field's though it has
@@ -470,7 +474,7 @@ QVariantMap session_args_receiver_option_conflict(const QVariantMap& system, con
 SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
 /** @brief Gate r5z: every Airspy setting a session on @p airspy runs with, as the engine reads it: each known key's
  *         value (app_receiver_airspy_value()), the engine's default (app_receiver_airspy_defaults()) for one left out
- *         (append_airspy_args() writes those, or the decoder takes them), and "serial" upper-cased ("" any, "?" for one
+ *         (a start writes those, or the decoder takes them), and "serial" upper-cased ("" any, "?" for one
  *         no text names, app_receiver_airspy_serial_text()). */
 QVariantMap session_args_effective_airspy(const QVariantMap& airspy);
 /** @brief Why a Resume of a paused Signal search over @p ranges cannot run on the session's receiver, @p runningSource
@@ -511,6 +515,27 @@ QVariantMap session_args_receiver_of_map(const QVariantMap& map);
  * tick.
  */
 QVariantMap session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& prefs);
+
+/* What SessionArgsBuilder answers once it has read the app's settings: the app-wide bandwidth is @p prefsKhz, and a
+   @p systemKhz of 0 or less is none of the system's own. */
+
+/** @brief SessionArgsBuilder::amBandwidthError(). */
+QString am_bandwidth_error(const QString& sourceType, int systemKhz, int prefsKhz);
+/** @brief SessionArgsBuilder::tetraRateError(). */
+QString tetra_rate_error(const QString& decodeFlag, const QString& sourceType, int systemKhz, int prefsKhz);
+/** @brief SessionArgsBuilder::keyError(). */
+QString key_error(const QString& type, const QString& value, const QString& csvPath, int force,
+                  const QString& protocol);
+/** @brief SessionArgsBuilder::preflightError() for @p input, a start that the builder has resolved. */
+QVariantMap preflight_error(const QVariantMap& input, const SessionArgPrefs& prefs);
+/**
+ * @brief SessionArgsBuilder::build()'s answer for @p input, a start that the builder has resolved and whose build gave
+ * @p error: with who mends it and, for a preflight refusal, its own sentence. "profileError" is @p profileError (the
+ * sentence of a profile that cannot be used), or for ProfileProtocol and ProfileArguments their text; left out when
+ * empty. @p fault: the build's, read for ExtraStructure alone.
+ */
+QVariantMap verdict(SessionArgsError error, const QVariantMap& input, const SessionArgPrefs& prefs,
+                    const QString& profileError, const SessionArgsFault& fault);
 
 /** @brief QML-facing wrapper binding the pure builder to the live AppPrefs. */
 class SessionArgsBuilder : public QObject {
@@ -691,8 +716,8 @@ class SessionArgsBuilder : public QObject {
      * Safe encryption-only validation; never builds or returns secret argv. A non-empty @p protocol (a profile
      * protocol: p25, nxdn, ...) applies session_args_key_protocol_error() first, as a saved direct profile does.
      */
-    Q_INVOKABLE QString keyError(const QString& type, const QString& value, const QString& csvPath, int force,
-                                 const QString& protocol = QString()) const;
+    Q_INVOKABLE static QString keyError(const QString& type, const QString& value, const QString& csvPath, int force,
+                                        const QString& protocol = QString());
 
     bool extraArgsSetPauseHold() const;
     bool extraArgsSetPreroll() const;
@@ -714,11 +739,6 @@ class SessionArgsBuilder : public QObject {
                            QString* profileError = nullptr) const;
     /* @p system with the app receiver of @p prefs applied and, for a Signal search, its ranges. */
     QVariantMap resolved(const QVariantMap& system, const SessionArgPrefs& prefs) const;
-    /* The start check's verdict for @p system (resolved()): validationResult() with its owner and, for a preflight
-       refusal, its own sentence. "profileError": @p profileError (resolveEncryption()'s sentence), or for
-       ProfileProtocol and ProfileArguments their text; left out when empty. */
-    static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs,
-                               const QString& profileError = QString(), const SessionArgsFault* fault = nullptr);
     /* Issue #1044: build()'s stand-ins for what a start of @p kind writes before its final build: the saved system's
        DMR Tier III channels file (its path, when it has channels) and the recording folder, so the check judges the
        argv the start will hand the host. */

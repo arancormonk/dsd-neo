@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "test_app_control_session_plan_rules.h"
+
 namespace {
 
 void
@@ -794,6 +796,7 @@ main() {
     test_scan_holds();
     test_opened_receivers();
     test_messages();
+    check(session_plan_rule_tests() == 0);
     (void)std::printf("session plan rules hold\n");
     return 0;
 }

@@ -230,7 +230,7 @@ Item {
                 {tag: "old ceiling", ppm: "999", valid: false},
                 {tag: "sign only", ppm: "-", valid: false},
                 // An older build's IntValidator took a leading plus, and the
-                // engine reads it as the number (normalized_ppm()).
+                // engine reads it as the number (the session plan's ppm_text()).
                 {tag: "plus", ppm: "+5", valid: true},
                 {tag: "plus highest", ppm: "+200", valid: true},
                 {tag: "plus above", ppm: "+201", valid: false},

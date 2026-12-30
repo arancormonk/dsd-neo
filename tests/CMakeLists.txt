@@ -4987,6 +4987,7 @@ add_test(
 add_executable(
     dsd-neo_test_app_control_session_plan
     ui/test_app_control_session_plan.cpp
+    ui/test_app_control_session_plan_rules.cpp
 )
 target_link_libraries(
     dsd-neo_test_app_control_session_plan
@@ -6263,11 +6264,26 @@ add_test(NAME UI_QT_MAP_GEOMETRY COMMAND dsd-neo_test_ui_qt_map_geometry)
 # is enabled — any box with Qt6 can run it via -DDSD_ENABLE_QT_UI=ON.
 if(DSD_ENABLE_QT_UI)
     find_package(Qt6 REQUIRED COMPONENTS Core)
+
+    # The rules for a start's fields, options and arguments with Qt's types, over the session plan library: for the
+    # programs below that compile a window source which asks them.
+    add_library(dsd-neo_test_qt_session_rules INTERFACE)
+    target_sources(
+        dsd-neo_test_qt_session_rules
+        INTERFACE
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
+    )
+    target_link_libraries(
+        dsd-neo_test_qt_session_rules
+        INTERFACE Qt6::Core dsd-neo_session_plan
+    )
+
     add_executable(
         dsd-neo_test_ui_qt_persistence
         ui/test_ui_qt_persistence.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
@@ -6291,7 +6307,13 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_persistence
-        PRIVATE Qt6::Gui Qt6::Qml dsd-neo_core dsd-neo_proto_dmr dsd-neo_runtime
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            Qt6::Qml
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            dsd-neo_runtime
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_persistence
@@ -6353,7 +6375,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
     )
@@ -6363,7 +6384,13 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_decryption_profiles
-        PRIVATE Qt6::Gui Qt6::Qml dsd-neo_core dsd-neo_proto_dmr dsd-neo_runtime
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            Qt6::Qml
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            dsd-neo_runtime
     )
     # Util.js is evaluated in a QJSEngine so its decode-flag protocol mapping can
     # be checked against the C++ one. The test hooks count the attached key CSVs the
@@ -6481,7 +6508,6 @@ if(DSD_ENABLE_QT_UI)
         ui/test_ui_qt_site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
@@ -6497,7 +6523,13 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_site_groups
-        PRIVATE Qt6::Gui Qt6::Qml dsd-neo_core dsd-neo_proto_dmr dsd-neo_runtime
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            Qt6::Qml
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            dsd-neo_runtime
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_site_groups
@@ -6517,7 +6549,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_feed.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
@@ -6534,7 +6565,13 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_site_roaming
-        PRIVATE Qt6::Gui Qt6::Qml dsd-neo_core dsd-neo_proto_dmr dsd-neo_runtime
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            Qt6::Qml
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            dsd-neo_runtime
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_site_roaming
@@ -6761,6 +6798,7 @@ if(DSD_ENABLE_QT_UI)
         ui/test_ui_qt_session_args_add_sites.cpp
         ui/test_ui_qt_session_args_receiver_edit.cpp
         ui/test_ui_qt_session_args_structure.cpp
+        ui/test_ui_qt_session_args_known.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
@@ -6768,7 +6806,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
@@ -6781,21 +6818,24 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_session_args
-        PRIVATE Qt6::Gui dsd-neo_crypto dsd-neo_runtime
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            dsd-neo_crypto
+            dsd-neo_runtime
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_session_args
         PRIVATE QT_NO_KEYWORDS
     )
     set_target_properties(dsd-neo_test_ui_qt_session_args PROPERTIES AUTOMOC ON)
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_args)
     add_test(NAME UI_QT_SESSION_ARGS COMMAND dsd-neo_test_ui_qt_session_args)
 
     # The session plan's text rules and field readings against Qt's own answers.
     add_executable(
         dsd-neo_test_ui_qt_session_input
         ui/test_ui_qt_session_input.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
     )
     target_include_directories(
         dsd-neo_test_ui_qt_session_input
@@ -6805,57 +6845,10 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_session_input
-        PRIVATE Qt6::Core dsd-neo_session_plan
+        PRIVATE dsd-neo_test_qt_session_rules Qt6::Core dsd-neo_session_plan
     )
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_input)
     add_test(NAME UI_QT_SESSION_INPUT COMMAND dsd-neo_test_ui_qt_session_input)
-
-    # The session plan's rules against the ones a start uses: both in one program, the same input to each.
-    add_executable(
-        dsd-neo_test_ui_qt_session_args_differential
-        ui/test_ui_qt_session_args_differential.cpp
-        ui/session_args_cases.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
-    )
-    target_include_directories(
-        dsd-neo_test_ui_qt_session_args_differential
-        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
-    )
-    target_link_libraries(
-        dsd-neo_test_ui_qt_session_args_differential
-        PRIVATE Qt6::Gui dsd-neo_session_plan dsd-neo_crypto dsd-neo_runtime
-    )
-    target_compile_definitions(
-        dsd-neo_test_ui_qt_session_args_differential
-        PRIVATE QT_NO_KEYWORDS
-    )
-    set_target_properties(
-        dsd-neo_test_ui_qt_session_args_differential
-        PROPERTIES AUTOMOC ON
-    )
-    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_args_differential)
-    add_test(
-        NAME UI_QT_SESSION_ARGS_DIFFERENTIAL
-        COMMAND dsd-neo_test_ui_qt_session_args_differential starts
-    )
-    add_test(
-        NAME UI_QT_SESSION_ARGS_DIFFERENTIAL_SCANS
-        COMMAND dsd-neo_test_ui_qt_session_args_differential scans
-    )
 
     # WP-S1: pure scan-list preservation and token screening.
     add_executable(
@@ -6874,7 +6867,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
     )
     target_include_directories(
         dsd-neo_test_ui_qt_scan_list_targets
@@ -6882,7 +6874,11 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_scan_list_targets
-        PRIVATE Qt6::Gui dsd-neo_crypto dsd-neo_runtime
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            dsd-neo_crypto
+            dsd-neo_runtime
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_scan_list_targets
@@ -7126,7 +7122,6 @@ if(DSD_ENABLE_QT_UI)
         # An update lets the saved systems naming the file go of their site first.
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
     )
@@ -7139,7 +7134,7 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_imported_files_model
-        PRIVATE Qt6::Gui Qt6::Test
+        PRIVATE dsd-neo_test_qt_session_rules Qt6::Gui Qt6::Test
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_imported_files_model
@@ -7310,7 +7305,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/text_order.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
@@ -7329,6 +7323,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_radio_reference_model
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
             Qt6::Qml
@@ -7374,7 +7369,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
@@ -7393,6 +7387,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_rr_place_service
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
             Qt6::Qml
@@ -7433,7 +7428,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
@@ -7452,6 +7446,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_sign_in_autofill
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
             Qt6::Qml
@@ -7580,7 +7575,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/frequency_query.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/text_order.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/listen_pins.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
@@ -7607,7 +7601,7 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_saved_system_cards
-        PRIVATE Qt6::Gui Qt6::Qml
+        PRIVATE dsd-neo_test_qt_session_rules Qt6::Gui Qt6::Qml
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_saved_system_cards
@@ -7780,7 +7774,6 @@ if(DSD_ENABLE_QT_UI)
             # role -- a mirror that drifted would fail as the real thing passing.
             # They persist under disposable test storage (see qml_test_context.h).
             ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-            ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
@@ -7827,7 +7820,7 @@ if(DSD_ENABLE_QT_UI)
             # fed through json_store's notices as the app feeds it.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/store_notices.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/settings_recovery.cpp
-            # The decode-chip flag mapping (src/ui/qt/decode_mode_flag.h) is the
+            # The decode-chip flag mapping (session_args_bridge.cpp) is the
             # production one, so the preset a chip sends is really under test. It
             # needs the CLI mapping behind it, and that translation unit is
             # header-only apart from vsnprintf -- it links nothing else in.
@@ -7846,6 +7839,7 @@ if(DSD_ENABLE_QT_UI)
         target_link_libraries(
             dsd-neo_test_ui_qt_qml
             PRIVATE
+                dsd-neo_test_qt_session_rules
                 Qt6::Gui
                 Qt6::Qml
                 Qt6::Quick
@@ -32442,7 +32436,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         # #708: a queued share's hold in the real recording store.
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
     )
@@ -32452,7 +32445,11 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_android_host
-        PRIVATE Qt6::Gui ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS}
+        PRIVATE
+            dsd-neo_test_qt_session_rules
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_android_host
@@ -32523,7 +32520,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/p25_network_model.cpp # WP-F2
         ${PROJECT_SOURCE_DIR}/src/ui/qt/dmr_channels_model.cpp # Discussion #900
         # WP-D1: exercise the real bridge through the retained export result.
@@ -32570,6 +32566,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_controller
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
             Qt6::Qml
@@ -32653,7 +32650,6 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_recording_store
         ui/test_ui_qt_recording_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_filter.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_playlist.cpp
@@ -32679,6 +32675,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_recording_store
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
             Qt6::Test
@@ -33877,7 +33874,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
     )
     target_include_directories(
         dsd-neo_test_ui_qt_scan_list_roundtrip
@@ -33886,6 +33882,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_scan_list_roundtrip
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
             ${LIBS}
@@ -33931,7 +33928,6 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
     )
     target_include_directories(
         dsd-neo_test_engine_trunk_scan_scan_list
@@ -33940,6 +33936,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_engine_trunk_scan_scan_list
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
             ${LIBS}
@@ -34010,7 +34007,6 @@ if(DSD_ENABLE_QT_UI AND DSD_HAS_RADIO AND NOT WIN32)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
     )
     target_include_directories(
         dsd-neo_test_engine_trunk_scan_running_receiver
@@ -34019,6 +34015,7 @@ if(DSD_ENABLE_QT_UI AND DSD_HAS_RADIO AND NOT WIN32)
     target_link_libraries(
         dsd-neo_test_engine_trunk_scan_running_receiver
         PRIVATE
+            dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
             dsd-neo_feature_radio

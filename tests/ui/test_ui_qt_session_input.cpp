@@ -7,15 +7,15 @@
  * @file
  * @brief Holds the session plan's text rules and field readings to Qt.
  *
- * Every expected value comes from Qt itself: the text rules from QString, the fields from the QVariant expressions of
- * session_args.cpp, app_receiver.cpp and radio_settings.h, written out here. Nothing expected comes from the code
- * under test.
+ * Every expected value comes from Qt itself: the text rules from QString, the fields from the QVariant expressions the
+ * window has always read them by, written out here. Nothing expected comes from the code under test.
  */
 
 #include <QByteArray>
 #include <QChar>
 #include <QHash>
 #include <QJsonValue>
+#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QMetaType>
@@ -30,6 +30,7 @@
 #include <QVariantMap>
 #include <Qt>
 #include <QtGlobal>
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -40,15 +41,22 @@
 #include <utility>
 #include <vector>
 
+#include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/c_numeric.h>
 
+#include "app_receiver.h"
+#include "session_args.h"
 #include "session_input_qt.h"
+#include "site_groups.h"
 #include "text_rules.h"
 
 namespace {
 
+using dsd_session::MessageId;
 using dsd_session::OptionalInt;
 using dsd_session::OptionalReal;
 using dsd_session::OptionalText;
@@ -93,7 +101,7 @@ qt_whitespace() {
     return whitespace;
 }
 
-/* typed_text() of session_args.cpp. */
+/* A lone surrogate becomes U+FFFD. */
 QString
 qt_typed_text(const QString& text) {
     if (text.isValidUtf16()) {
@@ -403,7 +411,7 @@ void
 check_tuner(const dsd_session::TunerInput& tuner, const QVariantMap& map) {
     check(same(tuner.source, map.value("sourceType").toString()));
     for (const char* kind : {"usb", "airspy", "rtltcp"}) {
-        /* validateScanEndpoint(): a QVariant compared with a text. */
+        /* A scan's own endpoint check: a QVariant compared with a text. */
         check((tuner.source_is_text && same(tuner.source, QString::fromLatin1(kind)))
               == (map.value("sourceType") == kind));
     }
@@ -433,7 +441,7 @@ check_tuner(const dsd_session::TunerInput& tuner, const QVariantMap& map) {
 
 void
 check_radio(const dsd_session::RadioInput& radio, const QVariantMap& map) {
-    /* typed_inputs() writes settings with a decode flag back as a map, before radio_settings_valid() looks. */
+    /* A start writes settings with a decode flag back as a map before it looks at their type. */
     QVariant stored = map.value("radioSettings");
     const QVariantMap settings = stored.toMap();
     if (settings.contains("decodeFlag")) {
@@ -697,6 +705,185 @@ test_named_cases() {
     }
 }
 
+/* ---- Questions that read a part of a record ---- */
+
+/* The window asks some rules about a few fields of a record, without reading the rest, or answers from the record
+   itself. The answer is the plan's for the whole record. */
+
+QString
+sentence(MessageId id) {
+    return QString::fromUtf8(dsd_session::message_source(id));
+}
+
+/* Whether @p a holds what @p b does, each value of the same type and null only where the other is: QVariant's == takes 1
+   for true and "5" for 5. */
+bool
+same_record(const QVariantMap& a, const QVariantMap& b) {
+    return a.keys() == b.keys()
+           && std::equal(a.cbegin(), a.cend(), b.cbegin(), [](const QVariant& x, const QVariant& y) {
+                  return x.metaType() == y.metaType() && x == y && x.toString().isNull() == y.toString().isNull();
+              });
+}
+
+/* The receiver that goes in the place of the record's own: the same fields as the plan writes. */
+void
+check_applied(const QVariantMap& map, const dsd_qt::AppReceiver& receiver, const dsd_session::AppReceiver& plan) {
+    dsd_session::ScanListInput list = dsd_qt::scan_list_input(map);
+    const bool applied = dsd_session::apply_app_receiver(&list, plan);
+    const QVariantMap out = dsd_qt::session_args_apply_app_receiver(map, receiver);
+    check(applied != same_record(out, map));
+    const dsd_session::ScanListInput read = dsd_qt::scan_list_input(out);
+    const dsd_session::TunerInput& actual = read.tuner;
+    const dsd_session::TunerInput& expected = list.tuner;
+    check(read.bias_text == list.bias_text);
+    check(actual.source == expected.source && actual.source_is_text == expected.source_is_text);
+    check(actual.host == expected.host && actual.rtl_serial == expected.rtl_serial && actual.ppm == expected.ppm);
+    check(actual.port.valid == expected.port.valid && actual.port.number == expected.port.number);
+    check(actual.bias_tee.is_bool == expected.bias_tee.is_bool && actual.bias_tee.on == expected.bias_tee.on);
+    check(actual.bias_tee.number.valid == expected.bias_tee.number.valid);
+    check(actual.bias_tee.number.value == expected.bias_tee.number.value);
+    check(actual.app_receiver == expected.app_receiver);
+    check(actual.gain_db.value == expected.gain_db.value && actual.freq_mhz == expected.freq_mhz);
+    check(actual.airspy.serial_is_text == expected.airspy.serial_is_text);
+    check(actual.airspy.gain_mode == expected.airspy.gain_mode);
+    for (std::size_t i = 0; i < dsd_session::kAirspyKeyCount; ++i) {
+        check(actual.airspy.settings[i].present == expected.airspy.settings[i].present);
+        check(actual.airspy.settings[i].text == expected.airspy.settings[i].text);
+    }
+}
+
+/* The receiver a start opens. */
+void
+check_opened(const QVariantMap& map, const dsd_session::SystemInput& system) {
+    const dsd_session::OpenedReceiver plan = dsd_session::opened_receiver(system);
+    const QVariantMap opened = dsd_qt::session_args_receiver_of_map(map);
+    const bool airspy = plan.source == u"airspy";
+    check(same(plan.source, opened.value("kind").toString()) && same(plan.host, opened.value("host").toString()));
+    check(same(plan.serial, airspy ? opened.value("airspy").toMap().value("serial").toString()
+                                   : opened.value("rtlSerial").toString()));
+    check(plan.port == opened.value("port").toInt());
+    check(plan.file_path.present == opened.contains("filePath"));
+    check(same(plan.file_path.text, opened.value("filePath").toString()));
+}
+
+void
+check_questions(const QVariantMap& map) {
+    const dsd_session::SystemInput system = dsd_qt::system_input(map);
+    const dsd_session::ScanListInput list = dsd_qt::scan_list_input(map);
+    check_opened(map, system);
+    check(same(dsd_session::receiver_identity(system.tuner, system.file_path), dsd_qt::receiver_identity(map)));
+    check(dsd_session::profile_compatible(system) == dsd_qt::session_args_profile_compatible(map));
+    check(sentence(dsd_session::airspy_error(system.tuner.airspy))
+          == dsd_qt::app_receiver_airspy_error(map.value("airspy").toMap()));
+    check(sentence(dsd_session::airspy_ranges_error(system.search_ranges).id).isEmpty()
+          == (dsd_qt::session_args_airspy_ranges_error(map.value("searchRanges").toList())
+              == dsd_session::SessionArgsError::None));
+    for (const bool tetra : {false, true}) {
+        check(dsd_session::scan_bandwidth_khz(list.tuner, tetra, 24)
+              == dsd_qt::session_args_scan_list_bandwidth_khz(map, tetra, 24));
+        check(sentence(dsd_session::scan_rate_error(list.tuner, tetra, 24))
+              == dsd_qt::session_args_scan_list_rate_error(map, tetra, 24));
+    }
+    for (const char* kind : {"", "usb", "airspy", "rtltcp"}) {
+        for (const bool damaged : {false, true}) {
+            if (damaged && *kind != 'u') {
+                continue;
+            }
+            dsd_qt::SessionArgPrefs window;
+            window.appReceiver.kind = QString::fromLatin1(kind);
+            window.appReceiver.damaged = damaged;
+            window.appReceiver.rtlSerial = QStringLiteral("Z9");
+            window.appReceiver.host = QStringLiteral("192.0.2.9");
+            window.appReceiver.airspy = {{"serial", "0123456789ABCDEF"}, {"gain_mode", "Manual"}};
+            window.extraArgs = QStringLiteral("-F x");
+            dsd_session::StartPrefs plan;
+            plan.app_receiver.kind = dsd_qt::to_text(window.appReceiver.kind);
+            plan.app_receiver.damaged = damaged;
+            plan.app_receiver.rtl_serial = u"Z9";
+            plan.app_receiver.host = u"192.0.2.9";
+            plan.app_receiver.airspy = dsd_qt::airspy_input(window.appReceiver.airspy);
+            plan.extra_args = u"-F x";
+            check_applied(map, window.appReceiver, plan.app_receiver);
+            check(dsd_session::app_receiver_applies(system.tuner.source, plan.app_receiver)
+                  == dsd_qt::session_args_app_receiver_applies(map, window.appReceiver));
+            check(dsd_session::scan_receiver_error(list.tuner, plan)
+                  == dsd_qt::session_args_scan_preflight_error(map, window));
+            dsd_session::SystemInput started = system;
+            (void)dsd_session::apply_app_receiver(&started.tuner, plan.app_receiver);
+            for (const char16_t* extras : {u"", u"-F"}) {
+                window.extraArgs = dsd_qt::to_qstring(extras);
+                check(sentence(dsd_session::capture_route_error(started, extras))
+                      == dsd_qt::session_args_capture_route_error(map, window));
+            }
+        }
+    }
+}
+
+void
+test_questions_about_parts() {
+    static const QStringList kFields{"sourceType",
+                                     "host",
+                                     "port",
+                                     "rtlSerial",
+                                     "filePath",
+                                     "airspy",
+                                     "biasTee",
+                                     "gainDb",
+                                     "bandwidthKhz",
+                                     "appReceiver",
+                                     "decryptionProtocol",
+                                     "decodeFlag",
+                                     "extraArgs",
+                                     "decryptionLegacy",
+                                     "searchRanges",
+                                     "ppm"};
+    for (const char* source : {"usb", "airspy", "rtltcp", "file"}) {
+        const QVariantMap record{{"sourceType", source},
+                                 {"host", " radio.example "},
+                                 {"port", 5},
+                                 {"rtlSerial", "B2"},
+                                 {"filePath", "a.wav"},
+                                 {"decodeFlag", "-fs"},
+                                 {"decryptionProtocol", "p25"},
+                                 {"airspy", QVariantMap{{"serial", "0"}}}};
+        g_subject = QStringLiteral("questions about ") + QLatin1String(source);
+        check_questions(record);
+        for (const QString& field : kFields) {
+            QVariantMap other = record;
+            other.remove(field);
+            g_subject = QStringLiteral("questions without ") + field;
+            check_questions(other);
+            for (const QVariant& value : typed_values()) {
+                g_subject = QStringLiteral("questions with %1 of type %2").arg(field, QLatin1String(value.typeName()));
+                other.insert(field, value);
+                check_questions(other);
+            }
+        }
+    }
+}
+
+/* What a program without Qt starts with, unless it says otherwise, is what the window starts with. */
+void
+test_default_settings() {
+    g_subject = QStringLiteral("default settings");
+    const dsd_qt::SessionArgPrefs window;
+    const dsd_session::StartPrefs plan;
+    check(plan.gain_db == window.gainDb && plan.ppm == window.ppm && plan.bandwidth_khz == window.bandwidthKhz);
+    check(plan.bias_tee == window.biasTee && plan.skip_encrypted == window.skipEncrypted);
+    check(plan.persist_lockouts == window.persistTgLockouts && plan.auto_ppm == window.autoPpm);
+    check(plan.relaxed_crc == window.relaxedCrc);
+    check(dsd_double_same_bits(plan.hangtime_sec, window.hangtimeSec) != 0);
+    check(same(plan.extra_args, window.extraArgs) && same(plan.squelch_default, window.squelchDefault));
+    check(plan.record_calls == window.recordCalls && plan.record_unknown_only == window.recordUnknownOnly);
+    check(plan.analog_max_gap_ms == window.analogMaxGapMs && plan.analog_preroll_ms == window.analogPrerollMs);
+    check(same(plan.recording_folder, window.recordingFolder));
+    check(plan.recording_unavailable == window.recordingUnavailable);
+    check(same(plan.iq_capture_path, window.iqCapturePath) && plan.iq_capture_max_mb == window.iqCaptureMaxMb);
+    check(same(plan.app_receiver.kind, window.appReceiver.kind) && plan.app_receiver.port == window.appReceiver.port);
+    check(plan.app_receiver.damaged == window.appReceiver.damaged);
+    check(plan.check_structure == window.checkStructure && plan.desktop_window == window.desktopWindow);
+}
+
 } // namespace
 
 int
@@ -709,6 +896,8 @@ main() {
     test_every_field_of_every_type();
     test_named_tuner_cases();
     test_named_cases();
+    test_questions_about_parts();
+    test_default_settings();
     (void)std::printf("session input matches Qt\n");
     return 0;
 }

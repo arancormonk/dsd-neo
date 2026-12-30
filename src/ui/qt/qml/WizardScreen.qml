@@ -734,7 +734,7 @@ Item {
 
     // Empty, or a whole number from -200 to 200. A leading plus is the number
     // too: an older build's IntValidator took one, and the start path reads
-    // it (normalized_ppm()); the stored text is kept as it is.
+    // it (the session plan's ppm_text()); the stored text is kept as it is.
     function ppmInRange() {
         return ppmText.length === 0 || (/^[-+]?[0-9]+$/.test(ppmText) && Math.abs(Number(ppmText)) <= 200);
     }
