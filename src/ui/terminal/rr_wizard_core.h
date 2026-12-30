@@ -255,6 +255,11 @@ int rr_wizard_core_session_blocked(const RrWizardCore* w);
  * A plan with no file to write (a TETRA system with no usable talkgroups)
  * resolves no imports folder and no stem; it is only applied.
  *
+ * A half RadioReference lists nothing for any more, which an earlier import of
+ * the same site stored, stays in use: the session is asked about it and gets
+ * it, its sidecar takes over how the system is started, and the status line
+ * says so. Not for a conventional list, whose channel map is the list itself.
+ *
  * @return 0 when every file landed AND the apply was accepted, -1 otherwise.
  *         On -1 the core is at RR_STEP_ERROR and rr_wizard_core_error_text()
  *         explains why - except when nothing is selected yet or the session
@@ -268,7 +273,8 @@ int rr_wizard_core_import_now(RrWizardCore* w);
 /**
  * @brief Final paths written by the last successful rr_wizard_core_import_now().
  *
- * "" when that half of the pair was not written. Valid until the next import.
+ * "" when that half of the pair was neither written nor kept from an earlier
+ * import of the same site. Valid until the next import.
  * Read by the tests and available to a presenter that wants to name the files
  * it just wrote; the Stage 11 refresh does NOT use them - it takes the path
  * from its own chooser.

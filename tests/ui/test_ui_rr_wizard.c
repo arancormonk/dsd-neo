@@ -70,6 +70,23 @@ h_session_state(void* user) {
     return g_stub_state;
 }
 
+/* rr_wizard_core.c is built to call this for dsd_rr_generate_group_csv() (tests/CMakeLists.txt): too little memory. */
+#undef dsd_rr_generate_group_csv
+int dsd_rr_generate_group_csv(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talkgroups, size_t count,
+                              int partial_enc_as_de, char** out, size_t* out_len, dsd_rr_warning_list* warnings);
+static int g_group_csv_fails;
+
+int
+wizard_test_generate_group_csv(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talkgroups, size_t count,
+                               int partial_enc_as_de, char** out, size_t* out_len, dsd_rr_warning_list* warnings) {
+    if (g_group_csv_fails) {
+        *out = NULL;
+        *out_len = 0U;
+        return -1;
+    }
+    return dsd_rr_generate_group_csv(protocol, talkgroups, count, partial_enc_as_de, out, out_len, warnings);
+}
+
 #ifndef DSD_NEO_TEST_RR_FIXTURE_DIR
 #error "DSD_NEO_TEST_RR_FIXTURE_DIR must be defined by the build"
 #endif
@@ -3515,6 +3532,327 @@ test_failed_reimport_names_what_it_left(void) {
     }
 }
 
+/* ---- A half that RadioReference lists nothing for any more --------------- */
+
+/* The EDACS system of the fixtures: imported once, and asked for again while RadioReference lists less of it. */
+typedef struct {
+    wiz_case c;
+    char scratch[DSD_TEST_PATH_MAX];
+    char group_path[DSD_TEST_PATH_MAX];
+    char chan_path[DSD_TEST_PATH_MAX];
+    char* no_channels; /* its sites, with no channel numbers */
+} half_case;
+
+/* A second session over the same folder, with talkgroups or channel numbers no longer listed. */
+static int
+half_case_again(half_case* hc, int channels, int talkgroups) {
+    if (!wiz_case_open(&hc->c)) {
+        return 0;
+    }
+    hc->c.fake.sites_body = channels ? NULL : hc->no_channels;
+    hc->c.fake.talkgroups_body = talkgroups ? NULL : k_unusable_tgs_body;
+    g_hook_apply_count = 0;
+    g_hook_apply_result = 1;
+    DSD_MEMSET(&g_hook_apply_payload, 0, sizeof(g_hook_apply_payload));
+    if (!drive_sid_to_system(&hc->c, "220")) {
+        expect("half: reached the system stage", 0);
+        return 0;
+    }
+    rr_wizard_core_set_imports_dir_for_test(hc->c.core, hc->scratch);
+    const dsd_rr_import_plan* plan = rr_wizard_core_plan(hc->c.core);
+    expect("half: the plan is importable", plan != NULL && plan->ok == 1);
+    expect("half: its channel map", plan != NULL && (plan->chan_csv_text != NULL) == (channels != 0));
+    expect("half: its talkgroup list", plan != NULL && (plan->group_csv_text != NULL) == (talkgroups != 0));
+    return 1;
+}
+
+static void
+half_case_close(half_case* hc) {
+    char side[DSD_TEST_PATH_MAX + 8];
+    wiz_case_close(&hc->c);
+    free(hc->no_channels);
+    hc->no_channels = NULL;
+    (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", hc->group_path);
+    (void)remove(side);
+    (void)remove(hc->group_path);
+    (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", hc->chan_path);
+    (void)remove(side);
+    (void)remove(hc->chan_path);
+    expect_scratch_removed(hc->scratch);
+}
+
+static int
+half_case_open(half_case* hc) {
+    size_t len = 0;
+    DSD_MEMSET(hc, 0, sizeof(*hc));
+    g_stub_opts_published = 0;
+    if (read_fixture("trs_sites_edacs.xml", &hc->no_channels, &len) != 0
+        || dsd_test_mkdtemp(hc->scratch, sizeof(hc->scratch), "dsdneo_rr_half") == NULL) {
+        expect("half: set up", 0);
+        free(hc->no_channels);
+        return 0;
+    }
+    int in_number = 0; /* between a "<lcn ...>" and the tag after it */
+    for (char* c = hc->no_channels; *c != '\0'; c++) {
+        if (*c == '<') {
+            in_number = strncmp(c, "<lcn", 4U) == 0 ? 1 : 0;
+        } else if (*c == '>' && in_number == 1) {
+            in_number = 2;
+        } else if (in_number == 2) {
+            *c = ' ';
+        }
+    }
+    if (!half_case_again(hc, 1, 1)) {
+        return 0;
+    }
+    expect("half: first import", rr_wizard_core_import_now(hc->c.core) == 0);
+    (void)DSD_SNPRINTF(hc->group_path, sizeof(hc->group_path), "%s", rr_wizard_core_last_group_path(hc->c.core));
+    (void)DSD_SNPRINTF(hc->chan_path, sizeof(hc->chan_path), "%s", rr_wizard_core_last_chan_path(hc->c.core));
+    expect("half: both were written", hc->group_path[0] != '\0' && hc->chan_path[0] != '\0');
+    wiz_case_close(&hc->c);
+    return 1;
+}
+
+/* Give the record of @p path settings of its own: what the system needs to start has changed since. */
+static void
+half_age_record(const char* path) {
+    dsd_rr_provenance prov;
+    expect("half: record read", dsd_rr_provenance_read(path, &prov) == 0);
+    prov.recipe.tune_hz = 851012500LL;
+    prov.partial_enc_as_de = 0;
+    prov.imported_at = 1700000000LL;
+    expect("half: record aged", dsd_rr_provenance_write(path, &prov) == 0);
+}
+
+/*
+ * The same site imported again, for which RadioReference lists one half no more: the session gets the half that is
+ * stored, as the Imported Systems browser gives it, and is asked about it first. The stored file stays as it is. Its
+ * record takes over how the system is started, and keeps which answer its list was made with and when it was made.
+ */
+static void
+run_kept_half(int channels) {
+    static half_case hc;
+    if (!half_case_open(&hc)) {
+        return;
+    }
+    const char* kept = channels ? hc.group_path : hc.chan_path;
+    half_age_record(kept);
+    sentinel_take(kept);
+    if (half_case_again(&hc, channels, !channels)) {
+        const dsd_rr_import_plan* plan = rr_wizard_core_plan(hc.c.core);
+        const long long tune_hz = plan != NULL ? (long long)plan->tune_hz : 0;
+        expect("kept: imported", rr_wizard_core_import_now(hc.c.core) == 0);
+        expect_ll("kept: applied", g_hook_apply_count, 1);
+        expect("kept: the session gets the channel map",
+               g_hook_apply_payload.has_chan == 1U && strcmp(g_hook_apply_payload.chan_path, hc.chan_path) == 0);
+        expect("kept: and the talkgroup list",
+               g_hook_apply_payload.has_group == 1U && strcmp(g_hook_apply_payload.group_path, hc.group_path) == 0);
+        expect_file_matches("kept: the stored half is as it was", kept, g_sentinel_csv, g_sentinel_len);
+        dsd_rr_provenance prov;
+        DSD_MEMSET(&prov, 0, sizeof(prov));
+        expect("kept: its record", dsd_rr_provenance_read(kept, &prov) == 0);
+        expect("kept: of its kind", strcmp(prov.kind, channels ? "group" : "chan") == 0);
+        expect_ll("kept: starts the system as the new one does", (long long)prov.recipe.tune_hz, tune_hz);
+        expect_ll("kept: its own listening answer", prov.partial_enc_as_de, 0);
+        expect_ll("kept: its own time", prov.imported_at, 1700000000LL);
+        /* 18 bytes of the system's name: the sentence has to fit two rows of the smallest panel. */
+        const dsd_rr_system_info* info = rr_wizard_core_system(hc.c.core);
+        char want[160];
+        (void)DSD_SNPRINTF(want, sizeof(want),
+                           "Imported %.18s. Its earlier %s stays in use: RadioReference lists none now.",
+                           info != NULL ? info->name : "", channels ? "talkgroup list" : "channel map");
+        expect("kept: the name is cut", info != NULL && strlen(info->name) > 18U);
+        expect("kept: the message", strcmp(hc.c.h.last_status, want) == 0);
+        if (strcmp(hc.c.h.last_status, want) != 0) {
+            DSD_FPRINTF(stderr, "  got \"%s\"\n", hc.c.h.last_status);
+        }
+        expect_ll("kept: no temp left behind", (long long)count_temp_files(hc.scratch), 0);
+    }
+    sentinel_free();
+    half_case_close(&hc);
+}
+
+static void
+test_import_keeps_the_half_no_longer_listed(void) {
+    run_kept_half(0);
+    run_kept_half(1);
+}
+
+/* A session that takes the talkgroup list but not a channel map is asked about the stored one before anything is
+ * written. */
+static void
+test_import_asks_the_session_about_the_kept_half(void) {
+    static half_case hc;
+    if (!half_case_open(&hc)) {
+        return;
+    }
+    sentinel_take(hc.group_path);
+    half_age_record(hc.chan_path);
+    if (half_case_again(&hc, 0, 1)) {
+        publish_session(AUDIO_IN_RTL, "rtl");
+        g_stub_opts.rtl_dsp_bw_khz = 48;
+        if (publish_next_start_trunk_scan()) {
+            expect("kept, blocked: refused", rr_wizard_core_import_now(hc.c.core) == -1);
+            expect("kept, blocked: says why", strcmp(hc.c.h.last_status, k_next_start_map_reason) == 0);
+            expect("kept, blocked: stays on the site list", rr_wizard_core_step(hc.c.core) == RR_STEP_SYSTEM);
+            expect("kept, blocked: as a refusal of the session", rr_wizard_core_session_blocked(hc.c.core) == 1);
+            expect_ll("kept, blocked: nothing applied", g_hook_apply_count, 0);
+            dsd_rr_provenance prov;
+            DSD_MEMSET(&prov, 0, sizeof(prov));
+            expect("kept, blocked: the record is as it was",
+                   dsd_rr_provenance_read(hc.chan_path, &prov) == 0 && prov.recipe.tune_hz == 851012500LL);
+        }
+        unpublish_session();
+        expect("kept, blocked: imports once the session can", rr_wizard_core_import_now(hc.c.core) == 0);
+        expect("kept, blocked: with the map", g_hook_apply_payload.has_chan == 1U);
+    }
+    sentinel_free();
+    half_case_close(&hc);
+}
+
+/* What is there but not a half of this import, or does not load, is left alone, and nothing is said of it. */
+static void
+test_import_keeps_only_a_half_that_fits(void) {
+    static const char k_map[] = "channel(dec), freq(Hz)\n1,851012500\n";
+    static const char k_no_rows[] = "channel(dec), freq(Hz)\n";
+
+    static const struct {
+        const char* what;
+        const char* kind;
+        const char* text;
+        int p25;
+        int keeps;
+    } k_cases[] = {
+        {"fits: a map that loads", "chan", k_map, 0, 1},
+        {"fits: a map with no rows", "chan", k_no_rows, 0, 0},
+        {"fits: another kind", "group", k_map, 0, 0},
+        {"fits: another kind of system", "chan", k_map, 1, 0},
+    };
+
+    static half_case hc;
+    if (!half_case_open(&hc)) {
+        return;
+    }
+    dsd_rr_provenance first;
+    expect("fits: record read", dsd_rr_provenance_read(hc.chan_path, &first) == 0);
+    for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
+        dsd_rr_provenance prov = first;
+        (void)DSD_SNPRINTF(prov.kind, sizeof(prov.kind), "%s", k_cases[i].kind);
+        prov.recipe.protocol = k_cases[i].p25 ? DSD_RR_PROTO_P25 : first.recipe.protocol;
+        expect(k_cases[i].what, dsd_rr_provenance_write(hc.chan_path, &prov) == 0);
+        expect(k_cases[i].what, write_text_file(hc.chan_path, k_cases[i].text, strlen(k_cases[i].text)) == 0);
+        if (half_case_again(&hc, 0, 1)) {
+            expect(k_cases[i].what, rr_wizard_core_import_now(hc.c.core) == 0);
+            expect_ll(k_cases[i].what, g_hook_apply_payload.has_chan, k_cases[i].keeps);
+            expect_ll(k_cases[i].what, g_hook_apply_payload.has_group, 1);
+            expect(k_cases[i].what, (strstr(hc.c.h.last_status, "stays in use") != NULL) == (k_cases[i].keeps != 0));
+            expect_file_matches(k_cases[i].what, hc.chan_path, k_cases[i].text, strlen(k_cases[i].text));
+        }
+        wiz_case_close(&hc.c);
+    }
+    half_case_close(&hc);
+}
+
+/* With neither half listed any more nothing changes: the import saves no file, and the stored ones stay. */
+static void
+test_import_with_neither_half_changes_nothing(void) {
+    static half_case hc;
+    if (!half_case_open(&hc)) {
+        return;
+    }
+    half_age_record(hc.chan_path);
+    if (half_case_again(&hc, 0, 0)) {
+        expect("neither: imported", rr_wizard_core_import_now(hc.c.core) == 0);
+        expect("neither: no file loaded", g_hook_apply_payload.has_chan == 0U && g_hook_apply_payload.has_group == 0U);
+        expect("neither: says so", strstr(hc.c.h.last_status, "; no files to save.") != NULL);
+        dsd_rr_provenance prov;
+        DSD_MEMSET(&prov, 0, sizeof(prov));
+        expect("neither: the record is as it was",
+               dsd_rr_provenance_read(hc.chan_path, &prov) == 0 && prov.recipe.tune_hz == 851012500LL);
+    }
+    half_case_close(&hc);
+}
+
+/* Too little memory for the talkgroup list is not "RadioReference lists none": the import waits. */
+static void
+test_import_waits_for_a_list_that_could_not_be_made(void) {
+    static half_case hc;
+    if (!half_case_open(&hc)) {
+        return;
+    }
+    sentinel_take(hc.chan_path);
+    if (half_case_again(&hc, 1, 1)) {
+        g_group_csv_fails = 1;
+        rr_wizard_core_cycle_option(hc.c.core, 0);
+        const dsd_rr_import_plan* plan = rr_wizard_core_plan(hc.c.core);
+        expect("no memory: the preview refuses", plan != NULL && plan->ok == 0);
+        expect("no memory: and says why", plan != NULL && strcmp(plan->blocked_reason, "Out of memory.") == 0);
+        g_group_csv_fails = 0;
+        rr_wizard_core_cycle_option(hc.c.core, 0);
+        plan = rr_wizard_core_plan(hc.c.core);
+        expect("no memory: the next try makes it", plan != NULL && plan->ok == 1 && plan->group_csv_text != NULL);
+        g_group_csv_fails = 1;
+        rr_wizard_core_cycle_option(hc.c.core, 0);
+        expect("no memory: nothing is imported", rr_wizard_core_import_now(hc.c.core) == -1);
+        expect_ll("no memory: nor applied", g_hook_apply_count, 0);
+        g_group_csv_fails = 0;
+    }
+    sentinel_free();
+    half_case_close(&hc);
+}
+
+/* A repeater list is its channel map: one stored earlier would bring back what the user left out. */
+static void
+test_import_of_a_repeater_keeps_no_earlier_list(void) {
+    static wiz_case c;
+    char scratch[DSD_TEST_PATH_MAX];
+    char chan[DSD_TEST_PATH_MAX];
+    char side[DSD_TEST_PATH_MAX + 8];
+    static const char k_map[] = "channel(dec), freq(Hz)\n1,460012500\n2,460025000\n";
+    if (dsd_test_mkdtemp(scratch, sizeof(scratch), "dsdneo_rr_rep") == NULL || !wiz_case_open(&c)) {
+        expect("repeater: set up", 0);
+        return;
+    }
+    g_hook_apply_count = 0;
+    g_hook_apply_result = 1;
+    g_stub_opts_published = 0;
+    DSD_MEMSET(&g_hook_apply_payload, 0, sizeof(g_hook_apply_payload));
+    if (drive_sid_to_system(&c, "9340")) {
+        rr_wizard_core_set_imports_dir_for_test(c.core, scratch);
+        rr_wizard_core_toggle_site(c.core, 0);
+        const dsd_rr_import_plan* plan = rr_wizard_core_plan(c.core);
+        expect("repeater: a list and no map",
+               plan != NULL && plan->ok == 1 && plan->group_csv_text != NULL && plan->chan_csv_text == NULL);
+        dsd_rr_provenance prov;
+        DSD_MEMSET(&prov, 0, sizeof(prov));
+        (void)DSD_SNPRINTF(prov.kind, sizeof(prov.kind), "%s", "chan");
+        prov.sid = 9340;
+        (void)DSD_SNPRINTF(prov.site_ids, sizeof(prov.site_ids), "%s", plan != NULL ? plan->site_ids : "");
+        dsd_rr_recipe_from_plan(plan, &prov.recipe);
+        expect("repeater: imported", rr_wizard_core_import_now(c.core) == 0);
+        (void)DSD_SNPRINTF(chan, sizeof(chan), "%s", rr_wizard_core_last_group_path(c.core));
+        char* end = strstr(chan, " group.csv");
+        expect("repeater: its name", end != NULL);
+        if (end != NULL) {
+            (void)DSD_SNPRINTF(end, sizeof(chan) - (size_t)(end - chan), "%s", " chan.csv");
+            expect("repeater: map stored",
+                   write_text_file(chan, k_map, strlen(k_map)) == 0 && dsd_rr_provenance_write(chan, &prov) == 0);
+            rr_wizard_core_toggle_site(c.core, 0);
+            expect("repeater: imported again", rr_wizard_core_import_now(c.core) == 0);
+            expect_ll("repeater: no map for the session", g_hook_apply_payload.has_chan, 0);
+            expect("repeater: said as ever", strstr(c.h.last_status, "stays in use") == NULL);
+            (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", chan);
+            (void)remove(side);
+            (void)remove(chan);
+        }
+        (void)DSD_SNPRINTF(side, sizeof(side), "%s.rr", rr_wizard_core_last_group_path(c.core));
+        (void)remove(side);
+        (void)remove(rr_wizard_core_last_group_path(c.core));
+    }
+    wiz_case_close(&c);
+    expect_scratch_removed(scratch);
+}
+
 /* A file edited while its refresh fetches (by hand, or by the running session's
  * talkgroup lockout) keeps the edit: the refresh says so and changes nothing. */
 static void
@@ -4097,6 +4435,12 @@ main(void) {
     test_failed_reimport_keeps_the_stored_import();
     test_failed_reimport_names_what_it_left();
     test_failed_import_says_whose_file_is_left();
+    test_import_keeps_the_half_no_longer_listed();
+    test_import_asks_the_session_about_the_kept_half();
+    test_import_keeps_only_a_half_that_fits();
+    test_import_with_neither_half_changes_nothing();
+    test_import_waits_for_a_list_that_could_not_be_made();
+    test_import_of_a_repeater_keeps_no_earlier_list();
     test_import_now_keeps_files_when_apply_is_rejected();
     test_refresh_needs_a_sidecar();
     test_refresh_needs_a_parsable_site_id();

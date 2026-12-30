@@ -17,6 +17,7 @@
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_FILES_H_
 #define DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_FILES_H_
 
+#include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -74,6 +75,7 @@ typedef struct {
     const char* text;
     size_t len;
     const dsd_rr_provenance* prov;
+    int record_only; /**< 1: the CSV is there and stays as it is, @c text is not read, and only its sidecar is written */
 } dsd_app_import_file;
 
 /** @brief Nothing was changed: another program uses the file or holds the lock. dsd_managed_refusal()
@@ -111,7 +113,8 @@ typedef struct {
  * @param left Optional. Receives what a failure could not put back; zero-filled otherwise.
  * @return 0 when all are in place; DSD_APP_IMPORT_NOT_NOW, with nothing changed; -1 when not, with nothing changed but
  * what @p left says (also for a NULL @p files, a
- * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, or two of one path). A temp file that
+ * @p count of 0 or above DSD_APP_IMPORT_INSTALL_MAX, a file with no path, text or sidecar, one with @c record_only that is
+ * not there, or two of one path). A temp file that
  * could not be removed is named in the log.
  */
 int dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_import_left* left);
@@ -151,7 +154,7 @@ int dsd_app_import_replace_checked(const char* path, const char* text, size_t le
 /**
  * @brief Make a step of the next dsd_app_import_install() calls fail: -1 (the default) none, n >= 0 the (n+1)-th. The
  * steps of an install of N files, in order: CSV and sidecar staged for each (2N), what each path holds kept aside (2N),
- * each moved in, a sidecar before its CSV (2N).
+ * each moved in, a sidecar before its CSV (2N). A file with @c record_only has no steps for its CSV.
  */
 void dsd_app_import_fail_step_for_test(int n);
 
@@ -193,6 +196,16 @@ int dsd_app_import_provenance_write(const char* csv_path, const dsd_rr_provenanc
  * re-import overwrites in place; 1 otherwise.
  */
 int dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids);
+
+/**
+ * @brief Whether the CSV at @p path can stay in use as the @p kind ("group" or "chan") of an import that has none itself:
+ * its sidecar is of that kind, of this same import (as dsd_app_import_path_conflicts() tells it) and not of a system that
+ * decodes as another protocol than @p protocol, and the file loads with at least one usable row.
+ * @param out Receives its sidecar.
+ * @return 1 or 0.
+ */
+int dsd_app_import_half_usable(const char* path, const char* kind, int sid, const char* site_ids,
+                               dsd_rr_protocol protocol, dsd_rr_provenance* out);
 
 #ifdef __cplusplus
 }

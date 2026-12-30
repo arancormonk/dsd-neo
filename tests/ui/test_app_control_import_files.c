@@ -1273,6 +1273,40 @@ seed_both(const install_case* ic) {
     return seed_import(ic, 0, k_kept_group) | seed_import(ic, 1, k_kept_chan);
 }
 
+/* A new list beside a channel map that stays: only the map's sidecar is written, with the list or not at all. */
+static int
+test_install_beside_a_file_that_stays(const char* dir) {
+    int rc = 0;
+    static install_case ic;
+    dsd_rr_provenance back;
+    for (int step = 0; step <= 9; step++) { /* the list's six steps and the map's three; then none fails */
+        char tag[64];
+        DSD_SNPRINTF(tag, sizeof tag, "stays: step %d", step);
+        install_case_init(&ic, dir);
+        rc |= expect_int(tag, seed_both(&ic), 0);
+        ic.files[1].text = NULL;
+        ic.files[1].len = 0U;
+        ic.files[1].record_only = 1;
+        dsd_app_import_fail_step_for_test(step);
+        rc |= expect_int(tag, dsd_app_import_install(ic.files, 2U, NULL), step < 9 ? -1 : 0);
+        dsd_app_import_fail_step_for_test(-1);
+        rc |= expect_int(tag, file_is(ic.csv[0], step < 9 ? k_kept_group : k_new_group), 1);
+        rc |= expect_int(tag, file_is(ic.side[0], k_kept_side), step < 9);
+        rc |= expect_int(tag, file_is(ic.csv[1], k_kept_chan), 1);
+        rc |= expect_int(tag, file_is(ic.side[1], k_kept_side), step < 9);
+        rc |= expect_int(tag, entries(dir), 4);
+        DSD_MEMSET(&back, 0, sizeof back);
+        rc |= expect_int(tag, dsd_app_import_provenance_read(ic.csv[1], &back), 0);
+        rc |= expect_str(tag, back.system_name, step < 9 ? "" : "SARA");
+        install_case_remove(&ic);
+    }
+    install_case_init(&ic, dir);
+    ic.files[1].record_only = 1;
+    rc |= expect_int("stays: it is not there", dsd_app_import_install(ic.files, 2U, NULL), -1);
+    rc |= expect_int("stays: so nothing is written", entries(dir), 0);
+    return rc;
+}
+
 typedef struct {
     size_t count;
     char names[16][128];
@@ -1724,7 +1758,7 @@ test_install_long_path(const char* dir) {
     DSD_SNPRINTF(side, sizeof side, "%s.rr", csv);
     dsd_rr_provenance prov;
     fill_prov(&prov, "group", 6673, "11");
-    const dsd_app_import_file file = {csv, k_new_group, sizeof k_new_group - 1U, &prov};
+    const dsd_app_import_file file = {csv, k_new_group, sizeof k_new_group - 1U, &prov, 0};
     rc |= expect_int("long: installed", dsd_app_import_install(&file, 1U, NULL), 0);
     rc |= expect_int("long: the bytes", file_is(csv, k_new_group), 1);
     rc |= expect_int("long: the sidecar", exists(side), 1);
@@ -1738,7 +1772,7 @@ test_install_long_path(const char* dir) {
     /* One byte more could not be refreshed later, or not be staged: refused whole. */
     static char longer[DSD_APP_IMPORT_PATH_MAX + 4];
     DSD_SNPRINTF(longer, sizeof longer, "%s0", csv);
-    const dsd_app_import_file past = {longer, k_new_group, sizeof k_new_group - 1U, &prov};
+    const dsd_app_import_file past = {longer, k_new_group, sizeof k_new_group - 1U, &prov, 0};
     rc |= expect_int("long: a path past that is refused", dsd_app_import_install(&past, 1U, NULL), -1);
     rc |= expect_int("long: and not written", exists(longer), 0);
     (void)remove(csv);
@@ -1938,6 +1972,7 @@ main(void) {
     rc |= test_rename_reported_as_failed(dir);
     rc |= test_a_later_file_changed_during_the_moves(dir);
     rc |= test_a_csv_is_never_without_its_record(dir);
+    rc |= test_install_beside_a_file_that_stays(dir);
     rc |= test_what_a_failed_install_leaves_has_its_own_record(dir);
     rc |= test_a_move_that_cannot_be_told(dir);
     rc |= test_undo_knows_the_kept_file(dir);

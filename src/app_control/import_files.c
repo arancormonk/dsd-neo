@@ -12,6 +12,7 @@
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <errno.h>
 #include <stddef.h>
@@ -321,13 +322,17 @@ import_stage_file(const dsd_app_import_file* file, import_slot* csv, import_slot
     if (n <= 0 || n >= DSD_APP_IMPORT_PATH_MAX || m <= 0 || (size_t)m >= sizeof side->final_path) {
         return -1; /* a shortened path would name a different file */
     }
-    csv->text = file->text;
-    csv->len = file->len;
-    /* Staged within DSD_APP_IMPORT_PATH_MAX, as a refresh stages it: what installs can be refreshed. */
-    if (import_step_fails()
-        || import_write_staging(csv->final_path, file->text, file->len, csv->staged, DSD_APP_IMPORT_PATH_MAX) != 0
-        || dsd_path_file_mark(csv->staged, &csv->put.mark) != 0) {
-        return -1;
+    if (file->record_only) {
+        csv->final_path[0] = '\0'; /* no slot: nothing is written for it */
+    } else {
+        csv->text = file->text;
+        csv->len = file->len;
+        /* Staged within DSD_APP_IMPORT_PATH_MAX, as a refresh stages it: what installs can be refreshed. */
+        if (import_step_fails()
+            || import_write_staging(csv->final_path, file->text, file->len, csv->staged, DSD_APP_IMPORT_PATH_MAX) != 0
+            || dsd_path_file_mark(csv->staged, &csv->put.mark) != 0) {
+            return -1;
+        }
     }
     return (import_step_fails()
             || dsd_rr_provenance_stage(file->path, file->prov, side->staged, sizeof side->staged) != 0
@@ -414,6 +419,9 @@ import_slot_link_aside(import_slot* slot) {
    nothing included, since it could not be put back. */
 static int
 import_slot_back_up(import_slot* slot) {
+    if (slot->final_path[0] == '\0') {
+        return 0;
+    }
     if (import_step_fails()) {
         return -1;
     }
@@ -506,6 +514,9 @@ import_slot_put_back(import_slot* slot, dsd_app_import_left* left) {
 
 static import_undo
 import_slot_undo(import_slot* slot, dsd_app_import_left* left) {
+    if (slot->final_path[0] == '\0') {
+        return IMPORT_UNDONE;
+    }
     if (!slot->tried) {
         /* Not reached. Nothing was there, and by now someone's file may be. */
         const int appeared = slot->backup[0] == '\0' && dsd_path_exists_nofollow(slot->final_path) != 0;
@@ -563,7 +574,10 @@ import_slot_unchanged(import_slot* slot) {
    replaced, as nothing of it was kept. Nor is one saved over since it was kept. */
 static int
 import_slot_move_in(import_slot* slot) {
-    if (!import_slot_unchanged(slot)) {
+    if (slot->final_path[0] == '\0') {
+        return 0;
+    }
+    if (import_step_fails() || !import_slot_unchanged(slot)) {
         return -1;
     }
     int left = 0; /* the staged name is still there too: the clean-up's to remove */
@@ -600,7 +614,8 @@ import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_
     /* Asked again of what was kept: a file someone put at a path since the caller chose it is theirs. One that comes later
        still finds nothing kept for its path, and is not replaced. */
     for (size_t i = 0; i < count / 2U; i++) {
-        if (dsd_app_import_path_conflicts(files[i].path, files[i].prov->sid, files[i].prov->site_ids)) {
+        if (dsd_app_import_path_conflicts(files[i].path, files[i].prov->sid, files[i].prov->site_ids)
+            || (files[i].record_only && dsd_path_exists_nofollow(files[i].path) != 1)) {
             return -1;
         }
     }
@@ -612,7 +627,7 @@ import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_
         }
     }
     for (size_t i = 0; i < count; i++) {
-        if (import_step_fails() || import_slot_move_in(&slots[i]) != 0) {
+        if (import_slot_move_in(&slots[i]) != 0) {
             import_slots_roll_back(slots, count, left);
             return -1;
         }
@@ -627,7 +642,8 @@ import_files_complete(const dsd_app_import_file* files, size_t count) {
         return 0;
     }
     for (size_t i = 0; i < count; i++) {
-        if (files[i].path == NULL || files[i].path[0] == '\0' || files[i].text == NULL || files[i].prov == NULL) {
+        if (files[i].path == NULL || files[i].path[0] == '\0' || (files[i].text == NULL && !files[i].record_only)
+            || files[i].prov == NULL) {
             return 0;
         }
         for (size_t j = 0; j < i; j++) {
@@ -760,6 +776,17 @@ import_swap_in(const char* tmp, const char* path, const char* text, size_t len, 
     return rc;
 }
 
+/* Whether the CSV @p path loads as a channel map (@p is_chan) or a group list with something in it. "accepted > 0", not only
+   that it validates: a header-only channel map does cleanly with zero accepted rows, because chan_import_stats()
+   (src/core/file/dsd_import.c) skips row 1 as the label line. dsd_csv_validate_*_file() allocate their own throwaway
+   state. */
+static int
+import_has_rows(const char* path, int is_chan) {
+    dsd_csv_validation counts = {0U, 0U, 0U};
+    const int valid = is_chan ? dsd_csv_validate_chan_file(path, &counts) : dsd_csv_validate_group_file(path, &counts);
+    return valid == 0 && counts.accepted > 0U;
+}
+
 int
 dsd_app_import_replace_checked(const char* path, const char* text, size_t len, int is_chan,
                                const dsd_app_import_identity* expected) {
@@ -770,12 +797,7 @@ dsd_app_import_replace_checked(const char* path, const char* text, size_t len, i
     if (import_write_staging(path, text, len, tmp, sizeof tmp) != 0) {
         return -1;
     }
-    /* "accepted > 0", not only rc == 0: a header-only channel map validates cleanly with zero accepted rows, because
-       chan_import_stats() (src/core/file/dsd_import.c) skips row 1 as the label line. dsd_csv_validate_*_file()
-       allocate their own throwaway state. */
-    dsd_csv_validation counts = {0U, 0U, 0U};
-    const int valid = is_chan ? dsd_csv_validate_chan_file(tmp, &counts) : dsd_csv_validate_group_file(tmp, &counts);
-    if (valid != 0 || counts.accepted == 0U) {
+    if (!import_has_rows(tmp, is_chan)) {
         import_leftover_remove(tmp);
         return -2;
     }
@@ -807,6 +829,15 @@ dsd_app_import_provenance_write(const char* csv_path, const dsd_rr_provenance* p
     return dsd_rr_provenance_write(csv_path, prov);
 }
 
+/* Same system AND same sites: a re-import of this very file, which overwrites in place so a config reference keeps pointing
+   at it. Only a list that names every site proves that: one holding a site with no id (0) is the same for any id-less
+   repeater in that place, so it gets a file of its own. */
+static int
+import_is_of(const dsd_rr_provenance* prov, int sid, const char* site_ids) {
+    return prov->sid == sid && site_ids != NULL && dsd_rr_site_ids_complete(site_ids, NULL)
+           && strcmp(prov->site_ids, site_ids) == 0;
+}
+
 int
 dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids) {
     dsd_stat_t st;
@@ -818,11 +849,15 @@ dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids) {
     if (dsd_rr_provenance_read(path, &prov) != 0) {
         return 1; /* no readable sidecar: a hand-made user file, never overwritten */
     }
-    /* Same system AND same sites: a re-import of this very file, which overwrites in place so a config reference keeps
-       pointing at it. Only a list that names every site proves that: one holding a site with no id (0) is the same for
-       any id-less repeater in that place, so it gets a file of its own. */
-    return (prov.sid == sid && site_ids != NULL && dsd_rr_site_ids_complete(site_ids, NULL)
-            && strcmp(prov.site_ids, site_ids) == 0)
-               ? 0
-               : 1;
+    return !import_is_of(&prov, sid, site_ids);
+}
+
+int
+dsd_app_import_half_usable(const char* path, const char* kind, int sid, const char* site_ids, dsd_rr_protocol protocol,
+                           dsd_rr_provenance* out) {
+    if (dsd_app_import_provenance_read(path, out) != 0 || kind == NULL || strcmp(out->kind, kind) != 0
+        || !import_is_of(out, sid, site_ids) || (out->recipe.present && out->recipe.protocol != protocol)) {
+        return 0;
+    }
+    return import_has_rows(path, strcmp(kind, "chan") == 0);
 }

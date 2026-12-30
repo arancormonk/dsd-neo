@@ -9386,6 +9386,7 @@ if(DSD_HAS_EXPAT)
         dsd-neo_test_ui_rr_wizard
         PRIVATE
             DSD_NEO_TEST_HOOKS
+            dsd_rr_generate_group_csv=wizard_test_generate_group_csv
             "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
     )
     target_link_libraries(

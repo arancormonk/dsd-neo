@@ -10557,6 +10557,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   file is still the one `dsd_app_import_identity_read()` saw when the user asked for the refresh (`rr_panel.c` reads both
   of a system's files then, since the second waits for the first's fetch) (-1 not written, -2 not valid, -3
   changed since; the stored file kept; -4 it cannot be told whether it was replaced), `dsd_app_import_provenance_read()`/`_write()` read and write a sidecar,
+  `dsd_app_import_half_usable()` says whether a stored CSV can stand in for a half an import of the same site has none of
+  (kind, system, complete site ids, protocol, at least one usable row; an install then writes only its sidecar,
+  `dsd_app_import_file::record_only`),
   and `dsd_app_import_path_conflicts()` says whether a path holds anything but this import (a hand-made file, another
   system, other sites). They run on the caller's (UI) thread and touch no decoder struct; the terminal keeps the
   grouping, sorting, prompts and every status message. `UI_TERMINAL_FILE_IO_AUDIT`
@@ -22868,7 +22871,10 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     included (`rr_panel_plan_note()`, mirroring the Qt screen's; the window grows by its rows)
   - Invariant (issue #803): nothing posts an RR apply, or writes its files, before the session gate says yes. The
     wizard asks `rr_wizard_core_apply_block_reason()` with the plan's own outputs (has group / has chan from the
-    generated text, before any path exists) on every rebuild and again at Enter; the Imported Systems browser asks
+    generated text, before any path exists) on every rebuild and again at Enter, and once more with the stored half that
+    stays in use when RadioReference lists nothing for it any more (`rr_import_half()`: the session and the browser give
+    the same files; its sidecar gets the new recipe and keeps its listening answer and time; never for a conventional
+    list; a talkgroup list that could not be made for want of memory blocks the plan instead); the Imported Systems browser asks
     it after `dsd_rr_recipe_to_plan()` ("Use this system", the recipe's decode mode), or
     `rr_wizard_core_files_block_reason()` for "Load these files" (a running trunk scan, and the next-start rule for
     the channel map it loads). Both wrap app-control's `dsd_app_rr_apply_block_reason()` /

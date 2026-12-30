@@ -330,9 +330,10 @@ struct RrWizardCore {
      * planner's: a change of session can lift it without a rebuild by the user. */
     int session_blocked;
 
-    /* Stage 8: what the last import wrote. */
+    /* Stage 8: what the last import wrote, or kept of an earlier one (kept_half: "channel map" or "talkgroup list"). */
     char last_group_path[RR_WIZ_PATH_MAX];
     char last_chan_path[RR_WIZ_PATH_MAX];
+    const char* kept_half;
 
     /* Stage 11: the refresh in flight, if any. */
     RrRefreshState refresh;
@@ -1754,23 +1755,27 @@ rr_core_apply_session_gate(RrWizardCore* w) {
  * dsd_rr_generate_group_csv() takes no sites and the protocol is fixed for the
  * loaded system, so only partial_enc_as_de can change its bytes; without this
  * cache every Space press would re-sort and re-format the whole talkgroup list.
+ *
+ * @return 0, also when no talkgroup could be written; -1 when the list could not
+ *         be made, which the next call tries again.
  */
-static void
+static int
 rr_group_cache_sync(RrWizardCore* w) {
     if (w->group_cache_valid && w->group_cache_partial == w->options.partial_enc_as_de) {
-        return;
+        return 0;
     }
+    int rc = 0;
     free(w->group_text);
     w->group_text = NULL;
     w->group_len = 0;
     dsd_rr_warning_list_free(&w->group_warnings);
     if (w->talkgroups.count > 0U) {
-        (void)dsd_rr_generate_group_csv(w->info.protocol, w->talkgroups.items, w->talkgroups.count,
-                                        w->options.partial_enc_as_de, &w->group_text, &w->group_len,
-                                        &w->group_warnings);
+        rc = dsd_rr_generate_group_csv(w->info.protocol, w->talkgroups.items, w->talkgroups.count,
+                                       w->options.partial_enc_as_de, &w->group_text, &w->group_len, &w->group_warnings);
     }
     w->group_cache_partial = w->options.partial_enc_as_de;
-    w->group_cache_valid = 1;
+    w->group_cache_valid = rc == 0;
+    return rc;
 }
 
 /**
@@ -1780,13 +1785,15 @@ rr_group_cache_sync(RrWizardCore* w) {
  * cheaper than the sort-and-format it replaces. The warnings are copied even
  * when there is no text: a list whose every talkgroup was skipped writes no
  * file, and its warnings are the only place the preview says why.
+ *
+ * @return 0, or -1 when there was no memory for the copy.
  */
-static void
+static int
 rr_plan_splice_group(RrWizardCore* w) {
     if (w->group_text != NULL && w->group_len > 0U) {
         char* copy = (char*)malloc(w->group_len + 1U);
         if (copy == NULL) {
-            return;
+            return -1;
         }
         DSD_MEMCPY(copy, w->group_text, w->group_len);
         copy[w->group_len] = '\0';
@@ -1796,6 +1803,7 @@ rr_plan_splice_group(RrWizardCore* w) {
     for (size_t i = 0; i < w->group_warnings.count; i++) {
         (void)dsd_rr_warning_list_add(&w->plan.warnings, w->group_warnings.items[i].text);
     }
+    return 0;
 }
 
 /**
@@ -1809,7 +1817,7 @@ rr_plan_splice_group(RrWizardCore* w) {
 static void
 rr_plan_rebuild(RrWizardCore* w) {
     dsd_rr_import_plan_free(&w->plan);
-    rr_group_cache_sync(w);
+    const int no_group_list = rr_group_cache_sync(w) != 0;
     /* -1 is an allocation failure, and it leaves ok == 0 with an EMPTY
        blocked_reason - a combination rr_panel_plan_line() falls through to the
        success formatting, so the preview would read as a valid plan that Enter
@@ -1819,7 +1827,12 @@ rr_plan_rebuild(RrWizardCore* w) {
         != 0) {
         (void)DSD_SNPRINTF(w->plan.blocked_reason, sizeof w->plan.blocked_reason, "%s", k_msg_out_of_memory);
     }
-    rr_plan_splice_group(w);
+    /* A list that could not be made is not one RadioReference has nothing for: an import would go ahead without it. */
+    if (rr_plan_splice_group(w) != 0 || no_group_list) {
+        w->plan.ok = 0;
+        w->plan.awaiting_selection = 0; /* a refusal, not a question */
+        (void)DSD_SNPRINTF(w->plan.blocked_reason, sizeof w->plan.blocked_reason, "%s", k_msg_out_of_memory);
+    }
     w->plan_valid = 1;
     /* Before the notify, never after: the redraw it triggers must already see
      * the blocked plan. */
@@ -2585,29 +2598,68 @@ rr_import_fail_left(RrWizardCore* w, const dsd_app_import_left* left) {
     rr_core_fail(w, text);
 }
 
+/**
+ * @brief Describe one half of the import for dsd_app_import_install().
+ *
+ * RadioReference can list nothing for a half any more that an earlier import of
+ * the same site stored (@p text NULL). The Imported Systems browser still loads
+ * that file, so the session gets it as well, unchanged. Its sidecar takes over
+ * how the system is started, since either half can be the one the browser reads
+ * that from; the listening answer and the time are the file's own. A
+ * conventional list is its channel map: an earlier one would bring back
+ * repeaters the user left out.
+ *
+ * @return 1 when the half is part of the import, 0 when there is none.
+ */
+static size_t
+rr_import_half(const RrWizardCore* w, const char* kind, const char* text, size_t len, const char* path,
+               dsd_rr_provenance* prov, dsd_app_import_file* file) {
+    if (text != NULL) {
+        rr_import_fill_provenance(w, kind, prov);
+    } else if (w->info.conventional
+               || !dsd_app_import_half_usable(path, kind, w->sid, w->plan.site_ids, w->plan.protocol, prov)) {
+        return 0;
+    } else {
+        dsd_rr_recipe_from_plan(&w->plan, &prov->recipe);
+    }
+    *file = (dsd_app_import_file){path, text, len, prov, text == NULL};
+    return 1U;
+}
+
+/** @brief Say that the session refuses the import, and stay on the site list: a refusal is the session's, not a failed
+ * import, and the session can change. */
+static void
+rr_import_refused_by_session(RrWizardCore* w, const char* reason) {
+    rr_core_block_plan(w, reason);
+    rr_core_panel_changed(w);
+    rr_core_status_notify(w, reason);
+}
+
 /** @brief Put whichever halves the plan produced in place, both or neither, over an earlier import of the same site.
- * Calls rr_core_fail() itself. */
+ * Calls rr_core_fail() itself, or says what the session has against a half that is kept. */
 static int
 rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan_path) {
     dsd_rr_provenance prov[DSD_APP_IMPORT_INSTALL_MAX];
     dsd_app_import_file files[DSD_APP_IMPORT_INSTALL_MAX];
-    size_t count = 0;
-    if (w->plan.group_csv_text != NULL) {
-        rr_import_fill_provenance(w, "group", &prov[count]);
-        files[count] = (dsd_app_import_file){group_path, w->plan.group_csv_text, w->plan.group_csv_len, &prov[count]};
-        count++;
-    }
-    if (w->plan.chan_csv_text != NULL) {
-        rr_import_fill_provenance(w, "chan", &prov[count]);
-        files[count] = (dsd_app_import_file){chan_path, w->plan.chan_csv_text, w->plan.chan_csv_len, &prov[count]};
-        count++;
+    const size_t has_group =
+        rr_import_half(w, "group", w->plan.group_csv_text, w->plan.group_csv_len, group_path, &prov[0], &files[0]);
+    const size_t has_chan = rr_import_half(w, "chan", w->plan.chan_csv_text, w->plan.chan_csv_len, chan_path,
+                                           &prov[has_group], &files[has_group]);
+    const size_t count = has_group + has_chan;
+    char reason[256];
+    reason[0] = '\0';
+    /* Asked before without the half that is kept (rr_import_check_ready()). */
+    if (rr_wizard_core_apply_block_reason(rr_core_session_opts(w), rr_core_session_state(w), &w->plan, has_group != 0U,
+                                          has_chan != 0U, reason, sizeof(reason))
+        != 0) {
+        rr_import_refused_by_session(w, reason);
+        return -1;
     }
     dsd_app_import_left left;
     const int rc = dsd_app_import_install(files, count, &left);
     if (rc == DSD_APP_IMPORT_NOT_NOW) {
         char text[sizeof w->error_text];
-        (void)DSD_SNPRINTF(text, sizeof text, "%s %s%s is %s.", k_rr_err_write,
-                           rr_path_leaf(w->plan.group_csv_text != NULL ? group_path : chan_path),
+        (void)DSD_SNPRINTF(text, sizeof text, "%s %s%s is %s.", k_rr_err_write, rr_path_leaf(files[0].path),
                            count > 1U ? " or its channel map" : "", dsd_managed_refusal());
         rr_core_fail(w, text);
         return -1;
@@ -2616,11 +2668,16 @@ rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan
         rr_import_fail_left(w, &left);
         return -1;
     }
-    if (w->plan.group_csv_text != NULL) {
+    if (has_group != 0U) {
         (void)DSD_SNPRINTF(w->last_group_path, sizeof(w->last_group_path), "%s", group_path);
     }
-    if (w->plan.chan_csv_text != NULL) {
+    if (has_chan != 0U) {
         (void)DSD_SNPRINTF(w->last_chan_path, sizeof(w->last_chan_path), "%s", chan_path);
+    }
+    if (has_group != 0U && w->plan.group_csv_text == NULL) {
+        w->kept_half = "talkgroup list";
+    } else if (has_chan != 0U && w->plan.chan_csv_text == NULL) {
+        w->kept_half = "channel map";
     }
     return 0;
 }
@@ -2669,6 +2726,9 @@ rr_import_stem_paths(const char* dir, const char* stem, char* group_out, size_t 
  */
 #define RR_STEM_NAME_BUDGET  40
 #define RR_STEM_SITE_BUDGET  24
+
+/* Bytes of the system's name in the message about a half that is kept, as RR_STATUS_SHORT_NAME_MAX (rr_panel.c). */
+#define RR_KEPT_NAME_MAX     18
 
 /* Stems tried before an import gives up: the bare stem, then " (2)".." (9999)". Every pair of repeaters of one network
  * has the same name. */
@@ -2790,9 +2850,7 @@ rr_import_check_ready(RrWizardCore* w) {
      * scan, set the DSP bandwidth) and the same plan go through. The preview
      * shows the refusal and the status line repeats it. */
     if (rr_core_session_block_reason(w, reason, sizeof(reason)) != 0) {
-        rr_core_block_plan(w, reason);
-        rr_core_panel_changed(w);
-        rr_core_status_notify(w, reason);
+        rr_import_refused_by_session(w, reason);
         return -1;
     }
     if (w->session_blocked) {
@@ -2826,6 +2884,7 @@ static void
 rr_import_reset_write_state(RrWizardCore* w) {
     w->last_group_path[0] = '\0';
     w->last_chan_path[0] = '\0';
+    w->kept_half = NULL;
 }
 
 /**
@@ -2866,8 +2925,14 @@ rr_import_land_back_on_the_site_list(RrWizardCore* w) {
      * reports how the apply went. An import with nothing to write (no usable
      * talkgroups and no channel map, as a TETRA system can be) still goes to
      * the session but leaves Imported Systems no row to list; say so. */
-    char text[sizeof(label) + 32];
-    if (saved_any) {
+    char text[sizeof(label) + 96];
+    if (w->kept_half != NULL) {
+        /* By the system, whose record this is about, and cut so that the sentence fits the two status rows of the
+         * smallest panel. */
+        (void)DSD_SNPRINTF(text, sizeof(text),
+                           "Imported %.*s. Its earlier %s stays in use: RadioReference lists none now.",
+                           RR_KEPT_NAME_MAX, w->info.name, w->kept_half);
+    } else if (saved_any) {
         (void)DSD_SNPRINTF(text, sizeof(text), "Imported %s.", label);
     } else {
         (void)DSD_SNPRINTF(text, sizeof(text), "Imported %s; no files to save.", label);

@@ -625,7 +625,16 @@ in place, so any config that references the path stays valid; importing a *diffe
 pair beside it, which is how one statewide system ends up stored once per county. A conventional import
 of several repeaters is named `<N> repeaters` rather than for a place. An import that includes a site with no
 RadioReference ID is never taken as a re-import of a file already there (another repeater with no ID would
-record the same sites), so it gets a name of its own. A channel map that records more sites than a refresh
+record the same sites), so it gets a name of its own.
+
+RadioReference can stop listing one half of a site you imported before: an EDACS system with no channel numbers any
+more, for one. The file of the earlier import then stays in use beside the new one, in the session as in the browser,
+and the status line says so: "Imported `<system>`. Its earlier channel map stays in use: RadioReference lists none now."
+(or "talkgroup list"). That file is not changed; its sidecar takes over how the system is started. It has to be of the
+same system, sites and protocol and still load, and a conventional list keeps none, since its channel map is the list
+itself. When RadioReference lists neither half, nothing stored changes and the session gets no file.
+
+A channel map that records more sites than a refresh
 can match (341) is refused a refresh rather than rebuilt from part of them.
 
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
