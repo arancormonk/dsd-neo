@@ -270,7 +270,8 @@ Text
 message_text(const char* source, const std::vector<Text>& args) {
     const Text text = from_c_text(source);
     Text out;
-    for (std::size_t at = 0; at < text.size(); ++at) {
+    std::size_t at = 0;
+    while (at < text.size()) {
         /* "%1" is args[0]. A place is one or two digits; a '%' before anything else is a '%'. */
         std::size_t place = 0;
         std::size_t end = at + 1;
@@ -280,9 +281,10 @@ message_text(const char* source, const std::vector<Text>& args) {
         }
         if (place >= 1 && place <= args.size()) {
             out += args[place - 1];
-            at = end - 1;
+            at = end;
         } else {
             out += text[at];
+            ++at;
         }
     }
     return out;
