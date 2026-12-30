@@ -59,6 +59,7 @@ target_sources(
         radioreference/rr_generate.c
         radioreference/rr_import.c
         radioreference/rr_provenance.c
+        radioreference/rr_refresh.c
         rdio_export.c
         p25_optional_hooks.c
         rigctl_query_hooks.c

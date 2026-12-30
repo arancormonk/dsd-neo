@@ -92,7 +92,7 @@
 /* Small text and string helpers                                              */
 /* ------------------------------------------------------------------------- */
 
-/** Growable output text with a sticky failure flag, so row loops stay branch-free. */
+/** Growable output text with a sticky failure (RR_GENERATE_*), so row loops stay branch-free. */
 typedef struct {
     char* data;
     size_t len;
@@ -115,7 +115,7 @@ rr_text_add_n(rr_text* text, const char* add, size_t add_len) {
         return;
     }
     if (add == NULL) {
-        text->failed = 1;
+        text->failed = RR_GENERATE_REFUSED;
         return;
     }
 
@@ -124,14 +124,14 @@ rr_text_add_n(rr_text* text, const char* add, size_t add_len) {
         size_t next = (text->cap == 0U) ? 1024U : text->cap;
         while (next < needed) {
             if (next > SIZE_MAX / 2U) {
-                text->failed = 1;
+                text->failed = RR_GENERATE_NO_MEMORY;
                 return;
             }
             next *= 2U;
         }
-        char* grown = (char*)realloc(text->data, next);
+        char* grown = (char*)rr_realloc(text->data, next);
         if (grown == NULL) {
-            text->failed = 1;
+            text->failed = RR_GENERATE_NO_MEMORY;
             return;
         }
         text->data = grown;
@@ -155,7 +155,7 @@ rr_text_add(rr_text* text, const char* add) {
         return;
     }
     if (add == NULL) {
-        text->failed = 1;
+        text->failed = RR_GENERATE_REFUSED;
         return;
     }
     rr_text_add_n(text, add, strlen(add));
@@ -192,7 +192,7 @@ rr_text_chan_row(rr_text* text, long chan, long long freq_hz, const char* note) 
     const int written = (note != NULL) ? DSD_SNPRINTF(line, sizeof(line), "%ld,%lld,%s\n", chan, freq_hz, note)
                                        : DSD_SNPRINTF(line, sizeof(line), "%ld,%lld\n", chan, freq_hz);
     if (written <= 0 || (size_t)written >= sizeof(line)) {
-        text->failed = 1;
+        text->failed = RR_GENERATE_REFUSED;
         return;
     }
     rr_text_add_n(text, line, (size_t)written);
@@ -659,7 +659,7 @@ rr_chan_row_cmp(const void* lhs, const void* rhs) {
  * @param out_rows  Receives the heap array; caller frees. NULL when count is 0.
  * @param out_count Receives the row count.
  * @param skips     Receives per-reason skip counts.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK or RR_GENERATE_NO_MEMORY.
  */
 static int
 rr_collect_rows(const dsd_rr_site* site, int ch_id_only, long min_chan, long max_chan, rr_chan_row** out_rows,
@@ -670,9 +670,9 @@ rr_collect_rows(const dsd_rr_site* site, int ch_id_only, long min_chan, long max
         return 0;
     }
 
-    rr_chan_row* rows = (rr_chan_row*)calloc(site->freq_count, sizeof(*rows));
+    rr_chan_row* rows = (rr_chan_row*)rr_calloc(site->freq_count, sizeof(*rows));
     if (rows == NULL) {
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
 
     size_t count = 0;
@@ -822,16 +822,16 @@ rr_p25_rank_freqs(const dsd_rr_site* site, size_t* order, rr_p25_skips* skips) {
  * @param site  Site.
  * @param order Ranked frequency indexes.
  * @param count Number of indexes.
- * @return 1 when the identifiers can be trusted.
+ * @return 1 when the identifiers can be trusted, 0 when not, RR_GENERATE_NO_MEMORY when that cannot be told.
  */
 static int
 rr_p25_identifiers_usable(const dsd_rr_site* site, const size_t* order, size_t count) {
     if (count == 0U) {
         return 0;
     }
-    long* seen = (long*)calloc(count, sizeof *seen);
+    long* seen = (long*)rr_calloc(count, sizeof *seen);
     if (!seen) {
-        return 0;
+        return RR_GENERATE_NO_MEMORY;
     }
     int usable = 1;
     for (size_t i = 0; i < count; i++) {
@@ -861,7 +861,7 @@ rr_p25_identifiers_usable(const dsd_rr_site* site, const size_t* order, size_t c
  * @param site     Site.
  * @param text     Output buffer.
  * @param warnings Warning list, or NULL.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK or RR_GENERATE_NO_MEMORY.
  */
 static int
 rr_chan_p25(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warnings) {
@@ -869,10 +869,10 @@ rr_chan_p25(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warning
         rr_warn(warnings, "This P25 site lists no usable frequencies, so no channel map was generated.");
         return 0;
     }
-    size_t* order = (size_t*)calloc(site->freq_count, sizeof *order);
+    size_t* order = (size_t*)rr_calloc(site->freq_count, sizeof *order);
     if (!order) {
         rr_warn(warnings, "could not allocate the scan list");
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
     rr_p25_skips skips = {0U, 0U};
     const size_t count = rr_p25_rank_freqs(site, order, &skips);
@@ -894,6 +894,10 @@ rr_chan_p25(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warning
     }
 
     const int verbatim = rr_p25_identifiers_usable(site, order, count);
+    if (verbatim < 0) {
+        free(order);
+        return verbatim;
+    }
     if (!verbatim) {
         rr_warn(warnings, "RadioReference lists no P25 channel identifiers for this site, so column 1 is a "
                           "placeholder: the frequencies are correct and the control-channel hunt list works, but the "
@@ -1037,7 +1041,7 @@ rr_tier3_emit_rows(const dsd_rr_site* site, const rr_chan_row* rows, size_t coun
  * @param site     Site.
  * @param text     Output buffer.
  * @param warnings Warning list, or NULL.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK or RR_GENERATE_NO_MEMORY.
  */
 static int
 rr_chan_dmr_lcn(dsd_rr_protocol protocol, const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warnings) {
@@ -1048,7 +1052,7 @@ rr_chan_dmr_lcn(dsd_rr_protocol protocol, const dsd_rr_site* site, rr_text* text
     rr_skip_counts skips = {0U, 0U, 0U, 0U};
 
     if (rr_collect_rows(site, !conplus, 1L, max_chan, &rows, &count, &skips) != 0) {
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
     if (!conplus && skips.no_chan > 0U) {
         char msg[DSD_RR_WARNING_TEXT_MAX];
@@ -1093,7 +1097,7 @@ rr_chan_dmr_lcn(dsd_rr_protocol protocol, const dsd_rr_site* site, rr_text* text
  * @param site     Site.
  * @param text     Output buffer.
  * @param warnings Warning list, or NULL.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK or RR_GENERATE_NO_MEMORY.
  */
 static int
 rr_chan_dmr_lsn(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warnings) {
@@ -1102,7 +1106,7 @@ rr_chan_dmr_lsn(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* war
     rr_skip_counts skips = {0U, 0U, 0U, 0U};
 
     if (rr_collect_rows(site, 0, 1L, RR_LSN_SOURCE_MAX, &rows, &count, &skips) != 0) {
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
     rr_warn_skips(&skips, "Capacity Plus/XPT", "1..32767", warnings);
 
@@ -1125,7 +1129,7 @@ rr_chan_dmr_lsn(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* war
  * @param site     Site.
  * @param text     Output buffer.
  * @param warnings Warning list, or NULL.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK or RR_GENERATE_NO_MEMORY.
  */
 static int
 rr_chan_nxdn(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warnings) {
@@ -1134,7 +1138,7 @@ rr_chan_nxdn(const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warnin
     rr_skip_counts skips = {0U, 0U, 0U, 0U};
 
     if (rr_collect_rows(site, 0, 1L, RR_CHAN_NUMBER_MAX, &rows, &count, &skips) != 0) {
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
     rr_warn_skips(&skips, "NXDN", "1..65534", warnings);
 
@@ -1241,21 +1245,21 @@ static int rr_sanitize_name(const char* in, char* out, size_t out_sz);
  * @param site_count Number of repeaters.
  * @param text       Output buffer.
  * @param warnings   Warning list, or NULL.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK or RR_GENERATE_NO_MEMORY.
  */
 static int
 rr_chan_conventional(const dsd_rr_site* sites, size_t site_count, rr_text* text, dsd_rr_warning_list* warnings) {
     const size_t cap = site_count > 0U ? site_count : 1U;
-    long long* chosen = (long long*)calloc(cap, sizeof *chosen);
+    long long* chosen = (long long*)rr_calloc(cap, sizeof *chosen);
     /* Parallel to `chosen`: chosen_site[k] is the index into `sites` that
      * contributed chosen[k], so the name column can be looked up after
      * duplicates and empties have been filtered out. */
-    size_t* chosen_site = (size_t*)calloc(cap, sizeof *chosen_site);
+    size_t* chosen_site = (size_t*)rr_calloc(cap, sizeof *chosen_site);
     if (!chosen || !chosen_site) {
         free(chosen);
         free(chosen_site);
         rr_warn(warnings, "could not allocate the scan list");
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
     size_t count = 0;
     size_t duplicates = 0;
@@ -1333,7 +1337,7 @@ rr_chan_conventional(const dsd_rr_site* sites, size_t site_count, rr_text* text,
  * @param site     The one selected site.
  * @param text     Output buffer.
  * @param warnings Warning list, or NULL.
- * @return 0 on success, -1 on allocation failure.
+ * @return RR_GENERATE_OK, RR_GENERATE_NO_MEMORY, or RR_GENERATE_REFUSED for a kind with no writer.
  */
 static int
 rr_chan_trunked(dsd_rr_protocol protocol, const dsd_rr_site* site, rr_text* text, dsd_rr_warning_list* warnings) {
@@ -1347,20 +1351,20 @@ rr_chan_trunked(dsd_rr_protocol protocol, const dsd_rr_site* site, rr_text* text
         case DSD_RR_PROTO_NXDN96: return rr_chan_nxdn(site, text, warnings);
         case DSD_RR_PROTO_EDACS_STD:
         case DSD_RR_PROTO_EDACS_EA: rr_chan_edacs(site, text, warnings); return 0;
-        default: return -1;
+        default: return RR_GENERATE_REFUSED;
     }
 }
 
 int
-dsd_rr_generate_chan_csv(dsd_rr_protocol protocol, const dsd_rr_site* sites, size_t site_count, char** out,
-                         size_t* out_len, dsd_rr_warning_list* warnings) {
+rr_generate_chan_text(dsd_rr_protocol protocol, const dsd_rr_site* sites, size_t site_count, char** out,
+                      size_t* out_len, dsd_rr_warning_list* warnings) {
     if (out == NULL || out_len == NULL) {
-        return -1;
+        return RR_GENERATE_REFUSED;
     }
     *out = NULL;
     *out_len = 0;
     if (sites == NULL || site_count == 0U || rr_protocol_row(protocol) == NULL) {
-        return -1;
+        return RR_GENERATE_REFUSED;
     }
 
     const int conventional = dsd_rr_protocol_is_conventional(protocol);
@@ -1383,17 +1387,23 @@ dsd_rr_generate_chan_csv(dsd_rr_protocol protocol, const dsd_rr_site* sites, siz
 
     if (rc != 0 || text.failed) {
         rr_text_free(&text);
-        return -1;
+        return rc != 0 ? rc : text.failed;
     }
     if (text.len == header_len) {
         /* Nothing to emit is a valid outcome: no -C file should be written. */
         rr_text_free(&text);
-        return 0;
+        return RR_GENERATE_OK;
     }
 
     *out = text.data;
     *out_len = text.len;
-    return 0;
+    return RR_GENERATE_OK;
+}
+
+int
+dsd_rr_generate_chan_csv(dsd_rr_protocol protocol, const dsd_rr_site* sites, size_t site_count, char** out,
+                         size_t* out_len, dsd_rr_warning_list* warnings) {
+    return rr_generate_chan_text(protocol, sites, site_count, out, out_len, warnings) == RR_GENERATE_OK ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1570,7 +1580,7 @@ rr_text_group_row(rr_text* text, const dsd_rr_talkgroup* talkgroup, const char* 
      * split into two malformed rows. The 49-byte name and category caps make this
      * unreachable; the check is here so it stays unreachable. */
     if (written <= 0 || (size_t)written >= sizeof(line)) {
-        text->failed = 1;
+        text->failed = RR_GENERATE_REFUSED;
         return;
     }
     rr_text_add_n(text, line, (size_t)written);
@@ -1702,22 +1712,21 @@ dsd_rr_generate_group_csv(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talk
 }
 
 int
-dsd_rr_generate_group_csv_with_policy(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talkgroups, size_t count,
-                                      dsd_rr_encrypted_tg_policy policy, char** out, size_t* out_len,
-                                      dsd_rr_warning_list* warnings) {
+rr_generate_group_text(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talkgroups, size_t count,
+                       dsd_rr_encrypted_tg_policy policy, char** out, size_t* out_len, dsd_rr_warning_list* warnings) {
     if (out == NULL || out_len == NULL) {
-        return -1;
+        return RR_GENERATE_REFUSED;
     }
     *out = NULL;
     *out_len = 0;
     if (talkgroups == NULL || count == 0U || policy < DSD_RR_TG_KEEP_ENABLED
         || policy > DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL) {
-        return -1;
+        return RR_GENERATE_REFUSED;
     }
 
-    rr_tg_key* keys = (rr_tg_key*)calloc(count, sizeof(*keys));
+    rr_tg_key* keys = (rr_tg_key*)rr_calloc(count, sizeof(*keys));
     if (keys == NULL) {
-        return -1;
+        return RR_GENERATE_NO_MEMORY;
     }
     rr_group_counts counts = {0U, 0U, 0U, 0U, 0U};
     const size_t kept = rr_group_keys(protocol, talkgroups, count, keys, &counts);
@@ -1725,7 +1734,7 @@ dsd_rr_generate_group_csv_with_policy(dsd_rr_protocol protocol, const dsd_rr_tal
         /* Nothing writable: no file, but the skip counts still say why. */
         free(keys);
         rr_group_warn(protocol, warnings, &counts);
-        return 0;
+        return RR_GENERATE_OK;
     }
     qsort(keys, kept, sizeof(*keys), rr_tg_key_cmp);
 
@@ -1743,11 +1752,19 @@ dsd_rr_generate_group_csv_with_policy(dsd_rr_protocol protocol, const dsd_rr_tal
 
     if (text.failed) {
         rr_text_free(&text);
-        return -1;
+        return text.failed;
     }
     rr_group_warn(protocol, warnings, &counts);
 
     *out = text.data;
     *out_len = text.len;
-    return 0;
+    return RR_GENERATE_OK;
+}
+
+int
+dsd_rr_generate_group_csv_with_policy(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talkgroups, size_t count,
+                                      dsd_rr_encrypted_tg_policy policy, char** out, size_t* out_len,
+                                      dsd_rr_warning_list* warnings) {
+    return rr_generate_group_text(protocol, talkgroups, count, policy, out, out_len, warnings) == RR_GENERATE_OK ? 0
+                                                                                                                 : -1;
 }

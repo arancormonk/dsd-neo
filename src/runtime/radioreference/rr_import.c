@@ -468,36 +468,20 @@ rr_plan_site_id_shared(const dsd_rr_site* sites, size_t site_count, const size_t
     return 0;
 }
 
-/**
- * @brief Name what the selection covers, for the file stem and the browser.
- *
- * Counted rather than named only where naming would mislead: a conventional
- * import of several repeaters is a set, not a place. One repeater IS a place,
- * so it is named like any single site.
- *
- * @param sites        Caller's site array.
- * @param chosen       Indexes into @p sites, selection order.
- * @param chosen_count Number of indexes; must be >= 1.
- * @param conventional Non-zero for a repeater selection.
- * @param out          Destination buffer; always NUL-terminated on return.
- * @param out_sz       Destination size in bytes, passed explicitly.
- */
-static void
-rr_plan_site_label(const dsd_rr_site* sites, const size_t* chosen, size_t chosen_count, int conventional, char* out,
-                   size_t out_sz) {
+void
+rr_site_label(const dsd_rr_site* first, size_t count, int conventional, char* out, size_t out_sz) {
     out[0] = '\0';
-    if (conventional && chosen_count > 1U) {
-        (void)DSD_SNPRINTF(out, out_sz, "%zu repeaters", chosen_count);
+    if (conventional && count > 1U) {
+        (void)DSD_SNPRINTF(out, out_sz, "%zu repeaters", count);
         return;
     }
-    const dsd_rr_site* site = &sites[chosen[0]];
     char scratch[256];
-    const size_t len = rr_collapse_display_label(site->descr, scratch, sizeof(scratch));
+    const size_t len = rr_collapse_display_label(first->descr, scratch, sizeof(scratch));
     if (len == 0U) {
         /* No description at all is common. site_number is the RF site, which
          * repeats within a system - fine for a label the user reads next to the
          * system name, and never acceptable in site_ids. */
-        (void)DSD_SNPRINTF(out, out_sz, "Site %d", site->site_number);
+        (void)DSD_SNPRINTF(out, out_sz, "Site %d", first->site_number);
         return;
     }
     (void)DSD_SNPRINTF(out, out_sz, "%.*s", (int)rr_utf8_prefix(scratch, len, out_sz - 1U), scratch);
@@ -510,7 +494,7 @@ static dsd_rr_site*
 rr_plan_copy_sites(const dsd_rr_site* sites, const size_t* chosen, size_t chosen_count) {
     /* calloc, not malloc(n * size): it traps the multiply, which is why the
      * selection index array four lines up uses it too. */
-    dsd_rr_site* copies = (dsd_rr_site*)calloc(chosen_count, sizeof(*copies));
+    dsd_rr_site* copies = (dsd_rr_site*)rr_calloc(chosen_count, sizeof(*copies));
     if (copies == NULL) {
         return NULL;
     }
@@ -520,15 +504,17 @@ rr_plan_copy_sites(const dsd_rr_site* sites, const size_t* chosen, size_t chosen
     return copies;
 }
 
+/* RR_GENERATE_OK, RR_GENERATE_REFUSED when the channel map was refused, or RR_GENERATE_NO_MEMORY for either file: too
+ * little memory says nothing about what RadioReference lists, so the plan must not go on without that file. */
 static int
 rr_plan_generate_files(dsd_rr_import_plan* plan, const dsd_rr_site* chosen_sites, size_t chosen_count,
                        const dsd_rr_talkgroup* talkgroups, size_t talkgroup_count, int conventional) {
     /* Sets *out = NULL and *out_len = 0 before every return, including the
      * valid "no -C file" one. */
-    if (dsd_rr_generate_chan_csv(plan->protocol, chosen_sites, chosen_count, &plan->chan_csv_text, &plan->chan_csv_len,
-                                 &plan->warnings)
-        != 0) {
-        return -1;
+    const int chan_rc = rr_generate_chan_text(plan->protocol, chosen_sites, chosen_count, &plan->chan_csv_text,
+                                              &plan->chan_csv_len, &plan->warnings);
+    if (chan_rc != RR_GENERATE_OK) {
+        return chan_rc;
     }
     if (plan->chan_csv_text != NULL) {
         /* A conventional import only produces a file when two or more repeaters
@@ -537,17 +523,16 @@ rr_plan_generate_files(dsd_rr_import_plan* plan, const dsd_rr_site* chosen_sites
     }
 
     if (talkgroups != NULL && talkgroup_count > 0U) {
-        /* A group-generator failure is not fatal: the channel map and the tune
-         * frequency are still worth having. */
-        if (dsd_rr_generate_group_csv_with_policy(plan->protocol, talkgroups, talkgroup_count,
-                                                  plan->encrypted_tg_policy, &plan->group_csv_text,
-                                                  &plan->group_csv_len, &plan->warnings)
-            != 0) {
-            plan->group_csv_text = NULL;
-            plan->group_csv_len = 0;
+        /* A refusal of the group generator is not fatal: the channel map and
+         * the tune frequency are still worth having. */
+        const int group_rc =
+            rr_generate_group_text(plan->protocol, talkgroups, talkgroup_count, plan->encrypted_tg_policy,
+                                   &plan->group_csv_text, &plan->group_csv_len, &plan->warnings);
+        if (group_rc == RR_GENERATE_NO_MEMORY) {
+            return group_rc;
         }
     }
-    return 0;
+    return RR_GENERATE_OK;
 }
 
 static void
@@ -591,6 +576,24 @@ rr_plan_finish(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const d
     } else {
         plan->ok = 1;
     }
+}
+
+/* Generate the files of a plan whose sites are chosen, and what goes with them. @return what the build returns. */
+static int
+rr_plan_make(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const dsd_rr_site* chosen_sites,
+             size_t chosen_count, const dsd_rr_talkgroup* talkgroups, size_t talkgroup_count,
+             const dsd_rr_import_options* options, int shared_id) {
+    const int rc =
+        rr_plan_generate_files(plan, chosen_sites, chosen_count, talkgroups, talkgroup_count, info->conventional);
+    if (rc == RR_GENERATE_NO_MEMORY) {
+        dsd_rr_import_plan_free(plan); /* restore the "-1 leaves it zeroed" contract */
+        return -1;
+    }
+    if (rc != RR_GENERATE_OK) {
+        return rr_plan_block(plan, "The channel map could not be generated.");
+    }
+    rr_plan_finish(plan, info, &chosen_sites[0], options, shared_id);
+    return 0;
 }
 
 static int
@@ -639,7 +642,7 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
     size_t* idx = NULL;
     size_t chosen_count = 0;
     if (selected != NULL && selected_count > 0U) {
-        idx = (size_t*)calloc(selected_count, sizeof(*idx));
+        idx = (size_t*)rr_calloc(selected_count, sizeof(*idx));
         if (idx == NULL) {
             dsd_rr_import_plan_free(plan); /* restore the "-1 leaves it zeroed" contract */
             return -1;
@@ -662,7 +665,7 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
         return rr_plan_block(plan, "Too many repeaters to record for a later refresh. Select fewer of them.");
     }
 
-    rr_plan_site_label(sites, idx, chosen_count, info->conventional, plan->site_label, sizeof(plan->site_label));
+    rr_site_label(&sites[idx[0]], chosen_count, info->conventional, plan->site_label, sizeof(plan->site_label));
 
     const int shared_id = rr_plan_site_id_shared(sites, site_count, idx, info->conventional ? chosen_count : 1U);
     dsd_rr_site* chosen_sites = rr_plan_copy_sites(sites, idx, chosen_count);
@@ -674,14 +677,10 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
         dsd_rr_import_plan_free(plan);
         return -1;
     }
-    if (rr_plan_generate_files(plan, chosen_sites, chosen_count, talkgroups, talkgroup_count, info->conventional)
-        != 0) {
-        free(chosen_sites);
-        return rr_plan_block(plan, "The channel map could not be generated.");
-    }
-    rr_plan_finish(plan, info, &chosen_sites[0], options, shared_id);
+    const int rc =
+        rr_plan_make(plan, info, chosen_sites, chosen_count, talkgroups, talkgroup_count, options, shared_id);
     free(chosen_sites);
-    return 0;
+    return rc;
 }
 
 size_t
@@ -732,22 +731,32 @@ rr_site_ids_walk(const char* site_ids, int* seen, size_t* count) {
 }
 
 int
-dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
-    size_t n = 0;
-    if (count != NULL) {
-        *count = 0;
-    }
+rr_site_ids_parse(const char* site_ids, int** ids, size_t* count) {
+    *ids = NULL;
+    *count = 0;
     if (site_ids == NULL || site_ids[0] == '\0') {
         return 0;
     }
     /* Every field holds at least one digit and a comma, so this bounds the ids the list can hold. */
-    int* seen = (int*)calloc(strlen(site_ids) / 2U + 1U, sizeof(*seen));
+    int* seen = (int*)rr_calloc((strlen(site_ids) / 2U) + 1U, sizeof(*seen));
     if (seen == NULL) {
+        return -1;
+    }
+    if (!rr_site_ids_walk(site_ids, seen, count)) {
+        free(seen);
         return 0;
     }
-    const int complete = rr_site_ids_walk(site_ids, seen, &n);
-    free(seen);
-    if (complete && count != NULL) {
+    *ids = seen;
+    return 1;
+}
+
+int
+dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
+    int* ids = NULL;
+    size_t n = 0;
+    const int complete = rr_site_ids_parse(site_ids, &ids, &n) == 1;
+    free(ids);
+    if (count != NULL) {
         *count = n;
     }
     return complete;
