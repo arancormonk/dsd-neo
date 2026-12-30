@@ -18,15 +18,16 @@
  * The desktop window reads and writes the same folders. An owner is a saved system or a scan list, by its uid; every
  * other session records for "Explore". One owner can have several folders, one for each session that ran at a time.
  *
- * A start asks for a folder and gets a hold, which is that start's alone. It hands the pointer on to the session once that
- * is accepted, and whoever has it then gives it back with dsd_app_recording_hold_release(): the start when it is refused,
- * given up or superseded, or when its session gets no thread; the session when its engine is through with everything it
- * writes there, the uploads of its last calls included. Two holds never are for one folder, whichever program or thread has
- * them, so giving one back frees nobody else's. A program that is killed gives back all of its holds.
+ * A start asks for a folder and gets a hold, which is that start's alone. It hands the pointer on to the session once
+ * that is accepted, and whoever has it then gives it back with dsd_app_recording_hold_release(): the start when it is
+ * refused, given up or superseded, or when its session gets no thread; the session when its engine is through with
+ * everything it writes there, the uploads of its last calls included. Two holds never are for one folder, whichever
+ * program or thread has them, so giving one back frees nobody else's. A program that is killed gives back all of its
+ * holds.
  *
- * Without locks (DSD_APP_RECORDING_UNLOCKED) this holds within one program only, which keeps a list of its holds. A second
- * program is given the same folder and writes into the same journal, as it was before there was a lock. Nobody can tell
- * then who records, so no journal is rewritten and no other program's unfinished recording is touched.
+ * Without locks (DSD_APP_RECORDING_UNLOCKED) this holds within one program only, which keeps a list of its holds. A
+ * second program is given the same folder and writes into the same journal, as it was before there was a lock. Nobody
+ * can tell then who records, so no journal is rewritten and no other program's unfinished recording is touched.
  *
  * These functions read and write files, so none of them is for the thread that decodes. Paths and texts are UTF-8 on
  * Windows; elsewhere a path is the bytes the system has.
@@ -53,7 +54,8 @@ typedef enum {
     DSD_APP_RECORDING_FAILED,      /**< anything else */
 } dsd_app_recording_answer;
 
-/** Room for the path of a recording folder, terminator included; a longer one is DSD_APP_RECORDING_FAILED, ENAMETOOLONG. */
+/** Room for the path of a recording folder, terminator included; a longer one is DSD_APP_RECORDING_FAILED,
+ * ENAMETOOLONG. */
 #define DSD_APP_RECORDING_PATH_MAX 1024
 
 /**
@@ -67,21 +69,24 @@ int dsd_app_recording_root(char* out, size_t out_size);
  * @brief A folder in @p root for one start to record into.
  *
  * The first of the owner's folders, in order of name, that nobody holds; each is tried once. Else a new one: the first
- * number whose name is free. Only a name that is taken leads to the next number, and only a folder that is held, or that is
- * gone, to the owner's next: every other failure ends the search, and nothing that was made for it stays.
+ * number whose name is free. Only a name that is taken leads to the next number, and only a folder that is held, or not
+ * there any more, to the owner's next: every other failure ends the search. What was made for it is removed again,
+ * unless somebody else holds it by then.
  *
- * A folder counts as the owner's by the uid in its folder.json alone. One whose folder.json is missing, damaged, cannot be
- * read or names somebody else is nobody's: it is left as it is, and its name is taken. A link to a folder is not followed;
- * one that has the name of the new folder ends the search. The folder that is given has just taken a file, and its
- * folder.json has the owner's present name.
+ * A folder counts as the owner's by the uid in its folder.json alone. One whose folder.json is missing, damaged, cannot
+ * be read or names somebody else is nobody's: it is left as it is, and its name is taken. A folder whose own name is no
+ * UTF-8 is passed over. A link to a folder is not followed; one that has the name of the new folder ends the search.
+ * The folder that is given has just taken a file. The name in an older folder.json is brought up to date if that works,
+ * and stays when @p name is empty or makes the file too large to be read (64 KiB), which a new folder is refused for
+ * (EFBIG).
  *
  * @param root  dsd_app_recording_root(). Made, with the folders above it, when it is missing.
  * @param kind  "saved" or "scan"; anything else, or an empty @p uid, is "Explore".
- * @param uid   Whose the folder is.
+ * @param uid   Whose the folder is. One that is no UTF-8 is refused (EINVAL).
  * @param name  What the user calls it: the start of a new folder's name.
  * @param hold  Receives the hold; NULL without one.
- * @return DSD_APP_RECORDING_LOCKED or DSD_APP_RECORDING_UNLOCKED with a hold; else why there is none, and the log says it
- *         too. Never DSD_APP_RECORDING_BUSY.
+ * @return DSD_APP_RECORDING_LOCKED or DSD_APP_RECORDING_UNLOCKED with a hold; else why there is none, and the log says
+ *         it too. Never DSD_APP_RECORDING_BUSY.
  */
 dsd_app_recording_answer dsd_app_recording_folder(const char* root, const char* kind, const char* uid, const char* name,
                                                   dsd_app_recording_hold** hold);

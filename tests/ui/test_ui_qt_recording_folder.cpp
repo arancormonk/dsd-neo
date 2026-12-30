@@ -214,8 +214,10 @@ test_names(const QString& dir) {
         const QString root = dir + QStringLiteral("/names %1").arg(++number);
         const QString want = dsd_qt::recording_folder_base_name(kind, uid, name);
         const Held held(root, kind, uid, name);
-        CHECK(held.path == root + QLatin1Char('/') + want);
-        CHECK(QDir(root).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot) == QStringList{want});
+        /* As Qt gives a name back that it gave the system: macOS joins a letter and its accent. */
+        const QString read = from_native(platform_path(want).constData());
+        CHECK(held.path == root + QLatin1Char('/') + read);
+        CHECK(QDir(root).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot) == QStringList{read});
     };
     for (const QString& name : names) {
         compare(kSaved, kUid, name);

@@ -9,8 +9,8 @@
  * between two real programs. One case per run, named by the first argument; "--second <part> <folder> <word>" is how a
  * case starts this program again. UI_QT_RECORDING_FOLDER has the same folders with the window's own store.
  *
- * Locks, new folders and each step of writing folder.json go through the test, which can have them fail or let something
- * happen just before (tests/CMakeLists.txt).
+ * Locks, new folders and each step of writing folder.json go through the test, which can have them fail or let
+ * something happen just before (tests/CMakeLists.txt).
  */
 
 #include <algorithm>
@@ -20,8 +20,11 @@
 #include <dsd-neo/app_control/recording_folder.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <new>
 #include <set>
 #include <stdint.h>
 #include <string>
@@ -32,6 +35,11 @@
 #include "recording_folder_host.h"
 #include "second_process.h"
 #include "stored_record_checks.h"
+
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 
 namespace {
 
@@ -156,8 +164,8 @@ struct Start {
     std::string folder;
 };
 
-/* A session takes the start's hold when it is accepted, and gives it back at the end of its thread, which is when its last
-   upload is through. */
+/* A session takes the start's hold when it is accepted, and gives it back at the end of its thread, which is when its
+   last upload is through. */
 class Session {
   public:
     /* False: there is no thread for it, and the folder is the start's again. */
@@ -678,7 +686,8 @@ case_failures() {
             const Start start;
             CHECK(start.answer == DSD_APP_RECORDING_DISK_FULL && start.error == ENOSPC && folders().empty());
         }
-        /* A folder that is there takes no file either. That its new name cannot be put in place is no reason to stop. */
+        /* A folder that is there takes no file either. That its new name cannot be put in place is no reason to stop.
+           */
         make(kFirst, marker("Old"));
         const Answer expected = g_word == "replace" ? DSD_APP_RECORDING_LOCKED : DSD_APP_RECORDING_DISK_FULL;
         CHECK(Start("Site A").answer == expected);
@@ -730,6 +739,124 @@ case_markers() {
     return 0;
 }
 
+/* Moves the owner's first folder away, as a user can, and puts one of somebody else in its place. False on Windows
+   while a file in it is open. */
+bool g_moved = false;
+
+void
+move_away() {
+    g_moved = std::rename(at(kFirst).c_str(), at("moved").c_str()) == 0;
+    if (g_moved) {
+        make(kFirst, marker("Theirs", "other"));
+    }
+}
+
+/* A folder is the thing on the disk: a name that leads to another one by now is not given. */
+int
+case_moved() {
+    static FileStep at_step;
+    for (const FileStep step : {FileStep::Stage, FileStep::Close, FileStep::SyncFolder}) {
+        for (const bool there : {false, true}) {
+            start_empty();
+            make("none", "");
+            if (there) {
+                make(kFirst, marker("Old"));
+            }
+            at_step = step;
+            dsd_library::step_hook_for_test([](FileStep now, const char* /*path*/) {
+                if (now == at_step) {
+                    dsd_library::step_hook_for_test(nullptr);
+                    move_away();
+                }
+                return StepFate::Go;
+            });
+            const Start start;
+            CHECK(g_moved || start.folder == kFirst);
+            CHECK(!g_moved || start.folder == (there ? "Site A (0a0b0c0d) 2" : ""));
+            CHECK(!g_moved || start.answer == (there ? DSD_APP_RECORDING_LOCKED : DSD_APP_RECORDING_FAILED));
+            /* Before folder.json goes in there is a last look, so what is theirs stays. */
+            CHECK(!g_moved || step == FileStep::SyncFolder
+                  || text_at(at(kFirst) + "/folder.json") == marker("Theirs", "other"));
+        }
+    }
+    /* Between the look at a folder and its lock. */
+    start_empty();
+    make(kFirst, marker("Site A"));
+    host_before_lock(move_away);
+    CHECK(Start().folder == "Site A (0a0b0c0d) 2" && g_moved);
+    dsd_app_recording_hold* hold = nullptr;
+    host_remove(at("moved").c_str());
+    host_before_lock(move_away);
+    CHECK(dsd_app_recording_folder_hold(at(kFirst).c_str(), &hold) == DSD_APP_RECORDING_FAILED && hold == nullptr);
+    /* Without locks: a folder this program has under another name now is not given again. */
+    start_empty();
+    host_fail_locks(ENOTSUP);
+    const Start held;
+    CHECK(std::rename(at(kFirst).c_str(), at("moved").c_str()) == 0);
+    CHECK(Start().folder == kFirst);
+    return 0;
+}
+
+dsd_file_lock* g_other = nullptr;
+
+/* What was made for a start that fails is taken back, but not from somebody who has it by then. */
+int
+case_taken_back() {
+    make("none", "");
+    host_before_lock([]() {
+        CHECK(dsd_file_lock_take(at(std::string(kFirst) + "/recordings.lock").c_str(), 0, 0, &g_other)
+              == DSD_FILE_LOCK_OK);
+    });
+    CHECK(Start().answer == DSD_APP_RECORDING_FAILED);
+    CHECK(files_in(kFirst) == Names({"recordings.lock"}));
+    dsd_file_lock_release(g_other);
+    CHECK(Start().folder == "Site A (0a0b0c0d) 2");
+    /* Too little memory half way. */
+    dsd_library::step_hook_for_test(
+        [](FileStep /*step*/, const char* /*path*/) -> StepFate { throw std::bad_alloc(); });
+    {
+        const Start start("Site B", "other");
+        CHECK(start.answer == DSD_APP_RECORDING_FAILED && start.error == ENOMEM);
+    }
+    dsd_library::step_hook_for_test(nullptr);
+    CHECK(folders() == Names({kFirst, "Site A (0a0b0c0d) 2", "none"}));
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* A folder its owner cannot enter; an administrator can. */
+    const mode_t before = umask(0100);
+    const Answer answer = Start("Site B", "other").answer;
+    (void)umask(before);
+    CHECK(answer == DSD_APP_RECORDING_LOCKED
+          || (answer == DSD_APP_RECORDING_DENIED && !is_there(at("Site B (other)"))));
+#endif
+    return 0;
+}
+
+/* Names and ids that would come out as something else. */
+int
+case_texts() {
+    const std::string much(70000, 'n');
+    const std::string cut = std::string(48, 'n') + " (0a0b0c0d)";
+    {
+        const Start start(much.c_str());
+        CHECK(start.answer == DSD_APP_RECORDING_FAILED && start.error == EFBIG && folders().empty());
+    }
+    make(kFirst, marker("Site A"));
+    CHECK(Start(much.c_str()).folder == kFirst && !is_there(at(cut)));
+    CHECK(text_at(at(kFirst) + "/folder.json") == marker("Site A"));
+    for (const char* const uid : {"\xFE", "0a\xFF", "\xEF\xBB\xBF", "\xEF\xBB\xBFz", "\xED\xA0\x80"}) {
+        const Start start("Site B", uid);
+        CHECK(start.answer == DSD_APP_RECORDING_FAILED && start.error == EINVAL && folders() == Names({kFirst}));
+        CHECK(Start("Site B", uid, "explore").folder == "Explore"); /* where it does not count */
+        host_remove(at("Explore").c_str());
+    }
+    CHECK(Start("Site B", "\xEF\xBF\xBD").folder == "Site B (\xEF\xBF\xBD)");
+#if defined(__linux__)
+    make("A \xFF", marker("Site A"));
+    CHECK(Start().folder == kFirst);
+#endif
+    return 0;
+}
+
 int
 case_links() {
     const std::string elsewhere = std::string(host_dir()) + "/elsewhere";
@@ -747,6 +874,21 @@ case_links() {
         CHECK(start.answer == DSD_APP_RECORDING_LINK && start.error == ELOOP);
     }
     CHECK(folders() == Names({"none"}) && !is_there(elsewhere + "/recordings.lock"));
+    /* It became one after it was listed. */
+    host_remove(at(kFirst).c_str());
+    make(kFirst, marker("Site A"));
+    make("Site A (0a0b0c0d) 2", marker("Site A"));
+    static std::string to;
+    to = elsewhere;
+    dsd_library::step_hook_for_test([](FileStep /*step*/, const char* /*path*/) {
+        dsd_library::step_hook_for_test(nullptr);
+        CHECK(std::rename(at(kFirst).c_str(), at("moved").c_str()) == 0);
+        CHECK(host_link(to.c_str(), at(kFirst).c_str(), 1) == 1);
+        return StepFate::Go;
+    });
+    CHECK(Start().folder == "Site A (0a0b0c0d) 2" && !is_there(elsewhere + "/recordings.lock"));
+    host_remove(at("moved").c_str());
+    host_remove(at("Site A (0a0b0c0d) 2").c_str());
     dsd_app_recording_hold* hold = nullptr;
     CHECK(dsd_app_recording_folder_hold(at(kFirst).c_str(), &hold) == DSD_APP_RECORDING_LINK && hold == nullptr);
     CHECK(!is_there(elsewhere + "/recordings.lock"));
@@ -784,16 +926,26 @@ case_arguments() {
     CHECK(dsd_mkdir((std::string(host_dir()) + "/data").c_str(), 0700) == 0);
     put_text(root(), "");
     CHECK(Start().answer == DSD_APP_RECORDING_FAILED && text_at(root()).empty());
-    /* A path no other part of the program takes: refused, not made again at each start. */
-    std::string deep = std::string(host_dir()) + "/data";
-    while (deep.size() < DSD_APP_RECORDING_PATH_MAX - 110) {
+    /* The program's own limit, whatever the system takes: said before anything is looked for. */
+    std::string deep = std::string(host_dir()) + "/none";
+    while (deep.size() < DSD_APP_RECORDING_PATH_MAX) {
         deep += "/" + std::string(90, 'd');
     }
-    deep += "/" + std::string(DSD_APP_RECORDING_PATH_MAX - 11 - deep.size(), 'e');
+    CHECK(dsd_app_recording_folder_hold(deep.c_str(), &hold) == DSD_APP_RECORDING_FAILED && errno == ENAMETOOLONG);
+    /* As deep as it goes with the files in it, which macOS counts. */
+#if defined(__APPLE__)
+    constexpr std::size_t kFiles = 40;
+#else
+    constexpr std::size_t kFiles = 0;
+#endif
+    deep.resize(DSD_APP_RECORDING_PATH_MAX - 10 - kFiles);
+    std::replace(deep.end() - 2, deep.end(), '/', 'd');
     CHECK(dsd_app_recording_folder(deep.c_str(), "explore", "", "", &hold) == DSD_APP_RECORDING_LOCKED);
     dsd_app_recording_hold* second = nullptr;
-    CHECK(dsd_app_recording_folder(deep.c_str(), "explore", "", "", &second) == DSD_APP_RECORDING_FAILED);
-    CHECK(errno == ENAMETOOLONG && second == nullptr);
+    if (kFiles == 0) { /* "Explore 2" is too long: refused, and not made again at each start */
+        CHECK(dsd_app_recording_folder(deep.c_str(), "explore", "", "", &second) == DSD_APP_RECORDING_FAILED);
+        CHECK(errno == ENAMETOOLONG && second == nullptr && !is_there(deep + "/Explore 2"));
+    }
     dsd_app_recording_hold_release(&hold);
     CHECK(dsd_app_recording_folder(deep.c_str(), "explore", "", "", &hold) == DSD_APP_RECORDING_LOCKED);
     dsd_app_recording_hold_release(&hold);
@@ -811,6 +963,7 @@ const Named kCases[] = {
     {"given_back", case_given_back}, {"killed", case_killed},         {"killed_making", case_killed_making},
     {"at_once", case_at_once},       {"in_between", case_in_between}, {"no_locks", case_no_locks},
     {"failures", case_failures},     {"markers", case_markers},       {"links", case_links},
+    {"moved", case_moved},           {"taken_back", case_taken_back}, {"texts", case_texts},
     {"arguments", case_arguments},
 };
 

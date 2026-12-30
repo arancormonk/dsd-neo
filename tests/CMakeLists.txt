@@ -5295,6 +5295,9 @@ foreach(
         failures
         markers
         links
+        moved
+        taken_back
+        texts
         arguments
 )
     string(TOUPPER "${_case}" _case_upper)
@@ -33503,8 +33506,8 @@ if(DSD_ENABLE_QT_UI)
 endif()
 
 if(DSD_ENABLE_QT_UI)
-    # The data folder and the recording folders of programs without Qt (user_data_dir.h, recording_folder.h) against Qt's
-    # own answer and the window's recording store.
+    # The data folder and the recording folders of programs without Qt (user_data_dir.h, recording_folder.h) against
+    # Qt's own answer and the window's recording store.
     add_executable(
         dsd-neo_test_ui_qt_recording_folder
         ui/test_ui_qt_recording_folder.cpp

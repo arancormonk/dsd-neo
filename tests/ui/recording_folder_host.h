@@ -31,8 +31,8 @@ int host_not_checked(const char* what);
 
 /** From now on a lock fails with @p error, ENOTSUP being a file system without locks; 0: the real ones. */
 void host_fail_locks(int error);
-/** The @p nth folder made from now on, the first being 1, is not, with @p error. -1: all are; 0: nothing is counted, here
- * and by host_waits(), which several threads need. */
+/** The @p nth folder made from now on, the first being 1, is not, with @p error. -1: all are; 0: nothing is counted,
+ * here and by host_waits(), which several threads need. */
 void host_fail_mkdir(int nth, int error);
 /** How many folders were asked for since host_fail_mkdir(). */
 int host_mkdirs(void);

@@ -3,8 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* The folder a session records into (recording_folder.h). The names, the numbers and folder.json are those of the window's
-   recording store (src/ui/qt/recording_store.cpp); UI_QT_RECORDING_FOLDER holds the two together. */
+/* The folder a session records into (recording_folder.h). The names, the numbers and folder.json are those of the
+   window's recording store (src/ui/qt/recording_store.cpp); UI_QT_RECORDING_FOLDER holds the two together. */
 
 #include <dsd-neo/app_control/recording_folder.h>
 
@@ -15,7 +15,6 @@
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/platform.h>
@@ -35,9 +34,9 @@
 #include "stored_json.h"
 
 struct dsd_app_recording_hold {
-    /* As the caller spells it, and the same folder without links and "..", which tells it from this program's others. */
+    /* As the caller spells it, and which folder that was when it was taken, whatever it is called since. */
     std::string path;
-    std::string resolved;
+    dsd_file_object_t object = {};
     dsd_file_lock* lock = nullptr;
     dsd_app_recording_hold* next = nullptr;
 };
@@ -70,7 +69,7 @@ bool
 enter(dsd_app_recording_hold* hold) {
     const std::lock_guard<std::mutex> guard(g_holds_mutex);
     for (const dsd_app_recording_hold* other = g_holds; other != nullptr; other = other->next) {
-        if (other->resolved == hold->resolved) {
+        if (dsd_file_object_same(&other->object, &hold->object) == 1) {
             return false;
         }
     }
@@ -105,6 +104,8 @@ struct Outcome {
     dsd_app_recording_answer answer = DSD_APP_RECORDING_FAILED;
     int error = 0;
     std::string where;
+    /* The folder is held, or not there any more: the owner's next one may do. */
+    bool passed_over = false;
 };
 
 /* What @p error at @p where comes to, @p otherwise if it has no answer of its own. */
@@ -124,13 +125,34 @@ failed(int error, const std::string& where, dsd_app_recording_answer otherwise =
         case ELOOP: answer = DSD_APP_RECORDING_LINK; break;
         default: break;
     }
-    return {answer, error, where};
+    return {answer, error, where, false};
 }
 
-bool
-is_link(const std::string& path) {
+Outcome
+passed_over(int error, const std::string& where) {
+    Outcome out = failed(error, where);
+    out.passed_over = true;
+    return out;
+}
+
+/* Which folder is at @p path, no link to one: 0, or the errno. */
+int
+folder_at(const std::string& path, dsd_file_object_t* out) {
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
-    return dsd_path_type_nofollow(path.c_str(), &type) == 1 && type == DSD_PATH_TYPE_LINK;
+    if (dsd_path_type_nofollow(path.c_str(), &type) != 1) {
+        return errno;
+    }
+    if (type != DSD_PATH_TYPE_DIR) {
+        return type == DSD_PATH_TYPE_LINK ? ELOOP : ENOTDIR;
+    }
+    return dsd_path_object(path.c_str(), out) == 0 ? 0 : errno;
+}
+
+/* Whether @p path still leads to the folder @p object: somebody can move a folder and put another one in its place. */
+bool
+leads_to(const std::string& path, const dsd_file_object_t& object) {
+    dsd_file_object_t now = {};
+    return folder_at(path, &now) == 0 && dsd_file_object_same(&now, &object) == 1;
 }
 
 /* ---- Names, as recording_folder_base_name() makes them ---- */
@@ -174,14 +196,23 @@ explore() {
     return kExplore;
 }
 
-Owner
-owner_of(const char* kind, const char* uid, const char* name) {
-    const auto text = [](const char* given) { return dsd_session::from_c_text(given != nullptr ? given : ""); };
-    Owner owner = {text(kind), text(uid), text(name)};
-    if (owner.uid.empty() || (owner.kind != u"saved" && owner.kind != u"scan")) {
-        return {explore(), explore(), u"Explore"};
+/* @p bytes as text. False when they are no UTF-8 or begin with a mark that is dropped: others can give the same text. */
+bool
+decoded(const std::string& bytes, Text* out) {
+    *out = dsd_session::from_c_text(bytes);
+    return dsd_session::c_text(*out) == bytes;
+}
+
+/* False when @p uid counts and is no text. */
+bool
+owner_of(const char* kind, const char* uid, const char* name, Owner* out) {
+    const auto given = [](const char* text) { return std::string(text != nullptr ? text : ""); };
+    *out = {dsd_session::from_c_text(given(kind)), Text(), dsd_session::from_c_text(given(name))};
+    if (given(uid).empty() || (out->kind != u"saved" && out->kind != u"scan")) {
+        *out = {explore(), explore(), u"Explore"};
+        return true;
     }
-    return owner;
+    return decoded(given(uid), &out->uid);
 }
 
 std::string
@@ -235,18 +266,28 @@ marker_of(const std::string& folder) {
 
 enum class Put { Nothing, IfItGoes, Surely };
 
-/* Writes the owner's folder.json beside the one in @p folder, which shows that the folder takes files, and puts it in place
-   as @p put says. The answer is @p held unless something failed. */
+/* Writes the owner's folder.json beside the one in the folder of @p hold, which shows that it takes files, and puts it
+   in place as @p put says. The answer is @p held unless something failed, or the folder is not at its name any more. */
 Outcome
-write_marker(const std::string& folder, const Owner& owner, Put put, const Outcome& held) {
+write_marker(const dsd_app_recording_hold& hold, const Owner& owner, Put put, const Outcome& held) {
+    const std::string& folder = hold.path;
     Json text = object_json(
         {{u"kind", text_json(owner.kind)}, {u"name", text_json(owner.name)}, {u"uid", text_json(owner.uid)}});
     text.push_back('\n');
+    if (text.size() > kMostMarkerBytes) { /* nobody would read it */
+        if (put == Put::Surely) {
+            return failed(EFBIG, folder);
+        }
+        put = Put::Nothing;
+    }
     StagedFile staged(marker_path(folder), text);
+    if (!leads_to(folder, hold.object)) {
+        return passed_over(ENOENT, folder);
+    }
     if (staged.written()
         && (put == Put::Nothing || staged.replace(dsd_realtime_mono_ns() + kWaitNs) == StagedFile::Arrival::Yes
             || put == Put::IfItGoes)) {
-        return held;
+        return leads_to(folder, hold.object) ? held : passed_over(ENOENT, folder);
     }
     return failed(staged.cause(), folder);
 }
@@ -256,25 +297,99 @@ write_marker(const std::string& folder, const Owner& owner, Put put, const Outco
 /* Holds @p folder. Without a hold in @p out the answer says why. */
 Outcome
 take(const std::string& folder, std::uint64_t deadline_ns, Hold* out) {
-    char resolved[DSD_ENV_PATH_MAX];
-    if (dsd_path_canonical(folder.c_str(), resolved, sizeof resolved) != 0) {
-        const int error = errno;
-        return failed(error, folder);
+    if (folder.size() >= DSD_APP_RECORDING_PATH_MAX) {
+        return passed_over(ENAMETOOLONG, folder);
     }
-    Hold hold(new dsd_app_recording_hold{folder, resolved, nullptr, nullptr});
+    Hold hold(new dsd_app_recording_hold{folder, {}, nullptr, nullptr});
+    const int looked = folder_at(folder, &hold->object);
+    if (looked != 0) {
+        const bool gone = looked == ENOENT || looked == ENOTDIR || looked == ELOOP;
+        return gone ? passed_over(looked, folder) : failed(looked, folder);
+    }
     if (!enter(hold.get())) {
-        return {DSD_APP_RECORDING_BUSY, EBUSY, folder};
+        return {DSD_APP_RECORDING_BUSY, EBUSY, folder, true};
     }
     const std::string path = lock_path(folder);
     const dsd_file_lock_status status = dsd_file_lock_take(path.c_str(), 0, deadline_ns, &hold->lock);
     const int error = errno;
-    switch (status) {
-        case DSD_FILE_LOCK_OK: *out = std::move(hold); return {DSD_APP_RECORDING_LOCKED, 0, folder};
-        case DSD_FILE_LOCK_UNSUPPORTED: *out = std::move(hold); return {DSD_APP_RECORDING_UNLOCKED, error, folder};
-        case DSD_FILE_LOCK_BUSY: return {DSD_APP_RECORDING_BUSY, EBUSY, folder};
-        default: return failed(error, path, DSD_APP_RECORDING_LOCK_BROKEN);
+    if (status == DSD_FILE_LOCK_BUSY) {
+        return {DSD_APP_RECORDING_BUSY, EBUSY, folder, true};
     }
+    if (!leads_to(folder, hold->object)) {
+        return passed_over(ENOENT, folder);
+    }
+    if (status != DSD_FILE_LOCK_OK && status != DSD_FILE_LOCK_UNSUPPORTED) {
+        return failed(error, path, DSD_APP_RECORDING_LOCK_BROKEN);
+    }
+    *out = std::move(hold);
+    const bool locked = status == DSD_FILE_LOCK_OK;
+    return {locked ? DSD_APP_RECORDING_LOCKED : DSD_APP_RECORDING_UNLOCKED, locked ? 0 : error, folder, false};
 }
+
+/* A folder that is made for one start, and taken back at every way out before keep(). It allocates nothing once the
+   folder is there. */
+class NewFolder {
+  public:
+    NewFolder(const std::string& folder, Hold* hold) : m_folder(folder), m_lock(lock_path(folder)), m_hold(hold) {}
+
+    ~NewFolder() {
+        if (m_made) {
+            take_back();
+        }
+    }
+
+    NewFolder(const NewFolder&) = delete;
+    NewFolder& operator=(const NewFolder&) = delete;
+
+    /* 0, or the errno. */
+    int
+    make() {
+        m_made = dsd_mkdir(m_folder.c_str(), 0700) == 0;
+        const int error = m_made ? 0 : errno;
+        if (m_made) {
+            (void)folder_at(m_folder, &m_object);
+        }
+        return error;
+    }
+
+    void
+    keep() {
+        m_made = false;
+    }
+
+  private:
+    /* The lock file goes only while it is held here, or where locks do not work: another one can have it since the
+       folder was made. Windows removes no file that is open, so there it goes right after, and stays if somebody was
+       faster. */
+    void
+    take_back() {
+        dsd_file_lock* mine = nullptr;
+        bool removes = leads_to(m_folder, m_object);
+        if (removes && !*m_hold) {
+            const dsd_file_lock_status status = dsd_file_lock_take(m_lock.c_str(), 0, 0, &mine);
+            removes = status != DSD_FILE_LOCK_BUSY && (status != DSD_FILE_LOCK_FAILED || errno != ENOMEM);
+        }
+#if !DSD_PLATFORM_WIN_NATIVE
+        if (removes) {
+            (void)dsd_remove_file(m_lock.c_str());
+        }
+#endif
+        dsd_file_lock_release(mine);
+        m_hold->reset();
+#if DSD_PLATFORM_WIN_NATIVE
+        if (removes) {
+            (void)dsd_remove_file(m_lock.c_str());
+        }
+#endif
+        (void)dsd_rmdir(m_folder.c_str()); /* an empty one alone */
+    }
+
+    std::string m_folder;
+    std::string m_lock;
+    Hold* m_hold;
+    dsd_file_object_t m_object = {};
+    bool m_made = false;
+};
 
 struct Listing {
     /* A name with the text the window sorts it by. */
@@ -286,7 +401,10 @@ int
 list_one(const char* name, void* user) {
     auto* const listing = static_cast<Listing*>(user);
     try {
-        listing->names.emplace_back(dsd_session::from_c_text(name), name);
+        Text text;
+        if (decoded(name, &text)) { /* the window never sees any other */
+            listing->names.emplace_back(std::move(text), name);
+        }
     } catch (const std::bad_alloc&) {
         listing->memory = false; /* nothing may be thrown through the C function that lists */
         return 1;
@@ -344,21 +462,17 @@ find_folder(const std::string& root, const Listing& listing, const Owner& owner,
             continue;
         }
         *out = take(folder, 0, hold);
-        if (!*hold) {
-            if (out->answer == DSD_APP_RECORDING_BUSY || out->error == ENOENT || out->error == ENOTDIR) {
-                continue; /* held, or gone since it was listed */
-            }
+        if (*hold) {
+            const Marker now = marker_of(folder);
+            const bool renamed = owner.kind != explore() && !owner.name.empty() && now.name != owner.name;
+            /* It can have become somebody else's before it was held. An old name is no reason not to record. */
+            *out = now.uid != owner.uid ? passed_over(ENOENT, folder)
+                                        : write_marker(**hold, owner, renamed ? Put::IfItGoes : Put::Nothing, *out);
+        }
+        if (!out->passed_over) {
             return true;
         }
-        const Marker now = marker_of(folder);
-        if (now.uid != owner.uid) {
-            hold->reset(); /* it became somebody else's before it was held */
-            continue;
-        }
-        const bool renamed = owner.kind != explore() && !owner.name.empty() && now.name != owner.name;
-        /* An old name is no reason not to record. */
-        *out = write_marker(folder, owner, renamed ? Put::IfItGoes : Put::Nothing, *out);
-        return true;
+        hold->reset();
     }
     return false;
 }
@@ -369,31 +483,26 @@ make_folder(const std::string& root, const Owner& owner, Hold* hold) {
     const std::string base = root + "/" + base_name(owner);
     for (int number = 1; number <= kMostNumbers; ++number) {
         const std::string folder = number == 1 ? base : base + " " + std::to_string(number);
-        if (folder.size() >= DSD_APP_RECORDING_PATH_MAX) {
-            return failed(ENAMETOOLONG, folder);
-        }
-        if (dsd_mkdir(folder.c_str(), 0700) != 0) {
-            const int error = errno;
-            if (error != EEXIST) {
-                return failed(error, folder);
-            }
-            if (is_link(folder)) {
+        NewFolder made(folder, hold);
+        const int error = made.make();
+        if (error == EEXIST) {
+            dsd_file_object_t there = {};
+            if (folder_at(folder, &there) == ELOOP) {
                 return failed(ELOOP, folder);
             }
             continue;
         }
+        if (error != 0) {
+            return failed(error, folder);
+        }
         Outcome out = take(folder, dsd_realtime_mono_ns() + kWaitNs, hold);
         if (*hold) {
-            out = write_marker(folder, owner, Put::Surely, out);
+            out = write_marker(**hold, owner, Put::Surely, out);
         } else if (out.answer == DSD_APP_RECORDING_BUSY) {
-            out.answer = DSD_APP_RECORDING_FAILED; /* somebody only has the new file open */
+            out.answer = DSD_APP_RECORDING_FAILED; /* somebody was faster, or only has the new file open */
         }
-        if (out.answer > DSD_APP_RECORDING_UNLOCKED) {
-            hold->reset(); /* first: Windows removes no file that is open */
-            if (dsd_path_exists_nofollow(marker_path(folder).c_str()) == 0) {
-                (void)dsd_remove_file(lock_path(folder).c_str());
-                (void)dsd_rmdir(folder.c_str());
-            } /* else others may have found it by now, and one of them may hold it */
+        if (out.answer <= DSD_APP_RECORDING_UNLOCKED) {
+            made.keep();
         }
         return out;
     }
@@ -409,9 +518,10 @@ search(const std::string& root, const Owner& owner, Hold* hold) {
         error = error == 0 ? list_root(root, &listing) : error;
     }
     if (error != 0) {
-        return failed(error == ENOENT && is_link(root) ? ELOOP : error, root);
+        dsd_file_object_t there = {};
+        return failed(error == ENOENT && folder_at(root, &there) == ELOOP ? ELOOP : error, root);
     }
-    Outcome out = {DSD_APP_RECORDING_FAILED, 0, root};
+    Outcome out = {DSD_APP_RECORDING_FAILED, 0, root, false};
     return find_folder(root, listing, owner, &out, hold) ? out : make_folder(root, owner, hold);
 }
 
@@ -429,7 +539,7 @@ without_end(const char* path) {
 template <typename Work>
 dsd_app_recording_answer
 answer_to(const Work& work, dsd_app_recording_hold** hold) {
-    Outcome out = {DSD_APP_RECORDING_FAILED, ENOMEM, std::string()};
+    Outcome out = {DSD_APP_RECORDING_FAILED, ENOMEM, std::string(), false};
     {
         Hold got;
         try {
@@ -481,7 +591,10 @@ dsd_app_recording_folder(const char* root, const char* kind, const char* uid, co
     }
     return dsd_library::answer_to(
         [=](dsd_library::Hold* got) {
-            return dsd_library::search(dsd_library::without_end(root), dsd_library::owner_of(kind, uid, name), got);
+            dsd_library::Owner owner;
+            return dsd_library::owner_of(kind, uid, name, &owner)
+                       ? dsd_library::search(dsd_library::without_end(root), owner, got)
+                       : dsd_library::failed(EINVAL, "a uid that is no UTF-8");
         },
         hold);
 }
@@ -496,11 +609,7 @@ dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold)
         return DSD_APP_RECORDING_FAILED;
     }
     const dsd_app_recording_answer answer = dsd_library::answer_to(
-        [folder](dsd_library::Hold* got) {
-            const std::string path = dsd_library::without_end(folder);
-            return dsd_library::is_link(path) ? dsd_library::failed(ELOOP, path) : dsd_library::take(path, 0, got);
-        },
-        hold);
+        [folder](dsd_library::Hold* got) { return dsd_library::take(dsd_library::without_end(folder), 0, got); }, hold);
     if (answer == DSD_APP_RECORDING_UNLOCKED) {
         dsd_app_recording_hold_release(hold);
     }
