@@ -1747,6 +1747,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_list
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST
+  dsd-neo/app_control/import_list.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_list_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST_CXX
+  dsd-neo/app_control/import_list.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_import_record
   HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD
   dsd-neo/runtime/import_record.h
@@ -5474,6 +5486,66 @@ foreach(
     )
     set_tests_properties(
         APP_CONTROL_RECORDING_FOLDER_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# All imports with their records, beside another real program. import_list.c is compiled with the looks at files and
+# folders taken through the test, managed_share.c with the lock between the programs. One case per process, as above.
+add_executable(
+    dsd-neo_test_app_control_import_list
+    ui/test_app_control_import_list.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
+    ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_import_list
+    PRIVATE
+        dsd_file_lock_take=test_lock_take
+        dsd_dir_list_all=test_dir_list_all
+        dsd_path_file_mark=test_path_file_mark
+        dsd_fopen_existing_regular_file=test_fopen_existing_regular_file
+)
+target_link_libraries(
+    dsd-neo_test_app_control_import_list
+    PRIVATE dsd-neo_core dsd-neo_runtime dsd-neo_platform dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        outcomes
+        untold
+        empty
+        cannot_list
+        strange_name
+        found
+        links
+        literal
+        bundles
+        gone
+        gone_beside
+        gone_in_use
+        gone_bundle
+        locked
+        decoding
+        unshared
+        no_locks
+        replaced_beside
+        put
+        put_bundle
+        take_away
+        times
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME APP_CONTROL_IMPORT_LIST_${_case_upper}
+        COMMAND dsd-neo_test_app_control_import_list ${_case}
+    )
+    set_tests_properties(
+        APP_CONTROL_IMPORT_LIST_${_case_upper}
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()

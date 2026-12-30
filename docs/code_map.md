@@ -10681,7 +10681,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `imports/bundles/<id>/<rev>`, and nowhere else. All paths are made anew from the name below the config folder, and
     each folder on the way is looked at when an import is added and right before its moves: a link there is refused. No
     two entries of a change may be in one another's place. A record names the `<id>`; one that replaces another has to
-    keep it, which is not checked here.
+    keep it, which `dsd_app_import_put_record()` (below) checks, not this.
   - Order: `dsd_app_import_put()` writes and syncs in the change's folder; the commit makes a second name (a copy on
     Windows and where there are no hard links) of what is replaced, takes the lock between the programs, compares
     everything, the bundle too, with what the caller saw, and then goes import by import with the mutex: a look at all
@@ -10705,6 +10705,24 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     reading it.
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is
     undone), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE[_CXX]`.
+  `include/dsd-neo/app_control/import_list.h` and `src/app_control/import_list.c` list the imports of the programs that
+  share their files. **Nothing calls it yet.** An import is found by its record (`<dsd-neo/runtime/import_record.h>`),
+  in `imports` and in the real folders of `imports/bundles`, under the shared lock and never on the thread that decodes.
+  - Four outcomes (`dsd_app_import_state`). The record is told by its own open, the file by one look: only ENOENT or
+    ENOTDIR says that one is not there. A record without a known kind, one that cannot be opened, one beside a link, a
+    folder or something that cannot be looked at, and one in a bundle that it does not name are UNREADABLE: shown, never
+    replaced, and removed only when the user asks.
+  - A folder that cannot be listed, also half way through, fails the whole list; nobody may clear or save anything then.
+    An empty list needs a config folder that is there and `imports` that is certainly not.
+  - A record whose file is gone (FILE_GONE, so it was understood) is taken away by whoever lists next, through a change
+    with the lock held, tried once. That is what keeps it from describing a file somebody puts there later. Until then
+    it takes no name: a new import goes over it with a record of its own. A file that somebody puts there by hand before
+    any program has listed cannot be told from an edit of the old one, and is taken for it. A record whose bundle is
+    there stays for the library's removal, which knows who names a file in the bundle.
+  - `dsd_app_import_put_record()` and `dsd_app_import_take_away_entry()` are the change's two functions with a record in
+    place of a text. They hold what the change leaves to its caller: a replacement keeps the `<id>` of its bundle, a
+    bundle goes with its import, and an import is put only where the list finds it.
+  - Tests: `APP_CONTROL_IMPORT_LIST_*` (two real programs), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST[_CXX]`.
 
   `include/dsd-neo/app_control/crc_policy_view.h` and `src/app_control/crc_policy_view.c` report Relaxed CRC (`-F`) as
   one setting: `dsd_app_crc_policy_view()` gives the configured value (`dsd_scan_mode_configured_relaxed_crc()`: the

@@ -38,6 +38,7 @@ target_sources(
         iq_capture_check.c # Issue #940
         import_change.c
         import_files.c
+        import_list.c
         menu_services.c
         next_start_check.c
         notification_status.c

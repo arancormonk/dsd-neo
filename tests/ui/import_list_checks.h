@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* What the two sources of APP_CONTROL_IMPORT_LIST_* share: a config folder with imports in it, and a second program. */
+#ifndef DSD_NEO_TESTS_UI_IMPORT_LIST_CHECKS_H
+#define DSD_NEO_TESTS_UI_IMPORT_LIST_CHECKS_H
+
+#include <dsd-neo/app_control/import_change.h>
+#include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/runtime/import_record.h>
+
+#define RECORD_SYSTEM "kind = group\nsid = 7\nsite_ids = 1\n"
+#define RECORD_OWN    "kind = src\nsid = 0\n"
+
+/** The path of @p name, written with '/', in the config folder; good for the next 63 calls. */
+const char* here(const char* name);
+/** The path of @p name in the folder around it. */
+const char* beside(const char* name);
+void put_file(const char* path, const char* text);
+int file_is(const char* path, const char* text);
+int is_there(const char* path);
+void make_folder(const char* path);
+/** Writes the import @p name of the config folder: its file and its record, each unless NULL. */
+void put_import(const char* name, const char* text, const char* record);
+void remove_import(const char* name);
+/** dsd_managed_share() as the terminal program, with a slot. */
+void share(void);
+
+/** Reads the list, which works. */
+dsd_app_import_list listed(void);
+/** The entry of @p name among those that are shown; NULL for none. */
+const dsd_app_import_entry* entry_of(const dsd_app_import_list* list, const char* name);
+/** The state of @p name alone. */
+dsd_app_import_state state_of(const char* name);
+/** The record that @p text is. */
+dsd_import_record record_from(const char* text);
+/** Puts @p wanted in at @p path in a change of its own, over @p there. */
+dsd_app_import_outcome put_alone(const char* path, const dsd_app_import_entry* there, const char* text,
+                                 const dsd_import_record* record, const char* revision);
+
+#endif /* DSD_NEO_TESTS_UI_IMPORT_LIST_CHECKS_H */
