@@ -17,6 +17,7 @@
 
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/file_compat.h"
+#include "test_env.h"
 #include "test_support.h"
 
 static int
@@ -228,9 +229,39 @@ test_open_failure_paths(void) {
     return rc;
 }
 
+/* A name in use is compared as it is written and as a reader opens it, which fills in its variables. */
+static int
+test_names_file(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    char named[DSD_TEST_PATH_MAX + 32];
+    if (dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_path_names") == NULL
+        || dsd_test_path_join(path, sizeof path, dir, "Metro$DSD_NEO_TEST_UNSET group.csv") != 0) {
+        return 1;
+    }
+    FILE* fp = dsd_fopen_private(path, "wb");
+    int rc = fp == NULL || fclose(fp) != 0;
+    rc |= dsd_test_unsetenv("DSD_NEO_TEST_UNSET") != 0;
+    /* A list saved under a name with a "$" in it, spelled another way. */
+    DSD_SNPRINTF(named, sizeof named, "%s/./Metro$DSD_NEO_TEST_UNSET group.csv", dir);
+    rc |= dsd_path_user_names_file(named, path) != 1;
+    rc |= dsd_test_setenv("DSD_NEO_TEST_NAMED", path, 1) != 0;
+    rc |= dsd_path_user_names_file("$DSD_NEO_TEST_NAMED", path) != 1;
+    rc |= dsd_path_user_names_file(dir, path) != 0;
+    rc |= dsd_path_user_names_file("", path) != 0 || dsd_path_user_names_file(NULL, path) != 0;
+    (void)dsd_test_unsetenv("DSD_NEO_TEST_NAMED");
+    (void)remove(path);
+    (void)dsd_test_rmdir(dir);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "names file: a name in use was not told\n");
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_names_file();
     rc |= test_expand_and_absolute_guards();
     rc |= test_relative_resolution();
     rc |= test_open_regular_file_paths();

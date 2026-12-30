@@ -41,6 +41,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
@@ -363,6 +364,36 @@ dsd_app_command_set_rr_apply(const dsd_app_rr_apply_payload* payload) {
     g_rr_apply_posts++;
     g_rr_apply_payload = *payload;
     return 1;
+}
+
+/* The deletion the browser asked for: the queue takes it or not, and the test plays the decoder's thread. */
+static int g_delete_posts;
+static int g_delete_refused_by_queue;
+static dsd_app_import_delete_payload g_delete_payload;
+static dsd_app_import_delete_result g_delete_result;
+
+int
+dsd_app_command_import_delete(const dsd_app_import_delete_payload* payload) {
+    if (g_delete_refused_by_queue) {
+        return -1; /* DSD_APP_COMMAND_SUBMIT_REJECTED */
+    }
+    g_delete_posts++;
+    g_delete_payload = *payload;
+    return 1;
+}
+
+int
+dsd_app_import_delete_result_get(dsd_app_import_delete_result* out) {
+    *out = g_delete_result;
+    return out->code != 0;
+}
+
+/* The sources of the panel and the menu are built to read this for dsd_realtime_mono_ms() (tests/CMakeLists.txt). */
+static uint64_t g_now_ms = 1000U;
+
+uint64_t
+panel_test_mono_ms(void) {
+    return g_now_ms;
 }
 
 int
@@ -939,9 +970,36 @@ is_there(const char* path) {
 
 static const char* g_gone_meanwhile; /* a file another program deletes once the browser is open */
 
-/* Delete the one system there is, over the group list and the channel map given here, once @p stuck will not go. */
+/* A frame of the panel, which looks for an answer. */
 static void
-delete_with(const char* group, const char* chan, const char* stuck, const char* also_stuck, const char* want) {
+panel_frame(void) {
+    rr_panel_tick(&g_frame_opts, &g_frame_state);
+}
+
+static void
+expect_status(const char* want) {
+    if (strcmp(g_status, want) != 0) {
+        DSD_FPRINTF(stderr, "delete: got \"%s\" want \"%s\"\n", g_status, want);
+        assert(0);
+    }
+}
+
+/* What the decoder's thread does with the request, once the browser and all it held are gone. The answer has its
+   sentence: whatever the decoder's own message says by then, the browser shows this one. */
+static void
+decoder_deletes(void) {
+    char text[DSD_APP_IMPORT_DELETE_TEXT_MAX];
+    const int rc = dsd_app_import_delete(&g_delete_payload, text, sizeof text);
+    g_status[0] = '\0';
+    DSD_SNPRINTF(g_delete_result.text, sizeof g_delete_result.text, "%s", text);
+    g_delete_result.request = g_delete_payload.request;
+    g_delete_result.code = rc == 0 ? DSD_APP_IMPORT_DELETE_DONE : DSD_APP_IMPORT_DELETE_REFUSED;
+    panel_frame();
+}
+
+/* Store the system "Sys", both halves. */
+static void
+store_sys(const char* group, const char* chan) {
     static const char* const kinds[2] = {"group", "chan"};
     const char* const paths[2] = {group, chan};
     for (int i = 0; i < 2; i++) {
@@ -954,6 +1012,21 @@ delete_with(const char* group, const char* chan, const char* stuck, const char* 
         p.imported_at = 1755500000LL;
         assert(dsd_rr_provenance_write(paths[i], &p) == 0);
     }
+}
+
+/* Answer the question of open_level(3) with "Delete permanently". */
+static void
+confirm_delete(void) {
+    g_status[0] = '\0';
+    assert(ui_chooser_handle_key(KEY_DOWN) == 1);
+    assert(ui_chooser_handle_key('\n') == 1);
+    expect_gone();
+}
+
+/* Delete the one system there is, over the group list and the channel map given here, once @p stuck will not go. */
+static void
+delete_with(const char* group, const char* chan, const char* stuck, const char* also_stuck, const char* want) {
+    store_sys(group, chan);
     open_level(3);
     if (stuck != NULL) {
         make_unremovable(stuck);
@@ -964,14 +1037,10 @@ delete_with(const char* group, const char* chan, const char* stuck, const char* 
     if (g_gone_meanwhile != NULL) {
         assert(remove(g_gone_meanwhile) == 0);
     }
-    g_status[0] = '\0';
-    assert(ui_chooser_handle_key(KEY_DOWN) == 1); /* "Delete permanently" */
-    assert(ui_chooser_handle_key('\n') == 1);
-    expect_gone();
-    if (strcmp(g_status, want) != 0) {
-        DSD_FPRINTF(stderr, "delete: got \"%s\" want \"%s\"\n", g_status, want);
-        assert(0);
-    }
+    confirm_delete();
+    expect_status("Deleting Sys...");
+    decoder_deletes();
+    expect_status(want);
 }
 
 /* Deleting an import says which of its files stayed, and a list that stayed keeps the sidecar that lists it. */
@@ -989,40 +1058,146 @@ test_delete_says_what_stayed(void) {
     delete_with(group, chan, NULL, NULL, "Deleted Sys (2 files).");
     assert(!is_there(group) && !is_there(group_side) && !is_there(chan) && !is_there(chan_side));
 
-    delete_with(group, chan, group, NULL, "Deleted Sys (1 file); still there: group.csv.");
-    assert(is_there(group_side) && !is_there(chan) && !is_there(chan_side));
+    /* What is no file any more is nothing of the import, and then the rest stays too (APP_CONTROL_IMPORT_FILES has
+       every case). */
+    delete_with(group, chan, group, NULL, "Sys changed since it was listed, so nothing was deleted.");
+    assert(is_there(group_side) && is_there(chan) && is_there(chan_side));
     clear_unremovable(group);
-    assert(remove(group_side) == 0);
+    assert(remove(group_side) == 0 && remove(chan) == 0 && remove(chan_side) == 0);
 
-    delete_with(group, chan, chan, NULL, "Deleted Sys (1 file); still there: chan.csv.");
-    assert(is_there(chan_side) && !is_there(group) && !is_there(group_side));
-    clear_unremovable(chan);
-    assert(remove(chan_side) == 0);
-
-    delete_with(group, chan, group, chan, "Could not delete Sys; still there: group.csv, chan.csv.");
-    assert(is_there(group_side) && is_there(chan_side));
-    clear_unremovable(group);
-    clear_unremovable(chan);
-    assert(remove(group_side) == 0 && remove(chan_side) == 0);
-
-    delete_with(group, chan, chan_side, NULL, "Deleted Sys (2 files); still there: chan.csv.rr.");
-    assert(!is_there(group) && !is_there(group_side) && !is_there(chan));
-    clear_unremovable(chan_side);
-
-    delete_with(group, chan, group_side, chan_side, "Deleted Sys (2 files); still there: group.csv.rr, chan.csv.rr.");
-    clear_unremovable(group_side);
-    clear_unremovable(chan_side);
-
-    delete_with(group, chan, group, chan_side, "Deleted Sys (1 file); still there: group.csv, chan.csv.rr.");
-    clear_unremovable(group);
-    clear_unremovable(chan_side);
-    assert(remove(group_side) == 0);
-
-    /* The channel map went by another hand; its sidecar will not. Only the group list was deleted. */
+    /* The channel map went by another hand. Only the group list was deleted. */
     g_gone_meanwhile = chan;
-    delete_with(group, chan, chan_side, NULL, "Deleted Sys (1 file); still there: chan.csv.rr.");
+    delete_with(group, chan, NULL, NULL, "Deleted Sys (1 file).");
     g_gone_meanwhile = NULL;
-    clear_unremovable(chan_side);
+    assert(!is_there(group) && !is_there(group_side) && !is_there(chan_side));
+}
+
+/* The files are the ones of the list the user chose from, not of the moment the question was asked. */
+static void
+test_delete_is_about_the_listed_files(void) {
+    char group[DSD_TEST_PATH_MAX];
+    char chan[DSD_TEST_PATH_MAX];
+    char made[DSD_TEST_PATH_MAX + 8];
+    assert(dsd_test_path_join(group, sizeof group, g_imports, "Sys group.csv") == 0);
+    assert(dsd_test_path_join(chan, sizeof chan, g_imports, "Sys chan.csv") == 0);
+    store_sys(group, chan);
+    open_level(1);
+    DSD_SNPRINTF(made, sizeof made, "%s.new", group);
+    write_text(made, "9,A,Another list\n8,A,Of somebody else\n");
+    assert(dsd_replace_file_with_temp(made, group) == 0);
+    assert(ui_chooser_handle_key('\n') == 1); /* the system, its Delete, and the confirmation */
+    assert(ui_chooser_handle_key(KEY_END) == 1 && ui_chooser_handle_key('\n') == 1);
+    confirm_delete();
+    decoder_deletes();
+    expect_status("Sys changed since it was listed, so nothing was deleted.");
+    assert(is_there(group) && is_there(chan));
+    remove_import(group);
+    remove_import(chan);
+}
+
+/* The browser asks and goes on: it deletes nothing itself, waits for nobody, and says what became of the request. */
+static void
+test_delete_waits_for_the_decoder(void) {
+    char group[DSD_TEST_PATH_MAX];
+    char chan[DSD_TEST_PATH_MAX];
+    assert(dsd_test_path_join(group, sizeof group, g_imports, "Sys group.csv") == 0);
+    assert(dsd_test_path_join(chan, sizeof chan, g_imports, "Sys chan.csv") == 0);
+    store_sys(group, chan);
+
+    /* A full queue, or a session that begins or ends. */
+    g_delete_posts = 0;
+    g_delete_refused_by_queue = 1;
+    open_level(3);
+    confirm_delete();
+    expect_status("The decoder is not accepting commands; nothing was deleted.");
+    g_delete_refused_by_queue = 0;
+    assert(g_delete_posts == 0 && is_there(group) && is_there(chan));
+
+    /* No answer: the files stay, the panel goes on, and says so once. */
+    open_level(3);
+    confirm_delete();
+    expect_status("Deleting Sys...");
+    assert(g_delete_posts == 1);
+    assert(strcmp(g_delete_payload.group.path, group) == 0 && strcmp(g_delete_payload.chan.path, chan) == 0);
+    g_status[0] = '\0';
+    panel_frame();
+    g_now_ms += 2999U;
+    panel_frame();
+    expect_status("");
+    g_now_ms += 1U;
+    panel_frame();
+    expect_status("Deleting Sys is pending: the decoder has not answered yet.");
+    g_status[0] = '\0';
+    panel_frame();
+    expect_status("");
+    assert(is_there(group) && is_there(chan));
+
+    /* Asked again meanwhile: the one request is enough. */
+    open_level(3);
+    confirm_delete();
+    expect_status("Deleting Sys is pending: the decoder has not answered yet.");
+    assert(g_delete_posts == 1);
+
+    /* The answer to another request is not this one's. */
+    g_status[0] = '\0';
+    g_delete_result.request = g_delete_payload.request + 1U;
+    g_delete_result.code = DSD_APP_IMPORT_DELETE_CANCELLED;
+    DSD_SNPRINTF(g_delete_result.text, sizeof g_delete_result.text, "%s",
+                 "The decoder dropped the request; Sys was not deleted.");
+    panel_frame();
+    expect_status("");
+    g_delete_result.request = g_delete_payload.request;
+    panel_frame();
+    expect_status("The decoder dropped the request; Sys was not deleted.");
+    assert(is_there(group) && is_there(chan));
+
+    /* And the next request is a new one. An import of the same name made before the decoder came to it stays. */
+    const uint32_t before = g_delete_payload.request;
+    open_level(3);
+    confirm_delete();
+    assert(g_delete_posts == 2 && g_delete_payload.request != before);
+    char made[DSD_TEST_PATH_MAX + 8];
+    DSD_SNPRINTF(made, sizeof made, "%s.new", chan);
+    write_text(made, "1,852012500\n2,852025000\n");
+    assert(dsd_replace_file_with_temp(made, chan) == 0);
+    decoder_deletes();
+    expect_status("Sys changed since it was listed, so nothing was deleted.");
+    assert(is_there(group) && is_there(chan));
+
+    open_level(3);
+    confirm_delete();
+    decoder_deletes();
+    expect_status("Deleted Sys (2 files).");
+    assert(!is_there(group) && !is_there(chan));
+}
+
+/* Whether @p text, after "Status: ", is drawn whole on two rows of @p width columns. */
+static int
+fits_two_rows(const char* text, int width) {
+    char line[256];
+    UiTextSlice rows[2];
+    size_t consumed = 0;
+    DSD_SNPRINTF(line, sizeof line, "Status: %s", text);
+    (void)ui_text_wrap(line, width, 2, rows, &consumed);
+    return consumed == strlen(line);
+}
+
+/* The longest sentences with a name as long as they take: in the menu at its narrowest, 45 columns, and the panel's,
+   58. */
+static void
+test_the_long_sentences_fit(void) {
+    assert(fits_two_rows("This session uses Metro Public Safet. Choose another system first, then delete it.", 45));
+    assert(fits_two_rows("Deleting Metro Public Safet is pending: the decoder has not answered yet.", 45));
+    assert(fits_two_rows("The decoder dropped the request; Metro Public Safet was not deleted.", 45));
+    assert(fits_two_rows("The decoder is not accepting commands; nothing was deleted.", 45));
+    assert(fits_two_rows(
+        "Imported Metro Public Safet. Its earlier talkgroup list is kept: RadioReference has no usable one "
+        "now.",
+        58));
+    assert(
+        fits_two_rows("Imported Metro Public Safet. Its earlier channel map is kept: RadioReference has no usable one "
+                      "now.",
+                      58));
 }
 
 /* One scratch directory for the process: the config path is resolved once. */
@@ -1095,6 +1270,9 @@ main(void) {
 
     with_one_import(test_browser_and_exit);
     test_delete_says_what_stayed();
+    test_delete_is_about_the_listed_files();
+    test_delete_waits_for_the_decoder();
+    test_the_long_sentences_fit();
     browser_teardown();
 
     printf("UI_RR_PANEL_KEYS: OK\n");

@@ -572,8 +572,15 @@ Selecting a system offers three actions:
   account, like an import.
 - **Delete imported files** removes that import's CSVs and their sidecars from disk after a confirmation
   that names the system *and* the site, since several rows can share a system name.
-  A running session that already loaded a deleted file keeps decoding its in-memory copy; a saved config
-  that references the deleted path will fail to load it on the next launch.
+  An import the running session uses is not deleted: "This session uses `<system>`. Choose another system first, then
+  delete it." It counts as used when either file is the group list or channel map in force, the group list a scan row's
+  own stands in for, or one of any trunk-scan target or `-Y` row, on air or not; neither file goes then. The decoder
+  decides and deletes, after what was asked of it before, so the message can take a moment, and comes when you open the
+  menu again if you closed it; "Deleting `<system>` is pending" says that there is no answer yet, and nothing is deleted
+  until then. When one of the files is not the one that was listed any more, all of them stay (an edit of the same
+  length within one tick of the file system's clock is missed). A file given with a variable in its path
+  (`-G '$LISTS/x.csv'`) is told by what the variable says now: one changed while the session runs is not followed. A
+  saved config that references a deleted path will fail to load it on the next launch.
   A CSV that cannot be deleted keeps its sidecar, so the system stays in the browser and can be deleted again; the
   status line says which files are still there. The log has their paths.
 
@@ -625,25 +632,42 @@ in place, so any config that references the path stays valid; importing a *diffe
 pair beside it, which is how one statewide system ends up stored once per county. A conventional import
 of several repeaters is named `<N> repeaters` rather than for a place. An import that includes a site with no
 RadioReference ID is never taken as a re-import of a file already there (another repeater with no ID would
-record the same sites), so it gets a name of its own. A channel map that records more sites than a refresh
+record the same sites), so it gets a name of its own.
+
+RadioReference can have nothing usable any more for one half of a site you imported before: an EDACS system with no
+channel numbers now, for one. The file of the earlier import is then kept beside the new one, for the session as in the
+browser, and the status line says so: "Imported `<system>`. Its earlier channel map is kept: RadioReference has no
+usable one now." (or "talkgroup list"). That file is not changed; its sidecar takes over how the system is started. It
+has to be of the same system, sites and protocol and still load, and a conventional list keeps none, since its channel
+map is the list itself. A stored half that cannot be kept stays under its name, and the new import takes another one, so
+that the browser does not load the two together. When RadioReference has neither half, nothing stored changes and the
+session gets no file.
+
+A channel map that records more sites than a refresh
 can match (341) is refused a refresh rather than rebuilt from part of them.
 
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
 out of the name. Anything else already holding a candidate name — another system, or a file of your own
-— pushes the import onto ` (2)`, ` (3)` and so on, up to nine tries before it refuses; both halves of one
-import always share a name. A file with no readable sidecar is treated as yours and is never
+— pushes the import onto ` (2)`, ` (3)` and so on, up to ` (9999)` before it refuses; both halves of one
+import always share a name. The same site again replaces its own files whatever their number, also when a lower one is
+free by now. A file with no readable sidecar is treated as yours and is never
 overwritten.
 
 An import's files are put in place together. If one of them cannot be written, the others are put back as they were, so
 a re-import that fails leaves the files you had, your edits included. A symbolic link in place of a stored file is not
-replaced: the import says the files could not be written.
+replaced: the import says the files could not be written. Each sidecar goes in before its CSV, so a dsd-neo that is
+killed in the middle of an import leaves every CSV listed, and importing again uses the same names.
 
 Putting back touches only what the import itself wrote. A file that something else changed or replaced in that moment (an
 editor, another program) is left as it is, and what the path held before stays beside it, under the same name with
 `.bak.1` (or another number) or `.tmp.` and six characters at its end. The import then names both: "The import files could not
 be written. `<file>` was not put back: what it held before is in `<kept file>`." Compare the two, keep the one you want
-under the CSV's name, and delete the other. The log has the full paths; the terminal UI shows it when it closes. A stored
-file that changes while an import is about to replace it stops the import too: it stays, and the others are put back.
+under the CSV's name, and delete the other. The sidecar goes with the file it describes: a CSV that something else
+changed is yours from then on, in no list and never overwritten, and the stored file's sidecar stays beside it
+(`<file>.rr.bak.1`); give it the name `<file>.rr` again when you keep the stored file. The log has the full paths; the
+terminal UI shows it when it closes. A stored file that changes while an import is about to replace it stops the import
+too: it stays, and the others are put back. A change is told by the file's size and time, so one of the same length
+within one tick of the file system's clock is missed.
 
 On a network folder a file can be replaced and the system still report a failure. When nothing shows which it was, an
 import, a refresh and the app say that the file "may or may not have been replaced" and name what to look at.

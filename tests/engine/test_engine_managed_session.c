@@ -43,6 +43,7 @@
 #include "managed_folder.h"
 #include "managed_host.h"
 #include "second_process.h"
+#include "test_env.h"
 #include "test_support.h"
 
 #ifdef __linux__
@@ -81,8 +82,8 @@ install_pair(const char* group, const char* chan) {
         DSD_SNPRINTF(prov[i].kind, sizeof prov[i].kind, "%s", i == 0 ? "group" : "chan");
     }
     const char* paths[2] = {in_dir("imports" SEP "site group.csv"), in_dir("imports" SEP "site chan.csv")};
-    const dsd_app_import_file files[2] = {{paths[0], group, strlen(group), &prov[0]},
-                                          {paths[1], chan, strlen(chan), &prov[1]}};
+    const dsd_app_import_file files[2] = {{paths[0], group, strlen(group), &prov[0], NULL},
+                                          {paths[1], chan, strlen(chan), &prov[1], NULL}};
     dsd_app_import_left left;
     return dsd_app_import_install(files, 2U, &left);
 }
@@ -262,6 +263,25 @@ command(const char* name, int id, const char* path) {
     dsd_runtime_pump_controls(g_opts, g_state);
 }
 
+/* The browser asks to delete the import whose list or map is @p path: refused, whoever of the scan uses it. */
+static void
+expect_not_deleted(const char* path) {
+    static dsd_app_import_delete_payload request;
+    dsd_app_import_delete_result result;
+    DSD_MEMSET(&request, 0, sizeof request);
+    DSD_SNPRINTF(request.name, sizeof request.name, "%s", "Site");
+    DSD_SNPRINTF(request.group.path, sizeof request.group.path, "%s", path);
+    request.request = 7U;
+    assert(dsd_app_command_import_delete(&request) == DSD_APP_COMMAND_SUBMIT_QUEUED);
+    dsd_runtime_pump_controls(g_opts, g_state);
+    assert(dsd_app_import_delete_result_get(&result) == 1 && result.code == DSD_APP_IMPORT_DELETE_REFUSED);
+    if (strcmp(result.text, "This session uses Site. Choose another system first, then delete it.") != 0
+        || dsd_path_exists_nofollow(path) != 1) {
+        DSD_FPRINTF(stderr, "%s: \"%s\"\n", path, result.text);
+        assert(0);
+    }
+}
+
 /* Every managed file a run opens is on its lease once that was narrowed: the ones the options name, the rows of scan
    targets and of a parked list, the files those name, and what commands bring. On Linux the opens are what the system
    saw. */
@@ -285,9 +305,14 @@ case_every_file(void) {
     put(in_dir("imports" SEP "map.csv"), "tg,keyid\n123,10\n");
     put(in_dir("imports" SEP "plan.csv"), "iden,base_hz,spacing_hz,type,tx_offset_hz,bandwidth_hz,wacn,sysid\n"
                                           "0,851006250,6250,1,-45000000,12500,,\n");
+    /* Filled in once when the target list is read, and once more when the map is: both have a variable. */
+    char map[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(map, sizeof map, "%s", in_dir("imports" SEP "$DSD_NEO_TEST_MAP_NAME.csv"));
+    assert(dsd_test_setenv("DSD_NEO_TEST_MAP", map, 1) == 0
+           && dsd_test_setenv("DSD_NEO_TEST_MAP_NAME", "chans", 1) == 0);
     put(in_dir("imports" SEP "targets.csv"),
         "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,keys_hex_csv,options,p25_bandplan_csv\n"
-        "one,dmr-trunk,451000000,chans.csv,250,1200,,keys.csv,,\n"
+        "one,dmr-trunk,451000000,$DSD_NEO_TEST_MAP,250,1200,,keys.csv,,\n"
         "two,p25-trunk,851000000,,250,1200,,,-G \"row group.csv\" --key-profile-ref prof_1,plan.csv\n"
         "three,dmr-conventional,452000000,,250,1200,,,--dmr-tg-key-csv map.csv,\n");
     put(in_dir("imports" SEP "parked.csv"),
@@ -351,6 +376,10 @@ case_every_file(void) {
     }
     assert(opened >= 13);
 #endif
+    expect_not_deleted(in_dir("imports" SEP "new group.csv"));    /* the list in force */
+    expect_not_deleted(in_dir("imports" SEP "chans.csv"));        /* the target's on air */
+    expect_not_deleted(in_dir("imports" SEP "row group.csv"));    /* another target's */
+    expect_not_deleted(in_dir("imports" SEP "parked group.csv")); /* of a target list that is switched off */
     dsd_app_frontend_runtime_stop();
     dsd_engine_cleanup(g_opts, g_state);
     assert(lease_is(1, ""));

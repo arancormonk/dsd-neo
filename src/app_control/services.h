@@ -364,6 +364,12 @@ int svc_import_group_list(dsd_opts* opts, dsd_state* state, const char* path, sv
 int svc_load_group_list(const dsd_opts* opts, const char* path, dsd_tg_policy_store** out,
                         svc_group_list_result* result);
 void svc_install_group_list(dsd_opts* opts, dsd_state* state, const char* path, dsd_tg_policy_store* loaded);
+/**
+ * @brief Whether the session uses the CSV @p path as a group list or a channel map: the list and the map in force, the
+ * global list while a scan row's or target's own is, and those of every -Y row and trunk-scan target, on air or not,
+ * paused or not. A path spelled in another way, a link and "~" are the same file. "" is none. Decoder thread.
+ */
+int svc_session_uses_file(const dsd_opts* opts, const dsd_state* state, const char* path);
 /** Adopt a nonempty source alias CSV; failure preserves the live list and path. */
 int svc_import_src_list(dsd_opts* opts, dsd_state* state, const char* path);
 /**

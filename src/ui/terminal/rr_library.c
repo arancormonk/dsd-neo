@@ -182,11 +182,10 @@ rr_library_record_half(RrLibrarySystem* sys, const char* csv_path, int is_chan) 
     DSD_STRNCPY(sys->group_path, csv_path, sizeof(sys->group_path) - 1);
 }
 
-int
-rr_library_add(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov) {
-    if (lib == NULL || csv_path == NULL || prov == NULL) {
-        return -1;
-    }
+/** @brief rr_library_add(), with which files @p csv_path and its sidecar were. */
+static int
+rr_library_fold(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov,
+                const dsd_app_import_marks* marks) {
     int is_chan = 0;
     if (rr_library_classify(prov, &is_chan) != 0) {
         return -1;
@@ -201,14 +200,23 @@ rr_library_add(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* pr
     }
     rr_library_merge_meta(sys, prov);
     rr_library_record_half(sys, csv_path, is_chan);
+    *(is_chan ? &sys->chan_seen : &sys->group_seen) = *marks;
     return 0;
+}
+
+int
+rr_library_add(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov) {
+    dsd_app_import_marks unseen;
+    DSD_MEMSET(&unseen, 0, sizeof unseen);
+    return (lib == NULL || csv_path == NULL || prov == NULL) ? -1 : rr_library_fold(lib, csv_path, prov, &unseen);
 }
 
 /** @brief dsd_app_imports_list() visitor: fold every listed import in. */
 static int
-rr_library_scan_entry(const char* path, const char* name, const dsd_rr_provenance* prov, void* user) {
+rr_library_scan_entry(const char* path, const char* name, const dsd_rr_provenance* prov,
+                      const dsd_app_import_marks* marks, void* user) {
     (void)name;
-    (void)rr_library_add((RrLibrary*)user, path, prov);
+    (void)rr_library_fold((RrLibrary*)user, path, prov, marks);
     return 0;
 }
 

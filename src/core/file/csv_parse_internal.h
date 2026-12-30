@@ -29,7 +29,7 @@
 #include <string.h>
 
 #define BSIZE               999
-#define CSV_IMPORT_PATH_MAX 2048
+#define CSV_IMPORT_PATH_MAX DSD_PATH_USER_READ_MAX
 
 /* Reads one physical line byte by byte so the content count does not depend on string
  * termination. Returns 1 with the line in buffer (NUL-terminated, at most size-1 content

@@ -1542,9 +1542,10 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   scan runs on the no-op defaults.
 - Active-target queries used by the tuning layer and protocol code: `dsd_engine_trunk_scan_active_p25_ctx()`,
   `dsd_engine_trunk_scan_active_dmr_ctx()`, `dsd_engine_trunk_scan_active_chan_csv()`,
-  `dsd_engine_trunk_scan_active_class_landing()` (any thread that may ask the coordinator),
-  `dsd_engine_trunk_scan_active_landing()` (decoder thread), `dsd_engine_trunk_scan_active_p25_cqpsk_request()`,
-  `dsd_engine_trunk_scan_saved_tuner_autogain()`, and `dsd_engine_trunk_scan_target_count()`.
+  `dsd_engine_trunk_scan_uses_file()`, `dsd_engine_trunk_scan_active_class_landing()` (any thread that may ask the
+  coordinator), `dsd_engine_trunk_scan_active_landing()` (decoder thread),
+  `dsd_engine_trunk_scan_active_p25_cqpsk_request()`, `dsd_engine_trunk_scan_saved_tuner_autogain()`, and
+  `dsd_engine_trunk_scan_target_count()`.
 - Configured tuner gain and autogain: the coordinator owns the gain and autogain a target without its own `rtl_gain`
   runs, captured at scan start. The gain is restored at every switch and at shutdown; the autogain is applied by every
   retune's gain profile and, through app-control, after every stream start, but not kept past the scan or saved. A
@@ -9738,6 +9739,21 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     and the pure plan-to-payload mapper; `src/app_control/rr_import_apply.c` implements it, and the
     `DSD_APP_CMD_RR_APPLY_IMPORT` / `DSD_APP_CMD_RR_ACCOUNT_SET` handlers run on the decoder thread so no
     frontend ever writes `dsd_opts` itself
+  - Deleting a stored import (`DSD_APP_CMD_IMPORT_DELETE`, `dsd_app_command_import_delete()`; terminal only, no control
+    API name): a command, since only the decoder's thread knows what the session uses, and nothing queued before it may
+    load the file afterwards. `apply_import_delete()` refuses when `svc_session_uses_file()` (`session_files.c`) finds
+    either half among the lists in force, the configured group list under a scan row's own
+    (`dsd_scan_mode_configured_view()`), every -Y row's group list and every trunk-scan target's files
+    (`dsd_engine_trunk_scan_uses_file()`), paths compared as files, as written and as the readers expand them
+    (`dsd_path_user_names_file()`; a variable changed since is not followed). **A new way for a session to name a CSV
+    has to be added there.** The payload holds copies of the name, the paths and which files were listed. A full
+    queue, and one with a deletion that waits or runs, refuses the request and evicts nothing for it, and a closed one
+    refuses it: the frontend runtime is closed before the engine's clean-up, which can still write to a list, so a
+    closed queue never means that the files are free. Signal search and MBE playback take it, and a held carrier does
+    not end for it. Every request the queue took gets a `dsd_app_import_delete_result` (done, refused, cancelled by an
+    eviction or the session's end) with its sentence, which is not a toast: the next command would replace that before a
+    frame shows it. Tests: `APP_COMMAND_QUEUE` (`test_import_delete_*`), `UI_RR_PANEL_KEYS`,
+    `ENGINE_MANAGED_SESSION_EVERY_FILE` (every target of a scan)
   - RadioReference receiver verdict (issue #803): `dsd_app_rr_receiver_verdict()` (pure, plain
     `dsd_app_rr_receiver_facts`, `src/app_control/rr_apply_verdict.c`) refuses an import under a running trunk scan,
     AM or TETRA on audio, and TETRA where it decodes nothing (a live radio, RTL-SDR, rtl_tcp, SoapySDR or Airspy, off
@@ -10577,17 +10593,25 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_imports_list()` walks a directory and hands a visitor each `.csv` with a readable provenance sidecar (0
   walked or stopped, 1 missing, the first-run state, -1 unreadable), `dsd_app_imports_dir_create()` makes the imports
   directory, `dsd_app_import_remove()` deletes a CSV and, only once it is gone, its `.rr` sidecar (its
-  `dsd_app_import_removal` says what stayed), `dsd_app_import_install()` puts an
-  import's CSVs and sidecars in place, all or none: staged through synced private temp siblings, what each path held
+  `dsd_app_import_removal` says what stayed), `dsd_app_import_delete()` does so for both halves of an import, unless one
+  of its files is anything but the one `dsd_app_imports_list()` listed (`dsd_app_import_marks`) or not there any more,
+  in one claim and one hold of the managed-file lock, and words the outcome (the decoder's thread calls it,
+  `DSD_APP_CMD_IMPORT_DELETE` below), `dsd_app_import_install()` puts an
+  import's CSVs and sidecars in place, all or none, each sidecar moved in before its CSV, which is looked at once more
+  right before, and taken out after it (a kill in between leaves a sidecar alone, never a CSV no list shows, nor one
+  over a file someone put there): staged through synced private temp siblings, what each path held
   kept aside (a hard link, or a copy where there are none), and every path put back when a step fails (a path another import or a hand-made file holds by then is refused under the
-  lock; one whose file is no longer the one kept aside is refused right before its own move, and the earlier moves are undone). Putting back touches only what is still the installed file
+  lock; one whose file is no longer the one kept aside is refused before the first move, and again right before its own,
+  and the earlier moves are undone). Putting back touches only what is still the installed file
   (file object, size, time and digest, noted before the lock but for a CSV's digest, which is taken when an install has
   failed), and puts back only what is still the kept file, told by one look at its object, size and time
   (`dsd_path_file_mark()`), as every question about it is; anything else stays beside the kept file, and the log and
-  `dsd_app_import_left` name both, which the wizard shows.
-  A move reported as failed counts as done only when the path has the staged file by those same marks (a network folder can
-  report one that happened as failed). One that cannot be told is reported as that: `untold` of an install, -4 of a refresh,
-  `untold` in the window's results. In the window `StagedFile`
+  `dsd_app_import_left` name both, which the wizard shows. A CSV and its sidecar are undone together
+  (`import_pair_roll_back()`): the import's own CSV that will not go keeps its new sidecar, so it stays listed, and one
+  that someone else put or wrote there is left with none, the old sidecar kept aside, since a refresh would overwrite
+  it. A move reported as failed counts as done only when the path has the staged file by those same marks (a network
+  folder can report one that happened as failed). One that cannot be told is reported as that: `untold` of an install,
+  -4 of a refresh, `untold` in the window's results. In the window `StagedFile`
   (`src/ui/qt/staged_file.h`) asks the same for `ImportedFilesModel` and `ImportService::publish()`, by file object, size and
   time; a replacement that cannot be told keeps the row's RadioReference origin cleared.
   `dsd_app_import_stop_for_test()` lets a test change a file at each of these moments. `dsd_app_import_replace_checked()` stages
@@ -10595,9 +10619,15 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   file is still the one `dsd_app_import_identity_read()` saw when the user asked for the refresh (`rr_panel.c` reads both
   of a system's files then, since the second waits for the first's fetch) (-1 not written, -2 not valid, -3
   changed since; the stored file kept; -4 it cannot be told whether it was replaced), `dsd_app_import_provenance_read()`/`_write()` read and write a sidecar,
+  `dsd_app_import_half_usable()` says, under the managed-file lock, whether a stored CSV can stand in for a half an
+  import of the same site has none of (kind, system, complete site ids, protocol, at least one usable row; an install
+  then writes only its sidecar, and only while both files are still those the check saw, `dsd_app_import_file::stays`),
+  `dsd_app_import_numbers_taken()` finds the numbers of a name that are taken with one walk (the wizard asks the taken
+  ones for this same import first, then takes the lowest free one, `rr_import_resolve_stem()`;
+  names are compared letter by letter, so one that Windows or macOS gives in another spelling is not found again),
   and `dsd_app_import_path_conflicts()` says whether a path holds anything but this import (a hand-made file, another
-  system, other sites). They run on the caller's (UI) thread and touch no decoder struct; the terminal keeps the
-  grouping, sorting, prompts and every status message. `UI_TERMINAL_FILE_IO_AUDIT`
+  system, other sites). All but the deletion run on the caller's (UI) thread, and none touches a decoder struct; the
+  terminal keeps the grouping, sorting, prompts and every other status message. `UI_TERMINAL_FILE_IO_AUDIT`
   (`cmake/terminal_file_io_audit.cmake`) refuses any direct file or directory call under `src/ui/terminal/` (comments
   and strings aside), except the null-device stderr redirect `dsd_terminal_open()` makes while curses owns the screen,
   which is terminal lifecycle, not menu code. Tests: `APP_CONTROL_IMPORT_FILES` (a real scratch directory),
@@ -22953,8 +22983,12 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     included (`rr_panel_plan_note()`, mirroring the Qt screen's; the window grows by its rows)
   - Invariant (issue #803): nothing posts an RR apply, or writes its files, before the session gate says yes. The
     wizard asks `rr_wizard_core_apply_block_reason()` with the plan's own outputs (has group / has chan from the
-    generated text, before any path exists) on every rebuild and again at Enter; the Imported Systems browser asks
-    it after `dsd_rr_recipe_to_plan()` ("Use this system", the recipe's decode mode), or
+    generated text, before any path exists) on every rebuild and again at Enter, and once more with the stored half that
+    stays in use when RadioReference has nothing usable for it any more (`rr_import_half()`: the session and the browser
+    give the same files, so a stored half that cannot stay keeps its name for itself, `rr_import_half_fits()`; its
+    sidecar gets the new recipe and keeps its listening answer and time; never for a conventional list; a talkgroup list
+    that could not be made for want of memory blocks the plan instead, until the next Enter); the Imported Systems
+    browser asks it after `dsd_rr_recipe_to_plan()` ("Use this system", the recipe's decode mode), or
     `rr_wizard_core_files_block_reason()` for "Load these files" (a running trunk scan, and the next-start rule for
     the channel map it loads). Both wrap app-control's `dsd_app_rr_apply_block_reason()` /
     `dsd_app_rr_files_block_reason()` and turn the reason phrase into a sentence. A session refusal is not an error:
@@ -22968,7 +23002,9 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     **Imported Systems** browser. `csv_picker.{h,c}` offers the same directory's files of one `kind` to the
     "Import channel map/group list CSV..." menu items, with an "Enter a path..." row falling back to the plain
     prompt. Both headers are terminal-private, and neither module does file I/O: each folds or filters what
-    `dsd_app_imports_list()` hands it, and the browser's Delete calls `dsd_app_import_remove()`. Both are tested
+    `dsd_app_imports_list()` hands it. The browser's Delete posts `dsd_app_command_import_delete()` and never waits:
+    `rr_panel_tick()` looks for the result each frame and shows its sentence, says once after 3 s that the request is
+    pending, and takes no second one meanwhile; it never deletes anything itself. Both are tested
     headless against a scratch directory (`UI_RR_LIBRARY`, `UI_CSV_PICKER`)
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend

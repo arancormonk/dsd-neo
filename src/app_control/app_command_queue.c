@@ -10,6 +10,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/crc_policy_view.h>
 #include <dsd-neo/app_control/history.h>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/receive_view.h>
 #include <dsd-neo/app_control/recording_view.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
@@ -149,6 +150,8 @@ _Static_assert(sizeof(dsd_app_config_load_payload) <= sizeof(((struct dsd_app_co
                "dsd_app_command payload too small for dsd_app_config_load_payload");
 _Static_assert(sizeof(dsd_app_rr_apply_payload) <= sizeof(((struct dsd_app_command*)0)->data),
                "dsd_app_command payload too small for dsd_app_rr_apply_payload");
+_Static_assert(sizeof(dsd_app_import_delete_payload) <= sizeof(((struct dsd_app_command*)0)->data),
+               "dsd_app_command payload too small for dsd_app_import_delete_payload");
 _Static_assert((int)DSD_APP_TG_ROW_EXACT == (int)DSD_TG_POLICY_ROW_EXACT
                    && (int)DSD_APP_TG_ROW_RANGE == (int)DSD_TG_POLICY_ROW_RANGE
                    && (int)DSD_APP_TG_ROW_PATTERN == (int)DSD_TG_POLICY_ROW_PATTERN,
@@ -190,6 +193,10 @@ static dsd_app_tg_export_result g_tg_export_result;
 static dsd_app_tg_export_result g_tg_export_history[DSD_APP_RESULT_HISTORY];
 _Static_assert(sizeof(g_tg_export_result.path) == sizeof(((dsd_opts*)0)->group_in_file),
                "retained export path must fit every accepted group-file path");
+
+/* The last deletion of an import, answered, and whether one waits in the queue or runs. Protected by g_mu. */
+static dsd_app_import_delete_result g_import_delete_result;
+static int g_import_delete_waits;
 
 /* 0 = uninitialized, 1 = initialization in flight, 2 = ready. The loser of the
  * first-call race must wait: taking a mutex another thread has not finished
@@ -252,6 +259,39 @@ dsd_app_tg_export_results_since(uint64_t after_sequence, dsd_app_tg_export_resul
     }
     dsd_mutex_unlock(&g_mu);
     return n;
+}
+
+int
+dsd_app_import_delete_result_get(dsd_app_import_delete_result* out) {
+    if (!out) {
+        return 0;
+    }
+    ensure_mu_init();
+    dsd_mutex_lock(&g_mu);
+    *out = g_import_delete_result;
+    dsd_mutex_unlock(&g_mu);
+    return out->code != 0;
+}
+
+/* Answer the deletion @p cmd, which the next one may follow then. Every way a command leaves the queue comes here. */
+static void
+import_delete_answer_unlocked(const struct dsd_app_command* cmd, dsd_app_import_delete_code code, const char* text) {
+    DSD_MEMCPY(&g_import_delete_result.request, cmd->data + offsetof(dsd_app_import_delete_payload, request),
+               sizeof g_import_delete_result.request);
+    g_import_delete_result.code = (int32_t)code;
+    DSD_SNPRINTF(g_import_delete_result.text, sizeof g_import_delete_result.text, "%s", text);
+    g_import_delete_waits = 0;
+}
+
+/* Answer @p cmd, which never ran, when it is a deletion. */
+static void
+import_delete_cancel_unlocked(const struct dsd_app_command* cmd) {
+    if (cmd->id == DSD_APP_CMD_IMPORT_DELETE) {
+        char text[DSD_APP_IMPORT_DELETE_TEXT_MAX];
+        DSD_SNPRINTF(text, sizeof text, "The decoder dropped the request; %.18s was not deleted.",
+                     (const char*)cmd->data + offsetof(dsd_app_import_delete_payload, name));
+        import_delete_answer_unlocked(cmd, DSD_APP_IMPORT_DELETE_CANCELLED, text);
+    }
 }
 
 static int ui_mode_tuning_commit_pending(void);
@@ -350,6 +390,7 @@ dsd_app_command_session_set_open(int open) {
         dsd_app_publish_decryption_result(&g_q[g_head], DSD_APP_KEY_CANCELLED);
         dsd_app_scan_list_publish_result(&g_q[g_head], DSD_APP_SCAN_LIST_SET_DROPPED, NULL);
         dsd_app_dmr_channel_publish_result(&g_q[g_head], DSD_APP_DMR_CHANNEL_SET_DROPPED, NULL);
+        import_delete_cancel_unlocked(&g_q[g_head]);
         dsd_app_recording_command_resolved(recording_command_id(&g_q[g_head]), DSD_APP_RECORDING_COMMAND_DROPPED);
         dsd_managed_unreserve(g_q[g_head].files);
         DSD_SECURE_ZERO(&g_q[g_head], sizeof g_q[g_head]);
@@ -6222,6 +6263,18 @@ dsd_app_command_submit(int cmd_id, const void* payload, size_t payload_sz) {
     return rc;
 }
 
+/* Whether the open queue does not take a command. A list toggle never evicts: its caller learns at once that nothing is
+   pending (issue #697), rather than another request losing its place to it. Nor does the deletion of an import, of
+   which there is one at a time, whole. */
+static int
+command_refused_unlocked(int cmd_id, const void* payload, size_t payload_sz) {
+    if (cmd_id != DSD_APP_CMD_IMPORT_DELETE) {
+        return cmd_id == DSD_APP_CMD_SCAN_LIST_SET && q_is_full_unlocked();
+    }
+    return q_is_full_unlocked() || g_import_delete_waits || !payload
+           || payload_sz != sizeof(dsd_app_import_delete_payload);
+}
+
 /* Queue the command with its files (NULL: none), unless the session is closed. They are the queue's only when it answers
    DSD_APP_COMMAND_SUBMIT_QUEUED. */
 static int
@@ -6247,17 +6300,17 @@ command_admit(int cmd_id, const void* payload, size_t payload_sz, dsd_managed_co
             return DSD_APP_COMMAND_SUBMIT_COALESCED;
         }
     }
-    /* A list toggle never evicts: its caller learns at once that nothing is pending (issue #697), rather than another
-       request losing its place to it. */
-    if (cmd_id == DSD_APP_CMD_SCAN_LIST_SET && q_is_full_unlocked()) {
+    if (command_refused_unlocked(cmd_id, payload, payload_sz)) {
         dsd_mutex_unlock(&g_mu);
         return DSD_APP_COMMAND_SUBMIT_REJECTED;
     }
+    g_import_delete_waits |= cmd_id == DSD_APP_CMD_IMPORT_DELETE;
     if (q_is_full_unlocked()) {
         tg_export_publish_result_unlocked(&g_q[g_head], UI_CMD_APPLY_FAILED, NULL);
         dsd_app_publish_decryption_result(&g_q[g_head], DSD_APP_KEY_CANCELLED);
         dsd_app_scan_list_publish_result(&g_q[g_head], DSD_APP_SCAN_LIST_SET_DROPPED, NULL);
         dsd_app_dmr_channel_publish_result(&g_q[g_head], DSD_APP_DMR_CHANNEL_SET_DROPPED, NULL);
+        import_delete_cancel_unlocked(&g_q[g_head]);
         dsd_app_recording_command_resolved(recording_command_id(&g_q[g_head]), DSD_APP_RECORDING_COMMAND_DROPPED);
         dsd_managed_unreserve(g_q[g_head].files);
         // Erase before advancing: the evicted slot is not the slot about to be
@@ -6662,6 +6715,12 @@ dsd_app_command_set_tone_filter_mode(int32_t mode) {
 int
 dsd_app_command_set_rr_apply(const dsd_app_rr_apply_payload* payload) {
     return payload ? dsd_app_command_submit(DSD_APP_CMD_RR_APPLY_IMPORT, payload, sizeof *payload)
+                   : DSD_APP_COMMAND_SUBMIT_REJECTED;
+}
+
+int
+dsd_app_command_import_delete(const dsd_app_import_delete_payload* payload) {
+    return payload ? dsd_app_command_submit(DSD_APP_CMD_IMPORT_DELETE, payload, sizeof *payload)
                    : DSD_APP_COMMAND_SUBMIT_REJECTED;
 }
 
@@ -8982,6 +9041,34 @@ apply_rr_account_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_comm
     return UI_CMD_APPLY_COMPLETED;
 }
 
+/* Delete a stored import (DSD_APP_CMD_IMPORT_DELETE). Here, on the decoder's thread, since only here it is known what
+   the session uses, and nothing it is about to load can come in between. A list that is deleted under a session is made
+   again by the next name it learns, with that one row and no sidecar. */
+static int
+apply_import_delete(const dsd_opts* opts, const dsd_state* state, const struct dsd_app_command* c) {
+    dsd_app_import_delete_payload p;
+    DSD_MEMCPY(&p, c->data, sizeof p);
+    p.name[sizeof p.name - 1] = '\0';
+    p.group.path[sizeof p.group.path - 1] = '\0';
+    p.chan.path[sizeof p.chan.path - 1] = '\0';
+    char text[DSD_APP_IMPORT_DELETE_TEXT_MAX];
+    int rc = -1;
+    if (!opts || !state || svc_session_uses_file(opts, state, p.group.path)
+        || svc_session_uses_file(opts, state, p.chan.path)) {
+        /* The name cut so that the sentence fits the menu's two status rows. */
+        DSD_SNPRINTF(text, sizeof text, "This session uses %.18s. Choose another system first, then delete it.",
+                     p.name);
+    } else {
+        rc = dsd_app_import_delete(&p, text, sizeof text);
+    }
+    LOG_INFO("NOTICE: %s\n", text);
+    /* Not the toast: the command after this one can put its own over it before a frontend has drawn a frame. */
+    dsd_mutex_lock(&g_mu);
+    import_delete_answer_unlocked(c, rc == 0 ? DSD_APP_IMPORT_DELETE_DONE : DSD_APP_IMPORT_DELETE_REFUSED, text);
+    dsd_mutex_unlock(&g_mu);
+    return ui_cmd_apply_status_from_service_rc(rc);
+}
+
 static int
 apply_dmr_reset(dsd_state* state) {
     if (!state) {
@@ -9043,6 +9130,7 @@ apply_cmd_trunk_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_
         case DSD_APP_CMD_DECODE_MODE_SET: return apply_decode_mode_set(opts, state, c);
         case DSD_APP_CMD_RR_APPLY_IMPORT: return apply_rr_import(opts, state, c);
         case DSD_APP_CMD_RR_ACCOUNT_SET: return apply_rr_account_set(opts, state, c);
+        case DSD_APP_CMD_IMPORT_DELETE: return apply_import_delete(opts, state, c);
         case DSD_APP_CMD_SIM_NOCAR:
             if (!state) {
                 return 1;
@@ -14166,7 +14254,8 @@ command_allowed_during_search(const struct dsd_app_command* c) {
         case DSD_APP_CMD_RUNTIME_CONFIG_APPLY:
         /* Names the file the session autosaves to, no receiver setting: a Save as made during a search lands, and
            releases the loads it wrote over (issue #1024). */
-        case DSD_APP_CMD_CONFIG_METADATA_SET: return 1;
+        case DSD_APP_CMD_CONFIG_METADATA_SET:
+        case DSD_APP_CMD_IMPORT_DELETE: return 1;
         default: return 0;
     }
 }
@@ -14184,6 +14273,7 @@ static const int k_playback_command_ids[] = {
     DSD_APP_CMD_UI_MSG_CLEAR,
     DSD_APP_CMD_CONFIG_METADATA_SET,
     DSD_APP_CMD_RUNTIME_CONFIG_APPLY,
+    DSD_APP_CMD_IMPORT_DELETE,
     DSD_APP_CMD_TOGGLE_COMPACT,
     DSD_APP_CMD_PAYLOAD_TOGGLE,
     DSD_APP_CMD_HISTORY_CYCLE,
@@ -14627,6 +14717,7 @@ static const int k_deferred_commands[] = {
     DSD_APP_CMD_IMPORT_SRC_LIST,
     DSD_APP_CMD_IMPORT_SRC_LIST_CLEAR,
     DSD_APP_CMD_RR_ACCOUNT_SET,
+    DSD_APP_CMD_IMPORT_DELETE,
     /* Front-end tweaks. */
     DSD_APP_CMD_RTL_SET_GAIN,
     DSD_APP_CMD_RTL_SET_PPM,

@@ -11,6 +11,7 @@
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_COMMANDS_H_
 #define DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_COMMANDS_H_
 
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/core/id_pattern.h>
@@ -20,8 +21,9 @@
 #include <stdint.h>
 
 /** Command identifiers used by the async UI command queue. While MBE files play (-r) the decoder takes only quit, mute,
- * the output gains, the status line's clear, the autosave's file, the runtime config and the display toggles, and
- * refuses every other command, a new one included (k_playback_command_ids, app_command_queue.c). */
+ * the output gains, the status line's clear, the autosave's file, the runtime config, the deletion of a stored import
+ * and the display toggles, and refuses every other command, a new one included (k_playback_command_ids,
+ * app_command_queue.c). */
 enum dsd_app_command_id {
     DSD_APP_CMD_TOGGLE_MUTE = 1,
     DSD_APP_CMD_TOGGLE_COMPACT = 2,
@@ -347,6 +349,10 @@ enum dsd_app_command_id {
     // Re-read the channel map, only when the path is the session's channel map file (an exact match); else nothing
     // happens beyond a log line. Applies as DSD_APP_CMD_IMPORT_CHANNEL_MAP does, refusals included.
     DSD_APP_CMD_IMPORT_CHANNEL_MAP_RELOAD = 574, // payload: char path[] (the file expected in use)
+
+    // Delete a stored import, both halves with their sidecars, unless the session uses either: neither goes then.
+    // Taken during a Signal search and while MBE files play too. See dsd_app_command_import_delete().
+    DSD_APP_CMD_IMPORT_DELETE = 575, // payload: dsd_app_import_delete_payload
 
     // P25 helpers
     DSD_APP_CMD_P25_P2_PARAMS_SET = 580, // payload: struct { uint64_t wacn, sysid, cc; }
@@ -1002,6 +1008,27 @@ int dsd_app_dmr_channel_set_result_get(dsd_app_dmr_channel_set_result* out);
  * one, a refusal, an invalid payload and a request dropped unapplied included. */
 int dsd_app_dmr_channel_set_results_since(uint64_t after_sequence, dsd_app_dmr_channel_set_result* out, int cap);
 int dsd_app_command_set_rr_apply(const dsd_app_rr_apply_payload* payload);
+
+/** What became of a DSD_APP_CMD_IMPORT_DELETE. */
+typedef enum {
+    DSD_APP_IMPORT_DELETE_DONE = 1, /**< it was deleted */
+    DSD_APP_IMPORT_DELETE_REFUSED,  /**< it was not, or not all of it: in use, changed, or a file would not go */
+    DSD_APP_IMPORT_DELETE_CANCELLED /**< it never ran: the session ended, or a full queue threw it out */
+} dsd_app_import_delete_code;
+
+typedef struct {
+    uint32_t request;                          /**< dsd_app_import_delete_payload::request */
+    int32_t code;                              /**< dsd_app_import_delete_code */
+    char text[DSD_APP_IMPORT_DELETE_TEXT_MAX]; /**< what became of it, as a sentence for the user */
+} dsd_app_import_delete_result;
+
+/** Submit DSD_APP_CMD_IMPORT_DELETE: the decoder's thread, after what was queued before, sees what the session uses and
+ * deletes or refuses. Every request the queue took gets a result, whose sentence is shown nowhere else. Rejected
+ * without a session, while one begins or ends, while an earlier one waits or runs, and while the queue is full, which
+ * throws no other command out: nothing is deleted then, by anyone. A request belongs to the session that runs now. */
+int dsd_app_command_import_delete(const dsd_app_import_delete_payload* payload);
+/** Copy the newest result of a DSD_APP_CMD_IMPORT_DELETE. Returns 1 if there is one, 0 otherwise (out is zeroed). */
+int dsd_app_import_delete_result_get(dsd_app_import_delete_result* out);
 int dsd_app_command_set_rr_account(const dsd_app_rr_account_payload* payload);
 
 #ifdef __cplusplus

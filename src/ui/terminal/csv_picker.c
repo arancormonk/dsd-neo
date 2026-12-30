@@ -28,7 +28,9 @@ typedef struct {
 
 /* dsd_app_imports_list() visitor: keep the imports of the kind asked for. */
 static int
-csv_collect_entry(const char* path, const char* name, const dsd_rr_provenance* prov, void* user) {
+csv_collect_entry(const char* path, const char* name, const dsd_rr_provenance* prov, const dsd_app_import_marks* marks,
+                  void* user) {
+    (void)marks;
     CsvCollectCtx* ctx = (CsvCollectCtx*)user;
     if (ctx->count >= ctx->max) {
         return 1; /* full; stop the walk */
