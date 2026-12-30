@@ -35,10 +35,10 @@ typedef struct {
     int64_t bytes;
     int64_t start;
     int64_t written;
+    int64_t found;
+    dsd_app_limit_outcome outcome;
     uint8_t stays;
     uint8_t elsewhere;
-    dsd_app_limit_outcome outcome;
-    int64_t found;
     uint8_t held;
 } item;
 
@@ -90,11 +90,11 @@ typedef struct {
     int retry;
 } row;
 
-#define GOES(path, bytes, start)      {path, bytes, start, 0, 0U, 0U, DSD_APP_LIMIT_REMOVED, -1, 0U}
-#define STAYS(path, bytes, start)     {path, bytes, start, 0, 1U, 0U, DSD_APP_LIMIT_REMOVED, -1, 0U}
-#define WRITTEN(at, stays, elsewhere) {"a", 400, 1, at, stays, elsewhere, DSD_APP_LIMIT_REMOVED, -1, 0U}
-#define COMES_TO(bytes, what, found)  {"a", bytes, 1, 0, 0U, 0U, what, found, 0U}
-#define HELD(path, bytes, start)      {path, bytes, start, 0, 0U, 0U, DSD_APP_LIMIT_HELD, -1, 1U}
+#define GOES(path, bytes, start)      {path, bytes, start, 0, -1, DSD_APP_LIMIT_REMOVED, 0U, 0U, 0U}
+#define STAYS(path, bytes, start)     {path, bytes, start, 0, -1, DSD_APP_LIMIT_REMOVED, 1U, 0U, 0U}
+#define WRITTEN(at, stays, elsewhere) {"a", 400, 1, at, -1, DSD_APP_LIMIT_REMOVED, stays, elsewhere, 0U}
+#define COMES_TO(bytes, what, found)  {"a", bytes, 1, 0, found, what, 0U, 0U, 0U}
+#define HELD(path, bytes, start)      {path, bytes, start, 0, -1, DSD_APP_LIMIT_HELD, 0U, 0U, 1U}
 #define B_AND_C                       GOES("b", 400, 2), GOES("c", 400, 3)
 
 static const row ROWS[] = {
@@ -167,7 +167,7 @@ static const row ROWS[] = {
      1},
     {"held beside what stays, and the rest is within the limit",
      1000,
-     {STAYS("a", 951, 1), {"b", 100, 2, 0, 0U, 0U, DSD_APP_LIMIT_HELD, -1, 0U}, GOES("c", 980, 3)},
+     {STAYS("a", 951, 1), {"b", 100, 2, 0, -1, DSD_APP_LIMIT_HELD, 0U, 0U, 0U}, GOES("c", 980, 3)},
      "b",
      980,
      1},
