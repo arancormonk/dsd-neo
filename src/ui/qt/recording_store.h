@@ -17,10 +17,11 @@
  *
  * The store owns deletion and its safety (indexed regular files inside a known root, no symlinks, re-checked right
  * before the unlink; never a file the rdio uploader, the player or an export holds; never this process's own temp
- * files), the storage limit (oldest first down to 95%), the free-space warning and journal compaction (only of a folder
- * no session is using). History rows ask it which recordings their fragments have (CallRecordingProvider), and it
- * tells them when that changes (recordingFragmentsChanged()). Signal search asks it which recordings a detection has
- * (recordingsForDetection(), issue #809), and re-reads them when `revision` moves.
+ * files), the storage limit (oldest first down to 95%, never a file a saved system plays: setNamedFiles()), the
+ * free-space warning and journal compaction (only of a folder no session is using). History rows ask it which
+ * recordings their fragments have (CallRecordingProvider), and it tells them when that changes
+ * (recordingFragmentsChanged()). Signal search asks it which recordings a detection has (recordingsForDetection(),
+ * issue #809), and re-reads them when `revision` moves.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_RECORDING_STORE_H_
@@ -195,6 +196,21 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      */
     void setRoots(const QStringList& roots);
 
+    /** Puts the files the user's saved systems play in @p paths, as of now; false when that is not known. */
+    using NamedFiles = std::function<bool(QStringList* paths)>;
+    /**
+     * @brief Tell the store how to ask which files the saved systems play (SavedSystemsModel::filePathsAnswer(),
+     * qt_ui.cpp), before start().
+     *
+     * Asked on the worker as the storage limit counts, and again right before each removal. A recording that is one of
+     * those files, however the system spells it (another form of its path, a link to it), stays, and so does the file a
+     * session plays (holdInput()). While the answer is false the limit removes nothing. What stays counts towards the
+     * usage; when it alone takes more than the limit comes down to (95%), removing others could not bring the usage
+     * there, so the others are held to the limit by themselves. A delete the user asks for goes through all the same.
+     * Nothing is asked when a system lets a recording go: the next publish, limit change or start applies the limit.
+     */
+    void setNamedFiles(NamedFiles named);
+
     /** @brief Build the index (on the worker thread) and keep it current. */
     void start();
 
@@ -212,6 +228,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      */
     void hostSessionReport(bool known, bool active, bool running);
 
+    void holdInput(const QString& path) override;
     QString beginSession(const QString& kind, const QString& uid, const QString& name) override;
     void endSession() override;
 
@@ -573,6 +590,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* A recording the limit may remove, and what it goes in the order of. */
     struct LimitCandidate {
         QString id;
+        QString path;
         qint64 bytes = 0;
         qint64 start = 0;
         quint64 order = 0U;
@@ -581,7 +599,11 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* What the limit counts: its usage of the roots it counts, and the recordings in it. */
     struct LimitUsage {
         qint64 limit = 0;
+        /* What a removal brings the total down to. */
+        qint64 target = 0;
         qint64 total = 0;
+        /* What was played when it was counted (playedFiles()). */
+        QStringList played;
         /* The roots the total counts. */
         QList<bool> rootAvailable;
         /* Before the files were looked at, the ids to look at; after, the recordings the limit may remove. */
@@ -808,6 +830,21 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      * taken) instead of the unlink, or Failed when none does. */
     DeleteResult unlinkRefusedLocked(const Entry& entry, const QString& path, bool uploading, DeleteCause cause,
                                      const DeleteAsk* expected) const;
+
+    /* The files the limit leaves whatever their age, told by the file and, where one cannot be asked about, by text. */
+    struct KeptFiles {
+        /* As playedFiles() gave them. */
+        QStringList played;
+        QStringList paths;
+        QList<dsd_file_object_t> objects;
+
+        bool has(const QString& path) const;
+    };
+
+    /* What the saved systems and the session play now; false when the systems' files are not known. */
+    bool playedFiles(QStringList* played) const;
+    /* See which files @p kept's played ones are. It asks the storage about each, so without the store's lock. */
+    static void lookAtKept(KeptFiles* kept);
     /* The player, an export or a save holds @p path. */
     bool heldLocked(const QString& path) const;
     void noteDeleteFailure(DeleteCause cause, const QString& error);
@@ -819,9 +856,15 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* The limit's usage now; false when nothing is to go (no limit the user set, or under it). Once @p looked, the
      * recordings it may remove; before, the ids of the files to look at first. */
     bool countLimitUsage(bool looked, LimitUsage* usage);
-    /* Remove @p usage's candidates in order until its total is down to @p target; true when a root marked away
-     * meanwhile means it must be counted again. */
-    bool removeForLimit(LimitUsage* usage, qint64 target, Pass* pass, int* removed, bool* held);
+    /* countLimitUsage()'s lists, of the @p entries it @p counts: the files to look at first, or with what the limit must
+     * leave (@p kept) known the recordings it may remove, and the total it is held to. */
+    static void listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
+                             const KeptFiles* kept, LimitUsage* usage);
+    /* Remove @p usage's candidates in order until its total is down to its target; true when a root marked away
+     * meanwhile, or another file that is played, means it must be counted again. */
+    bool removeForLimit(LimitUsage* usage, Pass* pass, int* removed, bool* held);
+    /* removeForLimit() found another file, of @p found bytes (-1: none seen), at @p candidate's name: it stays. */
+    void skipChangedForLimit(const LimitCandidate& candidate, qint64 found, LimitUsage* usage, Pass* pass);
     /* Whether a session start could make a folder in @p root now. */
     static bool rootWritableNow(const QString& root);
     /* Where recordings go: the active session's root, or when idle the root a session start would take now. */
@@ -943,6 +986,9 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     bool m_sawRunning = false;
     /* Folders of sessions that ended without ever running: never compacted until a later session ran and ended. */
     QSet<QString> m_unproven;
+    /* What the sessions play (holdInput()), let go as m_active and m_unproven let go of their folders. */
+    QStringList m_inputs;
+    QStringList m_unprovenInputs;
     QString m_compacting;
     QHash<QString, int> m_holds;
 
@@ -1027,6 +1073,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* Worker thread only. */
     QString m_liveToken;
     std::function<bool(const QString&)> m_uploadHolds;
+    /* Set before the worker starts, then only read. */
+    NamedFiles m_namedFiles;
     std::function<qint64(const QString&)> m_freeSpaceProbe;
     qint64 m_freeBytes = -1;
     bool m_lowSpace = false;

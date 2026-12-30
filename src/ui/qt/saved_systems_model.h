@@ -34,12 +34,14 @@
 #include <Qt>
 #include <QtGlobal>
 #include <functional>
+#include <memory>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 
 class QByteArray;
 
 namespace dsd_qt {
 class ReplayStore;
+struct SharedFilePaths;
 
 class SavedSystemsModel : public QAbstractListModel {
     Q_OBJECT
@@ -172,6 +174,18 @@ class SavedSystemsModel : public QAbstractListModel {
 
     /** @brief Every non-empty filePath the systems hold (a replay's file), each once. */
     QStringList filePaths() const;
+
+    /** Puts the files the systems play in @p paths; false, and nothing put, when they are not known. */
+    using FilePathsAnswer = std::function<bool(QStringList* paths)>;
+    /**
+     * @brief What answers which files the systems play, as they are at each call, on any thread (the recording store asks
+     * from its worker, also while Qt is paused in the background) and past this model's end, with its last rows.
+     *
+     * Only systems whose source is a file: one that was switched to a receiver keeps its path and does not play it. A path
+     * is in the answer before the store names it, and after a save that failed until one works. The answer is false for as
+     * long as storeLoaded() is: systems this run could not read may name any file.
+     */
+    FilePathsAnswer filePathsAnswer() const;
 
     /** @brief A row to point at a new replay file, while it still names the old one. */
     struct FilePathMove {
@@ -475,7 +489,7 @@ class SavedSystemsModel : public QAbstractListModel {
      * @brief Clear the RadioReference provenance and geography of every system whose CSV fields name @p path, keeping
      * the path. Persists first.
      *
-     * Called before the user's own bytes replace a library file in place: the file no longer describes the site the
+     * Called once the user's own bytes replaced a library file in place: the file no longer describes the site the
      * rows came from. Returns false, with every row unchanged, when the save fails; true when nothing names @p path.
      */
     Q_INVOKABLE bool invalidatePathProvenance(const QString& path);
@@ -647,6 +661,10 @@ class SavedSystemsModel : public QAbstractListModel {
     QString migratedReplay(const QString& uid, const QString& path) const;
     /** After a saved change: release @p path when no row names it any more. */
     void releaseReplayIfUnused(const QString& path);
+    /** The files that @p rows play, each once: of those with a file as their source. */
+    static QStringList playedPaths(const QList<Row>& rows);
+    /** Give filePathsAnswer() what the rows play now. saveRows() does so for what it saves. */
+    void sharePlayedPaths();
 
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;
@@ -654,6 +672,7 @@ class SavedSystemsModel : public QAbstractListModel {
     SavedRowCheck m_savedRowCheck;
     ReceiverOptionCheck m_receiverOptionCheck;
     bool m_storeLoaded = true;
+    std::shared_ptr<SharedFilePaths> m_sharedFilePaths;
     /* The site labels worked out since the rows last changed, by uid; any change of the rows (a dataChanged, an
        insertion, a removal, a reset) empties it. */
     mutable QHash<QString, SiteLabel> m_siteLabels;

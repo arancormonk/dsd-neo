@@ -36,6 +36,16 @@ class RecordingSessions {
      */
     virtual QString beginSession(const QString& kind, const QString& uid, const QString& name) = 0;
 
+    /**
+     * @brief The session about to start plays the file at @p path. Said before beginSession(); the storage limit then
+     * leaves that file until the session ended, or endSession() says that it did not start, whatever becomes of the
+     * saved system it came from.
+     */
+    virtual void
+    holdInput(const QString& path) {
+        (void)path;
+    }
+
     /** @brief No session is running any more: every folder beginSession() marked is free again. */
     virtual void endSession() = 0;
 

@@ -32,6 +32,8 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
+#include <mutex>
 
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -622,8 +624,17 @@ SavedSystemsModel::fillPlaceNames(Row& row, const QVariantMap& previous) const {
     row.place = validPlace(row.place);
 }
 
+/* What filePathsAnswer() reads on other threads: a copy of the files the rows play, taken on the model's thread at every
+   save of them. */
+struct SharedFilePaths {
+    std::mutex mutex;
+    QStringList paths;
+    bool known = false;
+};
+
 SavedSystemsModel::SavedSystemsModel(QObject* parent)
-    : QAbstractListModel(parent), m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
+    : QAbstractListModel(parent), m_sharedFilePaths(std::make_shared<SharedFilePaths>()),
+      m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
     // The site labels follow the rows: connected first, so they are dropped before any other receiver asks again.
     const auto dropSiteLabels = [this] { m_siteLabels.clear(); };
     connect(this, &QAbstractItemModel::dataChanged, this, dropSiteLabels);
@@ -633,6 +644,8 @@ SavedSystemsModel::SavedSystemsModel(QObject* parent)
     connect(this, &QAbstractItemModel::modelReset, this, dropSiteLabels);
     connect(this, &QAbstractItemModel::layoutChanged, this, dropSiteLabels);
     connect(this, &SavedSystemsModel::sitesChanged, this, dropSiteLabels);
+    // Every other change of the rows is saved, and saveRows() tells of it.
+    connect(this, &QAbstractItemModel::modelReset, this, &SavedSystemsModel::sharePlayedPaths);
     if (const LocalDayWatch* watch = LocalDayWatch::shared()) {
         connect(watch, &LocalDayWatch::dayChanged, this, &SavedSystemsModel::localDayChanged);
     }
@@ -2276,6 +2289,37 @@ SavedSystemsModel::filePaths() const {
     return paths;
 }
 
+QStringList
+SavedSystemsModel::playedPaths(const QList<Row>& rows) {
+    QStringList paths;
+    for (const Row& row : rows) {
+        // A system that was switched to a receiver keeps the path of its file, and does not play it.
+        if (row.sourceType == QLatin1String("file") && !row.filePath.isEmpty() && !paths.contains(row.filePath)) {
+            paths.append(row.filePath);
+        }
+    }
+    return paths;
+}
+
+void
+SavedSystemsModel::sharePlayedPaths() {
+    QStringList paths = playedPaths(m_rows);
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    m_sharedFilePaths->paths = std::move(paths);
+    m_sharedFilePaths->known = m_storeLoaded;
+}
+
+SavedSystemsModel::FilePathsAnswer
+SavedSystemsModel::filePathsAnswer() const {
+    return [shared = m_sharedFilePaths](QStringList* paths) {
+        const std::lock_guard<std::mutex> lock(shared->mutex);
+        if (shared->known) {
+            *paths = shared->paths;
+        }
+        return shared->known;
+    };
+}
+
 bool
 SavedSystemsModel::moveFilePaths(const QList<FilePathMove>& moves, QStringList* applied) {
     applied->clear();
@@ -2414,7 +2458,22 @@ SavedSystemsModel::saveRows(const QList<Row>& rows) const {
     for (const Row& row : rows) {
         array.append(storedForm(row));
     }
-    return json_store_save_array(QLatin1String(kStoreFileName), array);
+    // In the answer before the store names them, so that there is no moment in which only the store does.
+    QStringList played = playedPaths(rows);
+    {
+        const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+        for (const QString& path : std::as_const(played)) {
+            if (!m_sharedFilePaths->paths.contains(path)) {
+                m_sharedFilePaths->paths.append(path);
+            }
+        }
+    }
+    if (!json_store_save_array(QLatin1String(kStoreFileName), array)) {
+        return false; // they stay in it until a save works: this one may have been made all the same
+    }
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    m_sharedFilePaths->paths = std::move(played);
+    return true;
 }
 
 QJsonObject

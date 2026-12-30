@@ -504,8 +504,8 @@ ImportedFilesModel::setRemoveFile(RemoveFile removeFile) {
 }
 
 void
-ImportedFilesModel::setBeforeUserReplace(BeforeUserReplace hook) {
-    m_beforeUserReplace = std::move(hook);
+ImportedFilesModel::setAfterUserReplace(AfterUserReplace hook) {
+    m_afterUserReplace = std::move(hook);
 }
 
 /*
@@ -1249,10 +1249,6 @@ ImportedFilesModel::describeReplacement(Row* row, const QVariantMap& staged, boo
 
 QVariantMap
 ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refresh, const QStringList& created) {
-    // A RadioReference file replaced with the user's own bytes no longer describes the site the rows naming it came
-    // from (a file the user picked never did, so its update asks nothing of them). Those rows let go of it first, as a
-    // removal clears references before the file goes: a failure here changes nothing, and one after leaves the rows
-    // cleared over the file's old bytes, which is safe.
     // The staged file is noted first: without that, a move reported as failed could not be told from one that was not.
     const QString stagedPath = staged.value(QStringLiteral("staged")).toString();
     const StagedFile stagedFile(stagedPath);
@@ -1267,10 +1263,11 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
         discard_created(created);
         return claim_failure();
     }
-    if (!refresh && rowFromRadioReference(current) && m_beforeUserReplace && !m_beforeUserReplace(current.path)) {
-        discard_created(created);
-        return failure(QStringLiteral("save"));
-    }
+    // A RadioReference file replaced with the user's own bytes no longer describes the site the systems naming it came
+    // from (a file the user picked never did, so its update asks nothing of them). They let go of it last, once the
+    // bytes are there or may be: a move that fails (the file open elsewhere on Windows, a folder that cannot be written)
+    // leaves the file as it was, and must not cost them their site. Asked of the row before its provenance goes.
+    const bool endsSite = !refresh && rowFromRadioReference(current);
     auto next = m_rows;
     Row& stored = next[row];
     stored.revision = m_revision + 1;
@@ -1304,28 +1301,45 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
     if (moved != 0) {
         QVariantMap refused = failure(changed ? QStringLiteral("changed") : QStringLiteral("local"));
         refused.insert(QStringLiteral("noSpace"), moveErrno == ENOSPC);
-        return replacementFailed(row, std::move(next), created, refused, changed || stagedFile.stayed());
+        return replacementFailed(row, std::move(next), created, refused, changed || stagedFile.stayed(), endsSite);
     }
     ImportService::journalRemove(created);
     applyReplacement(row, std::move(next));
-    return rowResult(m_rows[row]);
+    QVariantMap result = rowResult(m_rows[row]);
+    if (endsSite && !letGoOfSite(row)) {
+        result.insert(QStringLiteral("sitesKept"), true);
+    }
+    return result;
+}
+
+bool
+ImportedFilesModel::letGoOfSite(int row) const {
+    return !m_afterUserReplace || m_afterUserReplace(m_rows[row].path);
 }
 
 QVariantMap
 ImportedFilesModel::replacementFailed(int row, QList<Row> next, const QStringList& created, const QVariantMap& refused,
-                                      bool untouched) {
+                                      bool untouched, bool endsSite) {
     // Only a move that did not happen is taken back. When that cannot be told, the file may be the user's own by now, and
     // must not go on as RadioReference's, whose refresh would write over it.
-    if (untouched && saveRows(m_rows)) {
+    if (!untouched) {
+        // As the index on disk has it. The new directories stay journaled: the next start keeps the ones it references.
+        applyReplacement(row, std::move(next));
+        QVariantMap result = untold(m_rows[row].path);
+        if (endsSite && !letGoOfSite(row)) {
+            result.insert(QStringLiteral("detail"),
+                          result.value(QStringLiteral("detail")).toString() + QLatin1Char(' ')
+                              + tr("The systems that use it could not be saved. Any that still show a RadioReference "
+                                   "site keep it until you change their frequency or files, or add them again."));
+        }
+        return result;
+    }
+    if (saveRows(m_rows)) {
         discard_created(created);
         return refused;
     }
-    // The index on disk holds the new state, so the rows in memory follow it. The new directories stay journaled: the
-    // next start keeps the ones the index references.
-    applyReplacement(row, std::move(next));
-    if (!untouched) {
-        return untold(m_rows[row].path);
-    }
+    // The index on disk describes a file that is not there, until its next save writes these rows, which still say what
+    // the file is. The new directories stay journaled, since that index names them.
     QVariantMap result = failure(QStringLiteral("save"));
     result.insert(QStringLiteral("detail"),
                   tr("The file could not be replaced, and the library could not be put back as it was."));
