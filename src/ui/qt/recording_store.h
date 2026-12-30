@@ -605,7 +605,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
         QList<bool> rootAvailable;
         /* What an export's selection and the player held when it was counted, until that is listed, and m_holdsRevision
          * then. */
-        QHash<QString, int> held;
+        QSet<QString> held;
         QString playing;
         quint64 holdsRevision = 0U;
         /* Before the files were looked at, the ids to look at. */
@@ -870,8 +870,6 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* Remove the first @p going of @p usage's recordings while @p walk says so; true when a root marked away meanwhile,
      * or another file that is played, means it must be counted again. */
     bool removeForLimit(const LimitUsage& usage, size_t going, dsd_app_limit_walk* walk, Pass* pass, int* removed);
-    /* Whether an export's selection or the player holds something else than when @p usage was counted. */
-    bool holdsChanged(const LimitUsage& usage) const;
     /* What @p result, of removing the recording @p id for the limit, is to the shared rule; what it skipped is told. A
      * file of @p found bytes (-1: none seen) that is not the one the index knows is accounted at that size. */
     dsd_app_limit_outcome limitOutcome(const QString& id, DeleteResult result, qint64 found, Pass* pass);
@@ -1003,6 +1001,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     QHash<QString, int> m_holds;
     /* Moves with every change of m_holds and m_playing: the storage limit counts again then. */
     quint64 m_holdsRevision = 0U;
+    /* That of the count the limit's removal under way rests on. The worker's. */
+    quint64 m_limitHoldsRevision = 0U;
 
     /* An export's or a save's files, m_storageReads when they were selected, and whether the store was settled then
      * (only such a selection is transferred). */

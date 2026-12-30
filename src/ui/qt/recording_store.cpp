@@ -53,6 +53,7 @@ namespace dsd_qt {
 
 namespace {
 
+constexpr int kLimitRounds = 32; // how often one pass counts for the storage limit
 constexpr QLatin1String kJournalName(kRecordingJournalFileName);
 constexpr QLatin1String kFolderFile("folder.json");
 constexpr QLatin1String kExplore("explore");
@@ -2029,6 +2030,11 @@ RecordingStore::unlinkRefusedLocked(const Entry& entry, const QString& path, boo
     if (uploading || heldLocked(path)) {
         return DeleteResult::Held;
     }
+    // Nor when the player or an export took or let go of any recording since the limit chose this one: another may be
+    // the one to go now (removeForLimit()).
+    if (cause == DeleteCause::Limit && m_holdsRevision != m_limitHoldsRevision) {
+        return DeleteResult::Held;
+    }
     if (liveTemp(path)) {
         return DeleteResult::Kept; // this process may still be writing it
     }
@@ -2184,7 +2190,11 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
         }
         usage->rootAvailable = m_rootAvailable;
         if (looked) {
-            usage->held = m_holds; // shared, and let go before the first removal
+            // A copy of its own, as foldersCopyLocked() makes one: the window's thread changes the table. Made only when
+            // the store is over its limit.
+            for (auto held = m_holds.cbegin(); held != m_holds.cend(); ++held) {
+                usage->held.insert(held.key());
+            }
             usage->playing = m_playing;
             usage->holdsRevision = m_holdsRevision;
         }
@@ -2300,7 +2310,7 @@ RecordingStore::removeForLimit(const LimitUsage& usage, size_t going, dsd_app_li
         if (m_stopping || !playedFiles(&played)) {
             return false;
         }
-        if (played != usage.played || holdsChanged(usage)) {
+        if (played != usage.played) {
             return true;
         }
         const dsd_app_limit_recording& recording = usage.recordings.at(static_cast<qsizetype>(i));
@@ -2308,6 +2318,7 @@ RecordingStore::removeForLimit(const LimitUsage& usage, size_t going, dsd_app_li
         // Every root the total counts is checked again right before the unlink (deleteEntry()): one found gone
         // holds this removal, wherever the recording is.
         qint64 found = -1;
+        m_limitHoldsRevision = usage.holdsRevision;
         const DeleteResult result = deleteEntry(id, DeleteCause::Limit, pass, &usage.rootAvailable, nullptr, &found);
         if (result == DeleteResult::Stale) {
             // What it counted may no longer be the whole index: nothing more goes now, and the limit runs again once
@@ -2318,8 +2329,8 @@ RecordingStore::removeForLimit(const LimitUsage& usage, size_t going, dsd_app_li
         }
         if (result == DeleteResult::Held) {
             const std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_rootAvailable != usage.rootAvailable) {
-                return true; // a root marked away: the total no longer counts what is there
+            if (m_rootAvailable != usage.rootAvailable || m_holdsRevision != usage.holdsRevision) {
+                return true; // a root marked away, or another recording held: what was counted is not so any more
             }
         }
         *removed += result == DeleteResult::Removed ? 1 : 0;
@@ -2335,7 +2346,14 @@ RecordingStore::enforceLimit(Pass* pass) {
     dsd_app_limit_walk walk{};
     // A root found gone during the run took its recordings out of the usage, and a system saved during it can have made
     // others stay: the total is summed again, and only then is it decided whether anything needs to go.
+    int rounds = 0;
     for (bool recount = true; recount;) {
+        if (++rounds > kLimitRounds) {
+            // Something changes faster than it can be counted: the next timed pass goes on.
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_limitPending = true;
+            break;
+        }
         walk = {};
         LimitUsage usage;
         if (!countLimitUsage(looked, &usage)) {
@@ -2356,7 +2374,7 @@ RecordingStore::enforceLimit(Pass* pass) {
             // What is left over the target is held: a hold's release, or the next timed pass, tries again. One that was
             // let go before this is said has asked for nothing, so it is counted again here.
             const std::lock_guard<std::mutex> lock(m_mutex);
-            recount = m_holdsRevision != usage.holdsRevision;
+            recount = m_holdsRevision != usage.holdsRevision && !m_stopping;
             m_limitPending = m_limitPending || !recount;
         }
     }
@@ -2364,12 +2382,6 @@ RecordingStore::enforceLimit(Pass* pass) {
         m_removedByLimit += removed;
         pass->dirty = true;
     }
-}
-
-bool
-RecordingStore::holdsChanged(const LimitUsage& usage) const {
-    const std::lock_guard<std::mutex> lock(m_mutex);
-    return m_holdsRevision != usage.holdsRevision;
 }
 
 bool

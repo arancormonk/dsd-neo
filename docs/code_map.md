@@ -25250,8 +25250,8 @@ Qt Quick frontend (`src/ui/qt`):
     what each removal came to (`limitOutcome()`):
     over the limit, the oldest by journaled start (an unfinished one by its file time) go, but no held file, until
     the total is at 95% (what an export or the player holds counts as what
-    stays: over the 95% by itself, it takes no other with it. `m_holdsRevision` moves with every change of it, and the
-    limit counts again then; what uploads is found out at its own removal, `DSD_APP_LIMIT_HELD`); those of one second go in the byte order of their paths, not in the index's, which depends on
+    stays: over the 95% by itself, it takes no other with it. `m_holdsRevision` moves with every change of it; a removal
+    asks it under the lock of the unlink, and the limit counts again then, 32 times a pass at most; what uploads is found out at its own removal, `DSD_APP_LIMIT_HELD`); those of one second go in the byte order of their paths, not in the index's, which depends on
     when a journal or a folder was read (`test_limit_takes_equal_times_by_path`); a file already gone is taken off the
     total without counting as removed. A total over the
     limit is first checked against the disk: every file it counts is looked at as `recheckRecordings()` looks (on the

@@ -68,9 +68,11 @@ typedef struct {
     int64_t usage;  /**< what counts now, without what stays when that is over @c target by itself (@c aside) */
     int64_t target; /**< what the usage comes down to */
     int64_t limit;  /**< as it was given */
+    int64_t others; /**< what may go and is still there */
     int64_t kept;   /**< what stays, and what was held */
     uint8_t held;   /**< 1 = a recording was held */
     uint8_t aside;  /**< 1 = @c kept is not in @c usage */
+    uint8_t done;   /**< 1 = nothing goes any more */
 } dsd_app_limit_walk;
 
 /**

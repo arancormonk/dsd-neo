@@ -3446,6 +3446,7 @@ test_limit_counts_again_when_a_hold_changes(void) {
             expect("the newest plays once the oldest is gone, and the next stays",
                    left_of_five(folder) == QLatin1String("12") && s.store.usedBytes() == 1600000);
             s.store.setPlayingPath(QString());
+            s.pass(); // the one that wakes, while what its callbacks use is there
         } else {
             expect("the oldest is let go once the next is gone, and goes before the others",
                    left_of_five(folder) == QLatin1String("234") && s.store.usedBytes() == 300000);
