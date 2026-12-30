@@ -6541,6 +6541,20 @@ dsd_engine_trunk_scan_active_chan_csv(const dsd_state* state) {
     return (chan_csv[0] != '\0') ? chan_csv : NULL;
 }
 
+int
+dsd_engine_trunk_scan_uses_file(const dsd_state* state, const char* path) {
+    const dsd_trunk_scan_coord* coord = trunk_scan_get_const(state);
+    for (size_t i = 0; coord && i < coord->count; i++) {
+        const dsd_trunk_scan_target_runtime* rt = &coord->targets[i];
+        const int own_list = rt->profile && (rt->profile->values.present & DSD_SCAN_OPT_GROUP);
+        if (scan_paths_same(rt->target.chan_csv, path)
+            || (own_list && scan_paths_same(rt->profile->values.group_file, path))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void*
 dsd_engine_trunk_scan_active_dmr_ctx(void) {
     if (!g_trunk_scan_coord || g_trunk_scan_coord->count == 0 || g_trunk_scan_coord->paused) {

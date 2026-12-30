@@ -572,8 +572,12 @@ Selecting a system offers three actions:
   account, like an import.
 - **Delete imported files** removes that import's CSVs and their sidecars from disk after a confirmation
   that names the system *and* the site, since several rows can share a system name.
-  A running session that already loaded a deleted file keeps decoding its in-memory copy; a saved config
-  that references the deleted path will fail to load it on the next launch.
+  An import the running session uses is not deleted: "This session uses `<system>`. Choose another system first, then
+  delete it." It counts as used when either file is the group list or channel map in force, the group list a scan row's
+  own stands in for, or one of any trunk-scan target or `-Y` row, on air or not; neither file goes then. The decoder
+  decides and deletes, after what was asked of it before, so the message can take a moment; "Deleting `<system>` is
+  pending" says that it has not answered yet, and nothing is deleted until it does. An import that was made anew since
+  you were asked stays too. A saved config that references a deleted path will fail to load it on the next launch.
   A CSV that cannot be deleted keeps its sidecar, so the system stays in the browser and can be deleted again; the
   status line says which files are still there. The log has their paths.
 

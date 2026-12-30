@@ -17,6 +17,7 @@
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_FILES_H_
 #define DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_IMPORT_FILES_H_
 
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <stddef.h>
@@ -68,6 +69,42 @@ typedef enum {
  * @return As dsd_app_import_removal says; DSD_APP_IMPORT_ABSENT for a NULL or empty path.
  */
 dsd_app_import_removal dsd_app_import_remove(const char* csv_path);
+
+/** @brief One half of a stored import that is to be deleted: its CSV, "" for a half it does not have, and what that and
+ * its sidecar were when the user was asked, zero-filled for no regular file. */
+typedef struct {
+    char path[DSD_APP_IMPORT_PATH_MAX];
+    dsd_file_mark_t csv;
+    dsd_file_mark_t sidecar;
+} dsd_app_import_delete_half;
+
+/** @brief A stored import to delete, by value: nothing in it points to its maker's memory (DSD_APP_CMD_IMPORT_DELETE). */
+typedef struct {
+    uint32_t request; /**< the sender's id for it, which its result carries (dsd_app_import_delete_result) */
+    char name[128];   /**< what the user knows it by; the messages cut it to fit */
+    dsd_app_import_delete_half group;
+    dsd_app_import_delete_half chan;
+} dsd_app_import_delete_payload;
+
+/**
+ * @brief Fill @p out for the import @p name with what is at its files now.
+ * @param group_path Its group list, NULL when it has none.
+ * @param chan_path Its channel map, NULL when it has none.
+ * @return 0, or -1 for a path that does not fit: @p out names no file then.
+ */
+int dsd_app_import_delete_fill(const char* name, const char* group_path, const char* chan_path,
+                               dsd_app_import_delete_payload* out);
+
+/** @brief Room for the message of dsd_app_import_delete(), terminator included (a toast, dsd_state::ui_msg). */
+#define DSD_APP_IMPORT_DELETE_TEXT_MAX 128
+
+/**
+ * @brief Delete the import @p import with its sidecars (dsd_app_import_remove()), unless one of its files is another than
+ * when the user was asked: both stay then. Whoever calls this knows that no session uses either.
+ * @param text Receives what was done, as a sentence that names what is still there.
+ * @return 0 when nothing of it is left, -1 otherwise.
+ */
+int dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, size_t text_size);
 
 /** @brief One file of an import: @p len bytes of @p text for the CSV @p path, and the sidecar to write beside it. */
 typedef struct {

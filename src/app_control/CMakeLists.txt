@@ -58,6 +58,7 @@ target_sources(
         scan_list_view.c
         scan_row_edit.c
         scan_row_view.c
+        session_files.c
         scan_state_view.c
         scan_timing_view.c
         shown_action.c

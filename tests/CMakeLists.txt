@@ -4441,7 +4441,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     )
     target_compile_definitions(
         dsd-neo_test_ui_rr_panel_keys
-        PRIVATE DSD_NEO_TEST_HOOKS
+        PRIVATE DSD_NEO_TEST_HOOKS dsd_realtime_mono_ms=panel_test_mono_ms
     )
     target_link_libraries(
         dsd-neo_test_ui_rr_panel_keys

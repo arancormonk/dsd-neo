@@ -262,6 +262,23 @@ command(const char* name, int id, const char* path) {
     dsd_runtime_pump_controls(g_opts, g_state);
 }
 
+/* The browser asks to delete the import whose list or map is @p path: refused, whoever of the scan uses it. */
+static void
+expect_not_deleted(const char* path) {
+    static dsd_app_import_delete_payload request;
+    dsd_app_import_delete_result result;
+    assert(dsd_app_import_delete_fill("Site", path, NULL, &request) == 0);
+    request.request = 7U;
+    assert(dsd_app_command_import_delete(&request) == DSD_APP_COMMAND_SUBMIT_QUEUED);
+    dsd_runtime_pump_controls(g_opts, g_state);
+    assert(dsd_app_import_delete_result_get(&result) == 1 && result.code == DSD_APP_IMPORT_DELETE_REFUSED);
+    if (strcmp(g_state->ui_msg, "This session uses Site. Choose another system first, then delete it.") != 0
+        || dsd_path_exists_nofollow(path) != 1) {
+        DSD_FPRINTF(stderr, "%s: \"%s\"\n", path, g_state->ui_msg);
+        assert(0);
+    }
+}
+
 /* Every managed file a run opens is on its lease once that was narrowed: the ones the options name, the rows of scan
    targets and of a parked list, the files those name, and what commands bring. On Linux the opens are what the system
    saw. */
@@ -351,6 +368,10 @@ case_every_file(void) {
     }
     assert(opened >= 13);
 #endif
+    expect_not_deleted(in_dir("imports" SEP "new group.csv"));    /* the list in force */
+    expect_not_deleted(in_dir("imports" SEP "chans.csv"));        /* the target's on air */
+    expect_not_deleted(in_dir("imports" SEP "row group.csv"));    /* another target's */
+    expect_not_deleted(in_dir("imports" SEP "parked group.csv")); /* of a target list that is switched off */
     dsd_app_frontend_runtime_stop();
     dsd_engine_cleanup(g_opts, g_state);
     assert(lease_is(1, ""));

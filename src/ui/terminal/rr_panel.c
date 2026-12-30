@@ -31,6 +31,7 @@
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/ui/keymap.h>
 #include <dsd-neo/ui/ui_prims.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,6 +61,9 @@
 #define RR_PANEL_ERROR_W      72
 #define RR_PANEL_CP_ERROR     2 /* red under PRETTY_COLORS, white/black otherwise */
 #define RR_PANEL_CP_WARN      1 /* yellow under PRETTY_COLORS, white/black otherwise */
+
+/* How long the decoder may take to answer before the user is told that it has not. */
+#define RR_DELETE_ANSWER_MS   3000U
 
 typedef struct {
     RrWizardCore* core; /* one per app session; survives rr_panel_close() */
@@ -92,6 +96,16 @@ typedef struct {
     const dsd_opts* frame_opts;
     /* The state half of that pair, on the same terms: the session gate's next-start rule reads it. */
     const dsd_state* frame_state;
+
+    /* The deletion the decoder has not answered yet; request 0: none. It outlives the panel and the menu. */
+    struct {
+        uint32_t request;
+        uint64_t asked_ms;
+        int said_pending;
+        char name[128];
+    } deleting;
+
+    uint32_t delete_requests; /* the last request id given */
 } RrPanel;
 
 static RrPanel g_rr_panel;
@@ -309,6 +323,7 @@ typedef struct {
     int action_kind[RR_ACT_MAX]; /* visible row -> RR_ACT_* */
     int action_n;
     const char* confirm_items[2];
+    dsd_app_import_delete_payload deletion; /* what the confirmation is about, as it was when it was asked */
 } RrBrowseCtx;
 
 #ifdef DSD_NEO_TEST_HOOKS
@@ -416,40 +431,57 @@ rr_browse_apply(const RrLibrarySystem* s) {
     }
 }
 
-/* The file a removal left, "" for none. A CSV that stayed keeps its sidecar, and with it its row, to be deleted again. */
-static const char*
-rr_browse_leftover(dsd_app_import_removal removal, const char* csv, const char* sidecar) {
-    switch (removal) {
-        case DSD_APP_IMPORT_KEPT: return csv;
-        case DSD_APP_IMPORT_SIDECAR_LEFT:
-        case DSD_APP_IMPORT_ORPHAN_LEFT: return sidecar;
-        default: return "";
-    }
+/* Say that a deletion waits for the decoder. */
+static void
+rr_browse_say_pending(void) {
+    ui_statusf("Deleting %.*s is pending: the decoder has not answered yet.", RR_STATUS_SHORT_NAME_MAX,
+               g_rr_panel.deleting.name);
 }
 
-/* Remove both halves of a system and their sidecars, through app-control (dsd_app_import_remove()). */
+/* Ask the decoder's thread to delete what the user was asked about (DSD_APP_CMD_IMPORT_DELETE): only there it is known what
+   the session uses. Its message says how it went, over the menu or on the main screen. */
 static void
-rr_browse_delete(const RrLibrarySystem* s) {
-    char named[RR_BROWSE_TITLE_MAX];
-    rr_library_display_name(s, named, sizeof named);
-    const dsd_app_import_removal group = s->has_group ? dsd_app_import_remove(s->group_path) : DSD_APP_IMPORT_ABSENT;
-    const dsd_app_import_removal chan = s->has_chan ? dsd_app_import_remove(s->chan_path) : DSD_APP_IMPORT_ABSENT;
-    const int removed = (group > DSD_APP_IMPORT_ABSENT) + (chan > DSD_APP_IMPORT_ABSENT);
-    char what[48];
-    if (removed > 0) {
-        (void)DSD_SNPRINTF(what, sizeof what, " (%d file%s)", removed, (removed == 1) ? "" : "s");
-    } else {
-        what[0] = '\0';
+rr_browse_delete(const RrBrowseCtx* ctx) {
+    if (g_rr_panel.deleting.request != 0U) {
+        rr_browse_say_pending();
+        return;
     }
-    const char* verb = (removed > 0) ? "Deleted" : "Could not delete";
-    const char* group_left = rr_browse_leftover(group, "group.csv", "group.csv.rr");
-    const char* chan_left = rr_browse_leftover(chan, "chan.csv", "chan.csv.rr");
-    if (group_left[0] == '\0' && chan_left[0] == '\0') {
-        ui_statusf("%s %.*s%s.", verb, RR_STATUS_NAME_MAX, named, what);
-    } else {
-        /* By the ends of their names, which tell them apart, so that both fit the status rows; the log has the paths. */
-        ui_statusf("%s %.*s%s; still there: %s%s%s.", verb, RR_STATUS_SHORT_NAME_MAX, named, what, group_left,
-                   (group_left[0] != '\0' && chan_left[0] != '\0') ? ", " : "", chan_left);
+    dsd_app_import_delete_payload request = ctx->deletion; /* the chooser frees the context */
+    if (++g_rr_panel.delete_requests == 0U) {
+        g_rr_panel.delete_requests = 1U; /* 0 is none */
+    }
+    request.request = g_rr_panel.delete_requests;
+    if (dsd_app_command_import_delete(&request) <= 0) {
+        /* The queue is full, or closed: a session begins or ends, and may still write to its lists. */
+        ui_statusf("The decoder is not accepting commands; nothing was deleted.");
+        return;
+    }
+    g_rr_panel.deleting.request = request.request;
+    g_rr_panel.deleting.asked_ms = dsd_realtime_mono_ms();
+    g_rr_panel.deleting.said_pending = 0;
+    (void)DSD_SNPRINTF(g_rr_panel.deleting.name, sizeof g_rr_panel.deleting.name, "%s", request.name);
+    ui_statusf("Deleting %.*s...", RR_STATUS_NAME_MAX, request.name);
+}
+
+/* Look for the decoder's answer to a deletion, each frame, and never wait for it. */
+static void
+rr_browse_follow_delete(void) {
+    dsd_app_import_delete_result result;
+    if (g_rr_panel.deleting.request == 0U) {
+        return;
+    }
+    if (dsd_app_import_delete_result_get(&result) != 0 && result.request == g_rr_panel.deleting.request) {
+        g_rr_panel.deleting.request = 0U;
+        if (result.code == DSD_APP_IMPORT_DELETE_CANCELLED) { /* the others have the decoder's own message */
+            ui_statusf("The decoder dropped the request; %.*s was not deleted.", RR_STATUS_SHORT_NAME_MAX,
+                       g_rr_panel.deleting.name);
+        }
+        return;
+    }
+    if (!g_rr_panel.deleting.said_pending
+        && dsd_realtime_mono_ms() - g_rr_panel.deleting.asked_ms >= RR_DELETE_ANSWER_MS) {
+        g_rr_panel.deleting.said_pending = 1;
+        rr_browse_say_pending();
     }
 }
 
@@ -495,8 +527,8 @@ rr_browse_confirm_done(void* u, int sel) {
     if (ctx == NULL) {
         return;
     }
-    if (sel == 1 && ctx->sel >= 0 && ctx->sel < ctx->lib.count) {
-        rr_browse_delete(&ctx->lib.systems[ctx->sel]);
+    if (sel == 1) {
+        rr_browse_delete(ctx);
     }
 }
 
@@ -521,6 +553,9 @@ rr_browse_action_done(void* u, int sel) {
             }
             char named[RR_BROWSE_TITLE_MAX];
             rr_library_display_name(s, named, sizeof named);
+            /* A path of this browser always fits; one that did not would have nothing deleted. */
+            (void)dsd_app_import_delete_fill(named, s->has_group ? s->group_path : NULL,
+                                             s->has_chan ? s->chan_path : NULL, &ctx->deletion);
             /* Bounded so the WORDING always survives: named[] is as wide as
                ctx->title, so a long "<system> - <site>" would otherwise push
                "from disk?" off the end and leave a destructive confirmation
@@ -722,6 +757,7 @@ rr_panel_tick(const dsd_opts* opts, const dsd_state* state) {
        (rr_hook_session_opts(), rr_hook_session_state()); nothing writes through either pointer. */
     g_rr_panel.frame_opts = opts;
     g_rr_panel.frame_state = state;
+    rr_browse_follow_delete();
     if (!g_rr_panel.active || g_rr_panel.core == NULL) {
         return;
     }
