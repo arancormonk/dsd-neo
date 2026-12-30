@@ -8912,6 +8912,17 @@ target_link_libraries(
 )
 add_test(NAME RUNTIME_PATH_POLICY COMMAND dsd-neo_test_runtime_path_policy)
 
+# The desktop window's data folder without Qt. UI_QT_RECORDING_FOLDER compares it with Qt's own answer.
+add_executable(
+    dsd-neo_test_runtime_user_data_dir
+    runtime/test_runtime_user_data_dir.c
+)
+target_link_libraries(
+    dsd-neo_test_runtime_user_data_dir
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
+add_test(NAME RUNTIME_USER_DATA_DIR COMMAND dsd-neo_test_runtime_user_data_dir)
+
 add_executable(
     dsd-neo_test_runtime_rdio_export
     runtime/test_runtime_rdio_export.c
