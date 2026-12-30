@@ -5552,9 +5552,12 @@ suite runs under this compiler.
       leads. `dsd_managed_share()` removes the half-written stores of a stopped program when no other one runs.
     - A change of the imports has its temporary files in a folder of its own, `imports/.staging/<slot>-<random>/`
       (`dsd_managed_staging_dir()`), and nothing temporary lies anywhere else: imports can have any name, so a file is
-      never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot and no
-      other program runs, except one with a file `keep` in it. Whoever makes one holds a slot until it is gone. The
-      folder counts as the programs' own (`DSD_MANAGED_OWN`): no claim is granted in it.
+      never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot, no other
+      program has one and `imports` is no link, except one with a file `keep` in it. Whoever makes one holds a slot
+      until it is gone. It can lose the slot all the same: `dsd_managed_session_end()` lets it go when it cannot publish
+      an empty lease. A program that starts then takes the folder for a leftover, so a change looks at its files again
+      with the lock held, and fails without them. The folder counts as the programs' own (`DSD_MANAGED_OWN`): no claim
+      is granted in it. `dsd_managed_import_name()` gives one name for all paths to a place in the imports.
     - Who has a way of its own for shared files asks `dsd_managed_current_mode()` for `DSD_MANAGED_SHARED`, not
       `dsd_managed_is_shared()`, which is also true without a lock that works.
     - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
@@ -10578,21 +10581,27 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `include/dsd-neo/app_control/import_change.h` and `src/app_control/import_change.c` put in, replace and take away any
   number of imports with their records and bundles, all or none, for programs that share their files. **Nothing calls it
   yet**; `import_files.h` stays the way for everybody else.
+  - Places: an import anywhere in `imports`; a bundle at `imports/bundles/<id>` when it is new, or at
+    `imports/bundles/<id>/<rev>`, and nowhere else. No two entries of a change may be in one another's place. A record
+    names the `<id>`; one that replaces another has to keep it, which is not checked here.
   - Order: `dsd_app_import_put()` writes and syncs in the change's folder; the commit makes a second name (a copy on
     Windows and where there are no hard links) of what is replaced, takes the lock between the programs, compares
-    everything with what the caller saw, and then goes import by import with the mutex: a last look at each place right
-    before its one rename. So the mutex is held for a few renames at a time, never for a write, a copy, a sync or
-    another program.
+    everything, the bundle too, with what the caller saw, and then goes import by import with the mutex: a look at all
+    of it, and one more at each place right before its one rename. So the mutex is held for a few looks and renames at a
+    time, never for a write, a copy, a sync, a line in the log or another program.
   - A record goes in before its bundle and its file. The records of what is taken away go last of all, when nothing can
     fail any more. What a stopped program leaves is therefore a new record over the old file or without one, or a record
     whose file is gone; a bundle always has its record. Since a record can be found over the old file, one from
     RadioReference is refused over a file whose record is not from there, and a file without a record is never replaced
     or taken away.
   - Undoing goes the other way, file, bundle, record, each only when the one before it is out: a file that stays keeps
-    its new record, and somebody else's file at the place has none. A kept copy that cannot go back becomes
-    `<name>.bak.N`, else it stays in the change's folder, which gets a `keep`. `dsd_app_import_left` and the log name
-    both. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out; a new one
-    needs a row.
+    its new record, and somebody else's file at the place has none, neither the new nor the old one. Two exceptions: the
+    record cannot be removed, or a bundle is there, which needs it. An import inside its new bundle is compared before
+    the folder is taken out again, and the folder stays if it is another; the companions are not compared. Then, with
+    the mutex given back, a kept copy that did not go back becomes `<name>.bak.N`, else it stays in the change's folder,
+    which gets a `keep`. `dsd_app_import_left` counts every file, record and folder that is not as it was, and it and
+    the log name them. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out;
+    a new one needs a row.
   - Whether something is still the file it was is told by its object, size and time (`dsd_file_mark_t`), never by
     reading it.
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is

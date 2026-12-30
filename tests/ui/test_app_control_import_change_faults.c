@@ -39,12 +39,24 @@ set_path(unsigned i) {
     return here(name);
 }
 
+/* What the import @p i of a set holds, each its own: @p what is 'o' for its old bytes, 'w' for the new ones, 'O' and
+   'W' for the records. Good for the next few calls. */
+static const char*
+set_text(unsigned i, char what) {
+    static char texts[8][160];
+    static unsigned next;
+    char* text = texts[next++ % 8U];
+    const char* when = what == 'o' || what == 'O' ? "old" : "new";
+    DSD_SNPRINTF(text, sizeof texts[0], what == 'o' || what == 'w' ? "%s %u\n" : RECORD_SYSTEM "%s %u\n", when, i);
+    return text;
+}
+
 static void
 set_reset(char kind, unsigned count) {
     for (unsigned i = 0; i < count; i++) {
         clear_import(set_path(i));
         if (kind_of(kind, i) != 'n') {
-            put_import(set_path(i), "old\n", RECORD_OLD);
+            put_import(set_path(i), set_text(i, 'o'), set_text(i, 'O'));
         }
     }
 }
@@ -68,11 +80,19 @@ state_at(const char* path, const char* record_after) {
                           .record = content_at(side, RECORD_OLD, record_after)};
 }
 
+static import_state
+set_state_at(unsigned i) {
+    char side[1200];
+    DSD_SNPRINTF(side, sizeof side, "%s.rr", set_path(i));
+    return (import_state){.file = content_at(set_path(i), set_text(i, 'o'), set_text(i, 'w')),
+                          .record = content_at(side, set_text(i, 'O'), set_text(i, 'W'))};
+}
+
 /* How far the import @p i of a set has come: 0 not begun, 1 its record is in, or its file is gone, 2 done. Anything
    else fails the test. */
 static int
 set_progress(char kind, unsigned i) {
-    const import_state now = state_at(set_path(i), RECORD_NEW);
+    const import_state now = set_state_at(i);
     const char each = kind_of(kind, i);
     const char before = (char)(each == 'n' ? '-' : 'o');
     const char after = (char)(each == 't' ? '-' : 'w');
@@ -121,8 +141,9 @@ set_change(char kind, unsigned count, dsd_app_import_left* left) {
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
     for (unsigned i = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && i < count; i++) {
         const dsd_app_import_seen seen = seen_at(set_path(i));
-        outcome = kind_of(kind, i) == 't' ? dsd_app_import_take_away(change, set_path(i), &seen, NULL)
-                                          : put_in(change, set_path(i), &seen, "new\n", RECORD_NEW, NULL);
+        outcome = kind_of(kind, i) == 't'
+                      ? dsd_app_import_take_away(change, set_path(i), &seen, NULL)
+                      : put_in(change, set_path(i), &seen, set_text(i, 'w'), set_text(i, 'W'), NULL);
     }
     DSD_MEMSET(left, 0, sizeof *left);
     if (outcome == DSD_APP_IMPORT_CHANGE_DONE) {
@@ -145,6 +166,7 @@ static struct {
     int aside;   /* what gets a name of its own fails too */
     dsd_app_import_fate fate;
     dsd_app_import_step failed;
+    char failed_path[1200]; /* what it was about */
 } g_plan;
 
 static void
@@ -158,7 +180,7 @@ plan_nothing(void) {
 
 static dsd_app_import_fate
 follow_plan(dsd_app_import_step step, const char* from, const char* to) {
-    (void)from;
+    assert(mutex_held() == (step == DSD_APP_IMPORT_STEP_MOVE || step == DSD_APP_IMPORT_STEP_BACK));
     (void)to;
     const int number = g_plan.count++;
     if (number == g_plan.stop_at) {
@@ -167,6 +189,7 @@ follow_plan(dsd_app_import_step step, const char* from, const char* to) {
     errno = EIO;
     if (number == g_plan.fail_at) {
         g_plan.failed = step;
+        DSD_SNPRINTF(g_plan.failed_path, sizeof g_plan.failed_path, "%s", from);
         fail_looks(g_plan.blind && step == DSD_APP_IMPORT_STEP_MOVE ? 2 : 0, "");
         return g_plan.fate;
     }
@@ -232,6 +255,24 @@ start_alone(void) {
     assert(changes_left() == 0);
 }
 
+/* Each import of a set, as it is now. */
+enum { most_in_set = 50 };
+
+typedef struct {
+    import_state at[most_in_set];
+} set_snapshot;
+
+static set_snapshot
+set_snap(unsigned count) {
+    set_snapshot out;
+    DSD_MEMSET(&out, 0, sizeof out);
+    assert(count <= most_in_set);
+    for (unsigned i = 0; i < count; i++) {
+        out.at[i] = set_state_at(i);
+    }
+    return out;
+}
+
 /* Stop a change of @p count imports before each step; before the first and last ones and some in between when there are
    many. */
 static void
@@ -249,11 +290,17 @@ stop_set(char kind, unsigned count, int copies) {
         assert(code == STOPPED || code == 0);
         const set_state state = set_look(kind, count);
         assert(code == STOPPED || (state == ALL_AFTER && changes_left() == 0));
-        assert(state == ALL_BEFORE || last != ALL_AFTER || seen[ALL_AFTER] > 0U);
+        int progress = 0;
+        for (unsigned i = 0; i < count; i++) {
+            progress += set_progress(kind, i);
+        }
+        assert(progress >= last && progress <= last + 2 * (step > 0 && count > 2U ? 9 : 1)); /* it only goes on */
+        const set_snapshot before = set_snap(count);
         start_alone();
-        assert(set_look(kind, count) == state);
+        const set_snapshot after = set_snap(count);
+        assert(memcmp(&before, &after, sizeof before) == 0);
         seen[state]++;
-        last = state;
+        last = progress;
         step += count > 2U && step % 41 > 2 ? 9 : 1;
     }
     assert(seen[ALL_BEFORE] > 1U && seen[ALL_AFTER] > 0U && seen[HALF_WAY] > 0U);
@@ -314,7 +361,7 @@ static dsd_app_import_outcome
 bundle_change(char kind, dsd_app_import_left* left) {
     const char* path = bundle_import(kind);
     const char* bundle = here("imports/bundles/b1");
-    const dsd_app_import_seen seen = kind == 'w' ? nothing_seen() : seen_at(path);
+    const dsd_app_import_seen seen = seen_with(path, bundle);
     dsd_app_import_change* change = dsd_app_import_change_new();
     assert(change != NULL);
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_FAILED;
@@ -447,14 +494,25 @@ fail_step(char kind, unsigned count, int number, dsd_app_import_fate fate, int b
     const dsd_app_import_outcome outcome = set_change(kind, count, &left);
     dsd_app_import_change_steps_for_test(NULL);
     const int reached = g_plan.count > number;
-    const int moved = g_plan.failed == DSD_APP_IMPORT_STEP_MOVE;
-    /* The record of what was taken away can stay: it is no import. */
-    const int record_left =
-        reached && moved && outcome == DSD_APP_IMPORT_CHANGE_DONE && fate == DSD_APP_IMPORT_STEP_FAIL;
+    const int moved = reached && g_plan.failed == DSD_APP_IMPORT_STEP_MOVE;
+    /* The record of what was taken away can stay: it is no import. That one alone, and all else is done. */
+    int record_left = -1;
+    for (unsigned i = 0; moved && fate == DSD_APP_IMPORT_STEP_FAIL && i < count; i++) {
+        const size_t len = strlen(set_path(i));
+        const int is_record =
+            strncmp(g_plan.failed_path, set_path(i), len) == 0 && strcmp(g_plan.failed_path + len, ".rr") == 0;
+        record_left = is_record && kind_of(kind, i) == 't' ? (int)i : record_left;
+    }
     const set_state state = set_look(kind, count);
-    assert(outcome == DSD_APP_IMPORT_CHANGE_DONE || outcome == DSD_APP_IMPORT_CHANGE_FAILED);
-    assert(state == (outcome != DSD_APP_IMPORT_CHANGE_DONE ? ALL_BEFORE : record_left ? HALF_WAY : ALL_AFTER));
-    assert(!record_left || kind == 't' || kind == 'm');
+    if (reached && g_plan.failed == DSD_APP_IMPORT_STEP_LOCK) {
+        assert(outcome == DSD_APP_IMPORT_CHANGE_NOT_NOW && state == ALL_BEFORE);
+    } else if (outcome == DSD_APP_IMPORT_CHANGE_DONE) {
+        for (unsigned i = 0; i < count; i++) {
+            assert(set_progress(kind, i) == ((int)i == record_left ? 1 : 2));
+        }
+    } else {
+        assert(outcome == DSD_APP_IMPORT_CHANGE_FAILED && state == ALL_BEFORE && record_left < 0);
+    }
     assert(left.count == 0U);
     if (moved && fate == DSD_APP_IMPORT_STEP_DONE_BUT_FAIL && !blind) {
         assert(outcome == DSD_APP_IMPORT_CHANGE_DONE); /* done is done, whatever is reported */
@@ -548,56 +606,59 @@ enum {
 };
 
 /* The places: '-' nothing, 'o' the old thing, 'w' the new one, 'x' somebody else's; for the bundle '+' or '-'. Where
-   what the file was before is: '-' nowhere else, 'b' in "<file>.bak.1", 's' in the staging folder, which stays then. */
+   what was at the first place that is said is: '-' nowhere else, 'b' in "<file>.bak.1", 'r' in "<record>.bak.1", 'B' in
+   "<bundle>.bak.1", 's' and 'S' in the staging folder, which stays then. */
 static const struct {
     const char* name;
     what_to_do what;
     int event;
     const char* there; /* file, record, bundle */
-    char kept;         /* of the file or, where that is as it was, of what is said to be left */
-    unsigned left;     /* how many places are said not to be as they were */
+    char kept;
+    unsigned left; /* how many files, records and folders are not as they were */
 } k_outcomes[] = {
     {"new", DO_NEW, AND_NOTHING, "---", '-', 0},
-    {"new, stays", DO_NEW, AND_FILE_STUCK, "ww-", '-', 1},
+    {"new, stays: with its record", DO_NEW, AND_FILE_STUCK, "ww-", '-', 2},
     {"new, record stays: it names nothing", DO_NEW, AND_RECORD_STUCK, "-w-", '-', 1},
     {"new, another there: that has no record", DO_NEW, AND_FILE_OTHERS, "x--", '-', 1},
     {"new, another there, record stays", DO_NEW, AND_FILE_OTHERS | AND_RECORD_STUCK, "xw-", '-', 2},
     {"new, removed by somebody", DO_NEW, AND_FILE_GONE, "---", '-', 0},
     {"new, record written by somebody", DO_NEW, AND_RECORD_OTHERS, "-x-", '-', 1},
     {"refreshed", DO_REFRESH, AND_NOTHING, "oo-", '-', 0},
-    {"refreshed, stays", DO_REFRESH, AND_FILE_STUCK, "ww-", 'b', 1},
-    {"refreshed, stays, no name", DO_REFRESH, AND_FILE_STUCK | AND_NO_NAME, "ww-", 's', 1},
+    {"refreshed, stays: with its record", DO_REFRESH, AND_FILE_STUCK, "ww-", 'b', 2},
+    {"refreshed, stays, no name", DO_REFRESH, AND_FILE_STUCK | AND_NO_NAME, "ww-", 's', 2},
     {"refreshed, record stays", DO_REFRESH, AND_RECORD_STUCK, "ow-", 'r', 1},
-    {"refreshed, another there: that has no record", DO_REFRESH, AND_FILE_OTHERS, "x--", 'b', 1},
-    {"refreshed, another there, no name", DO_REFRESH, AND_FILE_OTHERS | AND_NO_NAME, "x--", 's', 1},
+    {"refreshed, another there: that has no record", DO_REFRESH, AND_FILE_OTHERS, "x--", 'b', 2},
+    {"refreshed, another there, no name", DO_REFRESH, AND_FILE_OTHERS | AND_NO_NAME, "x--", 's', 2},
     {"refreshed, removed by somebody", DO_REFRESH, AND_FILE_GONE, "-o-", 'b', 1},
     {"refreshed, removed by somebody, no name", DO_REFRESH, AND_FILE_GONE | AND_NO_NAME, "-o-", 's', 1},
-    {"refreshed, nobody can tell: like one that stays", DO_REFRESH, AND_FILE_UNTOLD, "ww-", 'b', 1},
+    {"refreshed, nobody can tell: like one that stays", DO_REFRESH, AND_FILE_UNTOLD, "ww-", 'b', 2},
     {"refreshed, record written by somebody", DO_REFRESH, AND_RECORD_OTHERS, "ox-", 'r', 1},
     {"own over a refreshed one", DO_OWN, AND_NOTHING, "oo-", '-', 0},
-    {"own, stays: with its own record", DO_OWN, AND_FILE_STUCK, "ww-", 'b', 1},
+    {"own, stays: with its own record", DO_OWN, AND_FILE_STUCK, "ww-", 'b', 2},
     {"own, record stays", DO_OWN, AND_RECORD_STUCK, "ow-", 'r', 1},
-    {"own, another there: that has no record", DO_OWN, AND_FILE_OTHERS, "x--", 'b', 1},
+    {"own, another there: that has no record", DO_OWN, AND_FILE_OTHERS, "x--", 'b', 2},
     {"taken", DO_TAKE, AND_NOTHING, "oo-", '-', 0},
     {"taken, does not come back: its record goes with the next change", DO_TAKE, AND_FILE_STUCK, "-o-", 'b', 1},
     {"taken, does not come back, no name", DO_TAKE, AND_FILE_STUCK | AND_NO_NAME, "-o-", 's', 1},
-    {"taken, another there: that has no record", DO_TAKE, AND_FILE_OTHERS, "x--", 'b', 1},
+    {"taken, another there: that has no record", DO_TAKE, AND_FILE_OTHERS, "x--", 'b', 2},
     {"bundle", DO_BUNDLE, AND_NOTHING, "oo-", '-', 0},
-    {"bundle, stays: its record too", DO_BUNDLE, AND_BUNDLE_STUCK, "ow+", '-', 1},
-    {"bundle, file stays: all of it does", DO_BUNDLE, AND_FILE_STUCK, "ww+", 'b', 1},
-    {"bundle, another there: that has no record", DO_BUNDLE, AND_FILE_OTHERS, "x--", 'b', 1},
+    {"bundle, stays: its record too", DO_BUNDLE, AND_BUNDLE_STUCK, "ow+", '-', 2},
+    {"bundle, file stays: all of it does", DO_BUNDLE, AND_FILE_STUCK, "ww+", 'b', 3},
+    {"bundle, another there: that has no record", DO_BUNDLE, AND_FILE_OTHERS, "x--", 'b', 2},
     {"bundle and another there, bundle stays: its record too", DO_BUNDLE, AND_FILE_OTHERS | AND_BUNDLE_STUCK, "xw+",
-     'b', 2},
+     'b', 3},
     {"bundle, record stays", DO_BUNDLE, AND_RECORD_STUCK, "ow-", 'r', 1},
     {"whole", DO_WHOLE, AND_NOTHING, "---", '-', 0},
-    {"whole, stays", DO_WHOLE, AND_BUNDLE_STUCK, "ww+", '-', 1},
+    {"whole, stays", DO_WHOLE, AND_BUNDLE_STUCK, "ww+", '-', 3},
+    {"whole, another in it: it stays, with its record", DO_WHOLE, AND_FILE_OTHERS, "xw+", '-', 3},
+    {"whole, its record written by somebody: it stays", DO_WHOLE, AND_RECORD_OTHERS, "wx+", '-', 3},
     {"bundle taken", DO_TAKE_BUNDLE, AND_NOTHING, "oo+", '-', 0},
     {"bundle taken, does not come back", DO_TAKE_BUNDLE, AND_BUNDLE_STUCK, "oo-", 'B', 1},
     {"bundle taken, does not come back, no name", DO_TAKE_BUNDLE, AND_BUNDLE_STUCK | AND_NO_NAME, "oo-", 'S', 1},
     {"bundle taken, file does not come back", DO_TAKE_BUNDLE, AND_FILE_STUCK, "-o+", 'b', 1},
     {"bundle taken, another there: the bundle needs its record", DO_TAKE_BUNDLE, AND_FILE_OTHERS, "xo+", 'b', 1},
     {"whole taken", DO_TAKE_WHOLE, AND_NOTHING, "oo+", '-', 0},
-    {"whole taken, does not come back", DO_TAKE_WHOLE, AND_BUNDLE_STUCK, "---", 'B', 1},
+    {"whole taken, does not come back", DO_TAKE_WHOLE, AND_BUNDLE_STUCK, "---", 'B', 3},
 };
 
 static struct {
@@ -610,6 +671,7 @@ static struct {
 /* The import after the one a row is about fails, and what the row says happens. */
 static dsd_app_import_fate
 follow_row(dsd_app_import_step step, const char* from, const char* to) {
+    assert(mutex_held() == (step == DSD_APP_IMPORT_STEP_MOVE || step == DSD_APP_IMPORT_STEP_BACK));
     errno = EACCES;
     if (step == DSD_APP_IMPORT_STEP_MOVE && strcmp(to, here("imports/next.csv.rr")) == 0) {
         if ((g_case.event & (AND_FILE_OTHERS | AND_FILE_GONE)) != 0) {
@@ -675,7 +737,7 @@ outcome_row(size_t row) {
     if (what == DO_NEW) {
         clear_import(g_case.path);
     }
-    const dsd_app_import_seen seen = seen_at(g_case.path);
+    const dsd_app_import_seen seen = seen_with(g_case.path, has_bundle ? g_case.bundle : NULL);
     const dsd_app_import_seen none = nothing_seen();
     dsd_app_import_left left;
     dsd_app_import_change* change = dsd_app_import_change_new();
@@ -731,7 +793,7 @@ case_outcomes(void) {
     static const struct {
         int error;
         dsd_app_import_outcome outcome;
-    } k_errors[] = {{ENOTSUP, DSD_APP_IMPORT_CHANGE_UNSUPPORTED},
+    } k_errors[] = {{ENOTSUP, DSD_APP_IMPORT_CHANGE_FAILED},
                     {EEXIST, DSD_APP_IMPORT_CHANGE_TAKEN},
                     {EXDEV, DSD_APP_IMPORT_CHANGE_FAILED},
                     {ENOSPC, DSD_APP_IMPORT_CHANGE_FAILED}};
@@ -756,15 +818,18 @@ case_outcomes(void) {
     return 0;
 }
 
-/* Whether what the import @p i was before can still be found: at its place, or beside it, or in a folder that stays. */
-static int g_kept_in_staging;
+/* Which import's old bytes are looked for in the staging folder, and how often they were found. */
+static struct {
+    char text[160];
+    int found;
+} g_kept;
 
 static int
 count_kept(const char* name, void* user) {
     char path[1200];
     const size_t len = strlen(name);
     DSD_SNPRINTF(path, sizeof path, "%s/%s", (const char*)user, name);
-    g_kept_in_staging += len > 4U && strcmp(name + len - 4U, ".old") == 0 && file_is(path, "old\n");
+    g_kept.found += len > 4U && strcmp(name + len - 4U, ".old") == 0 && file_is(path, g_kept.text);
     return 0;
 }
 
@@ -776,24 +841,25 @@ look_in_change(const char* name, void* user) {
     return 0;
 }
 
+/* What each import was before is at its place, or beside it, or in a folder that stays. */
 static void
 check_nothing_lost(char kind, unsigned count) {
-    int missing = 0;
+    char staging[1200];
+    DSD_SNPRINTF(staging, sizeof staging, "%s", here("imports/.staging"));
     for (unsigned i = 0; i < count; i++) {
         char kept[1200];
-        const import_state now = state_at(set_path(i), RECORD_NEW);
+        const import_state now = set_state_at(i);
         DSD_SNPRINTF(kept, sizeof kept, "%s.bak.1", set_path(i));
         assert(now.file != 'x' && now.record != 'x');
         /* A file that is there has a record: the new one says no less than the old one of the same list. */
         assert(now.file != 'w' || now.record == 'w');
         assert(now.file != 'o' || now.record != '-');
-        missing += kind_of(kind, i) != 'n' && now.file != 'o' && !file_is(kept, "old\n");
+        if (kind_of(kind, i) != 'n' && now.file != 'o' && !file_is(kept, set_text(i, 'o'))) {
+            DSD_SNPRINTF(g_kept.text, sizeof g_kept.text, "%s", set_text(i, 'o'));
+            g_kept.found = 0;
+            assert(dsd_dir_list_all(staging, look_in_change, staging) == 0 && g_kept.found == 1);
+        }
     }
-    char staging[1200];
-    DSD_SNPRINTF(staging, sizeof staging, "%s", here("imports/.staging"));
-    g_kept_in_staging = 0;
-    assert(dsd_dir_list_folders(staging, look_in_change, staging) == 0);
-    assert(g_kept_in_staging == missing);
 }
 
 /* Whether an import of a set is not as it was. */
@@ -801,7 +867,7 @@ static int
 set_is_touched(char kind, unsigned count) {
     int touched = 0;
     for (unsigned i = 0; i < count; i++) {
-        const import_state now = state_at(set_path(i), RECORD_NEW);
+        const import_state now = set_state_at(i);
         const char before = (char)(kind_of(kind, i) == 'n' ? '-' : 'o');
         touched |= now.file != before || now.record != before;
     }
@@ -848,10 +914,13 @@ fail_twice(char kind, unsigned count, int copies, int aside) {
                 break;
             }
             check_nothing_lost(kind, count);
+            const set_snapshot before = set_snap(count);
             await_slots();
             assert(run_part("start", "") == 0);
             await_slots();
             check_nothing_lost(kind, count);
+            const set_snapshot after = set_snap(count);
+            assert(memcmp(&before, &after, sizeof before) == 0);
             kept += changes_left();
             assert(!is_there(here("imports/.staging")) || dsd_remove_tree(here("imports/.staging")) == 0);
         }

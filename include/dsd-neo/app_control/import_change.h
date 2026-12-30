@@ -9,7 +9,9 @@
  * share their files (<dsd-neo/core/managed_share.h>).
  *
  * An import is a file below `<config dir>/imports` and its record beside it, "<file>.rr". It can have a bundle, a
- * folder below `<config dir>/imports/bundles` with the files it names; the import may lie in that folder itself.
+ * folder with the files it names: a new one, `imports/bundles/<id>`, in which the import itself can lie, or a new
+ * revision of one that is there, `imports/bundles/<id>/<rev>`. A record names the `<id>`, and one that replaces another
+ * has to keep the `<id>` that names: nothing here looks for a bundle that no record names any more.
  *
  * Only when dsd_managed_current_mode() is DSD_MANAGED_SHARED. Everybody else uses <dsd-neo/app_control/import_files.h>,
  * which works as before and knows nothing of this.
@@ -24,9 +26,15 @@
  *   files: a new record can be over the old file, or without one, and a bundle always has its record. What had been
  *   done by then stays done.
  * - A failure is undone at once, each file together with its record: what is at the place afterwards has the record
- *   that belongs to it. What cannot be put back is said (dsd_app_import_left).
+ *   that belongs to it, and a file that somebody else put there has none. If undoing fails too, dsd_app_import_left has
+ *   to be looked at: somebody else's file has a record beside it when the new one could not be removed, and when a
+ *   bundle, which must have one, is there.
  * - The lock between the programs is held for the comparisons and renames, and the mutex of
  *   <dsd-neo/core/managed_file.h> for those of one import at a time. Files are written and copied with neither.
+ * - A change holds a slot, but a session of this program that ends can lose it. If another program starts then and
+ *   takes the change's folder for a leftover, the commit fails and nothing is changed.
+ * - What another program does that asks nobody is seen up to the look right before each rename. The files of a bundle
+ *   beside the import are never compared.
  * - A change belongs to one thread, and not to the one that decodes: that waits for no disk.
  */
 
@@ -41,15 +49,16 @@
 extern "C" {
 #endif
 
-/** An import as somebody saw it: its file, and its record. Zero-filled: nothing was there. */
+/** An import as somebody saw it: its file, its record, and the folder of its bundle. Zero-filled: nothing was there. */
 typedef struct {
     dsd_file_mark_t file;
     dsd_file_mark_t record;
+    dsd_file_object_t bundle;
 } dsd_app_import_seen;
 
-/** @brief See what is at the import @p path. @return 0; -1 when it cannot be told, or something there is no regular
- * file. */
-int dsd_app_import_look(const char* path, dsd_app_import_seen* seen);
+/** @brief See what is at the import @p path and at @p bundle, the folder that comes or goes with it, NULL for none.
+ * @return 0; -1 when it cannot be told, or something there is no regular file, or no folder. */
+int dsd_app_import_look(const char* path, const char* bundle, dsd_app_import_seen* seen);
 
 /** What an import is to be. Nothing of it is kept. */
 typedef struct {
@@ -62,16 +71,14 @@ typedef struct {
 /** What became of a change. Whatever it is but DONE, nothing was changed, except for what dsd_app_import_left says. */
 typedef enum {
     DSD_APP_IMPORT_CHANGE_DONE = 0,
-    DSD_APP_IMPORT_CHANGE_NOT_NOW, /**< another program uses one of the files or holds the lock, or this one uses what
-                                        is to be taken away; dsd_managed_refusal() says which. The commit can be tried
-                                        again. */
-    DSD_APP_IMPORT_CHANGE_CHANGED, /**< an import is not as it was seen any more */
+    DSD_APP_IMPORT_CHANGE_NOT_NOW, /**< another program uses one of the files or holds the lock, this one uses what is
+                                        to be taken away, or the lock cannot be had at all: dsd_managed_refusal() says
+                                        which. The commit can be tried again when the user asks for it. */
+    DSD_APP_IMPORT_CHANGE_CHANGED, /**< an import is not as it was seen any more, or not where it was */
     DSD_APP_IMPORT_CHANGE_TAKEN,   /**< where an import is to go is something it must not replace: anything at a place
                                       where nothing was, a file without a record, or, for a RadioReference record, a
                                       file with another kind */
-    DSD_APP_IMPORT_CHANGE_UNSUPPORTED, /**< this file system cannot put a file where nothing is without the risk of an
-                                            empty one */
-    DSD_APP_IMPORT_CHANGE_FAILED,      /**< the log says why */
+    DSD_APP_IMPORT_CHANGE_FAILED,  /**< the log says why */
 } dsd_app_import_outcome;
 
 typedef struct dsd_app_import_change dsd_app_import_change;
@@ -84,7 +91,8 @@ dsd_app_import_change* dsd_app_import_change_new(void);
  * @brief Put the import @p path in, or over the one that @p seen is.
  *
  * A name that begins with a dot, or ends as a record's does, is refused, and so is a RadioReference record with a
- * bundle. A path is given once in a change.
+ * bundle. No two imports of a change, nor their bundles, may be in one another's place, whatever the case of the
+ * letters, and there are at most 4096.
  * @return DONE when it is ready to go in. After anything else the change can only be freed.
  */
 dsd_app_import_outcome dsd_app_import_put(dsd_app_import_change* change, const char* path,
@@ -109,8 +117,9 @@ dsd_app_import_outcome dsd_app_import_take_away(dsd_app_import_change* change, c
  *
  * A record that cannot be removed after its file is gone is no failure: it names nothing, and goes with the next
  * change.
- * @param left Optional. What a failure could not put back: how many files, records and folders, and the first of them;
- *             zero-filled otherwise.
+ * @param left Optional. After a failure, how many files, records and folders are not as they were, and the first of
+ *             them; zero-filled otherwise. A file that came where nothing was, before anything was put there, is not
+ *             counted: the answer is TAKEN then.
  */
 dsd_app_import_outcome dsd_app_import_commit(dsd_app_import_change* change, dsd_app_import_left* left);
 

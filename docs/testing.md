@@ -54,7 +54,7 @@ Those cases, `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_*`, `APP_CONTROL_IMPORT_CHA
 root) is printed as "NOT CHECKED" and reported as skipped, never as passed, and
 `tests/test_support/file_system_probe.h` asks the system itself for that, so a fault in the code is no skip. Under Wine
 the list cases of `PLATFORM_PRIVATE_DIR_*` are skipped, since Wine keeps no protected lists; only a real Windows runs
-them.
+them. `APP_CONTROL_IMPORT_CHANGE_TIMES` prints how long 20 imports take, and with `DSD_NEO_TEST_TIMES` set 200.
 
 ### `--wrap` tests in a build that may use LTO
 

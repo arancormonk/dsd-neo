@@ -5238,9 +5238,11 @@ add_executable(
     dsd-neo_test_app_control_import_change
     ui/test_app_control_import_change.c
     ui/test_app_control_import_change_faults.c
+    ui/test_app_control_import_change_races.c
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+    ${PROJECT_SOURCE_DIR}/src/platform/dir_tree.c
 )
 target_compile_definitions(
     dsd-neo_test_app_control_import_change
@@ -5252,6 +5254,10 @@ target_compile_definitions(
         dsd_fsync=test_fsync
         dsd_fsync_parent_dir=test_fsync_parent_dir
         dsd_path_file_mark=test_path_file_mark
+)
+target_include_directories(
+    dsd-neo_test_app_control_import_change
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(
     dsd-neo_test_app_control_import_change
@@ -5277,6 +5283,7 @@ foreach(
         clean_beside
         clean_without_slot
         clean_link
+        clean_linked_imports
         slot_lost
         open_file
         times
@@ -5290,6 +5297,23 @@ foreach(
         untold
         outcomes
         undo_failures
+        bundle_places
+        overlaps
+        bundle_seen
+        whole_touched
+        whole_staged
+        looked_at_whole
+        newcomer
+        literal_record
+        moved_away
+        records_in_use
+        records_in_use_elsewhere
+        changed_first
+        staging_lost
+        aside_untold
+        untold_bundles
+        most_imports
+        bundle_synced
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(

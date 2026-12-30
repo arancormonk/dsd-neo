@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <stddef.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -412,6 +413,10 @@ int dsd_rr_provenance_stage(const char* csv_path, const dsd_rr_provenance* p, ch
  * @return 0 on success, -1 when the sidecar is absent, unreadable or malformed.
  */
 int dsd_rr_provenance_read(const char* csv_path, dsd_rr_provenance* out);
+
+/** @brief dsd_rr_provenance_read() of the open sidecar @p fp, for one who has to know which file it is that he reads.
+ * */
+int dsd_rr_provenance_read_stream(FILE* fp, dsd_rr_provenance* out);
 
 #ifdef __cplusplus
 }

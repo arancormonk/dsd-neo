@@ -771,23 +771,37 @@ dsd_managed_in_use(const char* const* paths, size_t count) {
     return used;
 }
 
-dsd_managed_place
-dsd_managed_place_of(const char* path, int opened) {
+/* dsd_managed_place_of(), with the name of an import in @p name. */
+static dsd_managed_place
+managed_place(const char* path, managed_spelling spelling, char* name, size_t size) {
     managed_target target;
-    if (s_mode == DSD_MANAGED_UNSHARED || !managed_target_of(path, opened ? AS_OPENED : AS_WRITTEN, &target)) {
+    name[0] = '\0';
+    if (s_mode == DSD_MANAGED_UNSHARED || !managed_target_of(path, spelling, &target) || target.root == ROOT_PROFILE) {
         return DSD_MANAGED_ELSEWHERE;
     }
     if (target.root == ROOT_UNKNOWN) {
         return DSD_MANAGED_UNTOLD;
     }
-    if (managed_is_staging(&target)) {
+    if (managed_is_staging(&target) || (target.root != ROOT_IMPORTS && target.root != ROOT_LIBRARY)
+        || target.name[strlen(k_roots[target.root])] != '/') {
         return DSD_MANAGED_OWN;
     }
-    if (target.root == ROOT_IMPORTS || target.root == ROOT_LIBRARY) {
-        const int below = target.name[strlen(k_roots[target.root])] == '/';
-        return !below ? DSD_MANAGED_OWN : target.root == ROOT_IMPORTS ? DSD_MANAGED_IMPORT : DSD_MANAGED_LIBRARY;
+    if (target.root == ROOT_LIBRARY) {
+        return DSD_MANAGED_LIBRARY;
     }
-    return target.root == ROOT_PROFILE ? DSD_MANAGED_ELSEWHERE : DSD_MANAGED_OWN;
+    DSD_SNPRINTF(name, size, "%s", strlen(target.name) < size ? target.name : "");
+    return name[0] != '\0' ? DSD_MANAGED_IMPORT : DSD_MANAGED_UNTOLD;
+}
+
+dsd_managed_place
+dsd_managed_place_of(const char* path, int opened) {
+    char name[MANAGED_PATH_MAX];
+    return managed_place(path, opened ? AS_OPENED : AS_WRITTEN, name, sizeof name);
+}
+
+dsd_managed_place
+dsd_managed_import_name(const char* path, char* name, size_t size) {
+    return managed_place(path, AS_WRITTEN, name, size);
 }
 
 /* Put @p text in place as the lease of slot @p number. Not synced: after a power cut no program runs. */
@@ -1201,39 +1215,65 @@ managed_leftovers_clean(void) {
     }
 }
 
-/* Whether @p name is one dsd_managed_staging_dir() gives. */
+/* Whether @p name is one dsd_managed_staging_dir() gives: "01-" to "64-" and six letters. */
 static int
 managed_is_staging_name(const char* name) {
-    return strlen(name) == 9U && isdigit((unsigned char)name[0]) && isdigit((unsigned char)name[1]) && name[2] == '-'
-           && strspn(name + 3, MANAGED_LETTERS) == 6U;
+    if (strlen(name) != 9U || !isdigit((unsigned char)name[0]) || !isdigit((unsigned char)name[1])) {
+        return 0;
+    }
+    const int number = (10 * (name[0] - '0')) + (name[1] - '0');
+    return number >= 1 && number <= MANAGED_SLOTS && name[2] == '-' && strspn(name + 3, MANAGED_LETTERS) == 6U;
 }
+
+typedef struct {
+    const char* dir;
+    size_t removed;
+} managed_staging_walk;
 
 static int
 managed_staging_remove(const char* name, void* user) {
+    managed_staging_walk* walk = (managed_staging_walk*)user;
     char dir[MANAGED_PATH_MAX];
     char keep[MANAGED_PATH_MAX];
-    const int n =
-        DSD_SNPRINTF(dir, sizeof dir, "%s%c%s", (const char*)user, MANAGED_SEPS[sizeof MANAGED_SEPS - 2U], name);
-    const int m = DSD_SNPRINTF(keep, sizeof keep, "%s/%s", dir, DSD_MANAGED_STAGING_KEEP);
-    if (managed_is_staging_name(name) && n > 0 && (size_t)n < sizeof dir && m > 0 && (size_t)m < sizeof keep
-        && dsd_path_exists_nofollow(keep) == 0 && dsd_remove_tree(dir) != 0) {
+    const char sep = MANAGED_SEPS[sizeof MANAGED_SEPS - 2U]; /* the system's own */
+    const int n = DSD_SNPRINTF(dir, sizeof dir, "%s%c%s", walk->dir, sep, name);
+    const int m = DSD_SNPRINTF(keep, sizeof keep, "%s%c%s", dir, sep, DSD_MANAGED_STAGING_KEEP);
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    if (!managed_is_staging_name(name) || n <= 0 || (size_t)n >= sizeof dir || m <= 0 || (size_t)m >= sizeof keep
+        || dsd_path_type_nofollow(dir, &type) != 1 || type != DSD_PATH_TYPE_DIR
+        || dsd_path_exists_nofollow(keep) != 0) {
+        return 0;
+    }
+    if (dsd_remove_tree(dir) == 0) {
+        walk->removed++;
+    } else {
         LOG_WARN("WARNING: %s, left by a program that was stopped, could not be removed (%s)\n", dir, strerror(errno));
     }
     return 0;
 }
 
+/* Whether @p below, a name as a lease has it, is a folder and no link, with its path in @p out. */
+static int
+managed_is_own_folder(char* out, const char* below) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    return managed_path(out, below) == 0 && dsd_path_type_nofollow(out, &type) == 1 && type == DSD_PATH_TYPE_DIR;
+}
+
 /* Remove what stopped programs left of changes of the imports, unless another program runs, or this one has no slot, so
-   that the next one to start does not know of it. When and with what held as managed_leftovers_clean(). */
+   that the next one to start does not know of it, or the imports lie elsewhere: a program with another config folder
+   can have a link to the same ones, and neither knows of the other. When and with what held as
+   managed_leftovers_clean(). */
 static void
 managed_staging_clean(void) {
     char dir[MANAGED_PATH_MAX];
-    dsd_path_type type = DSD_PATH_TYPE_OTHER;
-    if (dsd_managed_has_slot() && managed_path(dir, MANAGED_STAGING) == 0 && dsd_path_type_nofollow(dir, &type) == 1
-        && type == DSD_PATH_TYPE_DIR && dsd_managed_private_dir(dir) == 0 && !managed_used_by_others(NULL, 0U)) {
-        /* Twice, as in managed_dirs_clean(). */
-        for (int pass = 0; pass < 2; pass++) {
-            (void)dsd_dir_list_folders(dir, managed_staging_remove, dir);
-        }
+    if (dsd_managed_has_slot() && managed_is_own_folder(dir, k_roots[ROOT_IMPORTS])
+        && managed_is_own_folder(dir, MANAGED_STAGING) && dsd_managed_private_dir(dir) == 0
+        && !managed_used_by_others(NULL, 0U)) {
+        managed_staging_walk walk = {.dir = dir, .removed = 0U};
+        do {
+            /* Again: a file system may skip a name when others go while it lists them. */
+            walk.removed = 0U;
+        } while (dsd_dir_list_all(dir, managed_staging_remove, &walk) == 0 && walk.removed > 0U);
     }
     t_refusal[0] = '\0';
 }

@@ -75,8 +75,8 @@ dsd_managed_mode dsd_managed_share(const char* config_dir, const char* program);
 /** @brief Whether dsd_managed_share() was called, whatever came of it. */
 int dsd_managed_is_shared(void);
 
-/** @brief What dsd_managed_share() came to; DSD_MANAGED_UNSHARED before it. Who has a way of its own for shared files goes by
- * this, not by dsd_managed_is_shared(): that is also true without a lock that works. */
+/** @brief What dsd_managed_share() came to; DSD_MANAGED_UNSHARED before it. Who has a way of its own for shared files
+ * goes by this, not by dsd_managed_is_shared(): that is also true without a lock that works. */
 dsd_managed_mode dsd_managed_current_mode(void);
 
 /** @brief The folder given to dsd_managed_share(), resolved; "" before that, and when it could not be resolved. */
@@ -147,6 +147,11 @@ typedef enum {
  * else as it stands. Before dsd_managed_share() nothing is managed. */
 dsd_managed_place dsd_managed_place_of(const char* path, int opened);
 
+/** @brief dsd_managed_place_of() for @p path as it stands, with the name of an import below the config folder in @p
+ * name, "imports/bundles/b1/a.csv": with '/' on every system, and the folders that are there resolved, so that two
+ * paths to one place get one name; "" for any other place. DSD_MANAGED_UNTOLD also when @p size is too small. */
+dsd_managed_place dsd_managed_import_name(const char* path, char* name, size_t size);
+
 /** @brief Why this thread's last call here said no, to follow "<the file> is": "in use by the terminal program". "" when
  * it did not. */
 const char* dsd_managed_refusal(void);
@@ -198,16 +203,17 @@ void dsd_managed_session_end(void);
  */
 int dsd_managed_session_dir(char* out, size_t out_size);
 
-/** A file of this name in a folder of dsd_managed_staging_dir() keeps the folder when the program is gone: something in it
- * is somebody's only copy. */
+/** A file of this name in a folder of dsd_managed_staging_dir() keeps the folder when the program is gone: something in
+ * it is somebody's only copy. */
 #define DSD_MANAGED_STAGING_KEEP "keep"
 
 /**
  * @brief A new private folder for one change of the imports, on their disk, @p out.
  *
  * The caller removes it. After a program that was stopped it goes with all that is in it, unless it has a
- * DSD_MANAGED_STAGING_KEEP, when a program that has a slot starts and no other one runs. So the caller has a slot from
- * before this until it is through (dsd_managed_take_slot()).
+ * DSD_MANAGED_STAGING_KEEP, when a program that has a slot starts and no other one has: that asks for slots, not for
+ * programs. So the caller has one from before this until it is through (dsd_managed_take_slot()), and looks at the end
+ * whether its files are still there: a session that ends and cannot publish that lets the slot go.
  * @return 0, or -1 with errno when it could not be made, or there is no slot (dsd_managed_refusal(), errno EBUSY).
  */
 int dsd_managed_staging_dir(char* out, size_t out_size);
