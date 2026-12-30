@@ -91,8 +91,8 @@ data_dir_find(char* out, size_t out_size) {
 
 #else
 
-/* The variable @p name as the program was given it, without '/' at its end, so "" for "/": 1; 0 when it is unset or empty;
-   -1 when it does not fit. */
+/* The variable @p name as the program was given it, without '/' at its end, so "" for "/": 1; 0 when it is unset or
+   empty; -1 when it does not fit. */
 static int
 data_dir_variable(const char* name, char* out, size_t cap) {
     const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_HOST, name, out, cap);
@@ -116,7 +116,9 @@ data_dir_find(char* out, size_t out_size) {
     if (found > 0 && (base[0] == '/' || base[0] == '\0')) {
         return data_dir_put(base, "", out, out_size);
     }
-    found = found < 0 ? found : data_dir_variable("HOME", base, sizeof base);
+    if (base[0] != '/') { /* unset or relative, whatever its length */
+        found = data_dir_variable("HOME", base, sizeof base);
+    }
     if (found < 0) {
         errno = ENAMETOOLONG;
         return -1;

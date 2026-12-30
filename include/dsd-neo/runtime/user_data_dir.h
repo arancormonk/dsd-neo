@@ -21,18 +21,19 @@ extern "C" {
  * @brief The window's data folder (QStandardPaths::AppDataLocation with the names apps/dsd-gui/main.cpp sets).
  *
  * - Linux and the like: `$XDG_DATA_HOME/dsd-neo/DSD-neo`, with `$HOME/.local/share` for a variable that is unset, empty
- *   or no absolute path. Without HOME, or with an empty one, that is `/.local/share`; a HOME that is no absolute path is
- *   taken as it is, from the working folder.
- * - macOS: `~/Library/Application Support/dsd-neo/DSD-neo` in the home folder of the user's account. HOME does not count.
+ *   or no absolute path. Without HOME, or with an empty one, that is `/.local/share`; a HOME that is no absolute path
+ *   is taken as it is, from the working folder.
+ * - macOS: `~/Library/Application Support/dsd-neo/DSD-neo` in the home folder of the user's account. HOME does not
+ *   count.
  * - Windows: `dsd-neo/DSD-neo` in the user's roaming application data, as the system says and not the environment, in
  *   UTF-8 with '/'.
  * - Android: none. The app's folder is known to its Java side alone.
  *
- * The variables are read as the program was given them (dsd_env_set() does not count), which is what Qt reads. Nothing is
- * made or looked for: the folder need not be there.
+ * The variables are read as the program was given them (dsd_env_set() does not count), which is what Qt reads. Nothing
+ * is made or looked for: the folder need not be there.
  *
- * @return 0, or -1 with errno set and @p out empty: ENAMETOOLONG when it does not fit, ENOTSUP on Android, ENOENT when the
- *         system names no folder.
+ * @return 0, or -1 with errno set and @p out empty: ENAMETOOLONG when it does not fit, ENOTSUP on Android, ENOENT when
+ *         the system names no folder.
  */
 int dsd_user_data_dir(char* out, size_t out_size);
 

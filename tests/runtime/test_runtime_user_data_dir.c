@@ -3,8 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* The desktop window's data folder without Qt (dsd-neo/runtime/user_data_dir.h). UI_QT_RECORDING_FOLDER compares it with
-   Qt's own answer; this one holds in a build without Qt as well. */
+/* The desktop window's data folder without Qt (dsd-neo/runtime/user_data_dir.h). UI_QT_RECORDING_FOLDER compares it
+   with Qt's own answer; this one holds in a build without Qt as well. */
 
 #include <assert.h>
 #include <dsd-neo/core/safe_api.h>
@@ -74,6 +74,14 @@ main(void) {
     expect_folder(NULL, "", "/.local/share" NAMES);
     expect_folder(NULL, "/", "/.local/share" NAMES);
     expect_folder(NULL, "relative", "relative/.local/share" NAMES);
+    /* A relative one does not count however long it is; an absolute one that does not fit is no reason to go elsewhere.
+       */
+    static char huge[2 * DSD_ENV_PATH_MAX];
+    DSD_MEMSET(huge, 'r', sizeof huge - 1U);
+    expect_folder(huge, "/home/me", "/home/me/.local/share" NAMES);
+    huge[0] = '/';
+    set_or_unset("XDG_DATA_HOME", huge);
+    assert(dsd_user_data_dir(given, sizeof given) == -1 && errno == ENAMETOOLONG);
     /* What this program sets for itself does not move the window's folder. */
     assert(dsd_env_set(DSD_ENV_LAYER_HOST, "XDG_DATA_HOME", "/host") == 0);
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "XDG_DATA_HOME", "/session") == 0);

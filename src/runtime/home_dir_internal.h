@@ -12,8 +12,8 @@
 extern "C" {
 #endif
 
-/* The home directory in the user's passwd entry, whatever HOME says: 1 with it in @p out, 0 when there is none, -1 when it
-   does not fit. Not on Windows. In config_expand.c. */
+/* The home directory in the user's passwd entry, whatever HOME says: 1 with it in @p out, 0 when there is none, -1 when
+   it does not fit. Not on Windows. In config_expand.c. */
 int dsd_home_dir_from_passwd(char* out, size_t cap);
 
 #ifdef __cplusplus
