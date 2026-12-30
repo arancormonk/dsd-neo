@@ -1709,6 +1709,18 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/import_files.h
   CXX
 )
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_change
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE
+  dsd-neo/app_control/import_change.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_change_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE_CXX
+  dsd-neo/app_control/import_change.h
+  CXX
+)
 # Issue #671: which scan the session has, running or paused.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_scan_state_view
@@ -5215,6 +5227,77 @@ foreach(
     )
     set_tests_properties(
         APP_CONTROL_LIBRARY_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# Imports put in, replaced and taken away, all or none, beside another real program. import_change.c is compiled with
+# its test hooks, which stop or fail each step, and with the managed files' mutex, the syncs and the looks at files
+# taken through the test; managed_share.c with the lock between the programs. One case per process, as above.
+add_executable(
+    dsd-neo_test_app_control_import_change
+    ui/test_app_control_import_change.c
+    ui/test_app_control_import_change_faults.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
+    ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_import_change
+    PRIVATE
+        DSD_NEO_TEST_HOOKS
+        dsd_file_lock_take=test_lock_take
+        dsd_managed_file_lock=test_managed_file_lock
+        dsd_managed_file_unlock=test_managed_file_unlock
+        dsd_fsync=test_fsync
+        dsd_fsync_parent_dir=test_fsync_parent_dir
+        dsd_path_file_mark=test_path_file_mark
+)
+target_link_libraries(
+    dsd-neo_test_app_control_import_change
+    PRIVATE dsd-neo_core dsd-neo_runtime dsd-neo_platform dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        unshared
+        no_locks
+        broken_locks
+        all_kinds
+        names
+        changed
+        taken
+        bundles
+        locks
+        other_program
+        lock_held
+        own_session
+        clean_alone
+        clean_beside
+        clean_without_slot
+        clean_link
+        slot_lost
+        open_file
+        times
+        stops_one
+        stops_two
+        stops_many
+        stops_bundle
+        killed
+        failures
+        failures_many
+        untold
+        outcomes
+        undo_failures
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME APP_CONTROL_IMPORT_CHANGE_${_case_upper}
+        COMMAND dsd-neo_test_app_control_import_change ${_case}
+    )
+    set_tests_properties(
+        APP_CONTROL_IMPORT_CHANGE_${_case_upper}
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()

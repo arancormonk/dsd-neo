@@ -36,6 +36,7 @@ target_sources(
         input_level_view.c
         input_view.c
         iq_capture_check.c # Issue #940
+        import_change.c
         import_files.c
         menu_services.c
         next_start_check.c

@@ -49,6 +49,7 @@
 #define MANAGED_WAIT_NS    (1000ULL * 1000000ULL) /* how long anybody but the decoding thread waits for the lock */
 #define MANAGED_LEASE_MAX  (16L * 1024L * 1024L)  /* a longer lease is a broken one */
 #define MANAGED_EVERY_FILE "*"
+#define MANAGED_STAGING    "imports/.staging"
 #define MANAGED_LETTERS    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 /* Where a path leads. */
@@ -116,6 +117,11 @@ static MANAGED_THREAD_LOCAL char t_refusal[192];
 int
 dsd_managed_is_shared(void) {
     return s_mode != DSD_MANAGED_UNSHARED;
+}
+
+dsd_managed_mode
+dsd_managed_current_mode(void) {
+    return s_mode;
 }
 
 const char*
@@ -595,6 +601,14 @@ managed_targets_of(const char* const* paths, size_t count, managed_spelling spel
     return 0;
 }
 
+/* Whether @p target is the folder for changes of the imports, or in it. */
+static int
+managed_is_staging(const managed_target* target) {
+    const size_t len = sizeof MANAGED_STAGING - 1U;
+    return target->root == ROOT_IMPORTS && managed_names_alike(target->name, MANAGED_STAGING, len)
+           && (target->name[len] == '\0' || target->name[len] == '/');
+}
+
 /* Say why where @p target is cannot be told. */
 static void
 managed_refuse_unknown(const managed_target* target) {
@@ -611,7 +625,7 @@ managed_forbidden(const managed_target* targets, size_t count) {
             managed_refuse_unknown(&targets[i]);
             return 1;
         }
-        if (root == ROOT_SESSIONS || root == ROOT_LOCK) {
+        if (root == ROOT_SESSIONS || root == ROOT_LOCK || managed_is_staging(&targets[i])) {
             DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not to be changed: programs that run keep their files there");
             return 1;
         }
@@ -765,6 +779,9 @@ dsd_managed_place_of(const char* path, int opened) {
     }
     if (target.root == ROOT_UNKNOWN) {
         return DSD_MANAGED_UNTOLD;
+    }
+    if (managed_is_staging(&target)) {
+        return DSD_MANAGED_OWN;
     }
     if (target.root == ROOT_IMPORTS || target.root == ROOT_LIBRARY) {
         const int below = target.name[strlen(k_roots[target.root])] == '/';
@@ -1184,6 +1201,43 @@ managed_leftovers_clean(void) {
     }
 }
 
+/* Whether @p name is one dsd_managed_staging_dir() gives. */
+static int
+managed_is_staging_name(const char* name) {
+    return strlen(name) == 9U && isdigit((unsigned char)name[0]) && isdigit((unsigned char)name[1]) && name[2] == '-'
+           && strspn(name + 3, MANAGED_LETTERS) == 6U;
+}
+
+static int
+managed_staging_remove(const char* name, void* user) {
+    char dir[MANAGED_PATH_MAX];
+    char keep[MANAGED_PATH_MAX];
+    const int n =
+        DSD_SNPRINTF(dir, sizeof dir, "%s%c%s", (const char*)user, MANAGED_SEPS[sizeof MANAGED_SEPS - 2U], name);
+    const int m = DSD_SNPRINTF(keep, sizeof keep, "%s/%s", dir, DSD_MANAGED_STAGING_KEEP);
+    if (managed_is_staging_name(name) && n > 0 && (size_t)n < sizeof dir && m > 0 && (size_t)m < sizeof keep
+        && dsd_path_exists_nofollow(keep) == 0 && dsd_remove_tree(dir) != 0) {
+        LOG_WARN("WARNING: %s, left by a program that was stopped, could not be removed (%s)\n", dir, strerror(errno));
+    }
+    return 0;
+}
+
+/* Remove what stopped programs left of changes of the imports, unless another program runs, or this one has no slot, so
+   that the next one to start does not know of it. When and with what held as managed_leftovers_clean(). */
+static void
+managed_staging_clean(void) {
+    char dir[MANAGED_PATH_MAX];
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    if (dsd_managed_has_slot() && managed_path(dir, MANAGED_STAGING) == 0 && dsd_path_type_nofollow(dir, &type) == 1
+        && type == DSD_PATH_TYPE_DIR && dsd_managed_private_dir(dir) == 0 && !managed_used_by_others(NULL, 0U)) {
+        /* Twice, as in managed_dirs_clean(). */
+        for (int pass = 0; pass < 2; pass++) {
+            (void)dsd_dir_list_folders(dir, managed_staging_remove, dir);
+        }
+    }
+    t_refusal[0] = '\0';
+}
+
 /* Remove the generated files of slot @p number that nobody else uses, with the lock between the programs held. What
    stays is tried again the next time. */
 static void
@@ -1309,6 +1363,7 @@ dsd_managed_share(const char* config_dir, const char* program) {
     if (status == DSD_FILE_LOCK_OK) {
         (void)managed_slot_take(); /* busy: a session tries again when it begins */
         managed_leftovers_clean();
+        managed_staging_clean();
     }
     dsd_file_lock_release(lock);
     return s_mode;
@@ -1475,6 +1530,36 @@ dsd_managed_session_dir(char* out, size_t out_size) {
         }
     }
     return -1;
+}
+
+int
+dsd_managed_staging_dir(char* out, size_t out_size) {
+    if (!dsd_managed_has_slot()) {
+        errno = EBUSY;
+        return -1;
+    }
+    dsd_mutex_lock(&s_mu);
+    const int number = s_slot_number;
+    dsd_mutex_unlock(&s_mu);
+    char dir[MANAGED_PATH_MAX];
+    char below[64];
+    if (managed_path(dir, k_roots[ROOT_IMPORTS]) != 0 || (dsd_mkdir(dir, 0700) != 0 && errno != EEXIST)
+        || managed_path(dir, MANAGED_STAGING) != 0 || dsd_managed_private_dir(dir) != 0) {
+        return -1;
+    }
+    DSD_SNPRINTF(below, sizeof below, "%s/%02d-XXXXXX", MANAGED_STAGING, number);
+    if (managed_path(dir, below) != 0) {
+        return -1;
+    }
+    if (strlen(dir) >= out_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (dsd_mkdtemp(dir) == NULL) {
+        return -1;
+    }
+    DSD_SNPRINTF(out, out_size, "%s", dir);
+    return 0;
 }
 
 /* ---- putting a file in place ---- */
