@@ -126,8 +126,8 @@ tree_do(const char* path, int removes, int depth) {
     return 0;
 }
 
-/* The same for the folder that was asked for. With a separator at its end a link would be looked at as what it leads
-   to, and never through a link: what is in that folder is not this one's. */
+/* The same for the folder that was asked for. With a separator, "." or ".." at its end a link would be looked at as
+   what it leads to, and never through a link: what is in that folder is not this one's. */
 static int
 tree_do_root(const char* path, int removes) {
     char root[TREE_PATH_MAX];
@@ -135,12 +135,20 @@ tree_do_root(const char* path, int removes) {
     while (len > 1U && strchr(TREE_SEPS, path[len - 1U]) != NULL) {
         len--;
     }
+    size_t leaf = len;
+    while (leaf > 0U && strchr(TREE_SEPS, path[leaf - 1U]) == NULL) {
+        leaf--;
+    }
     if (len == 0U || len >= sizeof root) {
         errno = len == 0U ? EINVAL : ENAMETOOLONG;
         return -1;
     }
     DSD_MEMCPY(root, path, len);
     root[len] = '\0';
+    if (strcmp(root + leaf, ".") == 0 || strcmp(root + leaf, "..") == 0) {
+        errno = EINVAL;
+        return -1;
+    }
     return dsd_move_source_check(root, DSD_PATH_TYPE_DIR) == 0 ? tree_do(root, removes, 0) : -1;
 }
 

@@ -671,9 +671,9 @@ int dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user);
 /**
  * @brief Remove the folder @p path with all that is in it.
  *
- * For a folder only this program puts things into. A link is refused (ENOTDIR), and one inside stays, and with it the
- * folders above it (ELOOP), as do more than 16 folders in each other. What cannot be told what it is, or has too long a
- * path, is an error. What went before that is gone.
+ * For a folder only this program puts things into. A link is refused (ENOTDIR), a path that ends in "." or ".." too
+ * (EINVAL), and one inside stays, and with it the folders above it (ELOOP), as do more than 16 folders in each other.
+ * What cannot be told what it is, or has too long a path, is an error. What went before that is gone.
  * @return 0 when it is gone, -1 with errno set.
  */
 int dsd_remove_tree(const char* path);

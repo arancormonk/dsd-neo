@@ -1803,10 +1803,10 @@ expect_trees_whole(void) {
         rc |= tree_step((!fits && made) || dsd_remove_tree(name) == 0, "a long path removed");
         if (!fits && made) {
             rc |= tree_step(dsd_remove_tree(name) == -1 && errno == ENAMETOOLONG, "a path that is too long");
-            (void)tree_deep(path, sizeof path, name, 5, 0);
-            rc |= tree_step(dsd_test_chdir(path) == 0 && dsd_remove_tree(name) == 0
-                                && dsd_test_chdir("../../../../..") == 0 && dsd_remove_tree(name) == 0,
-                            "it removed in parts");
+            for (int left = depth; left > 0; left--) {
+                rc |= tree_step(tree_deep(path, sizeof path, name, left, 0) == 0 && dsd_rmdir(path) == 0,
+                                "its folders, one by one");
+            }
         }
     }
     return rc;
@@ -1820,12 +1820,14 @@ expect_trees_and_links(void) {
                            && dsd_mkdir("dsd_neo_tree", 0700) == 0 && dsd_mkdir("dsd_neo_tree/b", 0700) == 0
                            && symlink("dsd_neo_other", "dsd_neo_link") == 0,
                        "setup");
-    static const char* const spellings[] = {"dsd_neo_link", "dsd_neo_link/", "dsd_neo_link//"};
+    static const char* const spellings[] = {"dsd_neo_link",   "dsd_neo_link/",   "dsd_neo_link//",
+                                            "dsd_neo_link/.", "dsd_neo_link/./", "dsd_neo_link/b/.."};
     for (size_t i = 0; i < sizeof spellings / sizeof spellings[0]; i++) {
         errno = 0;
-        rc |= tree_step(dsd_remove_tree(spellings[i]) == -1 && errno == ENOTDIR, spellings[i]);
+        const int refused = i < 3U ? ENOTDIR : EINVAL; /* the name of the link, or no name of its own */
+        rc |= tree_step(dsd_remove_tree(spellings[i]) == -1 && errno == refused, spellings[i]);
         errno = 0;
-        rc |= tree_step(dsd_sync_tree(spellings[i]) == -1 && errno == ENOTDIR, spellings[i]);
+        rc |= tree_step(dsd_sync_tree(spellings[i]) == -1 && errno == refused, spellings[i]);
     }
     rc |= tree_step(unlink("dsd_neo_link") == 0 && file_text_is("dsd_neo_other/file", "3"), "the link's folder");
     rc |= tree_step(symlink("../../dsd_neo_other", "dsd_neo_tree/b/link") == 0, "setup");
