@@ -201,6 +201,7 @@ StagedFile::StagedFile(const std::string& path, const Json& text) : m_path(path)
     }
     if (!ok) {
         LOG_ERROR("Library: no new %s could be written: %s\n", path.c_str(), std::strerror(error));
+        m_error = error;
         remove();
     }
 }
@@ -208,7 +209,8 @@ StagedFile::StagedFile(const std::string& path, const Json& text) : m_path(path)
 StagedFile::~StagedFile() { remove(); }
 
 StagedFile::StagedFile(StagedFile&& other) noexcept
-    : m_path(std::move(other.m_path)), m_name(std::move(other.m_name)), m_digest(other.m_digest) {
+    : m_path(std::move(other.m_path)), m_name(std::move(other.m_name)), m_digest(other.m_digest),
+      m_error(other.m_error) {
     other.m_name.clear();
 }
 
@@ -267,6 +269,7 @@ StagedFile::replace(std::uint64_t deadline_ns) {
             if (unknown) {
                 m_name.clear();
             }
+            m_error = error;
             return arrived;
         }
         dsd_fsync_parent_dir(m_path.c_str());

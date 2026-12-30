@@ -640,6 +640,9 @@ typedef int (*dsd_dir_list_cb)(const char* name, void* user);
  */
 int dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user);
 
+/** @brief dsd_dir_list() for the folders in @p dir, without "." and ".." and without links to folders. */
+int dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user);
+
 /**
  * @brief Read from a file descriptor.
  *

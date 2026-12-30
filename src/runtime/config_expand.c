@@ -28,6 +28,8 @@
 #include <errno.h>
 #include <pwd.h>
 #include <unistd.h>
+
+#include "home_dir_internal.h"
 #endif
 
 /* Room for a home directory path, terminator included. */
@@ -81,8 +83,8 @@ home_dir_copy(const char* dir, char* out, size_t cap) {
 
 /* The passwd entry's home directory, through the reentrant lookup: expansion runs on any thread (the control API
    applies configuration from its session threads), and getpwuid() returns a shared static record. */
-static int
-home_dir_from_passwd(char* out, size_t cap) {
+int
+dsd_home_dir_from_passwd(char* out, size_t cap) {
     size_t len = 4096U;
     for (int attempt = 0; attempt < 5; attempt++) {
         char* buf = (char*)malloc(len);
@@ -140,7 +142,7 @@ get_home_dir(char* out, size_t cap) {
     }
 
     /* Fall back to passwd entry */
-    return home_dir_from_passwd(out, cap);
+    return dsd_home_dir_from_passwd(out, cap);
 #endif
 }
 

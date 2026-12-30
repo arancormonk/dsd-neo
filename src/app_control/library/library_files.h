@@ -86,6 +86,12 @@ class StagedFile {
      * there. On Windows, where a file somebody has open cannot be replaced, tries again until @p deadline_ns. */
     Arrival replace(std::uint64_t deadline_ns);
 
+    /** @brief The errno of what failed: the writing, or the last replace(). 0 when nothing did. */
+    int
+    cause() const {
+        return m_error;
+    }
+
     const std::string&
     path() const {
         return m_path;
@@ -102,6 +108,7 @@ class StagedFile {
     std::string m_path;
     std::string m_name;
     std::uint64_t m_digest;
+    int m_error = 0;
 };
 
 /** The steps of a change, in their order. Lock, Locked and Done do nothing: the lock is about to be asked for, was taken,
