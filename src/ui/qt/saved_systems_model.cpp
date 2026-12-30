@@ -32,6 +32,8 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
+#include <mutex>
 
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -622,8 +624,17 @@ SavedSystemsModel::fillPlaceNames(Row& row, const QVariantMap& previous) const {
     row.place = validPlace(row.place);
 }
 
+/* What filePathsAnswer() reads on other threads: a copy of the rows' file paths, taken on the model's thread at every
+   change of them. */
+struct SharedFilePaths {
+    std::mutex mutex;
+    QStringList paths;
+    bool known = false;
+};
+
 SavedSystemsModel::SavedSystemsModel(QObject* parent)
-    : QAbstractListModel(parent), m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
+    : QAbstractListModel(parent), m_sharedFilePaths(std::make_shared<SharedFilePaths>()),
+      m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
     // The site labels follow the rows: connected first, so they are dropped before any other receiver asks again.
     const auto dropSiteLabels = [this] { m_siteLabels.clear(); };
     connect(this, &QAbstractItemModel::dataChanged, this, dropSiteLabels);
@@ -633,6 +644,16 @@ SavedSystemsModel::SavedSystemsModel(QObject* parent)
     connect(this, &QAbstractItemModel::modelReset, this, dropSiteLabels);
     connect(this, &QAbstractItemModel::layoutChanged, this, dropSiteLabels);
     connect(this, &SavedSystemsModel::sitesChanged, this, dropSiteLabels);
+    // Every change of the rows ends in one of these.
+    connect(this, &QAbstractItemModel::dataChanged, this,
+            [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+                if (roles.isEmpty() || roles.contains(FilePathRole)) {
+                    shareFilePaths();
+                }
+            });
+    connect(this, &QAbstractItemModel::rowsInserted, this, &SavedSystemsModel::shareFilePaths);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, &SavedSystemsModel::shareFilePaths);
+    connect(this, &QAbstractItemModel::modelReset, this, &SavedSystemsModel::shareFilePaths);
     if (const LocalDayWatch* watch = LocalDayWatch::shared()) {
         connect(watch, &LocalDayWatch::dayChanged, this, &SavedSystemsModel::localDayChanged);
     }
@@ -2274,6 +2295,25 @@ SavedSystemsModel::filePaths() const {
         }
     }
     return paths;
+}
+
+void
+SavedSystemsModel::shareFilePaths() {
+    QStringList paths = filePaths();
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    m_sharedFilePaths->paths = std::move(paths);
+    m_sharedFilePaths->known = m_storeLoaded;
+}
+
+SavedSystemsModel::FilePathsAnswer
+SavedSystemsModel::filePathsAnswer() const {
+    return [shared = m_sharedFilePaths](QStringList* paths) {
+        const std::lock_guard<std::mutex> lock(shared->mutex);
+        if (shared->known) {
+            *paths = shared->paths;
+        }
+        return shared->known;
+    };
 }
 
 bool

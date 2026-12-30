@@ -700,6 +700,11 @@ test_recording_sessions(void) {
         }
 
         void
+        holdInput(const QString& path) override {
+            calls.append(QStringLiteral("hold ") + path);
+        }
+
+        void
         endSession() override {
             calls.append(QStringLiteral("end"));
         }
@@ -782,6 +787,15 @@ test_recording_sessions(void) {
     host.accept = false;
     expect("a refused start", !builder.start(sys, &host, QStringLiteral("explore")).value("started").toBool());
     expect("frees the folder", sessions.calls.size() == 4 && sessions.calls.value(3) == QStringLiteral("end"));
+
+    // A replay's file is held before anything else, so a limit on recordings cannot take it as the session starts.
+    sessions.calls.clear();
+    host.accept = true;
+    const QVariantMap replay{
+        {"uid", "sys-2"}, {"name", "Replay"}, {"sourceType", "file"}, {"filePath", "/calls/a.wav"}};
+    expect("a replay starts", builder.start(replay, &host, QStringLiteral("saved")).value("started").toBool());
+    expect("its file is held first", sessions.calls.value(0) == QStringLiteral("hold /calls/a.wav")
+                                         && sessions.calls.value(1) == QStringLiteral("begin saved sys-2 Replay"));
 
     sessions.calls.clear();
     sys["freqMhz"] = QStringLiteral("not a frequency");

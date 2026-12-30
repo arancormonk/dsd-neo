@@ -3426,6 +3426,60 @@ test_invalidate_path_provenance() {
     empty_systems(model);
 }
 
+/* What the recording store asks from its own thread: the files the systems name, as they are at each call, unknown while
+ * the stored systems could not be read, and still answered once the model is gone. */
+void
+test_file_paths_answer() {
+    const auto ask = [](const SavedSystemsModel::FilePathsAnswer& answer, QStringList* paths) {
+        bool known = false;
+        paths->clear();
+        std::thread worker([&answer, paths, &known]() { known = answer(paths); });
+        worker.join();
+        return known;
+    };
+    SavedSystemsModel::FilePathsAnswer answer;
+    QStringList paths;
+    {
+        SavedSystemsModel model;
+        empty_systems(model);
+        answer = model.filePathsAnswer();
+        expect("file paths: none", ask(answer, &paths) && paths.isEmpty());
+        const QVariantMap one{{"name", "One"}, {"sourceType", "file"}, {"filePath", "/data/one.wav"}};
+        QVariantMap two = one;
+        two.insert("filePath", "/data/two.wav");
+        expect("file paths: a system is added", model.add(one) && model.add(two));
+        expect("file paths: as added", ask(answer, &paths) && paths == QStringList{"/data/one.wav", "/data/two.wav"});
+        two.insert("filePath", "/data/three.wav");
+        expect("file paths: edited", model.update(1, two));
+        expect("file paths: as edited",
+               ask(answer, &paths) && paths == QStringList{"/data/one.wav", "/data/three.wav"});
+        QStringList applied;
+        expect(
+            "file paths: moved",
+            model.moveFilePaths({{model.get(0).value("uid").toString(), "/data/one.wav", "/data/copy.wav"}}, &applied));
+        expect("file paths: as moved",
+               ask(answer, &paths) && paths == QStringList{"/data/copy.wav", "/data/three.wav"});
+        expect("file paths: store blocked", block_systems_store());
+        expect("file paths: a removal that cannot be saved", !model.remove(0));
+        expect("file paths: store unblocked", unblock_systems_store());
+        expect("file paths: changes nothing", ask(answer, &paths) && paths.size() == 2);
+        expect("file paths: removed", model.remove(0));
+        expect("file paths: as removed", ask(answer, &paths) && paths == QStringList{"/data/three.wav"});
+    }
+    expect("file paths: answered past the model's end", ask(answer, &paths) && paths == QStringList{"/data/three.wav"});
+    SavedSystemsModel loaded;
+    expect("file paths: as loaded", ask(loaded.filePathsAnswer(), &paths) && paths == QStringList{"/data/three.wav"});
+    expect("file paths: store blocked for a load", block_systems_store());
+    {
+        const SavedSystemsModel unread;
+        expect("file paths: not known when the systems could not be read",
+               !unread.storeLoaded() && !ask(unread.filePathsAnswer(), &paths) && paths.isEmpty());
+    }
+    expect("file paths: store unblocked after it", unblock_systems_store());
+    SavedSystemsModel model;
+    empty_systems(model);
+}
+
 /* The tuning a Save talkgroup list request captures: the fields whose change ends a site's provenance, and the
  * receiver's. */
 QVariantMap
@@ -6211,6 +6265,7 @@ main(int argc, char** argv) {
     test_clear_csv_path_clears_geography();
     test_load_drops_orphan_position();
     test_invalidate_path_provenance();
+    test_file_paths_answer();
     test_attach_group_list_keeps_site();
     test_attach_group_list_by_receiver();
     test_clear_user_group_csv_keeps_site();

@@ -34,12 +34,14 @@
 #include <Qt>
 #include <QtGlobal>
 #include <functional>
+#include <memory>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 
 class QByteArray;
 
 namespace dsd_qt {
 class ReplayStore;
+struct SharedFilePaths;
 
 class SavedSystemsModel : public QAbstractListModel {
     Q_OBJECT
@@ -172,6 +174,15 @@ class SavedSystemsModel : public QAbstractListModel {
 
     /** @brief Every non-empty filePath the systems hold (a replay's file), each once. */
     QStringList filePaths() const;
+
+    /** Puts filePaths() in @p paths; false, and nothing put, when it is not known. */
+    using FilePathsAnswer = std::function<bool(QStringList* paths)>;
+    /**
+     * @brief What answers filePaths() as the systems are at each call, on any thread (the recording store asks from its
+     * worker, also while Qt is paused in the background) and past this model's end, with its last rows. It answers false
+     * for as long as storeLoaded() is false: systems this run could not read may name any file.
+     */
+    FilePathsAnswer filePathsAnswer() const;
 
     /** @brief A row to point at a new replay file, while it still names the old one. */
     struct FilePathMove {
@@ -647,6 +658,8 @@ class SavedSystemsModel : public QAbstractListModel {
     QString migratedReplay(const QString& uid, const QString& path) const;
     /** After a saved change: release @p path when no row names it any more. */
     void releaseReplayIfUnused(const QString& path);
+    /** Give filePathsAnswer() the rows' file paths as they are now. */
+    void shareFilePaths();
 
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;
@@ -654,6 +667,7 @@ class SavedSystemsModel : public QAbstractListModel {
     SavedRowCheck m_savedRowCheck;
     ReceiverOptionCheck m_receiverOptionCheck;
     bool m_storeLoaded = true;
+    std::shared_ptr<SharedFilePaths> m_sharedFilePaths;
     /* The site labels worked out since the rows last changed, by uid; any change of the rows (a dataChanged, an
        insertion, a removal, a reset) empties it. */
     mutable QHash<QString, SiteLabel> m_siteLabels;

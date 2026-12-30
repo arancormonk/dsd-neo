@@ -288,14 +288,16 @@ wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuild
 // Issue #708: the call recording store indexes the recordings, History asks it which rows have one, and the session
 // starters ask it for each session's folder. It follows the host's session reports, holding every journal until the
 // host knows its state (a decoder that kept running while the UI was recreated is only learnt at the first poll), and
-// serves the host's playback, export and share. Created after History so it outlives it: History holds it as its
-// recording provider.
+// serves the host's playback, export and share. The storage limit asks the saved systems which recordings they play and
+// keeps those. Created after History so it outlives it: History holds it as its recording provider.
 static RecordingStore*
-wire_recordings(QQmlApplicationEngine& engine, DecoderHost* host, const AppPrefs* prefs, CallHistoryModel* history,
-                SessionArgsBuilder* sessionArgs, ScanListStarter* scanListStarter) {
+wire_recordings(QQmlApplicationEngine& engine, DecoderHost* host, const AppPrefs* prefs,
+                const SavedSystemsModel* systems, CallHistoryModel* history, SessionArgsBuilder* sessionArgs,
+                ScanListStarter* scanListStarter) {
     auto* recordings = new RecordingStore(&engine);
     recordings->setRoots(host->recordingRoots());
     recording_store_follow_limit(recordings, prefs);
+    recordings->setNamedFiles(systems->filePathsAnswer());
     history->setRecordingProvider(recordings);
     QObject::connect(recordings, &RecordingStore::recordingFragmentsChanged, history,
                      &CallHistoryModel::recordingFragmentsChanged);
@@ -618,7 +620,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     auto* decryptionProfiles =
         wire_decryption_profiles(engine, host, systems, scanLists, sessionArgs, scanListStarter, commands, metrics);
     auto* history = make_history(engine);
-    auto* recordings = wire_recordings(engine, host, prefs, history, sessionArgs, scanListStarter);
+    auto* recordings = wire_recordings(engine, host, prefs, systems, history, sessionArgs, scanListStarter);
     auto* historyExport = make_history_export(engine, host, history);
     auto* talkgroups = new TalkgroupListModel(history, &engine);
     auto* talkgroupView = new TalkgroupFilterModel(&engine);

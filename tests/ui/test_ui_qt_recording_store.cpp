@@ -21,6 +21,7 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -87,6 +88,8 @@
 #include "recording_journal.h"
 #include "recording_selection_token.h"
 #include "recording_store.h"
+#include "replay_store.h"
+#include "saved_systems_model.h"
 #include "wav_journal.h"
 
 using dsd_qt::RecordingSelectionToken;
@@ -3102,6 +3105,284 @@ test_limit_follows_the_preference(void) {
     prefs.setRecordingLimitMb(5000);
     expect("and every change after", s.store.limitMb() == 5000);
     prefs.setRecordingLimitMb(1000);
+}
+
+/* @p recording as the wizard's Browse gives it to a File source on the desktop: the picked file's own path, no copy. */
+QString
+picked_replay(const QString& recording) {
+    ServedHost host;
+    dsd_qt::ReplayStore replays(&host, nullptr);
+    QSignalSpy answered(&replays, &dsd_qt::ReplayStore::replayImportFinished);
+    (void)replays.beginReplayImport(QUrl::fromLocalFile(recording).toString(), QFileInfo(recording).fileName());
+    for (int i = 0; i < 100 && answered.isEmpty(); i++) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    }
+    return answered.isEmpty() ? QString() : answered.at(0).at(1).toMap().value(QStringLiteral("path")).toString();
+}
+
+/* Five recordings of 400 kB in @p folder, k0.wav the oldest. */
+void
+record_five(const QString& folder) {
+    for (int i = 0; i < 5; i++) {
+        record(folder, QStringLiteral("00000000000000A1-%1").arg(i), QStringLiteral("k%1.wav").arg(i),
+               1754715000 + i * 10, 950 + i, 400000);
+    }
+}
+
+/* Which of record_five()'s are still in @p folder, as their numbers. */
+QString
+left_of_five(const QString& folder) {
+    QString left;
+    for (int i = 0; i < 5; i++) {
+        if (QFileInfo::exists(folder + QStringLiteral("/k%1.wav").arg(i))) {
+            left += QString::number(i);
+        }
+    }
+    return left;
+}
+
+/* A saved system can play a recording as its file. The storage limit, which removes the oldest first, passes it over
+ * (it still counts), or the system would not start any more. The store asks at each removal: a system saved after the
+ * store started counts, one that is gone does not. What the user deletes goes all the same. */
+void
+test_limit_keeps_what_a_saved_system_plays(void) {
+    Roots roots;
+    dsd_qt::SavedSystemsModel systems;
+    Store s(roots.list(), false);
+    s.store.setNamedFiles(systems.filePathsAnswer());
+    s.start();
+    const QString folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+    s.store.endSession();
+    record_five(folder);
+    s.pass();
+    const QString oldest = folder + QStringLiteral("/k0.wav");
+    const QString file = picked_replay(oldest);
+    expect("the desktop plays the recording where it is", QFileInfo(file) == QFileInfo(oldest));
+    const int row = systems.count();
+    expect("a system plays it", systems.add({{QStringLiteral("name"), QStringLiteral("Replay")},
+                                             {QStringLiteral("sourceType"), QStringLiteral("file")},
+                                             {QStringLiteral("filePath"), file}}));
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("the limit keeps what a saved system plays", QFileInfo::exists(oldest));
+    expect("and takes the next oldest, down to 95% with it counted", left_of_five(folder) == QLatin1String("04")
+                                                                         && s.store.usedBytes() == 800000
+                                                                         && s.store.removedByLimit() == 3);
+
+    expect("the system goes", systems.remove(row));
+    record(folder, QStringLiteral("00000000000000A1-5"), QStringLiteral("k5.wav"), 1754715050, 955, 400000);
+    s.pass();
+    expect("a recording no system plays any more goes as the oldest",
+           left_of_five(folder) == QLatin1String("4") && s.store.usedBytes() == 800000);
+
+    expect("another plays the next", systems.add({{QStringLiteral("name"), QStringLiteral("Replay")},
+                                                  {QStringLiteral("sourceType"), QStringLiteral("file")},
+                                                  {QStringLiteral("filePath"), folder + QStringLiteral("/k4.wav")}}));
+    expect("the user's own delete is taken", s.store.deleteRecording(QStringLiteral("00000000000000A1-4")));
+    s.pass();
+    expect("and done", left_of_five(folder).isEmpty());
+    expect("the systems are as they were", systems.remove(row));
+}
+
+/* The files are compared, not their names: another form of the path and a link name the recording too. While the store
+ * cannot know what the systems play, the limit removes nothing. */
+void
+test_limit_compares_the_files_systems_play(void) {
+    Roots roots;
+    QStringList named;
+    bool known = true;
+    std::mutex answers;
+    // Once told to, a system naming k7.wav is saved during the next removal.
+    std::atomic<bool> nextNamed{false};
+    QString folder;
+    Store s(roots.list(), false);
+    s.store.setNamedFiles([&](QStringList* paths) {
+        const std::lock_guard<std::mutex> lock(answers);
+        *paths = known ? named : QStringList();
+        return known;
+    });
+    const auto answer = [&](bool isKnown, const QStringList& paths) {
+        const std::lock_guard<std::mutex> lock(answers);
+        known = isKnown;
+        named = paths;
+    };
+    s.store.setRemoveForTest([&](const QString& path, QString* error) {
+        if (nextNamed.exchange(false)) {
+            const std::lock_guard<std::mutex> lock(answers);
+            named.append(folder + QStringLiteral("/k7.wav"));
+        }
+        *error = QStringLiteral("refused");
+        return QFile::remove(path);
+    });
+    s.start();
+    folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+    s.store.endSession();
+    record_five(folder);
+    s.pass();
+
+    answer(false, {});
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("nothing goes while the systems' files are not known",
+           left_of_five(folder) == QLatin1String("01234") && s.store.usedBytes() == 2000000
+               && s.store.removedByLimit() == 0 && s.store.deletesSkipped() == 0);
+
+    // The system's file is a link elsewhere where one can be made (not on every Windows account), and the next
+    // recording in another form of its path; a file that is gone and an unrelated one name nothing.
+    const QString link = roots.dir.path() + QStringLiteral("/link.wav");
+    const bool linked = dsd_test_qt_symlink(folder + QStringLiteral("/k0.wav"), link);
+    const QString first = linked ? link : folder + QStringLiteral("/k0.wav");
+    const QString other = roots.dir.path() + QStringLiteral("/other.wav");
+    make_file(other, 1000);
+    answer(true, {roots.dir.path() + QStringLiteral("/gone.wav"), other, first,
+                  folder + QStringLiteral("/../") + QFileInfo(folder).fileName() + QStringLiteral("/./k1.wav")});
+    s.store.setLimitMb(0);
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("a link and another form of a path name the recording", left_of_five(folder) == QLatin1String("01")
+                                                                       && s.store.usedBytes() == 800000
+                                                                       && s.store.removedByLimit() == 3);
+
+    // A system saved between two removals counts for the next: the store asks before each.
+    s.store.setLimitMb(0);
+    for (int i = 6; i < 9; i++) {
+        record(folder, QStringLiteral("00000000000000A1-%1").arg(i), QStringLiteral("k%1.wav").arg(i),
+               1754715000 + i * 10, 950 + i, 400000);
+    }
+    s.pass();
+    nextNamed = true;
+    answer(true, {first});
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("what a system names since the last removal stays",
+           left_of_five(folder) == QLatin1String("0") && !QFileInfo::exists(folder + QStringLiteral("/k6.wav"))
+               && QFileInfo::exists(folder + QStringLiteral("/k7.wav"))
+               && !QFileInfo::exists(folder + QStringLiteral("/k8.wav")) && s.store.usedBytes() == 800000);
+}
+
+/* The systems are known before the store's first pass: a limit that is over when the app starts takes no recording one
+ * of them plays. */
+void
+test_limit_keeps_a_systems_file_from_the_first_pass(void) {
+    Roots roots;
+    QString folder;
+    {
+        Store s(roots.list());
+        folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s.store.endSession();
+        s.pass();
+    }
+    record_five(folder);
+    dsd_qt::SavedSystemsModel systems;
+    const int row = systems.count();
+    expect("a system plays the oldest",
+           systems.add({{QStringLiteral("name"), QStringLiteral("Replay")},
+                        {QStringLiteral("sourceType"), QStringLiteral("file")},
+                        {QStringLiteral("filePath"), folder + QStringLiteral("/k0.wav")}}));
+    Store s(roots.list(), false);
+    s.store.setNamedFiles(systems.filePathsAnswer());
+    s.store.setLimitMb(1);
+    s.start();
+    expect("the first pass keeps it", left_of_five(folder) == QLatin1String("04") && s.store.usedBytes() == 800000);
+    expect("the systems are as they were", systems.remove(row));
+}
+
+/* Recordings that systems play can take more than the limit by themselves. Nothing else is removed for their sake: the
+ * others then keep the limit on their own. */
+void
+test_limit_leaves_the_rest_when_kept_files_fill_it(void) {
+    Roots roots;
+    QStringList named;
+    Store s(roots.list(), false);
+    s.store.setNamedFiles([&named](QStringList* paths) {
+        *paths = named;
+        return true;
+    });
+    const QString folder = [&s]() {
+        s.start();
+        const QString made = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s.store.endSession();
+        return made;
+    }();
+    record_five(folder);
+    s.pass();
+    // No limit is set yet, so the worker has asked nothing: the list is still the test's to write.
+    named = {folder + QStringLiteral("/k0.wav"), folder + QStringLiteral("/k1.wav"),
+             folder + QStringLiteral("/k3.wav")};
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("over the limit by what systems play alone, nothing is removed",
+           left_of_five(folder) == QLatin1String("01234") && s.store.usedBytes() == 2000000
+               && s.store.removedByLimit() == 0);
+    record(folder, QStringLiteral("00000000000000A1-6"), QStringLiteral("k6.wav"), 1754715060, 956, 400000);
+    s.pass();
+    expect("the others keep the limit on their own",
+           left_of_five(folder) == QLatin1String("0134") && QFileInfo::exists(folder + QStringLiteral("/k6.wav"))
+               && s.store.usedBytes() == 2000000 && s.store.removedByLimit() == 1);
+}
+
+/* What a session plays stays while it starts and runs, whatever becomes of its saved system meanwhile, and is the
+ * limit's again once it ended. */
+void
+test_limit_keeps_what_the_session_plays(void) {
+    Roots roots;
+    Store s(roots.list(), false);
+    s.start();
+    const QString folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+    s.store.endSession();
+    record_five(folder);
+    s.pass();
+    s.store.holdInput(folder + QStringLiteral("/../") + QFileInfo(folder).fileName() + QStringLiteral("/k0.wav"));
+    (void)s.store.beginSession(QStringLiteral("saved"), kUidB, QStringLiteral("Replay"));
+    s.store.setLimitMb(1);
+    s.pass();
+    expect("what is about to be played stays", left_of_five(folder) == QLatin1String("04"));
+    s.store.hostSessionReport(true, true, true);
+    record(folder, QStringLiteral("00000000000000A1-6"), QStringLiteral("k6.wav"), 1754715060, 956, 400000);
+    s.pass();
+    expect("and while it plays",
+           left_of_five(folder) == QLatin1String("0") && QFileInfo::exists(folder + QStringLiteral("/k6.wav")));
+    s.store.hostSessionReport(true, false, false);
+    record(folder, QStringLiteral("00000000000000A1-7"), QStringLiteral("k7.wav"), 1754715070, 957, 400000);
+    s.pass();
+    expect("once it ended it goes as the oldest", left_of_five(folder).isEmpty() && s.store.usedBytes() == 800000);
+}
+
+/* A limit that what a session plays kept the store over is applied as the hold ends, with nothing published: at the end
+ * of a session that ran, or at once when the start did not happen. A session that ended without ever running holds its
+ * file until a later one ran, since its start may still reach the decoder. */
+void
+test_limit_runs_as_a_sessions_hold_ends(void) {
+    for (const bool startRefused : {false, true}) {
+        Roots roots;
+        Store s(roots.list(), false);
+        s.start();
+        const QString folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s.store.endSession();
+        record_five(folder);
+        s.pass();
+        for (int i = 0; i < 5; i++) {
+            s.store.holdInput(folder + QStringLiteral("/k%1.wav").arg(i));
+        }
+        (void)s.store.beginSession(QStringLiteral("saved"), kUidB, QStringLiteral("Replay"));
+        s.store.setLimitMb(1);
+        s.pass();
+        expect("the held files stay over the limit", left_of_five(folder) == QLatin1String("01234"));
+        if (startRefused) {
+            s.store.endSession();
+        } else {
+            s.store.hostSessionReport(true, true, false);
+            s.store.hostSessionReport(true, false, false);
+            s.pass();
+            expect("and after a session that never ran", left_of_five(folder) == QLatin1String("01234"));
+            (void)s.store.beginSession(QStringLiteral("saved"), kUidB, QStringLiteral("Replay"));
+            s.store.hostSessionReport(true, true, true);
+            s.store.hostSessionReport(true, false, false);
+        }
+        s.pass();
+        expect("the limit applies as the hold ends",
+               left_of_five(folder) == QLatin1String("34") && s.store.removedByLimit() == 3);
+    }
 }
 
 /* --- Issue #809: recordings by the Signal search detection they were heard on. --- */
@@ -7142,6 +7423,12 @@ main(int argc, char** argv) {
     test_single_play_hold_only();
     test_transfer_reads_only_the_files_selected();
     test_limit_follows_the_preference();
+    test_limit_keeps_what_a_saved_system_plays();
+    test_limit_compares_the_files_systems_play();
+    test_limit_keeps_a_systems_file_from_the_first_pass();
+    test_limit_leaves_the_rest_when_kept_files_fill_it();
+    test_limit_keeps_what_the_session_plays();
+    test_limit_runs_as_a_sessions_hold_ends();
     test_search_key_parse_and_compaction();
     test_detection_index();
     test_detection_root_away_keeps_membership();

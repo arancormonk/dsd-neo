@@ -408,6 +408,11 @@ RecordingStore::setRoots(const QStringList& roots) {
 }
 
 void
+RecordingStore::setNamedFiles(NamedFiles named) {
+    m_namedFiles = std::move(named);
+}
+
+void
 RecordingStore::start() {
     QString fallback;
     {
@@ -460,10 +465,15 @@ RecordingStore::hostSessionReport(bool known, bool active, bool running) {
             // is still on its way. A session that never ran may still be (a start the host gave up on too early).
             if (m_sawRunning) {
                 m_unproven.clear();
+                // The limit passed over what they played, without asking to be tried again.
+                m_limitPending = m_limitPending || !m_inputs.isEmpty() || !m_unprovenInputs.isEmpty();
+                m_unprovenInputs.clear();
             } else {
                 m_unproven.unite(m_active);
+                m_unprovenInputs += m_inputs;
             }
             m_active.clear();
+            m_inputs.clear();
             m_starterBegan = false;
             m_sawRunning = false;
         }
@@ -2033,6 +2043,45 @@ RecordingStore::dropUnremovableLocked(const QString& id, OnDisk found, Pass* pas
 }
 
 bool
+RecordingStore::KeptFiles::has(const QString& path) const {
+    if (paths.contains(path, kPathCase)) {
+        return true;
+    }
+    dsd_file_object_t recording{};
+    return !objects.isEmpty() && dsd_path_object(platform_path(path).constData(), &recording) == 0
+           && std::any_of(objects.cbegin(), objects.cend(), [&recording](const dsd_file_object_t& object) {
+                  return dsd_file_object_same(&object, &recording) == 1;
+              });
+}
+
+bool
+RecordingStore::keptFiles(KeptFiles* kept) const {
+    QStringList played;
+    if (m_namedFiles && !m_namedFiles(&played)) {
+        return false;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        played += m_inputs + m_unprovenInputs;
+    }
+    for (const QString& file : std::as_const(played)) {
+        // The file itself, which a link or another form of the path names as well.
+        dsd_file_object_t object{};
+        if (dsd_path_object(platform_path(file).constData(), &object) == 0) {
+            kept->objects.append(object);
+        }
+        kept->paths.append(clean_absolute(file));
+    }
+    return true;
+}
+
+bool
+RecordingStore::limitMayRemove(const QString& path) const {
+    KeptFiles kept;
+    return keptFiles(&kept) && !kept.has(path);
+}
+
+bool
 RecordingStore::heldLocked(const QString& path) const {
     return m_holds.contains(path) || (!m_playing.isEmpty() && same_path(m_playing, path));
 }
@@ -2105,6 +2154,8 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_limitPending = false;
         usage->limit = m_limitBytes;
+        // Down to 95%, so one more call does not start again.
+        usage->target = usage->limit / 100 * 95;
         if (!m_limitSet || usage->limit <= 0) {
             return false; // no limit, or not the user's yet
         }
@@ -2123,33 +2174,72 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
         usage->rootAvailable = m_rootAvailable;
     }
     // A recording whose name cannot be read is neither counted nor a candidate: the limit never removes it.
-    for (const Entry& entry : std::as_const(entries)) {
+    const auto counts = [usage, &folderTable](const Entry& entry) {
         const auto folder = folderTable.constFind(entry.folder);
-        if (!entry.unreadable && folder != folderTable.cend() && usage->rootAvailable.value(folder->root)) {
-            usage->total += entry.bytes;
+        return !entry.unreadable && folder != folderTable.cend() && usage->rootAvailable.value(folder->root);
+    };
+    for (const Entry& entry : std::as_const(entries)) {
+        usage->total += counts(entry) ? entry.bytes : 0;
+    }
+    KeptFiles kept;
+    if (usage->total <= usage->limit || !keptFiles(&kept)) {
+        return false; // nothing to remove, or no telling what must stay: the next publish asks again
+    }
+    listForLimit(entries, counts, looked ? &kept : nullptr, usage);
+    return !looked || usage->total > usage->limit;
+}
+
+void
+RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
+                             const KeptFiles* kept, LimitUsage* usage) {
+    qint64 keptBytes = 0;
+    for (const Entry& entry : entries) {
+        if (!counts(entry)) {
+            continue;
+        }
+        if (kept == nullptr) {
+            usage->counted.append(entry.id);
+        } else if (kept->has(entry.path)) {
+            keptBytes += entry.bytes;
+        } else {
+            usage->candidates.append({entry.id, entry.path, entry.bytes, entry.start, entry.order});
         }
     }
-    if (usage->total <= usage->limit) {
-        return false;
+    if (keptBytes > usage->target) {
+        // What stays is over it by itself: nothing else goes for its sake, and the others keep the limit on their own.
+        usage->total -= keptBytes;
     }
-    for (const Entry& entry : std::as_const(entries)) {
-        const auto folder = folderTable.constFind(entry.folder);
-        if (!entry.unreadable && folder != folderTable.cend() && usage->rootAvailable.value(folder->root)) {
-            if (looked) {
-                usage->candidates.append({entry.id, entry.bytes, entry.start, entry.order});
-            } else {
-                usage->counted.append(entry.id);
-            }
+}
+
+void
+RecordingStore::skipChangedForLimit(const LimitCandidate& candidate, qint64 found, LimitUsage* usage, Pass* pass) {
+    // Not the file the index knows: skipped, left on disk and told (deletesSkipped()). It still counts, at the size the
+    // check found (another size: the total moves by the difference; another time only: as it was), and the limit goes on
+    // with the next only if that total is still over.
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    if (found >= 0) {
+        usage->total += found - candidate.bytes;
+        // Accounted at that size from now on (Settings, the next limit pass); its identity is kept, so the file there is
+        // still not removed as the recording.
+        const auto entry = m_entries.find(candidate.id);
+        if (entry != m_entries.end() && entry->bytes != found) {
+            entry->bytes = found;
+            noteQueryChangeLocked(pass);
         }
     }
-    return true;
+    m_deletesSkipped++;
+    pass->dirty = true;
 }
 
 bool
-RecordingStore::removeForLimit(LimitUsage* usage, qint64 target, Pass* pass, int* removed, bool* held) {
+RecordingStore::removeForLimit(LimitUsage* usage, Pass* pass, int* removed, bool* held) {
     for (const LimitCandidate& candidate : std::as_const(usage->candidates)) {
-        if (usage->total <= target) {
+        if (usage->total <= usage->target) {
             break;
+        }
+        // Asked again for each, since a system can have been saved, or a session started, since the count.
+        if (!limitMayRemove(candidate.path)) {
+            continue;
         }
         // Every root the total counts is checked again right before the unlink (deleteEntry()): one found gone
         // holds this removal, wherever the recording is.
@@ -2173,22 +2263,7 @@ RecordingStore::removeForLimit(LimitUsage* usage, qint64 target, Pass* pass, int
             continue;
         }
         if (result == DeleteResult::Changed) {
-            // Not the file the index knows: skipped, left on disk and told (deletesSkipped()). It still counts, at the
-            // size the check found (another size: the total moves by the difference; another time only: as it was),
-            // and the limit goes on with the next only if that total is still over.
-            const std::lock_guard<std::mutex> lock(m_mutex);
-            if (found >= 0) {
-                usage->total += found - candidate.bytes;
-                // Accounted at that size from now on (Settings, the next limit pass); its identity is kept, so the
-                // file there is still not removed as the recording.
-                const auto entry = m_entries.find(candidate.id);
-                if (entry != m_entries.end() && entry->bytes != found) {
-                    entry->bytes = found;
-                    noteQueryChangeLocked(pass);
-                }
-            }
-            m_deletesSkipped++;
-            pass->dirty = true;
+            skipChangedForLimit(candidate, found, usage, pass);
             continue;
         }
         if (result == DeleteResult::Held) {
@@ -2241,14 +2316,13 @@ RecordingStore::enforceLimit(Pass* pass) {
             recount = true;
             continue;
         }
-        // Oldest first (an unfinished recording by its file's time), down to 95% so one more call does not start again.
+        // Oldest first (an unfinished recording by its file's time).
         std::sort(usage.candidates.begin(), usage.candidates.end(),
                   [](const LimitCandidate& a, const LimitCandidate& b) {
                       return a.start != b.start ? a.start < b.start : a.order < b.order;
                   });
-        const qint64 target = usage.limit / 100 * 95;
-        recount = removeForLimit(&usage, target, pass, &removed, &held);
-        over = usage.total > target;
+        recount = removeForLimit(&usage, pass, &removed, &held);
+        over = usage.total > usage.target;
     }
     if (removed > 0) {
         m_removedByLimit += removed;
@@ -2954,6 +3028,12 @@ RecordingStore::folderLocked(const QString& kind, const QString& uid, const QStr
     return path;
 }
 
+void
+RecordingStore::holdInput(const QString& path) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_inputs.append(path);
+}
+
 QString
 RecordingStore::beginSession(const QString& kind, const QString& uid, const QString& name) {
     const bool owned = (kind == QLatin1String("saved") || kind == QLatin1String("scan")) && !uid.isEmpty();
@@ -2986,10 +3066,12 @@ void
 RecordingStore::endSession() {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_active.isEmpty() && !m_starterBegan) {
+        if (m_active.isEmpty() && !m_starterBegan && m_inputs.isEmpty()) {
             return;
         }
         // The start that marked them did not happen. What the host has not reported yet stays held.
+        m_limitPending = m_limitPending || !m_inputs.isEmpty();
+        m_inputs.clear();
         m_active.clear();
         m_starterBegan = false;
         if (m_hostKnown && !m_hostActive) {

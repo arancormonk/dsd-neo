@@ -353,6 +353,11 @@ SessionArgsBuilder::buildForStart(const QVariantMap& system, SessionArgPrefs* pr
         // carries. The folder goes into the argv, so the system is built again with it once it is known valid.
         const QString uid = system.value(QStringLiteral("uid")).toString();
         const bool saved = kind == QLatin1String("saved") && !uid.isEmpty();
+        // A replay's file can be one of the recordings the store manages.
+        const QString played = session_args_receiver_of_map(input).value(QStringLiteral("filePath")).toString();
+        if (!played.isEmpty()) {
+            m_recordingSessions->holdInput(played);
+        }
         const QString folder =
             m_recordingSessions->beginSession(saved ? QStringLiteral("saved") : QStringLiteral("explore"), uid,
                                               system.value(QStringLiteral("name")).toString());

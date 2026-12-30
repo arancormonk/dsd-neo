@@ -25152,7 +25152,24 @@ Qt Quick frontend (`src/ui/qt`):
     and so does every timed pass (an rdio upload's hold has no release to wake one). The total counts every available
     root, so each of them is checked again right before each removal (after its holds are asked), wherever the
     recording is: one found gone is marked away, the total is summed again over the roots still there, and only then is
-    it decided whether anything needs to go, so nothing goes for usage that no longer counts. Decided limit: the
+    it decided whether anything needs to go, so nothing goes for usage that no longer counts.
+    What the limit never takes (`keptFiles()`, asked on the worker as it counts and again right before each removal,
+    outside the store's lock): the files saved systems play (`filePath`; on the desktop a File source plays the picked
+    file where it is, so it can be a recording) and what a session plays (`holdInput()`, said by
+    `SessionArgsBuilder::buildForStart()` before `beginSession()`; let go with the session's folder, so also when its
+    system was edited or removed meanwhile, and a limit that waited for it runs then). `setNamedFiles()` gets
+    `SavedSystemsModel::filePathsAnswer()` in `wire_recordings()` before `start()`, so it holds from the first pass on: a
+    function any thread may call, reading a copy of the paths the model takes at every change of its rows. It answers
+    false when `saved_systems.json` could not be read (`storeLoaded()`), and the limit then removes nothing in that run.
+    Files are compared as files (`dsd_path_object()`: a link, another spelling), by text where one cannot be asked
+    about. Kept files count towards the usage; when they alone are over the 95% the limit comes down to, nothing goes
+    for their sake and the rest is held to the limit by itself, so the usage can stay over the limit, which the screens
+    show as it is, with no line saying why. Decided limits: a system saved between that last question and the unlink is
+    not seen; an `-i` in extra options is not read; a delete the user asks for goes through; a system letting a recording
+    go starts no pass. Tests: `test_limit_keeps_what_a_saved_system_plays`, `test_limit_compares_the_files_systems_play`,
+    `test_limit_keeps_a_systems_file_from_the_first_pass`, `test_limit_leaves_the_rest_when_kept_files_fill_it`,
+    `test_limit_keeps_what_the_session_plays`, `test_limit_runs_as_a_sessions_hold_ends`, `UI_QT_PERSISTENCE`
+    (`test_file_paths_answer`), `UI_QT_SESSION_ARGS`. Decided limit: the
     journaled start is on the decode clock, so the recordings of an I/Q replay of an old capture are the oldest and go
     first. Free space where recordings go is read (`dsd_path_free_bytes()`) at start, after each publish and every
     minute while a session records: the root of the active session's folder, or when idle the root a session start
