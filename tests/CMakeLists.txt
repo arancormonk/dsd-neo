@@ -6838,7 +6838,11 @@ if(DSD_ENABLE_QT_UI)
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_args_differential)
     add_test(
         NAME UI_QT_SESSION_ARGS_DIFFERENTIAL
-        COMMAND dsd-neo_test_ui_qt_session_args_differential
+        COMMAND dsd-neo_test_ui_qt_session_args_differential starts
+    )
+    add_test(
+        NAME UI_QT_SESSION_ARGS_DIFFERENTIAL_SCANS
+        COMMAND dsd-neo_test_ui_qt_session_args_differential scans
     )
 
     # WP-S1: pure scan-list preservation and token screening.

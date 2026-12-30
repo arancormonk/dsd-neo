@@ -153,6 +153,26 @@ constexpr MessageRow kMessages[] = {
     {MessageId::ClickRetry, "Edit them, then click Retry."},
     {MessageId::EditSource, "Edit the source to correct them."},
     {MessageId::ChooseDecodeMode, "Choose its decode mode again in the source's editor."},
+    /* %1: the most lists one session takes. */
+    {MessageId::ScanListCount, "Scan from 1 to %1 lists at once."},
+    {MessageId::ScanEndpoint, "Enter an RTL-TCP host and port from 1 to 65535."},
+    {MessageId::ScanTuner,
+     "Enter whole-number tuner settings: gain -1..49, bandwidth -1 or nonnegative, bias tee -1..1."},
+    {MessageId::ScanTetraRate,
+     "This scan has TETRA DMO targets, which decode only at a bandwidth of 72 kHz. Set this list's bandwidth to 72 kHz "
+     "or App default, or remove the TETRA DMO targets."},
+    {MessageId::DifferentReceiver, "Different radio source"},
+    {MessageId::DifferentGain, "Different gain"},
+    {MessageId::DifferentPpm, "Different PPM correction"},
+    {MessageId::DifferentBandwidth, "Different bandwidth"},
+    {MessageId::DifferentBiasTee, "Different bias tee"},
+    {MessageId::DifferentAirspy, "Different Airspy settings"},
+    {MessageId::DifferentVoiceOnly, "Different voice-only setting"},
+    {MessageId::DifferentSkipSilent, "Different skip-silent setting"},
+    {MessageId::DifferentDwell, "Different default dwell"},
+    {MessageId::DifferentHold, "Different default hold"},
+    {MessageId::DifferentTalkgroups, "Different fallback talkgroups"},
+    {MessageId::DifferentAliases, "Different source aliases"},
 };
 
 struct ErrorRow {
@@ -250,7 +270,8 @@ Text
 message_text(const char* source, const std::vector<Text>& args) {
     const Text text = from_c_text(source);
     Text out;
-    for (std::size_t at = 0; at < text.size(); ++at) {
+    std::size_t at = 0;
+    while (at < text.size()) {
         /* "%1" is args[0]. A place is one or two digits; a '%' before anything else is a '%'. */
         std::size_t place = 0;
         std::size_t end = at + 1;
@@ -260,9 +281,10 @@ message_text(const char* source, const std::vector<Text>& args) {
         }
         if (place >= 1 && place <= args.size()) {
             out += args[place - 1];
-            at = end - 1;
+            at = end;
         } else {
             out += text[at];
+            ++at;
         }
     }
     return out;

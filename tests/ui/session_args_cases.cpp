@@ -27,6 +27,7 @@
 
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;
+using dsd_session::MessageId;
 
 /* ---- Values and options ---- */
 
@@ -801,4 +802,398 @@ random_start() {
         start.system = QJsonDocument::fromJson(stored).object().toVariantMap();
     }
     return start;
+}
+
+/* ---- Scans ---- */
+
+QVariantMap
+sound_list(const QString& source) {
+    QVariantMap list{{"sourceType", source}};
+    if (source == QLatin1String("rtltcp") || source == QLatin1String("tcp") || source == QLatin1String("udp")) {
+        list.insert("host", " 192.0.2.1 ");
+        list.insert("port", 1234);
+    }
+    return list;
+}
+
+QVariantMap
+changed(QVariantMap list, const QVariantMap& changes) {
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        list.insert(it.key(), *it);
+    }
+    return list;
+}
+
+namespace {
+
+ScanCase
+scan_fault(MessageId refusal, const QVariantMap& fields, const QString& appExtras = QString()) {
+    ScanCase out;
+    out.start.system = fields;
+    out.start.prefs.extraArgs = appExtras;
+    out.refusal = refusal;
+    return out;
+}
+
+/* The same, but for something that is not the list's. */
+template <typename Change>
+ScanCase
+scan_fault(MessageId refusal, const QVariantMap& fields, const QString& appExtras, Change change) {
+    ScanCase out = scan_fault(refusal, fields, appExtras);
+    change(out);
+    return out;
+}
+
+void
+use_receiver_in_scan(ScanCase& scan) {
+    use_receiver(scan.start.prefs);
+}
+
+QStringList
+list_paths(int count) {
+    QStringList paths;
+    for (int i = 1; i <= count; ++i) {
+        paths << QStringLiteral("/lists/%1.csv").arg(i);
+    }
+    return paths;
+}
+
+} // namespace
+
+const QList<ScanCase>&
+faulty_scans() {
+    using M = MessageId;
+    static const QList<ScanCase> kFaults{
+        scan_fault(M::ReceiverDamaged, {}, {}, [](ScanCase& scan) { scan.start.prefs.appReceiver.damaged = true; }),
+        scan_fault(M::ReceiverOptionAppExtras, {}, "-r a", use_receiver_in_scan),
+        scan_fault(M::ReceiverArgsAppExtras, {}, "x", use_receiver_in_scan),
+        /* Not trimmed, as a saved system's are. */
+        scan_fault(M::ReceiverArgsAppExtras, {}, QStringLiteral("-F \u00A0"), use_receiver_in_scan),
+        scan_fault(M::UnsafeOption, {}, "-T"), scan_fault(M::UnsafeOption, {}, "--show-keys"),
+        scan_fault(M::ExtraIncomplete, {}, "-c"), scan_fault(M::ExtraIncomplete, {}, "--"),
+        scan_fault(M::IqCaptureOption, {}, "--iq-capture=a"), scan_fault(M::CallRecordingOption, {}, "-7 a"),
+        scan_fault(M::CallRecordingStaticWav, {}, "-w a.wav",
+                   [](ScanCase& scan) { scan.start.prefs.recordCalls = true; }),
+        scan_fault(M::CallRecordingNoStorage, {}, "-P",
+                   [](ScanCase& scan) { scan.start.prefs.recordingUnavailable = true; }),
+        scan_fault(M::WindowOption, {}, "-N", [](ScanCase& scan) { scan.start.prefs.desktopWindow = true; }),
+        scan_fault(M::ScanListCount, {}, {}, [](ScanCase& scan) { scan.paths.clear(); }),
+        scan_fault(M::ScanListCount, {}, {}, [](ScanCase& scan) { scan.paths = list_paths(9); }),
+        scan_fault(M::ScanEndpoint, {{"sourceType", "rtltcp"}, {"host", "a b"}, {"port", 1}}),
+        scan_fault(M::ScanEndpoint, {{"sourceType", "rtltcp"}, {"host", "a"}, {"port", "65536"}}),
+        scan_fault(M::ScanTuner, {{"gainDb", 50}}), scan_fault(M::ScanTuner, {{"bandwidthKhz", "-2"}}),
+        scan_fault(M::ScanTuner, {{"biasTee", 2}}),
+        scan_fault(M::ScanTetraRate, {{"bandwidthKhz", 48}}, {}, [](ScanCase& scan) { scan.tetra = true; }),
+        scan_fault(M::IqCaptureRequest, {}, {},
+                   [](ScanCase& scan) { scan.start.prefs.iqCapturePath = QStringLiteral("a.iq"); }),
+        scan_fault(M::Source, {{"sourceType", "soapy"}}),
+        scan_fault(M::AirspySerial, {{"sourceType", "airspy"}, {"airspy", QVariantMap{{"serial", 5}}}}),
+        scan_fault(M::AirspySettings, {{"sourceType", "airspy"}, {"airspy", QVariantMap{{"sample_rate", "10000001"}}}}),
+        /* No text to the scan's own check, which leaves it to the start's. */
+        scan_fault(M::Endpoint, {{"sourceType", QByteArray("rtltcp")}, {"host", "a b"}}),
+        scan_fault(M::Endpoint, {{"sourceType", "tcp"}, {"host", "a"}, {"port", 0}}),
+        scan_fault(M::Endpoint, {{"sourceType", "udp"}, {"port", true}}),
+        scan_fault(M::RtlSerial, {{"rtlSerial", "a:b"}}),
+        scan_fault(M::Frequency, {}, {}, [](ScanCase& scan) { scan.first_freq = QStringLiteral("155.5M"); }),
+        /* A list's file is not passed on. */
+        scan_fault(M::RecordingMissing, {{"sourceType", "file"}, {"filePath", "a.wav"}}),
+        scan_fault(M::AirspyFrequency, {{"sourceType", "airspy"}}, {},
+                   [](ScanCase& scan) { scan.first_freq = QStringLiteral("10"); }),
+        scan_fault(M::Ppm, {{"ppm", "1.5"}}),
+        scan_fault(M::Hangtime, {}, {}, [](ScanCase& scan) { scan.start.prefs.hangtimeSec = -1.0; }),
+        scan_fault(M::AppExtrasRefused, {}, "--bogus"), scan_fault(M::AppExtrasRefused, {}, "-F x"),
+        scan_fault(M::AppExtrasRefused, {}, "--profile night"),
+        scan_fault(M::SettingsRefused, {{"groupCsvPath", "a\nb"}}),
+        scan_fault(M::SettingsRefused, {}, {}, [](ScanCase& scan) { scan.paths = QStringList{QString()}; }),
+        scan_fault(M::SettingsRefused, {{"srcCsvPath", QStringLiteral("a") + QChar(u'\0')}})};
+    return kFaults;
+}
+
+ScanCase
+with_fault(ScanCase first, const ScanCase& second) {
+    static const ScanCase kSound;
+    first.start = with_fault(first.start, second.start);
+    first.first_freq = second.first_freq != kSound.first_freq ? second.first_freq : first.first_freq;
+    first.paths = second.paths != kSound.paths ? second.paths : first.paths;
+    first.tetra = first.tetra || second.tetra;
+    first.refusal = second.refusal;
+    return first;
+}
+
+namespace {
+
+struct Scans {
+    QList<ScanCase> list;
+
+    /* A sound scan on @p source but for @p fields and the app's options. The rest is the caller's to change. */
+    ScanCase&
+    add(const QString& source, const QVariantMap& fields, const QString& appExtras = QString()) {
+        ScanCase scan;
+        scan.start.system = changed(sound_list(source), fields);
+        scan.start.prefs.extraArgs = appExtras;
+        list << scan;
+        return list.last();
+    }
+};
+
+/* A scan with every argument there is, so that the place of each is compared. */
+ScanCase
+full_scan(const QString& source) {
+    ScanCase full;
+    /* The app's settings of a whole start; the options are a scan's. */
+    full.start.prefs = full_start(source).prefs;
+    full.start.prefs.extraArgs = QStringLiteral("--frame-log a.log");
+    full.start.system =
+        changed(sound_list(source),
+                {{"rtlSerial", "1090"},
+                 {"gainDb", 0},
+                 {"bandwidthKhz", 24},
+                 {"biasTee", 1},
+                 {"ppm", " +5 "},
+                 {"airspy", QVariantMap{{"serial", "0123456789abcdef"}, {"lna_agc", "Yes"}, {"gain_mode", "Manual"}}},
+                 {"groupCsvPath", "-group.csv"},
+                 {"srcCsvPath", "names of all.csv"},
+                 {"defaultDwellMs", "+2500"},
+                 {"defaultHoldMs", 900.0},
+                 {"voiceOnly", true},
+                 {"skipSilent", true},
+                 /* A saved system's: a scan reads none of them. */
+                 {"decodeFlag", "-fM --bogus"},
+                 {"extraArgs", "-r x"},
+                 {"hangtime", "99"},
+                 {"freqMhz", "x"},
+                 {"chanCsvPath", "c.csv"},
+                 {"encKeyType", "basic"},
+                 {"trunking", true}});
+    full.paths = QStringList{"-b.csv", "/lists/a b.csv", "/lists/c.csv"};
+    return full;
+}
+
+void
+add_scan_sources(Scans& scans) {
+    for (const char* source : {"usb", "airspy", "rtltcp", "tcp", "udp", "file"}) {
+        for (const char* receiver : {"", "usb", "airspy", "rtltcp"}) {
+            for (const bool tetra : {false, true}) {
+                ScanCase scan = full_scan(source);
+                scan.tetra = tetra;
+                scan.start.prefs.appReceiver.kind = receiver;
+                scan.start.prefs.appReceiver.rtlSerial = QStringLiteral("A1");
+                scan.start.prefs.appReceiver.host = QStringLiteral("192.0.2.2");
+                scan.start.prefs.appReceiver.airspy = {{"serial", ""}, {"bias_tee", "1"}, {"lna_gain", "007"}};
+                scans.list << scan;
+                /* An RTL-SDR takes 65 for 48 and an Airspy for 72, so what counts is the receiver that opens. */
+                for (const QVariant& khz :
+                     {QVariant(), QVariant(-1), QVariant(0), QVariant("x"), QVariant(65), QVariant(72)}) {
+                    scan.start.system.insert("bandwidthKhz", khz);
+                    scans.list << scan;
+                }
+                scan.start.system = sound_list(source);
+                scans.list << scan;
+                scan.start.prefs.appReceiver.port = 70000;
+                scan.start.prefs.appReceiver.airspy = {{"sample_rate", "1"}};
+                scans.list << scan;
+            }
+        }
+        scans.add(source, {{"appReceiver", true}, {"biasTee", 5}}, "-i a.wav");
+        /* One that is on its receiver already keeps it, whatever the app's is by now, and its bias tee is looked at. */
+        for (const char* receiver : {"", "usb", "airspy", "rtltcp"}) {
+            for (const QVariant& bias : {QVariant(1), QVariant(5)}) {
+                for (const char* extras : {"-F", "-r a"}) {
+                    for (const bool damaged : {false, true}) {
+                        SessionArgPrefs& prefs =
+                            scans.add(source, {{"appReceiver", true}, {"rtlSerial", "B2"}, {"biasTee", bias}}, extras)
+                                .start.prefs;
+                        prefs.appReceiver.kind = receiver;
+                        prefs.appReceiver.host = QStringLiteral("192.0.2.2");
+                        prefs.appReceiver.damaged = damaged;
+                    }
+                }
+            }
+        }
+        /* The receiver brings a bias tee of its own, so what the list holds there is not looked at. */
+        for (const QVariant& bias : {QVariant(5), QVariant("x"), QVariant(true)}) {
+            use_receiver_in_scan(scans.add(source, {{"biasTee", bias}}));
+        }
+    }
+}
+
+void
+add_scan_options(Scans& scans) {
+    const QString mark(QChar(0xFEFF));
+    const QString half(QChar(0xD800));
+    QStringList extras{"-F",
+                       "--strict-crc",
+                       "-c -F",
+                       "-F -c 5",
+                       "--squelch-analog-default auto+5",
+                       "--scan-skip-silent-ms 500",
+                       "--scan-skip-silent-ms=500",
+                       "--trunk-scan-dwell-ms 700",
+                       "-F --profile night",
+                       "-F -t nan",
+                       "-F -9 32768",
+                       "-J --print-config -F",
+                       "-F --frontend=gui",
+                       "-F -o bogus",
+                       "-fU",
+                       "-f U",
+                       "-r a",
+                       "--config",
+                       "--config a.ini --profile b",
+                       "--airspy-serial 5",
+                       "\u00A0",
+                       "\u00A0-F",
+                       "-F\u00A0",
+                       "\u3000 -F"};
+    extras << mark << mark + QStringLiteral("-F") << QStringLiteral("-c ") + mark << half
+           << half + QStringLiteral(" -F") << QStringLiteral("-c ") + half + QStringLiteral(" -T")
+           << QStringLiteral("-J a") + QChar(u'\0') << QStringLiteral("-F\t\n-J  a ");
+    for (const QString& text : extras) {
+        scans.add("usb", {}, text).start.prefs.relaxedCrc = true;
+        use_receiver_in_scan(scans.add("airspy", {}, text));
+        /* Not checked, then with a stored path that the decoder refuses for its length. */
+        scans.add("usb", {}, text).start.prefs.checkStructure = false;
+        scans.add("usb", {{"groupCsvPath", QString(3000, 'a')}}, text);
+    }
+    for (const bool on : {false, true}) {
+        SessionArgPrefs& prefs = scans.add("usb", {{"voiceOnly", on}, {"skipSilent", !on}}).start.prefs;
+        prefs.skipEncrypted = on;
+        prefs.autoPpm = !on;
+        prefs.persistTgLockouts = on;
+        prefs.biasTee = on;
+        prefs.recordingFolder = QStringLiteral("/calls");
+    }
+}
+
+void
+add_scan_targets(Scans& scans) {
+    const QString half(QChar(0xD800));
+    /* What becomes of the lone half depends on the capital before it. */
+    SessionArgPrefs& prefs = scans.add("usb", {}).start.prefs;
+    prefs.appReceiver.kind = QStringLiteral("airspy");
+    prefs.appReceiver.airspy = {{"gain_mode", QStringLiteral("M") + QChar(0xD801) + QStringLiteral("ANUAL")}};
+    for (const QStringList& paths :
+         {QStringList{"--trunk-scan"}, QStringList{"--trunk-scan", "--trunk-scan"}, QStringList{" "},
+          QStringList{"/a.csv", ""}, QStringList{"/a.csv", QStringLiteral("b") + QChar(u'\0')},
+          QStringList{QChar(0xFEFF) + QStringLiteral("a.csv")}, QStringList{half}, list_paths(8), list_paths(9)}) {
+        scans.add("usb", {}).paths = paths;
+        scans.add("usb", {}, "-F x").paths = paths;
+    }
+    for (const char* mhz : {"", " 155.5 ", "+155.5", "0", "10", "23.999999", "24", "1700", "1700.000001"}) {
+        for (const char* source : {"usb", "airspy", "rtltcp", "udp"}) {
+            scans.add(source, {}).first_freq = QString::fromUtf8(mhz);
+        }
+    }
+}
+
+void
+add_scan_values(Scans& scans) {
+    for (const QVariant& value : typed_values()) {
+        for (const char* key :
+             {"gainDb", "bandwidthKhz", "biasTee", "defaultDwellMs", "defaultHoldMs", "voiceOnly", "skipSilent",
+              "groupCsvPath", "srcCsvPath", "sourceType", "ppm", "rtlSerial", "airspy", "appReceiver"}) {
+            scans.add("usb", {{key, value}});
+        }
+        for (const char* key : {"host", "port", "sourceType"}) {
+            scans.add("rtltcp", {{key, value}});
+        }
+        scans.add("airspy", {{"airspy", QVariantMap{{"serial", value}}}});
+        scans.add("airspy", {{"airspy", QVariantMap{{"gain_mode", value}}}});
+    }
+    for (const char* text : {"-1", "-2", "0", "49", "50", "1", "2", " 5 ", "5.0", "2147483647", "2147483648"}) {
+        for (const char* key : {"gainDb", "bandwidthKhz", "biasTee", "defaultDwellMs", "defaultHoldMs"}) {
+            scans.add("usb", {{key, text}});
+        }
+    }
+}
+
+} // namespace
+
+QList<ScanCase>
+special_scans() {
+    Scans scans;
+    add_scan_sources(scans);
+    add_scan_options(scans);
+    add_scan_targets(scans);
+    add_scan_values(scans);
+    return scans.list;
+}
+
+ScanCase
+random_scan() {
+    static const QStringList kSources{"usb", "usb", "airspy", "rtltcp", "tcp", "udp", "file"};
+    static const QList<QVariantMap> kExtras{{{"groupCsvPath", "b c.csv"}, {"srcCsvPath", "-d.csv"}},
+                                            {{"gainDb", 12}, {"ppm", "-3"}, {"biasTee", 1}, {"rtlSerial", "A1B2"}},
+                                            {{"bandwidthKhz", 24}, {"airspy", QVariantMap{{"lna_gain", "5"}}}},
+                                            {{"defaultDwellMs", 2000}, {"voiceOnly", true}},
+                                            {{"defaultHoldMs", 700}, {"skipSilent", true}}};
+    static const QStringList kFrequencies{"155.5", "155.5", "851.0125", "1800", "x"};
+    static const QStringList kOptions{
+        "", "", "-F", "-c 5", "--strict-crc", "--squelch auto+5", "-w a.wav", "-P", "--frame-log a.log"};
+    ScanCase scan;
+    /* The app's settings, and some of what can be wrong with them. */
+    scan.start.prefs = random_start().prefs;
+    scan.start.prefs.extraArgs = one_of(kOptions);
+    scan.start.system = sound_list(one_of(kSources));
+    for (unsigned left = draw(4); left > 0; --left) {
+        scan.start.system = changed(scan.start.system, one_of(kExtras));
+    }
+    scan.paths = list_paths(static_cast<int>(1 + draw(8)));
+    scan.tetra = draw(4) == 0;
+    /* One or two things wrong, in two cases of three. */
+    for (unsigned left = draw(3); left > 0; --left) {
+        const unsigned sort = draw(4);
+        if (sort == 0) {
+            scan = with_fault(scan, one_of(faulty_scans()));
+        } else if (sort == 1) {
+            scan.start.prefs.extraArgs = random_options();
+        } else if (sort == 2) {
+            scan.first_freq = one_of(kFrequencies);
+        } else {
+            const QString key = one_of(scan.start.system.keys());
+            scan.start.system.insert(key, field_value({scan.start.system.value(key).toString()}));
+        }
+    }
+    return scan;
+}
+
+/* ---- Lists that one session scans ---- */
+
+const QList<QVariantMap>&
+list_changes() {
+    static const QList<QVariantMap> kChanges{{{"rtlSerial", "A1"}},
+                                             {{"gainDb", 31}},
+                                             {{"ppm", "3"}},
+                                             {{"bandwidthKhz", 24}},
+                                             {{"biasTee", 1}},
+                                             {{"voiceOnly", true}},
+                                             {{"skipSilent", true}},
+                                             {{"defaultDwellMs", 2000}},
+                                             {{"defaultHoldMs", 900}},
+                                             {{"groupCsvPath", "/lists/groups.csv"}},
+                                             {{"srcCsvPath", "/lists/names.csv"}}};
+    return kChanges;
+}
+
+QPair<QVariantMap, QVariantMap>
+random_lists() {
+    static const QStringList kSources{"usb", "usb", "airspy", "airspy", "rtltcp", "tcp", "udp", "file"};
+    static const QList<QVariantMap> kSame{
+        {{"gainDb", 30}},           {{"gainDb", "-1"}},          {{"ppm", "+0"}},          {{"ppm", " "}},
+        {{"bandwidthKhz", 48}},     {{"bandwidthKhz", 47}},      {{"biasTee", false}},     {{"biasTee", 0}},
+        {{"defaultDwellMs", 3000}}, {{"defaultHoldMs", "1200"}}, {{"defaultDwellMs", -5}}, {{"voiceOnly", 0}}};
+    const QVariantMap list = sound_list(one_of(kSources));
+    QPair<QVariantMap, QVariantMap> lists{list, list};
+    const QVariantMap airspy = random_airspy();
+    lists.first.insert("airspy", airspy);
+    lists.second.insert("airspy", draw(3) == 0 ? random_airspy() : airspy);
+    for (unsigned left = draw(3); left > 0; --left) {
+        QVariantMap& other = draw(2) == 0 ? lists.first : lists.second;
+        other = changed(other, draw(3) == 0 ? one_of(list_changes()) : one_of(kSame));
+    }
+    if (draw(3) == 0) {
+        const QString key = one_of(lists.second.keys());
+        lists.second.insert(key, field_value({lists.second.value(key).toString()}));
+    }
+    return lists;
 }

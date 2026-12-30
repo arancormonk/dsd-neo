@@ -11,6 +11,8 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QList>
@@ -51,13 +53,57 @@ shown(const dsd_session::Message& message) {
     return to_qstring(dsd_session::message_text(source.toUtf8().constData(), message.args));
 }
 
+QStringList
+to_qstrings(const std::vector<dsd_session::Text>& texts) {
+    QStringList out;
+    std::transform(texts.begin(), texts.end(), std::back_inserter(out), to_qstring);
+    return out;
+}
+
+// Built arguments, which can hold keys: the plan's own copy is erased.
+QStringList
+taken(std::vector<dsd_session::Text> args) {
+    QStringList out = to_qstrings(args);
+    dsd_session::erase_args(&args);
+    return out;
+}
+
+std::vector<dsd_session::Text>
+to_texts(const QStringList& texts) {
+    std::vector<dsd_session::Text> out;
+    std::transform(texts.cbegin(), texts.cend(), std::back_inserter(out), to_text);
+    return out;
+}
+
+// The names by which two receivers are told apart, in the case they are compared in.
+void
+map_receiver_names(dsd_session::TunerInput* tuner) {
+    const QString airspySerial = to_qstring(tuner->airspy.settings[0].text);
+    const QString host = to_qstring(tuner->host);
+    tuner->airspy.settings[0].text = to_text(airspySerial.toUpper());
+    tuner->host = to_text(host.trimmed().toLower());
+}
+
 QString
 identity(dsd_session::TunerInput tuner, const dsd_session::Text& filePath) {
-    const QString airspySerial = to_qstring(tuner.airspy.settings[0].text);
-    const QString host = to_qstring(tuner.host);
-    tuner.airspy.settings[0].text = to_text(airspySerial.toUpper());
-    tuner.host = to_text(host.trimmed().toLower());
+    map_receiver_names(&tuner);
     return to_qstring(dsd_session::receiver_identity(tuner, filePath));
+}
+
+// A side file as the session opens it, so that "a/../b.csv" and "b.csv" are one; empty for none.
+dsd_session::Text
+opened_path(const dsd_session::Text& path) {
+    return path.empty() ? path : to_text(QDir::cleanPath(QFileInfo(to_qstring(path)).absoluteFilePath()));
+}
+
+// A scan list as it is compared with another.
+dsd_session::ScanListInput
+join_input(const QVariantMap& list) {
+    dsd_session::ScanListInput input = scan_list_input(list);
+    map_receiver_names(&input.tuner);
+    input.group_csv = opened_path(input.group_csv);
+    input.source_csv = opened_path(input.source_csv);
+    return input;
 }
 
 dsd_session::RadioInput
@@ -179,6 +225,7 @@ receiver_identity(const QString& source, const QString& host, int port, const QS
     tuner.source = to_text(source);
     tuner.host = to_text(host);
     tuner.port.number = port;
+    tuner.airspy.settings[0].present = true;
     tuner.airspy.settings[0].text = to_text(airspySerial);
     tuner.rtl_serial = to_text(rtlSerial);
     return identity(std::move(tuner), to_text(filePath));
@@ -284,9 +331,7 @@ radio_settings_valid(const QVariant& value) {
 
 void
 radio_settings_append(QStringList& args, const QVariantMap& settings) {
-    for (const dsd_session::Text& argument : dsd_session::radio_settings_args(radio_input(settings))) {
-        args.append(to_qstring(argument));
-    }
+    args.append(to_qstrings(dsd_session::radio_settings_args(radio_input(settings))));
 }
 
 bool
@@ -367,11 +412,7 @@ session_args_capture_route_error(const QVariantMap& system, const SessionArgPref
 
 QStringList
 session_args_recording_decode_flags() {
-    QStringList flags;
-    for (const dsd_session::Text& flag : dsd_session::capture_decode_flags()) {
-        flags.append(to_qstring(flag));
-    }
-    return flags;
+    return to_qstrings(dsd_session::capture_decode_flags());
 }
 
 int
@@ -397,12 +438,7 @@ session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, dsd_
         && (refusal.error == SessionArgsError::ExtraStructure || refusal.error == SessionArgsError::ProfileArguments)) {
         *fault = {built.fault.field, to_qstring(built.fault.detail)};
     }
-    QStringList args;
-    for (const dsd_session::Text& argument : built.args) {
-        args.append(to_qstring(argument));
-    }
-    dsd_session::erase_args(&built.args);
-    return args;
+    return taken(std::move(built.args));
 }
 
 dsd_session::SessionArgsError
@@ -439,8 +475,7 @@ session_args_structure_text(const SessionArgsFault& fault, const QString& name, 
 
 bool
 session_args_argv_sound(const QStringList& args) {
-    std::vector<dsd_session::Text> given;
-    std::transform(args.cbegin(), args.cend(), std::back_inserter(given), to_text);
+    std::vector<dsd_session::Text> given = to_texts(args);
     const bool sound = dsd_session::argv_sound(given, start_config_path());
     dsd_session::erase_args(&given);
     return sound;
@@ -533,6 +568,72 @@ session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& pr
         start.insert(QStringLiteral("filePath"), to_qstring(opened.file_path.text));
     }
     return start;
+}
+
+QStringList
+session_args_scan_build(const QVariantMap& list, const QString& firstFreqMhz, const QString& csvPath,
+                        const SessionArgPrefs& prefs, QString* error) {
+    return next::session_args_scan_build_lists(list, firstFreqMhz, {csvPath}, prefs, error);
+}
+
+QStringList
+session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqMhz, const QStringList& csvPaths,
+                              const SessionArgPrefs& prefs, QString* error, bool tetraTargets,
+                              SessionArgsFault* fault) {
+    dsd_session::ScanTargets targets;
+    targets.csv_paths = to_texts(csvPaths);
+    targets.first_freq_mhz = to_text(firstFreqMhz);
+    targets.tetra = tetraTargets;
+    dsd_session::ScanArgs built = dsd_session::build_scan(scan_list_input(list), targets, prefs_input(prefs));
+    const SessionArgsFault found{built.fault.field, to_qstring(built.fault.detail)};
+    const bool faulty = found.field != dsd_session::SessionArgsField::None;
+    if (error != nullptr) {
+        *error = faulty ? next::session_args_structure_text(found, QString(), true) : shown(built.refusal);
+    }
+    if (faulty && fault != nullptr) {
+        *fault = found;
+    }
+    return taken(std::move(built.args));
+}
+
+QString
+session_args_scan_extras_error(const SessionArgPrefs& prefs) {
+    return session_args_error_text(dsd_session::scan_extras_error(prefs_input(prefs)));
+}
+
+dsd_session::SessionArgsError
+session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs) {
+    return dsd_session::scan_receiver_error(scan_list_input(list).tuner, prefs_input(prefs));
+}
+
+int
+session_args_scan_list_bandwidth_khz(const QVariantMap& list, bool tetraTargets, int prefsKhz) {
+    return dsd_session::scan_bandwidth_khz(scan_list_input(list).tuner, tetraTargets, prefsKhz);
+}
+
+QString
+session_args_scan_list_rate_error(const QVariantMap& list, bool tetraTargets, int prefsKhz) {
+    return shown({dsd_session::scan_rate_error(scan_list_input(list).tuner, tetraTargets, prefsKhz), {}});
+}
+
+QString
+session_args_scan_join_conflict(const QVariantMap& primary, const QVariantMap& other, const SessionArgPrefs& prefs,
+                                bool tetraTargets) {
+    static_assert(dsd_session::kDefaultScanDwellMs == SessionArgsScanDwellDefaultMs, "the window's default dwell");
+    static_assert(dsd_session::kDefaultScanHoldMs == SessionArgsScanHoldDefaultMs, "the window's default hold");
+    return shown(
+        {dsd_session::scan_join_conflict(join_input(primary), join_input(other), tetraTargets, prefs_input(prefs)),
+         {}});
+}
+
+bool
+session_args_scan_hold_id_valid(const QString& targetId) {
+    return dsd_session::scan_hold_id_valid(to_text(targetId));
+}
+
+QStringList
+session_args_with_scan_hold(const QStringList& args, const QString& targetId) {
+    return taken(dsd_session::with_scan_hold(to_texts(args), to_text(targetId)));
 }
 
 QString

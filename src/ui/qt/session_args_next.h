@@ -112,6 +112,20 @@ QVariantMap session_args_apply_app_receiver(const QVariantMap& map, const AppRec
 QVariantMap session_args_receiver_of_map(const QVariantMap& map);
 QVariantMap session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& prefs);
 
+QStringList session_args_scan_build(const QVariantMap& list, const QString& firstFreqMhz, const QString& csvPath,
+                                    const SessionArgPrefs& prefs, QString* error);
+QStringList session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqMhz,
+                                          const QStringList& csvPaths, const SessionArgPrefs& prefs, QString* error,
+                                          bool tetraTargets = false, SessionArgsFault* fault = nullptr);
+QString session_args_scan_extras_error(const SessionArgPrefs& prefs);
+dsd_session::SessionArgsError session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs);
+int session_args_scan_list_bandwidth_khz(const QVariantMap& list, bool tetraTargets, int prefsKhz);
+QString session_args_scan_list_rate_error(const QVariantMap& list, bool tetraTargets, int prefsKhz);
+QString session_args_scan_join_conflict(const QVariantMap& primary, const QVariantMap& other,
+                                        const SessionArgPrefs& prefs, bool tetraTargets = false);
+bool session_args_scan_hold_id_valid(const QString& targetId);
+QStringList session_args_with_scan_hold(const QStringList& args, const QString& targetId);
+
 QString session_args_error_text(dsd_session::SessionArgsError error);
 QString session_args_error_code(dsd_session::SessionArgsError error);
 

@@ -5,8 +5,8 @@
 
 /**
  * @file
- * @brief The start of a saved system: whether it can start, the arguments the decoder gets, and what the typed options
- * may hold: the decode flag, a system's own extra options and the app's.
+ * @brief The start of a saved system or of a scan: whether it can start, the arguments the decoder gets, and what the
+ * typed options may hold: the decode flag, a system's own extra options and the app's.
  *
  * Nothing here opens, writes or reads a file or the environment. Options are read as the decoder reads its command line,
  * so another option's value is never taken for an option ("-c -7" does not name a folder), and nothing after a "--" that
@@ -134,6 +134,62 @@ struct DmrChannel {
 /** @brief The file a start passes with --dmr-chan-overrides (SystemInput::dmr_overrides_path); empty for no channels. */
 std::string dmr_channels_csv(const std::vector<DmrChannel>& channels);
 
+/* ---- A scan over lists of targets ---- */
+
+/** What the engine runs a list's dwell and hold of 0 at. */
+constexpr int kDefaultScanDwellMs = 3000;
+constexpr int kDefaultScanHoldMs = 1200;
+
+/** What one session scans. */
+struct ScanTargets {
+    /** The file of each list, in the order the engine numbers them. */
+    std::vector<Text> csv_paths;
+    /** The frequency the receiver is opened on. */
+    Text first_freq_mhz;
+    /** Whether a target of any of the lists is TETRA DMO, one of a list that starts switched off included. */
+    bool tetra = false;
+};
+
+/** What build_scan() gives: the arguments without the program's name, or why there are none. */
+struct ScanArgs {
+    std::vector<Text> args;
+    /** The sentence of the refusal; None when there is none. */
+    Message refusal;
+    /** Its field is None unless the decoder's own checks refuse the arguments. structure_advice() then says what to do. */
+    ArgvFault fault;
+};
+
+/** @brief The arguments that scan @p targets on the receiver and with the scan options of @p list, the first of the
+ * session's lists. The others have no say: scan_join_conflict() tells which can go with it. */
+ScanArgs build_scan(const ScanListInput& list, const ScanTargets& targets, const StartPrefs& prefs);
+
+/** @brief Why the app receiver or the app's extra options keep a scan on @p tuner from starting: ReceiverDamaged,
+ * ReceiverOptionAppExtras, ReceiverArgsAppExtras or None. build_scan() asks it first. */
+SessionArgsError scan_receiver_error(TunerInput tuner, const StartPrefs& prefs);
+
+/** @brief Why no scan can start with the app's extra options, whatever its lists; None when one can. */
+SessionArgsError scan_extras_error(const StartPrefs& prefs);
+
+/** @brief The DSP bandwidth in kHz a scan on @p tuner runs at: its own, else 72 with a @p tetra target, else
+ * @p app_khz. */
+int scan_bandwidth_khz(const TunerInput& tuner, bool tetra, int app_khz);
+
+/** @brief ScanTetraRate when a scan with a @p tetra target would not run at a rate that decodes it; else None. */
+MessageId scan_rate_error(const TunerInput& tuner, bool tetra, int app_khz);
+
+/** @brief The first setting, in the order of the Different* sentences, that a session on @p primary would run otherwise
+ * than @p other asks for; None when the two can be scanned together. Give both lists on the receiver they open, after
+ * apply_app_receiver(), and with absolute paths: the files are compared as they are written. */
+MessageId scan_join_conflict(const ScanListInput& primary, const ScanListInput& other, bool tetra,
+                             const StartPrefs& prefs);
+
+/** @brief Whether a scan can start held on the target @p id: it is not empty, has no control character and fits where
+ * the decoder keeps it. */
+bool scan_hold_id_valid(const Text& id);
+
+/** @brief @p args, a scan's, starting held on the target @p id; empty when they scan no list or the id is not valid. */
+std::vector<Text> with_scan_hold(std::vector<Text> args, const Text& id);
+
 /* ---- The receiver of a start ---- */
 
 /** @brief Whether @p receiver replaces the receiver of a start on @p source, or, damaged, refuses it. */
@@ -143,6 +199,10 @@ bool app_receiver_applies(const Text& source, const AppReceiver& receiver);
  * It writes the source, the RTL serial, the host, the port, the Airspy settings, the PPM correction, the bias tee and
  * app_receiver, and nothing else. @return Whether it did. */
 bool apply_app_receiver(TunerInput* tuner, const AppReceiver& receiver);
+
+/** @brief The same for a scan list, which has to go through this one: it also writes bias_text, the bias tee as
+ * build_scan() checks it. A list that has an app receiver already stays as it is, whatever it holds. */
+bool apply_app_receiver(ScanListInput* list, const AppReceiver& receiver);
 
 /** The receiver a start opens. What its source does not have is empty. */
 struct OpenedReceiver {

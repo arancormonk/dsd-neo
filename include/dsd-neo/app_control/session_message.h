@@ -217,11 +217,27 @@ enum class MessageId {
     TapRetry,
     ClickRetry,
     EditSource,
-    ChooseDecodeMode
+    ChooseDecodeMode,
+    ScanListCount,
+    ScanEndpoint,
+    ScanTuner,
+    ScanTetraRate,
+    DifferentReceiver,
+    DifferentGain,
+    DifferentPpm,
+    DifferentBandwidth,
+    DifferentBiasTee,
+    DifferentAirspy,
+    DifferentVoiceOnly,
+    DifferentSkipSilent,
+    DifferentDwell,
+    DifferentHold,
+    DifferentTalkgroups,
+    DifferentAliases
 };
 
 /* The last MessageId value, which holds the table of sentences to the enum as SessionArgsErrorLast does its own. */
-constexpr MessageId MessageIdLast = MessageId::ChooseDecodeMode;
+constexpr MessageId MessageIdLast = MessageId::DifferentAliases;
 
 /** A sentence and what its %1, %2 and so on stand for. */
 struct Message {

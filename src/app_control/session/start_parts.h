@@ -32,6 +32,15 @@ bool chooses_input(const std::vector<Text>& given);
 /** @brief Whether the last -f in @p decode_flag selects @p mode, by its value's first letter as the decoder reads it. */
 bool selects_mode(const Text& decode_flag, char16_t mode);
 
+/** @brief Why the words @p given of one typed field would keep an app receiver, whose options come after them, from being
+ * the one opened: @p input when they choose an input of another sort, @p hides when they keep later options from being
+ * read; else None. */
+SessionArgsError receiver_words_error(const std::vector<Text>& given, SessionArgsError input, SessionArgsError hides);
+
+/** @brief IqCaptureOption, a CallRecording* refusal or WindowOption when @p options take what the app decides; else
+ * None. */
+SessionArgsError app_owned_error(const Text& options, const StartPrefs& prefs);
+
 /** @brief The DSP bandwidth in kHz an input spec asks for, which the radio may round: effective_bandwidth_khz(). */
 int requested_bandwidth_khz(const Text& decode_flag, int system_khz, int app_khz);
 
@@ -51,11 +60,6 @@ bool is_radio(const Text& source);
 
 /** @brief Every refusal that comes before the numbers, the profile and the keys. */
 Refusal build_refusal(const SystemInput& system, const StartPrefs& prefs);
-
-/* ---- start_args.cpp ---- */
-
-/** @brief build_start() for its answer alone: the arguments are erased. */
-StartArgs try_start(const SystemInput& system, const StartPrefs& prefs);
 
 /* ---- argv_structure.cpp ---- */
 
@@ -79,6 +83,39 @@ struct ArgRuns {
  * which can hide what follows it. */
 SessionArgsError argv_error(const std::vector<Text>& args, const Text& decode_flag, const ArgRuns& runs,
                             const std::string& config_path, ArgvFault* fault);
+
+/* ---- start_args.cpp ---- */
+
+void append(std::vector<Text>* args, const std::vector<Text>& more);
+
+/** @brief append(), with the place of @p more in @p run. */
+void append_run(std::vector<Text>* args, const std::vector<Text>& more, ArgRun* run);
+
+/** @brief A stored path as an option's value: "./" names the same file as one that begins like an option. */
+Text path_value(const Text& path);
+
+/** @brief Appends @p option with the file @p path, when there is one. A path is one argument, whatever spaces it has. */
+void append_file(std::vector<Text>* args, const char16_t* option, const Text& path);
+
+/** @brief Setting @p i of kAirspyKeys as the engine reads it: @p airspy's own, else that of @p defaults
+ * (airspy_defaults()). A serial is as it was written. */
+Text airspy_setting(const AirspyInput& airspy, const AirspyInput& defaults, std::size_t i);
+
+/** @brief The PPM correction as the input spec has it: the tuner's own, else the app's. A '+' is dropped. */
+Text ppm_text(const TunerInput& tuner, const StartPrefs& prefs);
+
+/** @brief Whether the bias tee is on. An older store's yes means on, and its no follows the app, as it always did. */
+bool bias_tee_on(const BiasTeeInput& bias, bool app);
+
+/** @brief Whether one of the words @p given names the CRC policy. It is not asked whether the word is an option. */
+bool sets_crc(const std::vector<Text>& given);
+
+/** @brief build_start() for a typed start on the receiver it opens, without the check of the finished arguments. The
+ * options of an app receiver go to @p app_receiver, for the caller to write last. */
+StartArgs unchecked_start(const TypedStart& start, std::vector<Text>* app_receiver, ArgRuns* runs);
+
+/** @brief build_start() for its answer alone: the arguments are erased. */
+StartArgs try_start(const SystemInput& system, const StartPrefs& prefs);
 
 } // namespace dsd_session
 
