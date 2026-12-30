@@ -5,7 +5,8 @@
 
 /**
  * @file
- * @brief What the parts of UI_QT_STORED_RECORD share: generated records as JSON text, and records as facts.
+ * @brief What the parts of UI_QT_STORED_RECORD and UI_QT_STORED_PROFILE share: generated records as JSON text, and
+ * records as facts.
  *
  * A record's facts are its fields by name, each as one text that tells values apart exactly when a start or a screen
  * does. The window's side makes them from what its own models hold, with the expressions its own readers use, the other

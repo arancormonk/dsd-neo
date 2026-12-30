@@ -18,10 +18,6 @@
 
 #ifdef USE_CURL
 #include <curl/curlver.h>
-#if defined(__linux__) && !defined(__ANDROID__)
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 #ifdef DSD_CURL_COMMON_TEST_HOOKS
 #include "curl_common_test_hooks.h"
 #endif
@@ -312,20 +308,14 @@ static const char* const k_system_ca_bundles[] = {
     "/etc/ssl/cert.pem",                                 // Alpine
 };
 
-/* A bundle is usually a link to the file. */
-static int
-readable_file(const char* path) {
-    dsd_stat_t st;
-    return dsd_stat_path(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, R_OK) == 0;
-}
-
 const char*
 dsd_curl_ca_bundle_instead_of(const char* builtin, const char* const* places, size_t count) {
-    if (builtin == NULL || builtin[0] == '\0' || readable_file(builtin)) {
+    if (builtin == NULL || builtin[0] == '\0' || dsd_path_is_readable_file(builtin) == 1) {
         return NULL;
     }
     for (size_t i = 0; i < count; i++) {
-        if (readable_file(places[i])) {
+        /* A bundle is usually a link to the file. */
+        if (dsd_path_is_readable_file(places[i]) == 1) {
             return places[i];
         }
     }

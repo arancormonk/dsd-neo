@@ -4,9 +4,9 @@
  */
 
 /*
- * File identities and no-follow path types (file_compat.h) on POSIX, in a file of their own for 64-bit time. Every
- * POSIX file builds with 64-bit file offsets (the top-level CMakeLists.txt), so lstat() reads a file over 2 GiB, which
- * a recording can be. A 32-bit glibc build still fails it with EOVERFLOW for a file dated past 2038:
+ * File identities, no-follow path types and readable files (file_compat.h) on POSIX, in a file of their own for 64-bit
+ * time. Every POSIX file builds with 64-bit file offsets (the top-level CMakeLists.txt), so lstat() reads a file over
+ * 2 GiB, which a recording can be. A 32-bit glibc build still fails it with EOVERFLOW for a file dated past 2038:
  * src/platform/CMakeLists.txt compiles this file alone with _TIME_BITS=64 too (on the command line, so it comes before
  * the forced safe_api.h include and every system header). That changes the layout of struct stat, and so of
  * dsd_stat_t, on 32-bit glibc: no struct stat, dsd_stat_t or time_t leaves this file, so nothing else sees the other
@@ -28,6 +28,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "file_compat_internal.h"
 
@@ -227,6 +228,24 @@ dsd_path_type_nofollow(const char* path, dsd_path_type* out_type) {
                                           : DSD_PATH_TYPE_OTHER;
     }
     return 1;
+}
+
+/* Here for the 64-bit time: a file dated past 2038 can be read like any other. */
+int
+dsd_path_is_readable_file(const char* path) {
+    if (!path || path[0] == '\0') {
+        return 0;
+    }
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            return 0;
+        }
+        if (access(path, R_OK) == 0) {
+            return 1;
+        }
+    }
+    return errno == ENOMEM ? -1 : 0;
 }
 
 int

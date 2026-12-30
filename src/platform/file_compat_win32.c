@@ -129,6 +129,8 @@ dsd_path_errno(DWORD err) {
         case ERROR_ACCESS_DENIED: return EACCES;
         case ERROR_DIRECTORY: return ENOTDIR;
         case ERROR_INVALID_NAME: return EINVAL;
+        case ERROR_NOT_ENOUGH_MEMORY:
+        case ERROR_OUTOFMEMORY: return ENOMEM;
         default: return EIO;
     }
 }
@@ -1150,22 +1152,15 @@ dsd_handle_object(HANDLE h, dsd_file_object_t* out) {
     return 0;
 }
 
-/* The path opens from any spelling of its name. The handle asks only for attributes and shares every access, so it never
-   stands in the way of a writer or a delete. */
-int
-dsd_path_object(const char* path, dsd_file_object_t* out) {
-    if (out) {
-        DSD_MEMSET(out, 0, sizeof *out);
-    }
-    if (!path || path[0] == '\0' || !out) {
-        errno = EINVAL;
-        return -1;
-    }
+/* A handle for the attributes of what @p path names, a link followed; INVALID_HANDLE_VALUE with errno set when there is
+   none. It shares every access, so it never stands in the way of a writer or a delete. */
+static HANDLE
+dsd_open_attributes(const char* path) {
     /* Wide or ANSI as dsd_win32_path_wide() chooses (file_compat.h's note), never both. */
     wchar_t* wide = NULL;
     const int kind = dsd_win32_path_wide(path, &wide);
     if (kind < 0) {
-        return -1;
+        return INVALID_HANDLE_VALUE;
     }
     const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     HANDLE h =
@@ -1176,6 +1171,47 @@ dsd_path_object(const char* path, dsd_file_object_t* out) {
     free(wide);
     if (h == INVALID_HANDLE_VALUE) {
         errno = dsd_path_errno(err);
+    }
+    return h;
+}
+
+int
+dsd_path_is_readable_file(const char* path) {
+    if (!path || path[0] == '\0') {
+        return 0;
+    }
+    HANDLE h = dsd_open_attributes(path);
+    if (h == INVALID_HANDLE_VALUE) {
+        return errno == ENOMEM ? -1 : 0;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    int answer = 0;
+    if (GetFileType(h) == FILE_TYPE_DISK) {
+        if (GetFileInformationByHandle(h, &info)) {
+            answer = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ? 1 : 0;
+        } else if (dsd_path_errno(GetLastError()) == ENOMEM) {
+            answer = -1;
+        }
+    }
+    CloseHandle(h);
+    if (answer < 0) {
+        errno = ENOMEM;
+    }
+    return answer;
+}
+
+/* The path opens from any spelling of its name. */
+int
+dsd_path_object(const char* path, dsd_file_object_t* out) {
+    if (out) {
+        DSD_MEMSET(out, 0, sizeof *out);
+    }
+    if (!path || path[0] == '\0' || !out) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE h = dsd_open_attributes(path);
+    if (h == INVALID_HANDLE_VALUE) {
         return -1;
     }
     const int rc = dsd_handle_object(h, out);

@@ -151,6 +151,33 @@ check_with(void (*fail_after)(long)) {
         },
         [&] { CHECK(found.empty()); });
     CHECK(found == std::vector<dsd_library::Text>({u"airspy"}));
+
+    // A profile is put into a system whole or not at all, and never refused for it.
+    dsd_library::Row profile;
+    profile.uid = u"one";
+    profile.fields = fields(
+        R"({"mode":"direct","directValue":"0A0A0B0B0C0C0D0D0A0A0B0B0C0C0D0D","runtimeRef":"a-reference-of-some-length",)"
+        R"("compiled":{"decryptionProfileRef":"a-reference-of-some-length","encKeyType":"hex",)"
+        R"("decryptionSelectionMode":"direct","keysHexCsvPath":"a/path/of/some/length.csv",)"
+        R"("decryptionVendorArgs":["a vendor argument of some length"]}})");
+    dsd_session::SystemInput system;
+    system.key_type = u"basic";
+    system.key_value = u"12";
+    dsd_library::LiveProfile live;
+    dsd_library::ProfileRefusal refusal = dsd_library::ProfileRefusal::None;
+    with_each_failure(
+        fail_after,
+        [&] {
+            refusal = dsd_library::use_profile({profile}, u"one", &system, &live,
+                                               [](const dsd_library::Text& path) { return !path.empty(); });
+            return true;
+        },
+        [&] {
+            CHECK(refusal == dsd_library::ProfileRefusal::None && live.source == 0);
+            CHECK(system.key_type == u"basic" && system.key_value == u"12" && system.profile.vendor_args.empty());
+        });
+    CHECK(refusal == dsd_library::ProfileRefusal::None && live.source != 0);
+    CHECK(system.key_type == u"hex" && system.profile.vendor_args.size() == 1);
 }
 
 #if REPLACES_NEW

@@ -5,8 +5,8 @@
 
 /**
  * @file
- * @brief Stored saved systems, scan lists and shared settings: read as the window reads its own files, compared, and
- * made ready to be saved.
+ * @brief Stored saved systems, scan lists, decryption profiles and shared settings: read as the window reads its own
+ * files, compared, and made ready to be saved.
  *
  * A record keeps each field as the text it was stored as (Fields). The structs are what a reader makes of a whole record
  * (read_system() and the like): a field's meaning can hang on another one, so no field is read alone. Fields the readers
@@ -19,8 +19,9 @@
  * - A yes/no field takes true and false, a number that does not round to zero as yes, and a text other than "", "0" and
  *   "false" as yes; anything else is no.
  *
- * Nothing here opens a file. Records hold keys and passwords: a record's storage is wiped when it is freed, the texts of
- * a struct and short-lived copies are not. Never show or log a value whose field_rule() does not say it may be shown.
+ * Nothing here opens a file; is_readable_file() only asks about one. Records hold keys and passwords: a record's
+ * storage is wiped when it is freed, the texts of a struct and short-lived copies are not. Never show or log a value
+ * whose field_rule() does not say it may be shown.
  *
  * With too little memory split_rows() gives CannotRead, and every other function throws std::bad_alloc and leaves its
  * arguments as they were. Nothing reads as empty for want of memory.
@@ -254,6 +255,46 @@ StoredScanList read_scan_list(const Fields& fields);
 
 /** @brief What @p list gives a scan. The targets come from its entries or its file, and are not in it. */
 dsd_session::ScanListInput scan_list_input(const StoredScanList& list);
+
+/* ---- Decryption profiles ---- */
+
+/** Why a saved decryption profile cannot be used. */
+enum class ProfileRefusal {
+    None,
+    /** There is none with that id. */
+    Missing,
+    /** What the decoder takes was not made from it yet, or has a reference that is none: it has to be saved again. */
+    SaveAgain,
+    /** A key file of it, or its talkgroup key map, is no file that can be read. */
+    KeyFile
+};
+
+/** What a running session is asked for a profile, beyond the key fields and the profile of a SystemInput. */
+struct LiveProfile {
+    /** Its keystream is a vendor's, which only a start can take: a running session refuses it. */
+    bool vendor = false;
+    /** DSD_APP_KEY_SOURCE_NONE, _COLLECTION or _DIRECT of commands.h. */
+    int source = 0;
+    /** The forcing to set, 0 for none. Not valid when the session keeps its own. */
+    OptionalInt force;
+};
+
+/** @brief Whether @p path is a file, or a link to one, that can be read. It is not opened. */
+bool is_readable_file(const Text& path);
+
+/**
+ * @brief Puts what the decoder takes of the profile @p uid, the first in @p profiles with that id, into @p system: its
+ * key fields and its profile, a direct key as the decoder reads it.
+ *
+ * A start and a scan entry give the system that uses the profile. What the profile leaves out stays there as it was. A
+ * running session gives an empty one and also asks for @p live, whose refusal of a vendor's keystream comes after those
+ * here. When the profile is refused, @p system and @p live stay as they were.
+ *
+ * @p readable is asked for each file the profile names.
+ */
+ProfileRefusal use_profile(const std::vector<Row>& profiles, const Text& uid, dsd_session::SystemInput* system,
+                           LiveProfile* live = nullptr,
+                           const std::function<bool(const Text& path)>& readable = is_readable_file);
 
 /* ---- Settings ---- */
 

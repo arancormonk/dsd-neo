@@ -1778,6 +1778,49 @@ expect_path_same_file(void) {
     return ok ? 0 : 1;
 }
 
+/* dsd_path_is_readable_file() takes a file and a link to one, and nothing else. */
+static int
+expect_readable_file(void) {
+    const char* dir = "dsd_neo_readable";
+    const char* file = "dsd_neo_readable/a.csv";
+    if (dsd_mkdir(dir, 0700) != 0) {
+        DSD_FPRINTF(stderr, "readable file: %s cannot be made, or is there already\n", dir);
+        return 1;
+    }
+    int ok = write_text_file(file, "a") == 0 && dsd_path_is_readable_file(file) == 1;
+    ok = ok && dsd_path_is_readable_file("dsd_neo_readable/./../dsd_neo_readable/a.csv") == 1;
+    ok = ok && dsd_path_is_readable_file(dir) == 0;
+    ok = ok && dsd_path_is_readable_file("dsd_neo_readable/missing.csv") == 0;
+    ok = ok && dsd_path_is_readable_file("dsd_neo_readable/a.csv/under") == 0;
+    ok = ok && dsd_path_is_readable_file("") == 0 && dsd_path_is_readable_file(NULL) == 0;
+#if DSD_PLATFORM_WIN_NATIVE
+    ok = ok && dsd_path_is_readable_file("NUL") == 0;
+#else
+    const char* soft = "dsd_neo_readable/soft.csv";
+    const char* dangling = "dsd_neo_readable/dangling.csv";
+    const char* folder = "dsd_neo_readable/folder";
+    ok = ok && symlink("a.csv", soft) == 0 && dsd_path_is_readable_file(soft) == 1;
+    ok = ok && symlink("nowhere", dangling) == 0 && dsd_path_is_readable_file(dangling) == 0;
+    ok = ok && symlink(".", folder) == 0 && dsd_path_is_readable_file(folder) == 0;
+    /* A privileged account may read it all the same. */
+    ok = ok && chmod(file, 0) == 0;
+    FILE* const opened = fopen(file, "rb");
+    ok = ok && dsd_path_is_readable_file(file) == (opened != NULL ? 1 : 0);
+    if (opened) {
+        (void)fclose(opened);
+    }
+    (void)remove(folder);
+    (void)remove(dangling);
+    (void)remove(soft);
+#endif
+    (void)remove(file);
+    ok = dsd_test_rmdir(dir) == 0 && ok;
+    if (!ok) {
+        DSD_FPRINTF(stderr, "readable file: a file, a link, or what is neither\n");
+    }
+    return ok ? 0 : 1;
+}
+
 /* Set @p path's modification time to @p seconds since the Unix epoch (and access time with it), the file and its size
    left as they are. 0 on success; 1, setting nothing, when this build's time_t cannot hold @p seconds. */
 static int
@@ -2862,6 +2905,7 @@ main(void) {
     rc |= expect_move_helpers_across_directories();
     rc |= expect_path_exists_nofollow();
     rc |= expect_path_same_file();
+    rc |= expect_readable_file();
     rc |= expect_path_file_identity();
     rc |= expect_file_stream_identity();
     rc |= expect_long_path_identity();

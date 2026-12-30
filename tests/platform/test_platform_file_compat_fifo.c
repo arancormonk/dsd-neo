@@ -94,6 +94,9 @@ main(void) {
         }
     }
 
+    /* It is no file that can be read, and asking opens nothing. */
+    assert(dsd_path_is_readable_file(fifo) == 0);
+
     /* A FIFO something reads opens for writing at once; the appending open still refuses it, untouched. */
     const int reader = open(fifo, O_RDONLY | O_NONBLOCK);
     assert(reader >= 0);

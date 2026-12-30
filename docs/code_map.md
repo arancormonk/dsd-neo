@@ -2610,6 +2610,11 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
     EBUSY; never better than "not synced" there, which has no folder sync). Nothing uses it yet. Tests:
     `PLATFORM_FILE_REPLACE_*`, `PLATFORM_SHARED_FILE_SEAMS`
+  - A readable file: `dsd_path_is_readable_file()` follows links and opens nothing for reading, so a FIFO at the name
+    cannot hold it up: `stat()` and `access()` on POSIX (in `file_identity_posix.c`, for the 64-bit time), on Windows
+    `CreateFileW()` for the attributes alone, where every file there is counts as readable, as `QFileInfo` has it. Too
+    little memory is -1 and no answer. The profile reader of `src/app_control/library` and `curl_common.c`, for the CA
+    bundle, ask it. Tests: `PLATFORM_FILE_COMPAT`, `PLATFORM_FILE_COMPAT_FIFO`, `PLATFORM_READABLE_FILE_ERRORS`
   - One file's identity (issue #902): `dsd_path_file_identity()` reads a regular file's `dsd_file_identity_t` without
     following a link: its size and modification time, whole seconds and nanoseconds apart so no date the file system
     keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` in a file of its own,
@@ -10944,9 +10949,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     parser) and `UI_QT_SCAN_TARGETS_DIFFERENTIAL` (the target file, warnings, refusals, paths and frequencies, and the
     protocol table, each against the window's own, over known lists, every type of value and random lists).
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
-  terminal will share: saved systems, scan lists and settings, in the JSON the window writes. Without Qt, the engine or
-  a file: so far it reads, compares and settles stored records. Nothing uses it yet, and the window still reads its
-  files itself.
+  terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes.
+  Without Qt or the engine: so far it reads, compares and settles stored records. It opens no file, and asks about a
+  profile's key files alone. Nothing uses it yet, and the window still reads its files itself.
   - `include/dsd-neo/app_control/stored_record.h` (C++ only, standard library only): a `Row` keeps each field of a
     record as its JSON text, in storage that is wiped when it is freed (`Json`). `split_rows()` takes a file apart and
     `join_rows()` writes it byte for byte as the window does. `read_system()`, `read_scan_list()` and `read_settings()`
@@ -10968,6 +10973,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     of a stored field there belongs here too. The ranges of a Signal search stay text. A value that is not of its
     field's type is read by the one rule at the top of `stored_record.h`, whatever the Qt version does; the few values
     where Qt differs are in `check_known_differences()` of the test.
+  - `stored_profile.cpp`: `use_profile()` puts what the decoder takes of a saved decryption profile into the
+    `SystemInput` of a start, a scan entry or a running session, or refuses it: missing, to be saved again, or a key
+    file that cannot be read, asked in that order. It is `DecryptionProfilesModel::configuration()` with what its
+    callers do with the answer, so a change of either belongs here too. A profile is used by its compiled form alone,
+    which the window makes when it saves or loads one; only a direct key is read from the record, as it was typed. A
+    field that the compiled form leaves out stays as the system had it. `LiveProfile` has what
+    `CommandBridge::applyDecryptionProfile()` asks beyond that, and leaves the refusal of a vendor's keystream to its
+    caller. `is_readable_file()` is the default answer about a file; a test gives its own.
   - `record_compare.cpp`: `differing_fields()` compares what the readers make of two whole records, `settle()` makes an
     edited record ready to be saved. Trap: fields hang on each other (a key's kind stored as 0, the site's fields
     without a site, a position's halves, a list's file and its entries, radio settings under another mode). Where an
@@ -10981,7 +10994,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     is `Damaged`, without rows.
   - Tests: `APP_CONTROL_STORED_RECORD` (fixed examples, no Qt), `UI_QT_STORED_RECORD` (the same JSON text through the
     window's models and through the library: fields, builder input, arguments, which fields differ in two records, what
-    an edit saves, the file byte for byte), `HEADERS_PUBLIC_APP_CONTROL_STORED_RECORD_CXX`.
+    an edit saves, the file byte for byte), `UI_QT_STORED_PROFILE` (a stored profile through `DecryptionProfilesModel`
+    and through `use_profile()`: the start's arguments, the scan entry, the payload that `CommandBridge` submits, each
+    refusal), `HEADERS_PUBLIC_APP_CONTROL_STORED_RECORD_CXX`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`,
   `src/app_control/library/CMakeLists.txt`
 

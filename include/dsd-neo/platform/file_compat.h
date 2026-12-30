@@ -420,6 +420,19 @@ int dsd_stream_object(FILE* fp, dsd_file_object_t* out);
 int dsd_file_object_same(const dsd_file_object_t* a, const dsd_file_object_t* b);
 
 /**
+ * @brief Whether @p path is a regular file this process may read, or a link to one. Nothing is opened for reading, so
+ * it does not wait for the other end of a FIFO; a network folder that does not answer can still hold it up.
+ *
+ * POSIX asks stat() and access(). Windows opens the path for its attributes alone, which follows a link, and takes every
+ * file there is as readable: its access list is not looked at, so an open can still be denied.
+ *
+ * @param path  Path (UTF-8 on Windows, as the file note says).
+ * @return 1 when it is; 0 when it is not, or cannot be asked about, NULL and an empty path included; -1 with errno
+ *         ENOMEM when there was too little memory to tell.
+ */
+int dsd_path_is_readable_file(const char* path);
+
+/**
  * @brief A regular file as one read saw it (dsd_path_file_identity()): its size and modification time then. Two reads
  * of one unchanged file give equal identities (dsd_file_identity_equal()); a file written to since, or another file at
  * the path with its own size or time, gives another. The device, inode, volume and file id are not part of it: FAT

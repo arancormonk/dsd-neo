@@ -4,7 +4,7 @@
  */
 
 /** @file
- * @brief What the two halves of APP_CONTROL_STORED_RECORD share. */
+ * @brief What the parts of APP_CONTROL_STORED_RECORD share. */
 #ifndef DSD_NEO_TESTS_UI_STORED_RECORD_CHECKS_H
 #define DSD_NEO_TESTS_UI_STORED_RECORD_CHECKS_H
 
@@ -87,6 +87,8 @@ void check_memory();
 /* The settings and the scan lists. */
 void check_scan_lists();
 void check_settings();
+/* The decryption profiles. */
+void check_profiles();
 
 } // namespace stored_record_checks
 
