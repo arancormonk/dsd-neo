@@ -242,9 +242,9 @@ paths_overlap(const char* a, const char* b) {
 
 typedef enum {
     LOOK_UNTOLD = -1,
-    LOOK_NOTHING = 0,
-    LOOK_THERE, /* a file, or for a bundle a folder */
-    LOOK_OTHER, /* something else: a link for one */
+    LOOK_NOTHING, /* 0 */
+    LOOK_THERE,   /* a file, or for a bundle a folder */
+    LOOK_OTHER,   /* something else: a link for one */
 } place_look;
 
 static place_look
