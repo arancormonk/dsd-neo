@@ -18,19 +18,23 @@
  * (<dsd-neo/app_control/recording_limit.h>), and looks at each once more before it removes it.
  *
  * What counts is what the window counts: in each folder of the root that has an owner in its folder.json, the files its
- * journal names, and the "TEMP_..." files that a program which is gone left unfinished. Everything else is left alone:
- * the journal and its lines, a file beside a recording, a folder that has become empty, a link and what it leads to.
+ * journal names, if their names end in ".wav", and the "TEMP_..." files that a program which is gone left unfinished.
+ * Everything else is left alone: the journal and its lines, a file beside a recording, a folder that has become empty,
+ * a link and what it leads to.
  *
  * What stays, whatever the limit says:
+ * - all recordings in a folder that another program holds, however old they are: they can still wait for their upload.
+ *   That program tidies it, or anybody once it is free. A removal is made only while the folder's lock is held here, or
+ *   by a session of this program;
  * - a file that a saved system plays, in the shared library (<dsd-neo/core/managed_share.h>), or this program's
  *   session;
- * - a file this program still writes or uploads;
- * - in a folder another program holds, what is unfinished, and what was written less than an hour ago by this
- *   computer's clock. When that clock was wrong while a recording was made and is put right, its age is wrong as well.
+ * - a file this program still writes or uploads.
  *
- * It removes nothing at all while it cannot tell: when a folder.json, a journal or the saved systems cannot be read, or
- * the program did not call dsd_managed_share(). A system that is saved in the very moment between the last question and
- * the removal finds its file gone, as it would had it been saved a moment later.
+ * It removes nothing at all while it cannot tell: when a folder, its folder.json, its journal, a file that one names or
+ * the saved systems cannot be read, when a file that is played cannot be looked at for another reason than that it is
+ * not there, or when the program did not call dsd_managed_share(). A system that is saved, or a start that opens a
+ * recording, in the very moment between the last question and the removal finds the file gone, as it would a moment
+ * later, and has to say so.
  */
 
 #include <dsd-neo/platform/file_lock.h>
@@ -57,9 +61,10 @@ typedef enum {
     /** Another program has the right to apply the limit, and nothing was looked at. Again in a minute, whether
      *  something was recorded or not: that program can end without having seen the last recordings. */
     DSD_APP_TIDY_SKIPPED,
-    /** There is more than the limit, or it cannot be told, and something stands in the way for now: a file that cannot
-     *  be read (the log says which, once), a recording that is uploaded, a removal that was refused, a drive that went
-     *  away, or changes faster than they can be counted. Again in a minute, as above. Some may have been removed. */
+    /** There is more than the limit, or it cannot be told, for a reason that can pass: something that cannot be read
+     *  (the log says what, once), a folder that another program holds, a recording that a session plays or that is
+     *  uploaded, one that changed, a removal that was refused, a drive that went away, or changes faster than they can
+     *  be counted. Again in a minute, as above. Some may have been removed. */
     DSD_APP_TIDY_HELD_BACK,
     /** The caller's @c stop said so. What was removed until then stays removed; the next pass begins anew. */
     DSD_APP_TIDY_STOPPED,
@@ -70,13 +75,14 @@ typedef enum {
 /** @brief Takes one path from dsd_app_tidy_request::played; @p to is what that was given. */
 typedef void (*dsd_app_tidy_path_fn)(void* to, const char* path);
 
-/** @brief One pass. The functions are called on the thread of the pass, with nothing locked. */
+/** @brief One pass. The functions are called on the thread of the pass, which holds `tidy.lock` and maybe one recording
+ *  folder then, and no mutex: they must not ask for either. */
 typedef struct {
     const char* root; /**< dsd_app_recording_root(), spelled as for dsd_app_recording_folder() */
     int64_t limit;    /**< in bytes; 0 or less is none */
     /** Gives @p add each file that a session of this program plays or a start of it is about to play, as the user
-     *  spells it: from before the start looks at the file until the session has ended. Asked again before each removal,
-     *  so it only copies what it has. Returns 0, or -1 when it cannot tell now. NULL: nothing is played. */
+     *  spells it: from before the start looks at the file until the session has ended. Asked again right before each
+     *  removal, so it only copies what it has. Returns 0, or -1 when it cannot tell now. NULL: nothing is played. */
     int (*played)(void* user, dsd_app_tidy_path_fn add, void* to);
     int (*stop)(void* user); /**< whether to stop; asked every few files and before each removal. NULL: never */
     void* user;              /**< for both */
@@ -90,8 +96,8 @@ typedef struct {
  * It waits for no other program longer than a quarter of a second, for the saved systems. A network folder that does
  * not answer can hold it up in any look at a file, where it does not see @c stop either.
  *
- * While it looks at the unfinished recordings of a folder it holds that folder: a start that meets it takes the owner's
- * next one.
+ * While it looks at the unfinished recordings of a folder, and while it removes some, not much longer than 50 ms at a
+ * time, it holds that folder: a start that meets it takes the owner's next one.
  *
  * @param removed Receives how many recordings were removed, whatever the answer. May be NULL.
  */

@@ -10596,7 +10596,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   by the bytes of their paths, for which the caller gives the comparison. A recording that `stays`, or is `held` for now
   by the player, an export or an upload, counts, unless all that stay are over the target (`limit / 100 * 95`) by
   themselves: then the others are held to the limit on their own. One in a folder another program holds (`elsewhere`)
-  stays until an hour after its file was written; `recording_tidy.cpp` sets that, the window does not. The walk goes on
+  stays until an hour after its file was written; no caller sets that yet. The walk goes on
   while `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what each removal came to
   (gone, no recording any more, not readable, another size, held, refused), and `dsd_app_recording_limit_retry()` tells
   whether one that was held is the reason to try again. Asking again before each removal what has to stay, and beginning
@@ -11260,17 +11260,26 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   - A count reads every folder with an owner anew: `folder.json`, the journal line by line, and one look at each file
     it names that never follows a link. What is counted is what `RecordingStore` counts, with the same rules for a
     line, a name, the last line of an id or a file, and an unfinished file's name; `UI_QT_RECORDING_TIDY` runs both
-    over the same made-up folders. Different on purpose: a file behind a link inside a folder does not count at all,
-    and of a folder that was copied with its journal the last one by name counts (the window keeps one of them,
-    whichever it read last).
-  - The journal is read before the question who has the folder: a recording that was published into it by then belongs
-    to a session that still holds the folder, or needs it no more. In a folder another program holds, unfinished files
-    do not count and nothing goes that was written less than an hour ago. An unfinished file is looked at and removed
-    with the folder's lock held, unless a session of this program has it (`dsd_app_recording_folder_held_here()`).
-  - Before each removal it asks again: the saved systems (read again when a file of the library changed), what the
-    program's sessions play, whether the root is the folder it was, the uploads, each folder on the way, and the
-    file's size and time. When one of these is not as it was counted, or the count is older than two seconds (or than
-    it took to make), everything is counted again, at most 32 times a pass.
+    over the same made-up folders. Different on purpose: a journal names a recording only with ".wav" at its end, so
+    never `folder.json`, itself or the lock file, and never an unfinished one, which is known by its own name; a file
+    behind a link inside a folder does not count at all; and of a folder that was copied with its journal the last one
+    by name counts (the window keeps one of them, whichever it read last).
+  - It removes only from a folder that this program has for certain: its `recordings.lock` is taken for the removal
+    (for several in a row at most about 50 ms), or a session of this program has it
+    (`dsd_app_recording_folder_held_here()`, which says no while a start only asks for the lock and for a hold without
+    one). In every other folder all recordings stay, whatever their age, and unfinished files do not count: whoever
+    holds it tidies it, or anybody once it is free.
+  - Any doubt holds the pass back (`DSD_APP_TIDY_HELD_BACK`): a name in the root or in a folder, a file or a journal
+    that cannot be looked at, and a file that a system or a session plays which cannot be looked at for another reason
+    than that it is not there. So does what stays for now when there is still more than the limit at the end: another
+    program's folder, an upload, a session's file, one that changed.
+  - Before each removal it asks again: the saved systems (read again when a file of the library changed), whether the
+    root is the folder it was, the folder's lock, the uploads, what the program's sessions play, and then each folder
+    on the way and the file itself, which has to be the same object with the same size and time. When one of these is
+    not as it was counted, or the count is older than two seconds (or than it took to make), everything is counted
+    again, at most 32 times a pass.
+  - Two recordings of one second in folders whose names have accents can go in another order than in the window on
+    macOS, which gives such a name in two forms.
   - It keeps no index between two passes. A journal without the window is rewritten by nobody, so each pass reads the
     lines of recordings that are long gone as well.
   - Tests: `APP_CONTROL_RECORDING_TIDY_*` (one case per process, two real programs where the other one matters; locks,

@@ -18,11 +18,12 @@
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/recording_folder.h>
 #include <dsd-neo/app_control/recording_limit.h>
+#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/core/utf16.h>
 #include <dsd-neo/core/wav_journal.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
-#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
@@ -48,11 +49,11 @@ namespace dsd_library {
 namespace {
 
 constexpr std::size_t kMostMarkerBytes = std::size_t{64} * 1024;
-/* No journal has a line like this. One that has names no recording. */
-constexpr std::size_t kMostLineBytes = std::size_t{1024} * 1024;
 constexpr std::uint64_t kWaitForLibraryNs = 250000000;
 /* A count that is older is made again before the next removal: somebody can have removed recordings by hand. */
 constexpr std::uint64_t kFreshNs = 2000000000;
+/* How long a folder is held for several removals in it: a start that meets it takes the owner's next one. */
+constexpr std::uint64_t kHoldNs = 50000000;
 constexpr int kMostCounts = 32;
 constexpr unsigned kFilesBetweenStops = 64;
 
@@ -60,7 +61,14 @@ constexpr unsigned kFilesBetweenStops = 64;
 
 std::mutex g_said_mutex;
 std::string g_said_unread;
+std::string g_said_played;
 std::string g_said_refused;
+
+void
+forget_said(std::string* said) {
+    const std::lock_guard<std::mutex> guard(g_said_mutex);
+    said->clear();
+}
 
 /* Says @p text, about the file @p path, unless it was the last thing said through @p said. */
 void
@@ -76,13 +84,40 @@ say_once(std::string* said, const char* text, const std::string& path, int error
 /* ---- What lies in a folder ---- */
 
 enum class Reading {
+    /* What was looked for is there. */
     Whole,
-    /* Nothing is there, or it is certain that it is none of the program's files. */
+    /* Nothing is there, or it is certain that it is something else. */
     None,
     /* It is there, or may be, and cannot be read now: errno. */
     Failed,
     Stopped
 };
+
+/* Whether a file is at @p path, which ends in @p file, its place in a recording folder. No link is followed: neither at
+   its name nor on the way from that folder, which has to go through folders alone. */
+Reading
+look_at_file(const std::string& path, const std::string& file, dsd_file_mark_t* mark) {
+    for (std::size_t end = path.size() - file.size() - 1; end != std::string::npos; end = path.find('/', end + 1)) {
+        dsd_path_type type = DSD_PATH_TYPE_OTHER;
+        const int there = dsd_path_type_nofollow(path.substr(0, end).c_str(), &type);
+        if (there != 1 || type != DSD_PATH_TYPE_DIR) {
+            return there < 0 ? Reading::Failed : Reading::None;
+        }
+    }
+    if (dsd_path_file_mark(path.c_str(), mark) == 0) {
+        return Reading::Whole;
+    }
+    const int error = errno;
+    return error == ENOENT || error == ENOTDIR || error == ELOOP || error == EISDIR || error == ENODEV
+               ? Reading::None
+               : Reading::Failed;
+}
+
+/* Whether the window can see a file or folder with this name. */
+bool
+is_utf8(const std::string& name) {
+    return dsd_utf8_whole_prefix_len(name.data(), name.size(), name.size()) == name.size();
+}
 
 struct CloseFile {
     void
@@ -100,10 +135,10 @@ read_marker(const std::string& folder) {
     const File file(dsd_fopen_existing_regular_file(path.c_str(), "rb"));
     if (!file) {
         const int error = errno;
-        dsd_path_type type = DSD_PATH_TYPE_OTHER;
-        const int there = dsd_path_type_nofollow(path.c_str(), &type);
+        dsd_file_mark_t mark = {};
+        const Reading there = look_at_file(path, "folder.json", &mark);
         errno = error;
-        return there == 0 || (there == 1 && type != DSD_PATH_TYPE_FILE) ? Reading::None : Reading::Failed;
+        return there == Reading::None ? there : Reading::Failed; /* one that is there and cannot be opened, too */
     }
     std::vector<char> text(kMostMarkerBytes + 1);
     const std::size_t size = std::fread(text.data(), 1, text.size(), file.get());
@@ -126,10 +161,31 @@ struct Published {
     std::int64_t start = 0;
 };
 
-/* A name that leads to nowhere but into the journal's folder. */
+/* Whose unfinished recording the file @p name is, by the 16 digits in "TEMP_<date>_<time>_<digits>_<number>", with
+   ".wav" or not; empty when it is none. */
+std::string
+unfinished_token(std::string name) {
+    static const std::string kShape = "TEMP_dddddddd_dddddd_xxxxxxxxxxxxxxxx_";
+    constexpr std::size_t kToken = 21;
+    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".wav") == 0) {
+        name.resize(name.size() - 4);
+    }
+    const bool fits =
+        name.size() > kShape.size() && std::equal(kShape.begin(), kShape.end(), name.begin(), [&](char shape, char c) {
+            return shape == 'd' ? is_digit(c) : shape == 'x' ? is_digit(c) || (c >= 'A' && c <= 'F') : c == shape;
+        });
+    const auto number = name.begin() + static_cast<std::ptrdiff_t>(std::min(kShape.size(), name.size()));
+    return fits && std::all_of(number, name.end(), is_digit) ? name.substr(kToken, 16) : std::string();
+}
+
+/* Whether a journal can name a recording @p file: one that leads to nowhere but into its folder. An unfinished one is
+   known by its own name, whatever a journal says. */
 bool
-stays_inside(const std::string& file) {
-    if (file.find_first_of(std::string("\\:\0", 3)) != std::string::npos) {
+is_recording(const std::string& file) {
+    const std::size_t leaf = file.rfind('/') + 1; /* 0 without one */
+    if (!unfinished_token(file.substr(leaf)).empty()
+        || file.find_first_of(std::string("\\:\0", 3)) != std::string::npos) {
         return false;
     }
     for (std::size_t begin = 0; begin <= file.size();) {
@@ -162,7 +218,9 @@ read_line(const std::string& line, Published* out) {
     out->id = id.kind == Kind::String ? dsd_session::c_text(id.text) : std::string();
     out->file = dsd_session::c_text(file.text);
     out->start = start.kind == Kind::Whole ? std::max<std::int64_t>(start.whole, 0) : 0;
-    return stays_inside(out->file);
+    /* No file that the programs keep in a folder ends so. */
+    const Text name = dsd_session::lower_ascii(file.text);
+    return name.size() > 4 && name.compare(name.size() - 4, 4, u".wav") == 0 && is_recording(out->file);
 }
 
 /* Gives each whole line of the journal at @p path to @p take, asking @p stop now and then. A line without an end is
@@ -188,35 +246,13 @@ read_journal(const std::string& path, const Take& take, const Stop& stop) {
         const char* const end = at + size;
         for (const char* stop_at = std::find(at, end, '\n'); stop_at != end; stop_at = std::find(at, end, '\n')) {
             line.append(at, stop_at);
-            if (line.size() <= kMostLineBytes) {
-                take(line);
-            }
+            take(line);
             line.clear();
             at = stop_at + 1;
         }
-        if (line.size() <= kMostLineBytes) {
-            line.append(at, end);
-        }
+        line.append(at, end);
     }
     return std::ferror(file.get()) == 0 ? Reading::Whole : Reading::Failed;
-}
-
-/* Whose unfinished recording the file @p name is, by the 16 digits in "TEMP_<date>_<time>_<digits>_<number>", with
-   ".wav" or not; empty when it is none. */
-std::string
-unfinished_token(std::string name) {
-    static const std::string kShape = "TEMP_dddddddd_dddddd_xxxxxxxxxxxxxxxx_";
-    constexpr std::size_t kToken = 21;
-    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
-    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".wav") == 0) {
-        name.resize(name.size() - 4);
-    }
-    const bool fits =
-        name.size() > kShape.size() && std::equal(kShape.begin(), kShape.end(), name.begin(), [&](char shape, char c) {
-            return shape == 'd' ? is_digit(c) : shape == 'x' ? is_digit(c) || (c >= 'A' && c <= 'F') : c == shape;
-        });
-    const auto number = name.begin() + static_cast<std::ptrdiff_t>(std::min(kShape.size(), name.size()));
-    return fits && std::all_of(number, name.end(), is_digit) ? name.substr(kToken, 16) : std::string();
 }
 
 std::string
@@ -243,7 +279,7 @@ void
 take_text(void* to, const char* text) {
     auto* const texts = static_cast<Texts*>(to);
     try {
-        if (text != nullptr) {
+        if (text != nullptr && *text != '\0') {
             texts->all.emplace_back(text);
         }
     } catch (const std::bad_alloc&) {
@@ -251,13 +287,8 @@ take_text(void* to, const char* text) {
     }
 }
 
-int
-take_name(const char* name, void* user) {
-    take_text(user, name);
-    return static_cast<const Texts*>(user)->memory ? 0 : 1;
-}
-
-/* A folder looked at while no other program has it: held here for that, unless a session of this program holds it. */
+/* A folder looked at, or a recording in it removed, while no other program has it: held here for that, unless a session
+   of this program has its lock. */
 class Look {
   public:
     explicit Look(const std::string& folder) {
@@ -277,6 +308,12 @@ class Look {
         return m_ours;
     }
 
+    /* It is held here, for as long as this is there. */
+    bool
+    held() const {
+        return m_hold != nullptr;
+    }
+
   private:
     dsd_app_recording_hold* m_hold = nullptr;
     bool m_ours = false;
@@ -285,17 +322,14 @@ class Look {
 /* ---- What was counted ---- */
 
 struct Recording {
-    /* Its folder's place in Count::folders. */
-    std::uint32_t folder = 0;
-    bool unfinished = false;
-    /* Another program may have its folder. */
-    bool elsewhere = false;
-    /* It is one this program writes, whatever the journal says. */
-    bool ours = false;
-    std::int64_t start = 0;
     /* Below the folder. Empty: it turned out to be none. */
     std::string file;
     dsd_file_mark_t mark = {};
+    std::int64_t start = 0;
+    /* Its folder's place in Count::folders. */
+    std::uint32_t folder = 0;
+    /* For now: another program may have its folder. */
+    bool stays = false;
 };
 
 struct Count {
@@ -318,74 +352,12 @@ struct Count {
     }
 };
 
-/* ---- What a saved system or a session plays ---- */
-
-/* @p path as two spellings of one path compare. */
-std::string
-comparable(const std::string& path) {
-#if DSD_PLATFORM_WIN_NATIVE
-    std::string out = path;
-    std::transform(out.begin(), out.end(), out.begin(), [](char c) {
-        return c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+bool
+is_among(const std::vector<dsd_file_object_t>& objects, const dsd_file_mark_t& mark) {
+    return std::any_of(objects.begin(), objects.end(), [&mark](const dsd_file_object_t& object) {
+        return dsd_file_object_same(&object, &mark.object) == 1;
     });
-    return out;
-#else
-    return path;
-#endif
 }
-
-std::string
-canonical(const std::string& path) {
-    std::array<char, 4096> out = {};
-    return dsd_path_canonical(path.c_str(), out.data(), out.size()) == 0 ? out.data() : std::string();
-}
-
-/* The files that stay, by what they are on the disk, and by name for one that cannot be looked at. */
-class Kept {
-  public:
-    Kept(const std::string& root, const std::vector<std::string>& played)
-        : m_roots({comparable(root), comparable(canonical(root))}) {
-        for (const std::string& path : played) {
-            /* As it is written, and as a function that opens a file for the user takes it. */
-            std::array<char, 4096> opened = {};
-            std::set<std::string> forms = {path};
-            if (dsd_path_expand_user(path.c_str(), opened.data(), opened.size()) == 0) {
-                forms.insert(opened.data());
-                forms.insert(canonical(opened.data()));
-            }
-            std::for_each(forms.begin(), forms.end(), [this](const std::string& form) { add(form); });
-        }
-    }
-
-    bool
-    has(const std::string& name, const dsd_file_mark_t& mark) const {
-        return std::any_of(m_objects.begin(), m_objects.end(),
-                           [&mark](const dsd_file_object_t& object) {
-                               return dsd_file_object_same(&object, &mark.object) == 1;
-                           })
-               || (!m_names.empty() && m_names.count(comparable(name)) != 0);
-    }
-
-  private:
-    void
-    add(const std::string& path) {
-        dsd_file_object_t object = {};
-        if (!path.empty() && dsd_path_object(path.c_str(), &object) == 0) {
-            m_objects.push_back(object);
-        }
-        const std::string name = comparable(path);
-        for (const std::string& root : m_roots) {
-            if (!root.empty() && name.compare(0, root.size() + 1, root + "/") == 0) {
-                m_names.insert(name.substr(root.size() + 1));
-            }
-        }
-    }
-
-    std::array<std::string, 2> m_roots;
-    std::vector<dsd_file_object_t> m_objects;
-    /* Below the root. */
-    std::set<std::string> m_names;
-};
 
 /* ---- The pass ---- */
 
@@ -431,6 +403,12 @@ class Pass {
         return m_request.stop != nullptr && m_request.stop(m_request.user) != 0;
     }
 
+    /* Asked for each file that is looked at. */
+    bool
+    stop_among_files() const {
+        return ++m_looked % kFilesBetweenStops == 0 && stop();
+    }
+
     /* The root is the folder it was: the drive did not go away, and no other one came. */
     bool
     root_is_there() const {
@@ -443,13 +421,6 @@ class Pass {
         return m_root + "/" + name;
     }
 
-    /* The folder of @p recording, without the '/' behind it, which would lead through a link. */
-    std::string
-    folder_of(const Count& count, const Recording& recording) const {
-        const std::string& name = count.folders[recording.folder];
-        return path_of(name.substr(0, name.size() - 1));
-    }
-
     Step
     once() {
         const std::uint64_t began = dsd_realtime_mono_ns();
@@ -459,17 +430,16 @@ class Pass {
             return step;
         }
         std::vector<dsd_app_limit_recording> list = list_of(count);
-        const std::int64_t usage = std::accumulate(list.begin(), list.end(), std::int64_t{0},
-                                                   [](std::int64_t sum, const dsd_app_limit_recording& recording) {
-                                                       return sum + std::min(recording.bytes, INT64_MAX - sum);
-                                                   });
+        const std::int64_t usage = std::accumulate(
+            list.begin(), list.end(), std::int64_t{0},
+            [](std::int64_t sum, const dsd_app_limit_recording& each) { return sum_of(sum, each.bytes); });
         if (dsd_app_recording_limit_exceeded(m_request.limit, usage) == 0) {
             return Step::Through;
         }
-        if (!ask_systems() || !ask_sessions(&m_playing)) {
-            return Step::HeldBack;
+        step = mark_kept(count, &list);
+        if (step != Step::Through) {
+            return step;
         }
-        mark_kept(count, &list);
         m_counted_at = dsd_realtime_mono_ns();
         m_fresh_ns = std::max(kFreshNs, m_counted_at - began);
         const auto path_order = [](void* user, std::uint32_t a, std::uint32_t b) {
@@ -477,31 +447,67 @@ class Pass {
         };
         dsd_app_limit_walk walk = {};
         const std::size_t going =
-            dsd_app_recording_limit_begin(&walk, m_request.limit, list.data(), list.size(),
-                                          static_cast<std::int64_t>(dsd_realtime_time()), path_order, &count);
+            dsd_app_recording_limit_begin(&walk, m_request.limit, list.data(), list.size(), 0, path_order, &count);
         step = remove_oldest(count, list, going, &walk);
-        const bool over = dsd_app_recording_limit_exceeded(m_request.limit, walk.usage) != 0;
-        return step == Step::Through && (over || dsd_app_recording_limit_retry(&walk) != 0) ? Step::HeldBack : step;
+        const bool over = dsd_app_recording_limit_exceeded(m_request.limit, sum_of(walk.others, walk.kept)) != 0;
+        const bool later = (over && m_passes) || dsd_app_recording_limit_retry(&walk) != 0;
+        return step == Step::Through && later ? Step::HeldBack : step;
+    }
+
+    static std::int64_t
+    sum_of(std::int64_t a, std::int64_t b) {
+        return a + std::min(b, INT64_MAX - a);
     }
 
     /* ---- Counting ---- */
 
+    struct Listing {
+        const Pass* pass = nullptr;
+        Texts names;
+        bool stopped = false;
+    };
+
+    static int
+    take_name(const char* name, void* user) {
+        auto* const listing = static_cast<Listing*>(user);
+        take_text(&listing->names, name);
+        listing->stopped = listing->pass->stop_among_files();
+        return listing->stopped || !listing->names.memory ? 1 : 0;
+    }
+
+    /* Every name in @p folder. */
+    Step
+    names_in(const std::string& folder, std::vector<std::string>* names) const {
+        Listing listing;
+        listing.pass = this;
+        if (dsd_dir_list_all(folder.c_str(), take_name, &listing) != 0) {
+            return cannot_read(folder);
+        }
+        *names = listing.names.get();
+        return listing.stopped ? Step::Stopped : Step::Through;
+    }
+
     Step
     count_all(Count* count) const {
-        Texts names;
-        if (dsd_dir_list_folders(m_root.c_str(), take_name, &names) != 0) {
-            return cannot_read(m_root);
-        }
-        count->folders = names.get();
-        std::sort(count->folders.begin(), count->folders.end());
-        for (std::size_t i = 0; i < count->folders.size(); ++i) {
-            const Step step = stop() ? Step::Stopped : count_folder(static_cast<std::uint32_t>(i), count);
-            if (step != Step::Through) {
-                return step;
+        std::vector<std::string> names;
+        Step step = names_in(m_root, &names);
+        std::sort(names.begin(), names.end());
+        for (std::size_t i = 0; i < names.size() && step == Step::Through; ++i) {
+            dsd_path_type type = DSD_PATH_TYPE_OTHER;
+            const std::string path = path_of(names[i]);
+            const int there = is_utf8(names[i]) ? dsd_path_type_nofollow(path.c_str(), &type) : 0;
+            if (there < 0) {
+                return cannot_read(path);
+            }
+            if (there == 1 && type == DSD_PATH_TYPE_DIR) {
+                count->folders.push_back(names[i] + "/");
+                step = stop() ? Step::Stopped : count_folder(path, count);
             }
         }
-        const std::lock_guard<std::mutex> guard(g_said_mutex);
-        g_said_unread.clear();
+        if (step != Step::Through) {
+            return step;
+        }
+        forget_said(&g_said_unread);
         /* One that went away while it was counted is not one with fewer recordings. */
         return root_is_there() ? Step::Through : Step::HeldBack;
     }
@@ -515,14 +521,9 @@ class Pass {
         return Step::HeldBack;
     }
 
+    /* Counts what is in the folder at @p folder, the last one of @p count. */
     Step
-    count_folder(std::uint32_t number, Count* count) const {
-        std::string& name = count->folders[number];
-        const std::string folder = path_of(name);
-        name += '/';
-        if (dsd_session::c_text(dsd_session::from_c_text(name)) != name) {
-            return Step::Through; /* no UTF-8: the window never sees it */
-        }
+    count_folder(const std::string& folder, Count* count) const {
         const Reading marker = read_marker(folder);
         if (marker != Reading::Whole) {
             return marker == Reading::None ? Step::Through : cannot_read(folder + "/folder.json");
@@ -551,18 +552,17 @@ class Pass {
             return cannot_read(journal);
         }
         const std::size_t first = count->recordings.size();
-        if (read == Reading::Stopped || !count_published(number, folder, &published, count)) {
-            return Step::Stopped;
+        const Step step = read == Reading::Stopped ? Step::Stopped : count_published(folder, &published, count);
+        if (step != Step::Through) {
+            return step;
         }
-        /* After the journal was read: what a program that holds the folder now had put into it by then is under its
-           hold. One that began and ended meanwhile needs none of it any more. */
         const Look look(folder);
         if (look.ours()) {
-            count_unfinished(number, folder, by_file, count);
-            return Step::Through;
+            return count_unfinished(folder, count);
         }
+        /* Whoever has it tidies it, or anybody once it is free. */
         for (std::size_t i = first; i < count->recordings.size(); ++i) {
-            count->recordings[i].elsewhere = true;
+            count->recordings[i].stays = true;
         }
         return Step::Through;
     }
@@ -576,24 +576,25 @@ class Pass {
         }
     }
 
-    /* Counts those of @p published that are there. False when it was stopped. */
-    bool
-    count_published(std::uint32_t number, const std::string& folder, std::vector<Published>* published,
-                    Count* count) const {
-        unsigned looked = 0;
+    /* Counts those of @p published that are there. */
+    Step
+    count_published(const std::string& folder, std::vector<Published>* published, Count* count) const {
         for (Published& each : *published) {
-            if (++looked % kFilesBetweenStops == 0 && stop()) {
-                return false;
+            if (stop_among_files()) {
+                return Step::Stopped;
+            }
+            if (each.file.empty()) {
+                continue;
             }
             Recording recording;
-            if (each.file.empty() || !is_in_folders(folder, each.file)
-                || dsd_path_file_mark((folder + "/" + each.file).c_str(), &recording.mark) != 0) {
-                continue; /* removed since, no file, or not to be looked at: none of the limit's */
+            const std::string path = folder + "/" + each.file;
+            const Reading there = look_at_file(path, each.file, &recording.mark);
+            if (there == Reading::Failed) {
+                return cannot_read(path);
             }
-            const std::size_t leaf = each.file.rfind('/') + 1; /* 0 without one */
-            const std::string token = unfinished_token(each.file.substr(leaf));
-            recording.folder = number;
-            recording.ours = !token.empty() && token == m_own_token;
+            if (there == Reading::None) {
+                continue;
+            }
             recording.start = each.start;
             recording.file = std::move(each.file);
             if (!each.id.empty()) {
@@ -603,44 +604,46 @@ class Pass {
                     added.first->second = count->recordings.size();
                 }
             }
-            count->recordings.push_back(std::move(recording));
+            add(std::move(recording), count);
         }
-        return true;
+        return Step::Through;
     }
 
     /* Counts what a program that is gone left unfinished in @p folder, which nobody else has now. */
-    void
-    count_unfinished(std::uint32_t number, const std::string& folder,
-                     const std::unordered_map<std::string, std::size_t>& published, Count* count) const {
-        Texts names;
-        (void)dsd_dir_list(folder.c_str(), take_name, &names); /* what cannot be listed is not counted */
+    Step
+    count_unfinished(const std::string& folder, Count* count) const {
+        std::vector<std::string> names;
+        const Step step = names_in(folder, &names);
+        if (step != Step::Through) {
+            return step;
+        }
         const std::string place = folder + "/";
-        for (std::string& name : names.get()) {
+        for (std::string& name : names) {
+            if (stop_among_files()) {
+                return Step::Stopped;
+            }
             const std::string token = unfinished_token(name);
-            Recording recording;
-            if (token.empty() || token == m_own_token || published.count(name) != 0
-                || dsd_path_file_mark((place + name).c_str(), &recording.mark) != 0) {
+            if (token.empty() || token == m_own_token) {
                 continue;
             }
-            recording.folder = number;
-            recording.unfinished = true;
-            recording.start = recording.mark.identity.mtime_s;
-            recording.file = std::move(name);
-            count->recordings.push_back(std::move(recording));
-        }
-    }
-
-    /* Whether the way from the root to the file @p file of @p folder goes through folders alone, and no link. */
-    static bool
-    is_in_folders(const std::string& folder, const std::string& file) {
-        const std::string path = folder + "/" + file;
-        for (std::size_t end = folder.size(); end != std::string::npos; end = path.find('/', end + 1)) {
-            dsd_path_type type = DSD_PATH_TYPE_OTHER;
-            if (dsd_path_type_nofollow(path.substr(0, end).c_str(), &type) != 1 || type != DSD_PATH_TYPE_DIR) {
-                return false;
+            Recording recording;
+            const Reading there = look_at_file(place + name, name, &recording.mark);
+            if (there == Reading::Failed) {
+                return cannot_read(place + name);
+            }
+            if (there == Reading::Whole) {
+                recording.start = recording.mark.identity.mtime_s;
+                recording.file = std::move(name);
+                add(std::move(recording), count);
             }
         }
-        return true;
+        return Step::Through;
+    }
+
+    static void
+    add(Recording recording, Count* count) {
+        recording.folder = static_cast<std::uint32_t>(count->folders.size() - 1);
+        count->recordings.push_back(std::move(recording));
     }
 
     static std::vector<dsd_app_limit_recording>
@@ -653,10 +656,7 @@ class Pass {
                 dsd_app_limit_recording next = {};
                 next.bytes = recording.mark.identity.size;
                 next.start = recording.start;
-                next.written = recording.mark.identity.mtime_s;
                 next.id = static_cast<std::uint32_t>(i);
-                next.stays = recording.ours ? 1U : 0U;
-                next.elsewhere = recording.elsewhere ? 1U : 0U;
                 list.push_back(next);
             }
         }
@@ -667,8 +667,7 @@ class Pass {
 
     /* Reads what the saved systems play. False when nobody can tell. */
     bool
-    ask_systems() {
-        m_named.clear();
+    ask_systems(std::vector<std::string>* out) {
         if (refresh(&m_library, dsd_realtime_mono_ns() + kWaitForLibraryNs) != Status::Ok
             || m_library.at(Store::Systems).stored.state != StoredRows::State::Whole) {
             return false;
@@ -677,7 +676,7 @@ class Pass {
             const StoredSystem system = read_system(row.fields);
             /* One that was switched to a receiver keeps the path, and does not play it. */
             if (system.source == u"file" && !system.file_path.empty()) {
-                m_named.push_back(dsd_session::c_text(system.file_path));
+                out->push_back(dsd_session::c_text(system.file_path));
             }
         }
         return true;
@@ -694,82 +693,142 @@ class Pass {
         return true;
     }
 
-    void
-    mark_kept(const Count& count, std::vector<dsd_app_limit_recording>* list) const {
-        std::vector<std::string> played = m_named;
-        played.insert(played.end(), m_playing.begin(), m_playing.end());
-        const Kept kept(m_root, played);
-        for (dsd_app_limit_recording& each : *list) {
-            const Recording& recording = count.recordings[each.id];
-            const std::string name = count.name(recording);
-            if (kept.has(name, recording.mark) || m_left.count(name) != 0) {
-                each.stays = 1U;
+    /* Which files @p played lead to, as they are written and as a function that opens a file for the user takes them.
+       One that is not there is none; one that cannot be looked at could be any. */
+    Step
+    look_at_played(const std::vector<std::string>& played, std::vector<dsd_file_object_t>* out) const {
+        for (const std::string& path : played) {
+            if (stop()) {
+                return Step::Stopped;
+            }
+            std::array<char, 4096> opened = {};
+            bool told = dsd_path_expand_user(path.c_str(), opened.data(), opened.size()) == 0;
+            for (const char* const form : {path.c_str(), static_cast<const char*>(opened.data())}) {
+                dsd_file_object_t object = {};
+                if (told && dsd_path_object(form, &object) == 0) {
+                    out->push_back(object);
+                } else if (told) {
+                    told = errno == ENOENT || errno == ENOTDIR;
+                }
+            }
+            if (!told) {
+                say_once(&g_said_played, "the storage limit removes nothing: a file that is played cannot be looked at",
+                         path, errno);
+                return Step::HeldBack;
             }
         }
+        return Step::Through;
     }
 
-    /* Whether what was counted holds for one more removal. */
+    /* Marks in @p list what stays: for good, or, as is noted then, for now. */
+    Step
+    mark_kept(const Count& count, std::vector<dsd_app_limit_recording>* list) {
+        std::vector<std::string> named;
+        if (!ask_systems(&named) || !ask_sessions(&m_playing)) {
+            return Step::HeldBack;
+        }
+        std::vector<dsd_file_object_t> systems;
+        std::vector<dsd_file_object_t> sessions;
+        Step step = look_at_played(named, &systems);
+        step = step == Step::Through ? look_at_played(m_playing, &sessions) : step;
+        if (step != Step::Through) {
+            return step;
+        }
+        forget_said(&g_said_played);
+        m_passes = false;
+        for (dsd_app_limit_recording& each : *list) {
+            const Recording& recording = count.recordings[each.id];
+            const bool for_good = is_among(systems, recording.mark);
+            const bool for_now =
+                recording.stays || is_among(sessions, recording.mark) || m_left.count(count.name(recording)) != 0;
+            each.stays = for_good || for_now ? 1U : 0U;
+            m_passes = m_passes || (for_now && !for_good);
+        }
+        return Step::Through;
+    }
+
+    /* Whether what was counted holds for one more removal, as far as all of it goes. */
     bool
     is_current() const {
-        std::vector<std::string> playing;
         return dsd_realtime_mono_ns() - m_counted_at <= m_fresh_ns && !files_changed(m_library, false)
-               && ask_sessions(&playing) && playing == m_playing && root_is_there();
+               && root_is_there();
     }
 
     /* ---- Removing ---- */
 
+    /* The folder of the last removal. */
+    struct Holding {
+        std::unique_ptr<const Look> look;
+        std::uint64_t since = 0;
+        std::uint32_t folder = 0;
+    };
+
+    /* Holds the folder of @p recording for its removal. False: it cannot be had now. */
+    bool
+    hold(const Count& count, const Recording& recording, Holding* holding) const {
+        const std::uint64_t now = dsd_realtime_mono_ns();
+        if (holding->look && holding->look->held() && holding->folder == recording.folder
+            && now - holding->since <= kHoldNs) {
+            return true;
+        }
+        holding->look.reset();
+        holding->look.reset(new Look(path_of(count.folders[recording.folder])));
+        holding->folder = recording.folder;
+        holding->since = now;
+        return holding->look->ours();
+    }
+
     Step
     remove_oldest(const Count& count, const std::vector<dsd_app_limit_recording>& list, std::size_t going,
                   dsd_app_limit_walk* walk) {
+        Holding holding;
         for (std::size_t i = 0; i < going && dsd_app_recording_limit_next(walk) != 0; ++i) {
             if (stop()) {
                 return Step::Stopped;
             }
-            if (!is_current()) {
+            const Recording& recording = count.recordings[list[i].id];
+            if (!is_current() || !hold(count, recording, &holding)) {
                 return Step::Again;
             }
-            const dsd_app_limit_outcome outcome = remove_one(count, count.recordings[list[i].id]);
-            if (outcome != DSD_APP_LIMIT_REMOVED && outcome != DSD_APP_LIMIT_HELD && outcome != DSD_APP_LIMIT_FAILED) {
-                return Step::Again; /* not as it was counted: others may be so too */
+            const dsd_app_limit_outcome outcome = remove_one(recording, count.name(recording));
+            if (outcome == kCountAgain) {
+                return Step::Again;
             }
             m_removed += outcome == DSD_APP_LIMIT_REMOVED ? 1U : 0U;
+            m_passes = m_passes || outcome != DSD_APP_LIMIT_REMOVED;
             dsd_app_recording_limit_note(walk, &list[i], outcome, -1);
         }
         return Step::Through;
     }
 
+    /* It is not as it was counted, and others may be so too. */
+    static constexpr dsd_app_limit_outcome kCountAgain = DSD_APP_LIMIT_CHANGED;
+
     dsd_app_limit_outcome
-    remove_one(const Count& count, const Recording& recording) {
-        const std::string name = count.name(recording);
+    remove_one(const Recording& recording, const std::string& name) {
         const std::string path = path_of(name);
-        /* A session that began since may have taken the folder, and be writing. */
-        std::unique_ptr<const Look> look;
-        if (recording.unfinished) {
-            look.reset(new Look(folder_of(count, recording)));
-            if (!look->ours()) {
-                return DSD_APP_LIMIT_UNREADABLE;
-            }
-        }
         if (dsd_rdio_upload_holds(path.c_str()) != 0) {
             return DSD_APP_LIMIT_HELD;
         }
-        if (!is_in_folders(folder_of(count, recording), recording.file)) {
-            return DSD_APP_LIMIT_NOT_RECORDING;
+        /* Last, so that what a start opens after this is what it finds gone. */
+        std::vector<std::string> playing;
+        if (!ask_sessions(&playing) || playing != m_playing) {
+            return kCountAgain;
         }
-        dsd_file_identity_t now = {};
-        if (dsd_path_file_identity(path.c_str(), &now) != 0) {
-            return errno == ENOENT ? DSD_APP_LIMIT_GONE : DSD_APP_LIMIT_UNREADABLE;
+        dsd_file_mark_t now = {};
+        if (look_at_file(path, recording.file, &now) != Reading::Whole) {
+            return kCountAgain;
         }
-        if (dsd_file_identity_equal(&now, &recording.mark.identity) == 0) {
+        if (dsd_file_mark_same(&now, &recording.mark) == 0) {
             m_left.insert(name); /* somebody works on it: nothing for this pass */
-            return DSD_APP_LIMIT_CHANGED;
+            return kCountAgain;
         }
         if (dsd_remove_file(path.c_str()) == 0) {
             return DSD_APP_LIMIT_REMOVED;
         }
         const int error = errno;
         if (error == ENOENT) {
-            return DSD_APP_LIMIT_GONE;
+            return kCountAgain;
         }
         say_once(&g_said_refused, "a recording over the storage limit cannot be removed", path, error);
         return DSD_APP_LIMIT_FAILED;
@@ -779,15 +838,17 @@ class Pass {
     const std::string m_root;
     const std::string m_own_token;
     dsd_file_object_t m_object = {};
-    /* As they were read for the last count, and what they and the sessions play. */
+    /* As it was read for the last count, and what the sessions played then. */
     Loaded m_library;
-    std::vector<std::string> m_named;
     std::vector<std::string> m_playing;
     /* Files that were not as they were counted. */
     std::set<std::string> m_left;
     std::uint64_t m_counted_at = 0;
     std::uint64_t m_fresh_ns = 0;
     std::size_t m_removed = 0;
+    mutable unsigned m_looked = 0;
+    /* Something stays for a reason that can pass. */
+    bool m_passes = false;
 };
 
 /* The right to apply the limit, for one pass. */
