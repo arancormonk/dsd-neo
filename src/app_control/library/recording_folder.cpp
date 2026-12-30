@@ -39,6 +39,8 @@ struct dsd_app_recording_hold {
     dsd_file_object_t object = {};
     dsd_file_lock* lock = nullptr;
     dsd_app_recording_hold* next = nullptr;
+    /* The lock is had, and not only asked for. Read and written with the mutex of the list held. */
+    bool locked = false;
 };
 
 namespace dsd_library {
@@ -64,21 +66,28 @@ constexpr std::uint64_t kWaitNs = 250000000;
 std::mutex g_holds_mutex;
 dsd_app_recording_hold* g_holds = nullptr;
 
-/* Whether there is one for the folder @p object, with the mutex held. */
-bool
-is_listed(const dsd_file_object_t& object) {
+/* The one for the folder @p object, with the mutex held; NULL for none. */
+const dsd_app_recording_hold*
+listed(const dsd_file_object_t& object) {
     const dsd_app_recording_hold* hold = g_holds;
     while (hold != nullptr && dsd_file_object_same(&hold->object, &object) != 1) {
         hold = hold->next;
     }
-    return hold != nullptr;
+    return hold;
+}
+
+/* Notes whether @p hold has its lock. */
+void
+note_lock(dsd_app_recording_hold* hold, bool locked) {
+    const std::lock_guard<std::mutex> guard(g_holds_mutex);
+    hold->locked = locked;
 }
 
 /* Lists @p hold, unless there is one for its folder. */
 bool
 enter(dsd_app_recording_hold* hold) {
     const std::lock_guard<std::mutex> guard(g_holds_mutex);
-    if (is_listed(hold->object)) {
+    if (listed(hold->object) != nullptr) {
         return false;
     }
     hold->next = g_holds;
@@ -89,6 +98,7 @@ enter(dsd_app_recording_hold* hold) {
 struct GiveBack {
     void
     operator()(dsd_app_recording_hold* hold) const {
+        note_lock(hold, false); /* before another program can have it */
         dsd_file_lock_release(hold->lock);
         {
             const std::lock_guard<std::mutex> guard(g_holds_mutex);
@@ -322,7 +332,8 @@ take(const std::string& folder, const dsd_file_object_t* expected, std::uint64_t
     if (folder.size() >= DSD_APP_RECORDING_PATH_MAX) {
         return failed(ENAMETOOLONG, folder);
     }
-    Hold hold(new dsd_app_recording_hold{folder, {}, nullptr, nullptr});
+    Hold hold(new dsd_app_recording_hold);
+    hold->path = folder;
     const int looked = folder_at(folder, &hold->object);
     if (looked != 0) {
         const bool gone = looked == ENOENT || looked == ENOTDIR || looked == ELOOP;
@@ -347,8 +358,9 @@ take(const std::string& folder, const dsd_file_object_t* expected, std::uint64_t
     if (status != DSD_FILE_LOCK_OK && status != DSD_FILE_LOCK_UNSUPPORTED) {
         return failed(error, path, DSD_APP_RECORDING_LOCK_BROKEN);
     }
-    *out = std::move(hold);
     const bool locked = status == DSD_FILE_LOCK_OK;
+    note_lock(hold.get(), locked);
+    *out = std::move(hold);
     return {locked ? DSD_APP_RECORDING_LOCKED : DSD_APP_RECORDING_UNLOCKED, locked ? 0 : error, folder, false};
 }
 
@@ -661,7 +673,8 @@ dsd_app_recording_folder_held_here(const char* folder) {
         return 0;
     }
     const std::lock_guard<std::mutex> guard(dsd_library::g_holds_mutex);
-    return dsd_library::is_listed(object) ? 1 : 0;
+    const dsd_app_recording_hold* const hold = dsd_library::listed(object);
+    return hold != nullptr && hold->locked ? 1 : 0;
 }
 
 const char*

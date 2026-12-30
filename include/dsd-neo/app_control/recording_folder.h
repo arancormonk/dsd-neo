@@ -70,9 +70,9 @@ int dsd_app_recording_root(char* out, size_t out_size);
  *
  * The first of the owner's folders, in order of name, that nobody holds; each is tried once. Else a new one: the first
  * number whose name is free. Only a name that is taken leads to the next number, and only a folder that is held, or not
- * there any more, to the owner's next: every other failure ends the search. A new folder is removed again then when it is
- * certain that nobody else has it; else it stays, belongs to nobody, and its number is passed over. A root that was made
- * stays, and so does the lock file in a folder that was there.
+ * there any more, to the owner's next: every other failure ends the search. A new folder is removed again then when it
+ * is certain that nobody else has it; else it stays, belongs to nobody, and its number is passed over. A root that was
+ * made stays, and so does the lock file in a folder that was there.
  *
  * A folder counts as the owner's by the uid in its folder.json alone. One whose folder.json is missing, damaged, cannot
  * be read or names somebody else is nobody's: it is left as it is, and its name is taken. A folder whose own name is no
@@ -104,8 +104,9 @@ dsd_app_recording_answer dsd_app_recording_folder(const char* root, const char* 
  */
 dsd_app_recording_answer dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold);
 
-/** @brief Whether this program has a hold of the folder @p folder, which dsd_app_recording_folder_hold() then finds busy
- *  as it does when another program has it. 0 as well for a folder that is not there. */
+/** @brief Whether this program has the lock of the folder @p folder (DSD_APP_RECORDING_LOCKED), so that no other one
+ *  does. dsd_app_recording_folder_hold() finds the folder busy either way. 0 while a start of this program only asks
+ *  for the lock, for a hold without one (DSD_APP_RECORDING_UNLOCKED), and for a folder that is not there. */
 int dsd_app_recording_folder_held_here(const char* folder);
 
 /** @brief The folder, below the root as it was given; as long as the hold. */
