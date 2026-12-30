@@ -1398,6 +1398,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_radioreference_refresh
+  HEADERS_PUBLIC_RUNTIME_RADIOREFERENCE_REFRESH
+  dsd-neo/runtime/radioreference_refresh.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_radioreference_refresh_cxx
+  HEADERS_PUBLIC_RUNTIME_RADIOREFERENCE_REFRESH_CXX
+  dsd-neo/runtime/radioreference_refresh.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_rdio_export
   HEADERS_PUBLIC_RUNTIME_RDIO_EXPORT
   dsd-neo/runtime/rdio_export.h
@@ -9276,8 +9288,33 @@ target_link_libraries(
 )
 add_test(NAME RUNTIME_RR_IMPORT COMMAND dsd-neo_test_runtime_rr_import)
 
-# Every case in the three suites below starts by parsing a captured response, so
-# without expat they would all assert the stub's refusal rather than anything
+# The one refresh rule, on made-up systems, so outside the expat gate as well.
+# Compiles the generators and the rule itself, with their test hooks, for
+# allocations that fail.
+add_executable(
+    dsd-neo_test_runtime_rr_refresh
+    runtime/test_runtime_rr_refresh.c
+    runtime/rr_live_refresh_rules.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_types.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_generate.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_import.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_refresh.c
+)
+target_compile_definitions(
+    dsd-neo_test_runtime_rr_refresh
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_runtime_rr_refresh
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/runtime/radioreference
+)
+target_link_libraries(dsd-neo_test_runtime_rr_refresh PRIVATE dsd-neo_runtime)
+add_test(NAME RUNTIME_RR_REFRESH COMMAND dsd-neo_test_runtime_rr_refresh)
+
+# Every case in the RUNTIME_RR_* suites below starts by parsing a captured response,
+# so without expat they would all assert the stub's refusal rather than anything
 # about RadioReference. The android-shape job builds exactly that configuration
 # on purpose. Register them only where there is a parser, and pin the stub's
 # contract with RUNTIME_RR_NO_EXPAT in the other direction, so the degraded build
@@ -9356,6 +9393,36 @@ if(DSD_HAS_EXPAT)
     )
     add_test(NAME RUNTIME_RR_GENERATE COMMAND dsd-neo_test_runtime_rr_generate)
 
+    # The refresh rule beside the terminal's and the window's of today, on the
+    # recorded systems; every new text goes through the real validators.
+    add_executable(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        runtime/test_runtime_rr_refresh_recorded.c
+        runtime/rr_live_refresh_rules.c
+    )
+    target_include_directories(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/runtime/radioreference
+    )
+    target_compile_definitions(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        PRIVATE "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
+    )
+    target_link_libraries(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        PRIVATE
+            dsd-neo_runtime
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            dsd-neo_test_support
+    )
+    add_test(
+        NAME RUNTIME_RR_REFRESH_RECORDED
+        COMMAND dsd-neo_test_runtime_rr_refresh_recorded
+    )
+
     # The wizard core is compiled directly, never linked: dsd-neo_ui_terminal
     # links ${CURSES_LIBRARIES} PRIVATE, which a static library still propagates
     # as $<LINK_ONLY:>, and the target does not exist at all under
@@ -9400,7 +9467,7 @@ if(DSD_HAS_EXPAT)
 else()
     message(
         STATUS
-        "RUNTIME_RR_SOAP/CLIENT/GENERATE and UI_RR_WIZARD: skipped, expat not available; RUNTIME_RR_NO_EXPAT covers the stub"
+        "RUNTIME_RR_SOAP/CLIENT/GENERATE/REFRESH_RECORDED and UI_RR_WIZARD: skipped, expat not available; RUNTIME_RR_NO_EXPAT covers the stub"
     )
     add_executable(
         dsd-neo_test_runtime_rr_no_expat
