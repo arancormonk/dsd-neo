@@ -32,13 +32,15 @@ namespace dsd_qt {
 namespace {
 bool
 safePath(const QString& path) {
-    return !path.contains(QRegularExpression(QStringLiteral("[,\"\\r\\n]"))) && !path.contains(QChar(0));
+    // No regular expression: one fails on a text with half of a surrogate pair in it, whatever else it holds.
+    static const QString breaking = QStringLiteral(",\"\r\n") + QChar(0);
+    return std::none_of(path.cbegin(), path.cend(), [](QChar c) { return breaking.contains(c); });
 }
 
 bool
 timing(const QVariant& value) {
     bool ok = false;
-    const int ms = value.toString().toInt(&ok);
+    const int ms = whole_text(value).toInt(&ok);
     return ok && (ms == 0 || (ms >= 250 && ms <= 600000));
 }
 
@@ -144,7 +146,7 @@ validateIdentity(const QVariantMap& sys, const QVariantMap& entry, QSet<QString>
     }
     seen.insert(target.type + target.hzText);
     target.id = entry.value("uid").toString();
-    if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]{1,63}$")).match(target.id).hasMatch()
+    if (!QRegularExpression(QStringLiteral("\\A[A-Za-z0-9_-]{1,63}\\z")).match(target.id).hasMatch()
         || ids.contains(target.id)) {
         return QStringLiteral("Entry IDs must be unique letters, digits, underscores or hyphens (1..63).");
     }
@@ -564,6 +566,17 @@ rowLevelText(double level, bool* rounded) {
     return QString::number(db);
 }
 
+/* What a sentence about @p sys begins with: its name, or without one its frequency. */
+QString
+aboutTarget(const QVariantMap& sys) {
+    const QString name = sys.value("name").toString();
+    if (!name.trimmed().isEmpty()) {
+        return name + QStringLiteral(": ");
+    }
+    const QString mhz = sys.value("freqMhz").toString().trimmed();
+    return mhz.isEmpty() ? QString() : mhz + QStringLiteral(" MHz: ");
+}
+
 /* The --squelch value target @p target's row carries (issue #899, B13; see scan_list_targets()), or empty for none. */
 QString
 rowSquelch(const QVariantMap& sys, const Target& target, ScanListTargets& out) {
@@ -591,8 +604,8 @@ rowSquelch(const QVariantMap& sys, const Target& target, ScanListTargets& out) {
     bool rounded = false;
     const QString level = rowLevelText(setting.level, &rounded);
     if (rounded) {
-        out.warnings << sys.value("name").toString()
-                            + QStringLiteral(": the saved squelch level runs as %1 dB in the scan list.").arg(level);
+        out.warnings << aboutTarget(sys)
+                            + QStringLiteral("the saved squelch level runs as %1 dB in the scan list.").arg(level);
     }
     return level;
 }
@@ -624,7 +637,7 @@ appendTarget(const QVariantMap& entry, const QVariantList& systems, const QVaria
         error = validateTuning(entry, sys, target);
     }
     if (!error.isEmpty()) {
-        return sys.value("name").toString() + QStringLiteral(": ") + error;
+        return aboutTarget(sys) + error;
     }
     if (target.widthHz > 0) {
         options << scan_list_width_option_name(analogKindForFlag(target.decode)) << QString::number(target.widthHz);
@@ -635,8 +648,8 @@ appendTarget(const QVariantMap& entry, const QVariantList& systems, const QVaria
     }
     const QString src = sys.value("srcCsvPath").toString();
     if (!src.isEmpty() && src != list.value("srcCsvPath").toString()) {
-        out.warnings << sys.value("name").toString()
-                            + QStringLiteral(": the list's source aliases replace this system's source aliases.");
+        out.warnings << aboutTarget(sys)
+                            + QStringLiteral("the list's source aliases replace this system's source aliases.");
     }
     const auto cells = targetCells(entry, sys, target, options);
     // The parser strips outer CSV quotes but does not unescape doubled

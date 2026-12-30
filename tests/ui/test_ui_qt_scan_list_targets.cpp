@@ -685,6 +685,88 @@ rowSquelch() {
     }
 }
 
+/* A saved setup can have been edited by hand or restored: what would break a row of the file is refused. */
+static void
+test_text_that_breaks_a_row() {
+    QVariantMap entry{{"uid", "entry"}, {"kind", "system"}, {"systemUid", "sys"}, {"enabled", true}};
+    QVariantMap sys{{"uid", "sys"}, {"name", "Site"}, {"decodeFlag", "-ft"}, {"freqMhz", "851.5"}};
+    const auto build = [&]() {
+        return scan_list_targets({{"uid", "list"}, {"sourceType", "usb"}, {"entries", QVariantList{entry}}},
+                                 QVariantList{sys});
+    };
+    check(build().ok);
+    entry["uid"] = "entry\n";
+    check(!build().ok
+          && build().error
+                 == QStringLiteral("Site: Entry IDs must be unique letters, digits, underscores or hyphens (1..63)."));
+    entry["uid"] = "entry";
+
+    const QString pathError = QStringLiteral("CSV paths cannot contain comma, quote, CR or LF.");
+    for (const QChar half : {QChar(0xD800), QChar(0xDC00)}) {
+        for (const char* breaking : {",", "\"", "\r", "\n"}) {
+            const QString path = QStringLiteral("/files/g") + QLatin1String(breaking) + half + QStringLiteral(".csv");
+            sys["groupCsvPath"] = path;
+            check(!build().ok && build().error == QStringLiteral("Site: ") + pathError);
+            check(scan_list_settings_error({{"sourceType", "usb"}, {"srcCsvPath", path}}) == pathError);
+        }
+        sys["groupCsvPath"] = QStringLiteral("/files/g") + half + QStringLiteral(".csv");
+        check(build().ok);
+    }
+}
+
+/* What is said about an entry without a name names it by its frequency, as the warning of the DSP rate does. */
+static void
+test_nameless_entries() {
+    QVariantMap first{{"uid", "a"}, {"kind", "freq"}, {"protocol", "p25"}, {"freqMhz", " 851.5 "}, {"enabled", true}};
+    QVariantMap second = first;
+    second["uid"] = "b";
+    const auto error = [&]() {
+        return scan_list_targets({{"uid", "list"}, {"sourceType", "usb"}, {"entries", QVariantList{first, second}}}, {})
+            .error;
+    };
+    check(error() == QStringLiteral("851.5 MHz: Duplicate target type and frequency."));
+    second["name"] = "  ";
+    check(error() == QStringLiteral("851.5 MHz: Duplicate target type and frequency."));
+    second["name"] = "Second";
+    check(error() == QStringLiteral("Second: Duplicate target type and frequency."));
+    first["freqMhz"] = "";
+    check(error() == QStringLiteral("Enter a valid frequency in MHz."));
+
+    first["freqMhz"] = "851.5";
+    first["srcCsvPath"] = "/files/names.csv";
+    const auto built =
+        scan_list_targets({{"uid", "list"}, {"sourceType", "usb"}, {"entries", QVariantList{first}}}, {});
+    check(built.ok
+          && built.warnings
+                 == QStringList{"851.5 MHz: the list's source aliases replace this system's source aliases."});
+}
+
+/* The editor hands a time over as a floating-point number, whose shortest text can be "6e+05". */
+static void
+test_times_as_floating_point_numbers() {
+    for (const double ms : {100000.0, 300000.0, 600000.0, 250.0}) {
+        const QString text = QString::number(static_cast<int>(ms));
+        const QVariantMap entry{{"uid", "a"},         {"kind", "freq"}, {"protocol", "p25"},
+                                {"freqMhz", "851.5"}, {"dwellMs", ms},  {"holdMs", ms}};
+        const QVariantMap list{{"uid", "list"},
+                               {"sourceType", "usb"},
+                               {"entries", QVariantList{entry}},
+                               {"defaultDwellMs", ms},
+                               {"defaultHoldMs", ms}};
+        const auto built = scan_list_targets(list, {});
+        check(built.ok && built.csv.contains(QStringLiteral(",,%1,%1,").arg(text).toUtf8()));
+        QString error;
+        const QStringList args = session_args_scan_build(list, "851.5", "/targets.csv", SessionArgPrefs(), &error);
+        for (const char* option : {"--trunk-scan-dwell-ms", "--trunk-scan-activity-hold-ms"}) {
+            const qsizetype at = args.indexOf(QLatin1String(option));
+            check(at >= 0 && args.value(at + 1) == text);
+        }
+    }
+    for (const QVariant& ms : {QVariant(300.5), QVariant(600001.0), QVariant(4294967596.0), QVariant("6e+05")}) {
+        check(!scan_list_settings_error({{"sourceType", "usb"}, {"defaultDwellMs", ms}}).isEmpty());
+    }
+}
+
 static void
 expect(const char* what, bool ok) {
     if (!ok) {
@@ -1149,6 +1231,9 @@ main(int argc, char** argv) {
     const auto rawTargets = scan_list_targets(savedList, QVariantList{raw});
     check(!rawTargets.ok && rawTargets.error.contains("Gain must be 0..49 dB"));
     rowSquelch();
+    test_text_that_breaks_a_row();
+    test_nameless_entries();
+    test_times_as_floating_point_numbers();
     test_protocol_catalog();
     test_simplex_digital_targets();
     test_nxdn_row_keys();

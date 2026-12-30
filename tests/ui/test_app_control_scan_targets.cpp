@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <dsd-neo/app_control/session_input.h>
@@ -60,10 +61,12 @@ target(const Text& id, const Text& decode_flag, const Text& freq_mhz) {
 }
 
 ScanTargetsInput
-list_of(const std::vector<ScanEntryInput>& entries) {
+list_of(std::initializer_list<ScanEntryInput> entries) {
     ScanTargetsInput list;
     list.source = u"usb";
-    list.entries = entries;
+    for (const ScanEntryInput& entry : entries) {
+        list.entries.push_back(entry);
+    }
     return list;
 }
 
@@ -166,6 +169,25 @@ test_unnamed_refusals() {
     check(built.refusal.message.id == MessageId::TargetKind && built.warnings.size() == 1 && built.target_hz.empty());
 }
 
+/* One without a name of its own goes by its frequency, and one without either by nothing. */
+void
+test_who_a_note_is_about() {
+    const auto who = [](const Text& name, const Text& mhz) {
+        ScanEntryInput entry = target(u"!", u"-ft", mhz);
+        entry.system.name = name;
+        return dsd_session::build_scan_targets(list_of({entry})).refusal.name;
+    };
+    check(who(u" Site ", u"155.5").text == u" Site ");
+    check(who(u"", u" 155.5 ").text == u"155.5 MHz" && who(u" \t", u"x").text == u"x MHz");
+    check(!who(u"", u" ").present && who(u"Site", u"").present);
+
+    ScanEntryInput warned = target(u"w", u"-fs", u"451");
+    warned.system.name.clear();
+    warned.system.source_csv = u"names.csv";
+    const BuiltScanTargets built = dsd_session::build_scan_targets(list_of({warned}));
+    check(built.warnings.size() == 1 && built.warnings[0].name.text == u"451 MHz");
+}
+
 void
 test_places_and_names() {
     ScanEntryInput entry = target(u"a", u"-fp", u"155.5");
@@ -180,10 +202,10 @@ test_places_and_names() {
     }
     /* Rounded as a product, not digit by digit. */
     check(writes(target(u"a", u"-ft", u"155.8407754999999999"), "a,p25-conventional,155840776,,,,,,,,,,\"Site\","));
-    for (const Text& id : {Text(), Text(u"a b"), Text(64, u'x'), Text(u"a\n\n")}) {
+    for (const Text& id : {Text(), Text(u"a b"), Text(64, u'x'), Text(u"a\n"), Text(u"a\n\n")}) {
         check(refuses(target(id, u"-ft", u"155.5"), MessageId::TargetId));
     }
-    check(writes(target(u"a_-9\n", u"-ft", u"155.5"), "a_-9\n,p25-conventional,155500000,,,,,,,,,,\"Site\","));
+    check(writes(target(u"a_-9", u"-ft", u"155.5"), "a_-9,p25-conventional,155500000,,,,,,,,,,\"Site\","));
 
     const auto pair = [](const ScanEntryInput& first, const ScanEntryInput& second) {
         return dsd_session::build_scan_targets(list_of({first, second})).refusal.message.id;
@@ -205,7 +227,8 @@ test_paths() {
     entry.system.trunking = true;
     entry.system.bandplan_csv = u"b.csv";
     check(refuses(entry, MessageId::TargetBandplan));
-    for (const Text& path : {Text(u"a,b"), Text(u"a\"b"), Text(u"a\nb"), Text(u"a\rb"), Text(u"a\0b", 3)}) {
+    for (const Text& path : {Text(u"a,b"), Text(u"a\"b"), Text(u"a\nb"), Text(u"a\rb"), Text(u"a\0b", 3),
+                             Text({u'a', u',', 0xD800}), Text({0xDC00, u'"'})}) {
         entry = target(u"a", u"-fd", u"155.5");
         /* What a row leaves out has no say. */
         entry.system.key_csv = path;
@@ -410,13 +433,15 @@ test_every_receiver_and_protocol() {
         reversed.insert(0, row);
     }
     for (const char16_t* source : {u"usb", u"airspy", u"rtltcp"}) {
-        ScanTargetsInput list = list_of(entries);
+        ScanTargetsInput list = list_of({});
+        list.entries = entries;
         list.source = source;
         check(dsd_session::build_scan_targets(list).csv == kHead + rows);
         std::reverse(list.entries.begin(), list.entries.end());
         check(dsd_session::build_scan_targets(list).csv == kHead + reversed);
     }
-    ScanTargetsInput file = list_of(entries);
+    ScanTargetsInput file = list_of({});
+    file.entries = std::move(entries);
     file.source = u"file";
     check(dsd_session::build_scan_targets(file).refusal.message.id == MessageId::ScanListSource);
 }
@@ -491,6 +516,7 @@ int
 main() {
     test_whole_list();
     test_unnamed_refusals();
+    test_who_a_note_is_about();
     test_places_and_names();
     test_paths();
     test_keys();

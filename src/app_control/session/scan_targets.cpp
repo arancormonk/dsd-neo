@@ -126,18 +126,26 @@ has_word(const Text& text, const char16_t* word) {
     return std::find(given.begin(), given.end(), word) != given.end();
 }
 
-/* Whether a cell can hold @p path. A comma or the like passes beside half of a surrogate pair, as in the window. */
+/* Whether a cell can hold @p path. */
 bool
 path_fits(const Text& path) {
-    return path.find(u'\0') == Text::npos && (has_lone_surrogate(path) || path.find_first_of(u",\"\r\n") == Text::npos);
+    return path.find(u'\0') == Text::npos && path.find_first_of(u",\"\r\n") == Text::npos;
 }
 
-/* One newline at the end passes, as in the window. */
 bool
 id_fits(const Text& id) {
-    const std::size_t size = !id.empty() && id.back() == u'\n' ? id.size() - 1 : id.size();
-    return size >= 1 && size <= 63
-           && id.find_first_not_of(u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") >= size;
+    return !id.empty() && id.size() <= 63
+           && id.find_first_not_of(u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == Text::npos;
+}
+
+/* Who a note about @p system is about: its name, or without one its frequency. */
+OptionalText
+note_name(const SystemInput& system) {
+    if (!trim(system.name).empty()) {
+        return {true, system.name};
+    }
+    const Text mhz = trim(system.tuner.freq_mhz);
+    return mhz.empty() ? OptionalText() : OptionalText{true, mhz + u" MHz"};
 }
 
 bool
@@ -533,7 +541,7 @@ row_text(const Target& target, const Args& options) {
 void
 write_target(const Target& target, Args* options, Writer* writer) {
     BuiltScanTargets& out = writer->out;
-    const OptionalText name{true, target.system.name};
+    const OptionalText name = note_name(target.system);
     if (target.width_hz > 0) {
         options->emplace_back(width_option(target.protocol->analog_kind));
         options->push_back(number(target.width_hz));
@@ -585,7 +593,7 @@ add_target(const ScanEntryInput& entry, Writer* writer) {
         write_target(target, &options, writer);
     }
     erase_args(&options);
-    return error.id == MessageId::None ? ScanNote{} : ScanNote{std::move(error), {true, entry.system.name}};
+    return error.id == MessageId::None ? ScanNote{} : ScanNote{std::move(error), note_name(entry.system)};
 }
 
 void

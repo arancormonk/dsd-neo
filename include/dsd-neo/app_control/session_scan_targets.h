@@ -27,8 +27,8 @@ namespace dsd_session {
 /** A sentence about a scan list or one of its entries. */
 struct ScanNote {
     Message message;
-    /** The name of the entry it is about, which can be empty; a frontend shows it with ": " before the sentence. Not
-        present for one about the whole list or an entry that names nothing. */
+    /** The name of the entry it is about, or its frequency ("155.5 MHz") when it has none; a frontend shows it with ": "
+        before the sentence. Not present for one about the whole list or an entry that names nothing. */
     OptionalText name;
 };
 
