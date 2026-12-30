@@ -11,10 +11,11 @@
 #ifndef DSD_NEO_SRC_API_API_INTERNAL_H_
 #define DSD_NEO_SRC_API_API_INTERNAL_H_
 
+#include <dsd-neo/core/json.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
-#include "json.h"
 #ifdef DSD_NEO_TEST_HOOKS
 #include <dsd-neo/core/state.h> /* Event_History for the row encoder hooks */
 #endif

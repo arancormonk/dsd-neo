@@ -13,6 +13,7 @@
 #include <assert.h>
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
@@ -24,7 +25,6 @@
 #include <string.h>
 
 #include "api_internal.h"
-#include "json.h"
 
 /*============================================================================
  * Stand-ins for the app-control submit API

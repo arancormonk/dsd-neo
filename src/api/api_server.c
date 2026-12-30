@@ -21,6 +21,7 @@
 
 #include <dsd-neo/api/api.h>
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/atomic_compat.h>
@@ -44,7 +45,6 @@
 #endif
 
 #include "api_internal.h"
-#include "json.h"
 
 /* A peer that has gone away must cost an error return, never a SIGPIPE: Linux takes the flag per send, macOS and the
    BSDs a socket option (set at accept), Windows has no such signal. */

@@ -18,6 +18,7 @@
 #include <dsd-neo/app_control/notification_status.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/json.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/receive_types.h>
@@ -39,7 +40,6 @@
 #include "api_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
-#include "json.h"
 
 /*============================================================================
  * Stand-ins for the server: g_clients clients connected (one unless a test

@@ -8,10 +8,11 @@
  * @brief Response framing shared by the API server's session commands and the command table.
  */
 
+#include <dsd-neo/core/json.h>
+
 #include <stddef.h>
 
 #include "api_internal.h"
-#include "json.h"
 
 void
 dsd_api_response_begin(dsd_json_buf* out, dsd_json_writer* w, const dsd_json_node* id, int ok) {
