@@ -624,8 +624,8 @@ SavedSystemsModel::fillPlaceNames(Row& row, const QVariantMap& previous) const {
     row.place = validPlace(row.place);
 }
 
-/* What filePathsAnswer() reads on other threads: a copy of the rows' file paths, taken on the model's thread at every
-   change of them. */
+/* What filePathsAnswer() reads on other threads: a copy of the files the rows play, taken on the model's thread at every
+   save of them. */
 struct SharedFilePaths {
     std::mutex mutex;
     QStringList paths;
@@ -644,16 +644,8 @@ SavedSystemsModel::SavedSystemsModel(QObject* parent)
     connect(this, &QAbstractItemModel::modelReset, this, dropSiteLabels);
     connect(this, &QAbstractItemModel::layoutChanged, this, dropSiteLabels);
     connect(this, &SavedSystemsModel::sitesChanged, this, dropSiteLabels);
-    // Every change of the rows ends in one of these.
-    connect(this, &QAbstractItemModel::dataChanged, this,
-            [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
-                if (roles.isEmpty() || roles.contains(FilePathRole)) {
-                    shareFilePaths();
-                }
-            });
-    connect(this, &QAbstractItemModel::rowsInserted, this, &SavedSystemsModel::shareFilePaths);
-    connect(this, &QAbstractItemModel::rowsRemoved, this, &SavedSystemsModel::shareFilePaths);
-    connect(this, &QAbstractItemModel::modelReset, this, &SavedSystemsModel::shareFilePaths);
+    // Every other change of the rows is saved, and saveRows() tells of it.
+    connect(this, &QAbstractItemModel::modelReset, this, &SavedSystemsModel::sharePlayedPaths);
     if (const LocalDayWatch* watch = LocalDayWatch::shared()) {
         connect(watch, &LocalDayWatch::dayChanged, this, &SavedSystemsModel::localDayChanged);
     }
@@ -2297,22 +2289,24 @@ SavedSystemsModel::filePaths() const {
     return paths;
 }
 
-void
-SavedSystemsModel::shareFilePaths() {
-    QStringList paths = filePaths();
-    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
-    m_sharedFilePaths->paths = std::move(paths);
-    m_sharedFilePaths->known = m_storeLoaded;
+QStringList
+SavedSystemsModel::playedPaths(const QList<Row>& rows) {
+    QStringList paths;
+    for (const Row& row : rows) {
+        // A system that was switched to a receiver keeps the path of its file, and does not play it.
+        if (row.sourceType == QLatin1String("file") && !row.filePath.isEmpty() && !paths.contains(row.filePath)) {
+            paths.append(row.filePath);
+        }
+    }
+    return paths;
 }
 
 void
-SavedSystemsModel::reserveFilePaths(const QList<Row>& rows) const {
+SavedSystemsModel::sharePlayedPaths() {
+    QStringList paths = playedPaths(m_rows);
     const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
-    for (const Row& row : rows) {
-        if (!row.filePath.isEmpty() && !m_sharedFilePaths->paths.contains(row.filePath)) {
-            m_sharedFilePaths->paths.append(row.filePath);
-        }
-    }
+    m_sharedFilePaths->paths = std::move(paths);
+    m_sharedFilePaths->known = m_storeLoaded;
 }
 
 SavedSystemsModel::FilePathsAnswer
@@ -2464,8 +2458,22 @@ SavedSystemsModel::saveRows(const QList<Row>& rows) const {
     for (const Row& row : rows) {
         array.append(storedForm(row));
     }
-    reserveFilePaths(rows);
-    return json_store_save_array(QLatin1String(kStoreFileName), array);
+    // In the answer before the store names them, so that there is no moment in which only the store does.
+    QStringList played = playedPaths(rows);
+    {
+        const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+        for (const QString& path : std::as_const(played)) {
+            if (!m_sharedFilePaths->paths.contains(path)) {
+                m_sharedFilePaths->paths.append(path);
+            }
+        }
+    }
+    if (!json_store_save_array(QLatin1String(kStoreFileName), array)) {
+        return false; // they stay in it until a save works: this one may have been made all the same
+    }
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    m_sharedFilePaths->paths = std::move(played);
+    return true;
 }
 
 QJsonObject

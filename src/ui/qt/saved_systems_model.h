@@ -175,12 +175,15 @@ class SavedSystemsModel : public QAbstractListModel {
     /** @brief Every non-empty filePath the systems hold (a replay's file), each once. */
     QStringList filePaths() const;
 
-    /** Puts filePaths() in @p paths; false, and nothing put, when it is not known. */
+    /** Puts the files the systems play in @p paths; false, and nothing put, when they are not known. */
     using FilePathsAnswer = std::function<bool(QStringList* paths)>;
     /**
-     * @brief What answers filePaths() as the systems are at each call, on any thread (the recording store asks from its
-     * worker, also while Qt is paused in the background) and past this model's end, with its last rows. It answers false
-     * for as long as storeLoaded() is false: systems this run could not read may name any file.
+     * @brief What answers which files the systems play, as they are at each call, on any thread (the recording store asks
+     * from its worker, also while Qt is paused in the background) and past this model's end, with its last rows.
+     *
+     * Only systems whose source is a file: one that was switched to a receiver keeps its path and does not play it. A path
+     * is in the answer before the store names it, and after a save that failed until one works. The answer is false for as
+     * long as storeLoaded() is: systems this run could not read may name any file.
      */
     FilePathsAnswer filePathsAnswer() const;
 
@@ -658,11 +661,10 @@ class SavedSystemsModel : public QAbstractListModel {
     QString migratedReplay(const QString& uid, const QString& path) const;
     /** After a saved change: release @p path when no row names it any more. */
     void releaseReplayIfUnused(const QString& path);
-    /** Give filePathsAnswer() the rows' file paths as they are now. */
-    void shareFilePaths();
-    /** Add those of @p rows, about to be saved, so that no moment is left in which the store names a file and the answer
-     *  does not. After a save that failed they stay until the next change: it may have been made all the same. */
-    void reserveFilePaths(const QList<Row>& rows) const;
+    /** The files that @p rows play, each once: of those with a file as their source. */
+    static QStringList playedPaths(const QList<Row>& rows);
+    /** Give filePathsAnswer() what the rows play now. saveRows() does so for what it saves. */
+    void sharePlayedPaths();
 
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;

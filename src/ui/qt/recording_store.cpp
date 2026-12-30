@@ -2047,11 +2047,16 @@ RecordingStore::KeptFiles::has(const QString& path) const {
     if (paths.contains(path, kPathCase)) {
         return true;
     }
+    if (objects.isEmpty()) {
+        return false;
+    }
     dsd_file_object_t recording{};
-    return !objects.isEmpty() && dsd_path_object(platform_path(path).constData(), &recording) == 0
-           && std::any_of(objects.cbegin(), objects.cend(), [&recording](const dsd_file_object_t& object) {
-                  return dsd_file_object_same(&object, &recording) == 1;
-              });
+    if (dsd_path_object(platform_path(path).constData(), &recording) != 0) {
+        return errno != ENOENT; // it may be one of them
+    }
+    return std::any_of(objects.cbegin(), objects.cend(), [&recording](const dsd_file_object_t& object) {
+        return dsd_file_object_same(&object, &recording) == 1;
+    });
 }
 
 bool

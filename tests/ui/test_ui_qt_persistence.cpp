@@ -3468,7 +3468,15 @@ test_file_paths_answer() {
         expect("file paths: store unblocked", unblock_systems_store());
         two.insert("filePath", "/data/three.wav");
         two.insert("name", "Two");
-        expect("file paths: the next edit settles it",
+        model.touch(0);
+        expect("file paths: a save that works settles it",
+               ask(answer, &paths) && paths == QStringList{"/data/copy.wav", "/data/three.wav"});
+        two.insert("sourceType", "usb");
+        expect("file paths: a system with a receiver plays no file",
+               model.update(1, two) && model.get(1).value("filePath").toString() == "/data/three.wav"
+                   && ask(answer, &paths) && paths == QStringList{"/data/copy.wav"});
+        two.insert("sourceType", "file");
+        expect("file paths: and does with its file again",
                model.update(1, two) && ask(answer, &paths) && paths.size() == 2);
         expect("file paths: changes nothing", ask(answer, &paths) && paths.size() == 2);
         expect("file paths: removed", model.remove(0));
