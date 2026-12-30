@@ -221,7 +221,8 @@ case_round_trip(void) {
         record.usable = 120;
         record.malformed = 3;
         set_text(record.bundle, sizeof record.bundle, "0f3a-B_1.x");
-        const char* text = text_of(&record);
+        char text[DSD_IMPORT_RECORD_TEXT_MAX];
+        set_text(text, sizeof text, text_of(&record));
         assert(strstr(text, "\nencryption_policy = 1\nname = \xE5\x8C\x97 my = list.txt\nrows = 120 3\n"
                             "bundle = 0f3a-B_1.x\n")
                != NULL);
@@ -402,6 +403,16 @@ case_long_texts(void) {
     assert(strlen(record.name) == 255U);
     dsd_import_record_set_name(&record, "short");
     assert(strcmp(record.name, "short") == 0);
+    /* Blanks at the ends are gone before it is cut, and those that the cut leaves there too. */
+    char wide[600];
+    DSD_SNPRINTF(wide, sizeof wide, "%255s\t Metro  ", "");
+    dsd_import_record_set_name(&record, wide);
+    assert(strcmp(record.name, "Metro") == 0);
+    DSD_SNPRINTF(wide, sizeof wide, "Metro%300sWest", "");
+    dsd_import_record_set_name(&record, wide);
+    assert(strcmp(record.name, "Metro") == 0);
+    dsd_import_record_set_name(&record, " \n ");
+    assert(record.name[0] == '\0');
 }
 
 static void
@@ -424,6 +435,10 @@ case_not_understood(void) {
         "kind = group\nencryption_policy =\n",
         "kind = group\nbundle = ../x\n",
         "kind = group\nbundle = b1\nsid = 7\n",
+        "kind = group\nbundle = b1.\n",
+        "kind = group\nbundle = b1.RR\n",
+        "kind = group\nbundle = nul\n",
+        "kind = group\nbundle = COM1.x\n",
         "kind = group\nbundle = a/b\n",
         "kind = group\nbundle = .x\n",
         "kind = group\nbundle = a b\n",
@@ -491,7 +506,7 @@ case_long_lines(void) {
     assert(read_bytes(text, 200U, &got) == -1);
     DSD_MEMSET(text, '\n', sizeof text);
     DSD_MEMCPY(text, "kind = group\n", 13U);
-    assert(read_bytes(text, 200000U, &got) == 0 && read_bytes(text, sizeof text, &got) == -1);
+    assert(read_bytes(text, 262144U, &got) == 0 && read_bytes(text, 262145U, &got) == -1);
 }
 
 static void
@@ -515,12 +530,15 @@ case_rows(void) {
         assert(!got.counted || (got.usable == k_rows[i].usable && got.malformed == k_rows[i].malformed));
         assert((strstr(text_of(&got), "\nrows = ") != NULL) == k_rows[i].counted);
     }
+    /* The last one counts, damaged or not. */
+    assert(!record_of("kind = group\nrows = 120 3\nrows = damaged\n").counted);
+    assert(record_of("kind = group\nrows = damaged\nrows = 120 3\n").counted);
 }
 
 /* What the writer refuses: it would be lost, or not be understood afterwards. */
 static void
 case_not_written(void) {
-    for (int i = 0; i <= 10; i++) {
+    for (int i = 0; i <= 13; i++) {
         dsd_import_record record = record_of("kind = chan\nsid = 7\nsite_ids = 1\nrows = 1 0\n");
         char out[DSD_IMPORT_RECORD_TEXT_MAX] = "x";
         switch (i) {
@@ -537,7 +555,14 @@ case_not_written(void) {
                 set_text(record.bundle, sizeof record.bundle, "b/1");
                 break;
             case 9: record.sites_left_out = 1; break;
-            default: record.rr.imported_at = -1; break;
+            case 10: record.rr.imported_at = -1; break;
+            case 11:
+                record.rr.sid = 0;
+                set_text(record.bundle, sizeof record.bundle, "b1.rr");
+                break;
+            default: /* it would not be read again, or without the recipe */
+                record.rr.recipe = (dsd_rr_recipe){.present = 1, .protocol = DSD_RR_PROTO_P25, .tune_hz = 12 - i};
+                break;
         }
         const int rc = dsd_import_record_text(&record, out, sizeof out);
         assert(rc == (i == 0 ? 0 : -1) && (out[0] == '\0') == (i != 0));
@@ -574,12 +599,11 @@ static const struct {
 
 int
 main(int argc, char** argv) {
-    static const char* const k_files[] = {"record", "before", "a.csv.rr", NULL};
     for (size_t i = 0; argc == 2 && i < sizeof k_cases / sizeof k_cases[0]; i++) {
         if (strcmp(argv[1], k_cases[i].name) == 0) {
             assert(dsd_test_mkdtemp(g_dir, sizeof g_dir, "dsd_neo_import_record") != NULL);
             k_cases[i].run();
-            assert(dsd_test_remove_temp_dir(g_dir, k_files) == 0);
+            assert(dsd_remove_tree(g_dir) == 0);
             return 0;
         }
     }

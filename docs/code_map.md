@@ -8280,6 +8280,8 @@ suite runs under this compiler.
     fit is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
     about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*` (against a copy of the former writer and reader,
     `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`, `HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD[_CXX]`.
+    `include/dsd-neo/runtime/import_name.h` has the rules for names that the record, `import_change.c` and
+    `import_naming.c` share: a bundle's `<id>`, the endings no import can have, and the names of devices.
     The frontend-agnostic import policy — system classification, the import-plan builder, tune-frequency
     selection, Hz-to-MHz text, the baked-key rule and the output filename stem — lives in
     `radioreference/rr_import.c` behind `include/dsd-neo/runtime/radioreference_import.h` and compiles with

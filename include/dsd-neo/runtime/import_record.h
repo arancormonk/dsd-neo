@@ -21,7 +21,7 @@
  *     name               what the user called the file, only when that is not the name it has
  *     rows               "120 3": the usable and the malformed rows it had when it was imported
  *     bundle             the folder in imports/bundles that belongs to it; 1 to 63 ASCII letters, digits, "-", "_" and
- *                        ".", no "." in front; not with a system id
+ *                        ".", no "." in front or at the end, nor ".rr" there, nor a device's name; not with a system id
  *
  * A key that this program does not know, from a newer one, is counted and not kept: a record that is written anew has
  * only the keys above. It can be about the bytes that are being replaced, and would then say something wrong. So a new
@@ -69,7 +69,7 @@ typedef struct {
  * A text that is too long is cut between two letters. A kind and a list of ids are never cut.
  * @return 0; -1 with @p out zero-filled when it is not understood: it cannot be read, has no kind or one that only a
  *         newer program knows, a key without a value it can have, a bundle and a system id, or more than 256 KiB. Only
- *         "rows" may be anything: it         is taken as not there then.
+ *         "rows" may be anything: it is taken as not there then.
  */
 int dsd_import_record_read_stream(FILE* fp, dsd_import_record* out);
 
@@ -78,8 +78,8 @@ int dsd_import_record_read_stream(FILE* fp, dsd_import_record* out);
  *
  * An rr.imported_at of 0 becomes the time it is now.
  * @return 0; -1 with "" when it does not fit in @p out_size, or cannot be written: no known kind, a number below 0, a
- *         bundle that no folder can have or beside a system id, or a RadioReference channel map whose sites were left
- *         out.
+ *         recipe without a frequency, a bundle that no folder can have or beside a system id, or a RadioReference
+ *         channel map whose sites were left out.
  */
 int dsd_import_record_text(const dsd_import_record* record, char* out, size_t out_size);
 

@@ -18,6 +18,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/import_name.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
@@ -111,12 +112,12 @@ rr_add_provenance(rr_text* text, const dsd_rr_provenance* p, int no_sites) {
     }
 }
 
-/* Whether @p id names a bundle's folder as this program makes them. */
+/* Whether @p id is a name that import_change.c takes for a bundle's folder, and every system for a folder. */
 static int
 record_bundle_fits(const char* id) {
-    static const char k_of[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
     const size_t len = strlen(id);
-    return len > 0U && len < sizeof(((dsd_import_record*)0)->bundle) && id[0] != '.' && strspn(id, k_of) == len;
+    return len > 0U && len < sizeof(((dsd_import_record*)0)->bundle) && dsd_import_id_length(id) == len
+           && !dsd_import_name_has_bad_end(id) && !dsd_import_name_is_device(id);
 }
 
 static int
@@ -136,6 +137,7 @@ record_can_be_written(const dsd_import_record* record) {
     const dsd_rr_provenance* rr = &record->rr;
     const int from_rr = rr->sid > 0;
     return record_kind_known(rr->kind) && rr->sid >= 0 && rr->imported_at >= 0 && record->policy >= 0
+           && !(rr->recipe.present && rr->recipe.tune_hz <= 0)
            && !(from_rr && record->sites_left_out && strcmp(rr->kind, "chan") == 0)
            && (!record->counted || (record->usable >= 0 && record->malformed >= 0))
            && (record->bundle[0] == '\0' || (!from_rr && record_bundle_fits(record->bundle)));
@@ -272,7 +274,7 @@ rr_trim(char* s) {
 /* What a record is read into, with what only dsd_import_record_read_stream() asks. */
 typedef struct {
     dsd_import_record record;
-    size_t limit;  /* the most bytes that are read; more is an error */
+    size_t limit;  /* so many bytes are too many */
     int has_sites; /* there is a "site_ids" */
     int damaged;   /* a key that the readers before it did not know has no value that can be used */
 } rr_reading;
@@ -329,6 +331,7 @@ rr_provenance_assign_text(rr_reading* in, const char* key, const char* value) {
 static void
 record_assign_rows(dsd_import_record* record, char* value) {
     char* second = strchr(value, ' ');
+    record->counted = 0;
     if (second != NULL) {
         *second++ = '\0';
         record->counted = dsd_parse_int_strict(value, 10, 0, INT_MAX, &record->usable) == 0
@@ -501,7 +504,7 @@ dsd_import_record_read_stream(FILE* fp, dsd_import_record* out) {
     rr_reading in;
     DSD_MEMSET(&in, 0, sizeof in);
     DSD_MEMSET(out, 0, sizeof *out);
-    in.limit = RECORD_BYTES_MAX;
+    in.limit = RECORD_BYTES_MAX + 1U;
     if (rr_provenance_parse(fp, &in) != 0 || in.damaged || !record_kind_known(in.record.rr.kind)
         || (in.record.rr.sid > 0 && in.record.bundle[0] != '\0')) {
         return -1;
@@ -525,9 +528,22 @@ dsd_import_record_set_sites(dsd_import_record* record, const char* site_ids) {
     return fits || strcmp(record->rr.kind, "chan") != 0 ? 0 : -1;
 }
 
+/* A blank, or a control character, which is written as one. */
+static int
+rr_is_blank(char c) {
+    return ((unsigned char)c > 0U && (unsigned char)c <= 0x20U) || c == 0x7F;
+}
+
 void
 dsd_import_record_set_name(dsd_import_record* record, const char* name) {
+    while (rr_is_blank(*name)) {
+        name++;
+    }
     rr_copy_text(record->name, sizeof record->name, name);
+    size_t len = strlen(record->name);
+    while (len > 0U && rr_is_blank(record->name[len - 1U])) {
+        record->name[--len] = '\0';
+    }
 }
 
 int
