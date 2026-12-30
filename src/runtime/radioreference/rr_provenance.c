@@ -16,6 +16,7 @@
 
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/utf16.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/import_name.h>
@@ -131,14 +132,19 @@ record_kind_known(const char* kind) {
     return i < sizeof k_kinds / sizeof k_kinds[0];
 }
 
+/* Whether @p recipe, if there is one, would be read again as it is. */
+static int
+record_recipe_fits(const dsd_rr_recipe* recipe) {
+    return !recipe->present || (recipe->tune_hz > 0 && dsd_rr_protocol_token(recipe->protocol) != NULL);
+}
+
 /* Whether @p record can be written without a loss that nobody would see. */
 static int
 record_can_be_written(const dsd_import_record* record) {
     const dsd_rr_provenance* rr = &record->rr;
     const int from_rr = rr->sid > 0;
     return record_kind_known(rr->kind) && rr->sid >= 0 && rr->imported_at >= 0 && record->policy >= 0
-           && !(rr->recipe.present && rr->recipe.tune_hz <= 0)
-           && !(from_rr && record->sites_left_out && strcmp(rr->kind, "chan") == 0)
+           && record_recipe_fits(&rr->recipe) && !(from_rr && record->sites_left_out && strcmp(rr->kind, "chan") == 0)
            && (!record->counted || (record->usable >= 0 && record->malformed >= 0))
            && (record->bundle[0] == '\0' || (!from_rr && record_bundle_fits(record->bundle)));
 }
@@ -201,7 +207,8 @@ rr_provenance_emit(FILE* fp, const dsd_rr_provenance* p) {
     return fclose(fp) == 0 ? 0 : -1;
 }
 
-/* Remove the temp file @p tmp: 0 once nothing is there. A removal can work and be reported as failed (a network folder). */
+/* Remove the temp file @p tmp: 0 once nothing is there. A removal can work and be reported as failed (a network
+   folder). */
 static int
 rr_temp_remove(const char* tmp) {
     return (dsd_remove_file(tmp) == 0 || dsd_path_exists_nofollow(tmp) == 0) ? 0 : -1;
@@ -276,22 +283,16 @@ typedef struct {
     dsd_import_record record;
     size_t limit;  /* so many bytes are too many */
     int has_sites; /* there is a "site_ids" */
+    int cut;       /* the line that is being read is not whole */
     int damaged;   /* a key that the readers before it did not know has no value that can be used */
 } rr_reading;
 
-/* Copies @p value to @p out[@p size], cut in front of the letter that does not fit whole. */
+/* Copies @p value to @p out[@p size]. One that is too long is cut in front of the first letter that does not fit whole,
+   or of what is no UTF-8. */
 static void
 rr_copy_text(char* out, size_t size, const char* value) {
-    size_t len = strlen(value);
-    if (len >= size) {
-        len = size - 1U;
-        size_t start = len;
-        while (start > 0U && len - start < 3U && ((unsigned char)value[start] & 0xC0U) == 0x80U) {
-            start--;
-        }
-        /* Bytes that are no UTF-8 are cut where the room ends. */
-        len = ((unsigned char)value[start] & 0xC0U) == 0x80U ? len : start;
-    }
+    const size_t whole = strlen(value);
+    const size_t len = whole < size ? whole : dsd_utf8_whole_prefix_len(value, whole, size - 1U);
     DSD_MEMCPY(out, value, len);
     out[len] = '\0';
 }
@@ -313,7 +314,8 @@ rr_provenance_assign_text(rr_reading* in, const char* key, const char* value) {
     }
     if (strcmp(key, "site_ids") == 0) {
         in->has_sites = 1;
-        (void)dsd_import_record_set_sites(&in->record, value);
+        (void)dsd_import_record_set_sites(&in->record, in->cut ? "" : value);
+        in->record.sites_left_out |= in->cut;
         return 1;
     }
     if (strcmp(key, "system_name") == 0) {
@@ -441,18 +443,19 @@ rr_provenance_parse_line(rr_reading* in, char* line) {
     return rr_provenance_assign(in, key, value);
 }
 
-/* Reads a line without its end to @p line, 1; 0 when there is none. One that does not fit, or has a NUL in it, gets a
-   '?' where that is: no number, no list of ids and no name of a bundle has one, so that the rest is not missed in
-   silence. */
+/* Reads a line without its end to @p line, 1; 0 when there is none. One that does not fit, or has a NUL in it, is cut
+   and gets a '?' where that is: no number and no name of a bundle has one, so the rest is not missed in silence. */
 static int
-rr_read_line(FILE* fp, size_t* limit, char* line, size_t size) {
+rr_read_line(FILE* fp, rr_reading* in, char* line, size_t size) {
     size_t len = 0;
+    in->cut = 0;
     int c = EOF;
-    while (*limit > 0U && (c = fgetc(fp)) != EOF) {
-        --*limit;
+    while (in->limit > 0U && (c = fgetc(fp)) != EOF) {
+        in->limit--;
         if (c == '\n') {
             break;
         }
+        in->cut |= c == '\0' || len + 1U >= size;
         if (len + 1U < size) {
             line[len++] = (char)(c == '\0' ? '?' : c);
         } else {
@@ -473,7 +476,7 @@ rr_provenance_parse(FILE* fp, rr_reading* in) {
        Set before the loop so a file with no protocol line finalises to
        UNSUPPORTED / present == 0. */
     out->recipe.protocol = DSD_RR_PROTO_UNSUPPORTED;
-    while (rr_read_line(fp, &in->limit, line, sizeof line)) {
+    while (rr_read_line(fp, in, line, sizeof line)) {
         if (rr_provenance_parse_line(in, line) != 0) {
             return -1;
         }

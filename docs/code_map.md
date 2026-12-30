@@ -8272,14 +8272,16 @@ suite runs under this compiler.
     nothing is left it returns 0 with no text. Every caller passes the system's protocol;
     the terminal wizard's group cache copies the writer's warnings into the plan even when there is no text, and
     a refresh (terminal and Qt) that would leave a talkgroup list empty keeps the stored file and says why.
-    `include/dsd-neo/runtime/import_record.h` (`dsd_import_record`, in `radioreference/rr_provenance.c` with the sidecar
-    below) is the record of an import of any kind: the keys of that sidecar plus `encryption_policy`, `name`, `rows`,
-    `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key is the sidecar byte
-    for byte, and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. **Nothing calls the new
-    reader and writer yet.** A kind or a list of site ids that is too long reads as none, never cut; a line that does not
-    fit is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
-    about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*` (against a copy of the former writer and reader,
-    `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`, `HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD[_CXX]`.
+    `include/dsd-neo/runtime/import_record.h` (`dsd_import_record`, in `radioreference/rr_provenance.c` with the
+    sidecar below) is the record of an import of any kind: the keys of that sidecar plus `encryption_policy`, `name`,
+    `rows`, `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key has the
+    text of the sidecar, byte for byte (which has CR LF on Windows, where this always has LF; both readers take both),
+    and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. **Nothing calls the new reader
+    and writer yet.** A kind or a list of site ids that is too long reads as none, never cut; a line that does not fit
+    is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
+    about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*` (against a copy of the former writer and
+    reader, `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`,
+    `HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD[_CXX]`.
     `include/dsd-neo/runtime/import_name.h` has the rules for names that the record, `import_change.c` and
     `import_naming.c` share: a bundle's `<id>`, the endings no import can have, and the names of devices.
     The frontend-agnostic import policy — system classification, the import-plan builder, tune-frequency

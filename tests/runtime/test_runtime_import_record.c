@@ -397,10 +397,19 @@ case_long_texts(void) {
     dsd_import_record record;
     char bytes[300];
     DSD_MEMSET(&record, 0, sizeof record);
-    DSD_MEMSET(bytes, 0x80, sizeof bytes); /* no UTF-8: as many as fit */
+    DSD_MEMSET(bytes, 0x80, sizeof bytes); /* no UTF-8 */
     bytes[299] = '\0';
     dsd_import_record_set_name(&record, bytes);
+    assert(record.name[0] == '\0');
+    DSD_MEMSET(bytes, 'a', 255U);
+    dsd_import_record_set_name(&record, bytes);
     assert(strlen(record.name) == 255U);
+    bytes[100] = '\x80';
+    dsd_import_record_set_name(&record, bytes);
+    assert(strlen(record.name) == 100U);
+    bytes[200] = '\0'; /* one that fits is taken as it is */
+    dsd_import_record_set_name(&record, bytes);
+    assert(strcmp(record.name, bytes) == 0);
     dsd_import_record_set_name(&record, "short");
     assert(strcmp(record.name, "short") == 0);
     /* Blanks at the ends are gone before it is cut, and those that the cut leaves there too. */
@@ -497,9 +506,18 @@ case_long_lines(void) {
     DSD_MEMCPY(text + 3990, "9\n", 3U);
     assert(read_text(text, &got) == -1 && read_today(text, strlen(text), &today) == -1);
 
+    /* A list that was cut with its line is not one, though what is left would fit. */
+    char list[8192];
+    for (int chan = 0; chan < 2; chan++) {
+        ids(342, "", list, sizeof list);
+        DSD_SNPRINTF(text, sizeof text, "kind = %s\nsid = 7\nsite_ids = %40s%s\n", chan ? "chan" : "group", "", list);
+        assert(read_text(text, &got) == 0 && got.sites_left_out && got.rr.site_ids[0] == '\0');
+        assert(read_today(text, strlen(text), &today) == 0 && today.site_ids[0] == '\0');
+    }
+
     /* A NUL ends no value: a list would pass for a shorter one. */
     static const char k_nul[] = "kind = chan\nsid = 7\nsite_ids = 1,2\0,3\nsystem_name = after\n";
-    assert(read_bytes(k_nul, sizeof k_nul - 1U, &got) == 0 && !dsd_rr_site_ids_complete(got.rr.site_ids, NULL)
+    assert(read_bytes(k_nul, sizeof k_nul - 1U, &got) == 0 && got.rr.site_ids[0] == '\0' && got.sites_left_out
            && strcmp(got.rr.system_name, "after") == 0);
     /* What a power cut makes of a file, and one that is far too long for a record. */
     DSD_MEMSET(text, 0, sizeof text);
@@ -538,7 +556,7 @@ case_rows(void) {
 /* What the writer refuses: it would be lost, or not be understood afterwards. */
 static void
 case_not_written(void) {
-    for (int i = 0; i <= 13; i++) {
+    for (int i = 0; i <= 14; i++) {
         dsd_import_record record = record_of("kind = chan\nsid = 7\nsite_ids = 1\nrows = 1 0\n");
         char out[DSD_IMPORT_RECORD_TEXT_MAX] = "x";
         switch (i) {
@@ -559,6 +577,10 @@ case_not_written(void) {
             case 11:
                 record.rr.sid = 0;
                 set_text(record.bundle, sizeof record.bundle, "b1.rr");
+                break;
+            case 14:
+                record.rr.recipe =
+                    (dsd_rr_recipe){.present = 1, .protocol = DSD_RR_PROTO_UNSUPPORTED, .tune_hz = 851000000};
                 break;
             default: /* it would not be read again, or without the recipe */
                 record.rr.recipe = (dsd_rr_recipe){.present = 1, .protocol = DSD_RR_PROTO_P25, .tune_hz = 12 - i};

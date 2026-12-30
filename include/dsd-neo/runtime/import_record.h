@@ -8,9 +8,10 @@
  * @brief The record beside an imported file, "<file>.rr": what the file is, where it came from, and how to use it.
  *
  * It is the text that dsd_rr_provenance_write() has always written for a generated RadioReference file, one "key =
- * value" in a line, with a few keys more that a file of any kind can have. A record that needs none of those is written
- * byte for byte as dsd_rr_provenance_write() writes it, and dsd_rr_provenance_read(), so an older program too, reads
- * what it knows of one that has them.
+ * value" in a line, with a few keys more that a file of any kind can have. A record that needs none of those has the
+ * same text, byte for byte. Only on Windows the files differ: dsd_rr_provenance_write() ends its lines with CR LF
+ * there, and this text always has LF. Both readers take both, and dsd_rr_provenance_read(), so an older program too,
+ * reads what it knows of a record that has more.
  *
  *     kind               group, chan, iden (P25 band plan), src (radio IDs), keysDec, keysHex, vertex (Vertex
  *                        keystreams), tgkeys (DMR talkgroup key map) or targets (scan targets)
@@ -78,8 +79,8 @@ int dsd_import_record_read_stream(FILE* fp, dsd_import_record* out);
  *
  * An rr.imported_at of 0 becomes the time it is now.
  * @return 0; -1 with "" when it does not fit in @p out_size, or cannot be written: no known kind, a number below 0, a
- *         recipe without a frequency, a bundle that no folder can have or beside a system id, or a RadioReference
- *         channel map whose sites were left out.
+ *         recipe without a frequency or a known protocol, a bundle that no folder can have or beside a system id, or a
+ *         RadioReference channel map whose sites were left out.
  */
 int dsd_import_record_text(const dsd_import_record* record, char* out, size_t out_size);
 
