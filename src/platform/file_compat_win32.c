@@ -1651,7 +1651,8 @@ dsd_dir_is_wanted(int is_folder, int is_link, const char* name, int folders) {
 // @return 0 to keep walking, non-zero when the callback asked to stop.
 static int
 dsd_dir_report_entry(const struct _finddata_t* data, const dsd_dir_wanted* wanted) {
-    return dsd_dir_is_wanted((data->attrib & _A_SUBDIR) != 0, 0, data->name, wanted->folders)
+    return dsd_dir_is_wanted((data->attrib & _A_SUBDIR) != 0, (data->attrib & FILE_ATTRIBUTE_REPARSE_POINT) != 0,
+                             data->name, wanted->folders)
                ? wanted->cb(data->name, wanted->user)
                : 0;
 }

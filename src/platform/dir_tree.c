@@ -66,6 +66,13 @@ tree_remove_folder(const char* name, void* user) {
 int
 dsd_remove_tree(const char* path) {
     tree_walk walk;
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    const int there = dsd_path_type_nofollow(path, &type);
+    if (there != 1 || type != DSD_PATH_TYPE_DIR) {
+        /* Never through a link: what is in the folder it leads to is not this one's. */
+        errno = there == 0 ? ENOENT : there == 1 ? ENOTDIR : errno;
+        return -1;
+    }
     do {
         /* Again until nothing is left: a file system may skip a name when others go while it lists them. */
         walk = (tree_walk){.dir = path, .done = 0U, .error = 0};

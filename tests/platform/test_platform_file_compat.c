@@ -1723,6 +1723,9 @@ expect_trees(void) {
     ok = ok && symlink("../../dsd_neo_tree_other", "dsd_neo_tree/b/link") == 0;
     ok = ok && dsd_remove_tree(root) == -1 && file_text_is("dsd_neo_tree_other/file", "3");
     ok = unlink("dsd_neo_tree/b/link") == 0 && ok;
+    ok = ok && symlink("dsd_neo_tree_other", "dsd_neo_tree_link") == 0;
+    ok = ok && dsd_remove_tree("dsd_neo_tree_link") == -1 && errno == ENOTDIR;
+    ok = unlink("dsd_neo_tree_link") == 0 && file_text_is("dsd_neo_tree_other/file", "3") && ok;
     ok = dsd_remove_tree("dsd_neo_tree_other") == 0 && ok;
 #endif
     ok = dsd_remove_tree(root) == 0 && ok;

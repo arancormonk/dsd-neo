@@ -30,8 +30,8 @@
  *
  * - Changing a file: dsd_managed_claim(), then the mutex, the change, the mutex, dsd_file_lock_release(). A claim is
  *   never asked for with the mutex held, so nobody waits for another program behind it. None is granted for library.lock
- *   and what lies in library.sessions or imports/.staging, which the programs keep themselves. An append needs no claim: the list appended
- *   to is on this program's lease, so no other program replaces it.
+ *   and what lies in library.sessions or imports/.staging, which the programs keep themselves. An append needs no
+ *   claim: the list appended to is on this program's lease, so no other program replaces it.
  * - Using a file: the session's thread calls dsd_managed_use() before it opens one. The file is on the lease then, or
  *   must not be opened. Files stay on it until the session ends.
  * - The thread that decodes never waits here: while dsd_managed_session_running() is on, everything asked on the
@@ -206,8 +206,8 @@ int dsd_managed_session_dir(char* out, size_t out_size);
  * @brief A new private folder for one change of the imports, on their disk, @p out.
  *
  * The caller removes it. After a program that was stopped it goes with all that is in it, unless it has a
- * DSD_MANAGED_STAGING_KEEP, when a program that has a slot starts and no other one runs. So the caller has a slot from before this
- * until it is through (dsd_managed_take_slot()).
+ * DSD_MANAGED_STAGING_KEEP, when a program that has a slot starts and no other one runs. So the caller has a slot from
+ * before this until it is through (dsd_managed_take_slot()).
  * @return 0, or -1 with errno when it could not be made, or there is no slot (dsd_managed_refusal(), errno EBUSY).
  */
 int dsd_managed_staging_dir(char* out, size_t out_size);
