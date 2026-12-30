@@ -10961,7 +10961,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     in full, the rest by checksums that `DSD_NEO_TEST_PRINT_ANSWERS=1` prints the answers of.
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
   terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
-  `<config dir>/library`. Without Qt and the engine. Nothing uses it yet, and the window still reads its files itself.
+  `<config dir>/library`. Without Qt and the engine. Of all this the window uses `use_profile()`; it still reads and
+  writes its files itself.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
@@ -11038,12 +11039,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     where Qt differs are in `check_known_differences()` of the test.
   - `stored_profile.cpp`: `use_profile()` puts what the decoder takes of a saved decryption profile into the
     `SystemInput` of a start, a scan entry or a running session, or refuses it: missing, to be saved again, or a key
-    file that cannot be read, asked in that order. It is `DecryptionProfilesModel::configuration()` with what its
-    callers do with the answer, so a change of either belongs here too. A profile is used by its compiled form alone,
-    which the window makes when it saves or loads one; only a direct key is read from the record, as it was typed. A
-    field that the compiled form leaves out stays as the system had it. `LiveProfile` has what
-    `CommandBridge::applyDecryptionProfile()` asks beyond that, and leaves the refusal of a vendor's keystream to its
-    caller. `is_readable_file()` is the default answer about a file; a test gives its own.
+    file that cannot be read, asked in that order. `DecryptionProfilesModel::configuration()` asks it for the window: it
+    hands over the record as JSON and gives what came of it by the names of a saved system's fields, without those that
+    the compiled form leaves out, and the refusal as a translated sentence. A record the library cannot read at all is
+    one to be saved again. A profile is used by its compiled form alone, which the window makes when it saves or loads one; only a direct key is read from the record, as it was typed. A
+    field that the compiled form leaves out stays as the system had it, and one that is no key is not read. `LiveProfile`
+    has what `CommandBridge::applyDecryptionProfile()` asks beyond that, and leaves the refusal of a vendor's keystream
+    to its caller. `is_readable_file()` is the default answer about a file; a test gives its own.
   - `record_compare.cpp`: `differing_fields()` compares what the readers make of two whole records, `settle()` makes an
     edited record ready to be saved. Trap: fields hang on each other (a key's kind stored as 0, the site's fields
     without a site, a position's halves, a list's file and its entries, radio settings under another mode). Where an
@@ -11057,9 +11059,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     is `Damaged`, without rows.
   - Tests: `APP_CONTROL_STORED_RECORD` (fixed examples, no Qt), `UI_QT_STORED_RECORD` (the same JSON text through the
     window's models and through the library: fields, builder input, arguments, which fields differ in two records, what
-    an edit saves, the file byte for byte), `UI_QT_STORED_PROFILE` (a stored profile through `DecryptionProfilesModel`
-    and through `use_profile()`: the start's arguments, the scan entry, the payload that `CommandBridge` submits, each
-    refusal), `HEADERS_PUBLIC_APP_CONTROL_{STORED_RECORD,LIBRARY}_CXX`.
+    an edit saves, the file byte for byte), `UI_QT_STORED_PROFILE` (a stored profile through `DecryptionProfilesModel`:
+    the start's arguments, the scan entry, the payload that `CommandBridge` submits and each refusal, held to known
+    answers as in `UI_QT_SCAN_TARGETS_KNOWN`), `HEADERS_PUBLIC_APP_CONTROL_{STORED_RECORD,LIBRARY}_CXX`.
     `APP_CONTROL_LIBRARY_*`: two real programs on one library, one case per process. The test compiles the library's files
     with `DSD_NEO_TEST_HOOKS`, whose `step_hook_for_test()` is called before each step of a change and can fail it, end
     the program there or let the other program act; a new step of a save goes through `do_step()`.
@@ -28401,7 +28403,7 @@ Qt Quick frontend (`src/ui/qt`):
     set), with `readPortable()`/`replacePortable()`; a new key must be classed there. `DecryptionProfilesModel` compiles at load
     any row without a compiled form, which every restored row is, and persists once; a row that cannot compile is kept,
     and `configuration()` refuses it ("Open this decryption profile and save it again."). So does a compiled row whose
-    `runtimeRef` or compiled `decryptionProfileRef` is no reference (`usableCompiled()`, `validReference()`: all of its
+    `runtimeRef` or compiled `decryptionProfileRef` is no reference (`use_profile()`, `validReference()`: all of its
     UTF-8 bytes, no U+0000, `dsd_key_profile_ref_valid()`; issue #1037 B4, rule Q): it is kept as stored, never
     recompiled at load, until a user save gives it a fresh `runtimeRef`; `compileLoadedRows()` does not compile a
     definition-only row whose `runtimeRef` is no reference, `""` included (only one without the field gets a fresh one). The profile
@@ -28461,8 +28463,9 @@ Qt Quick frontend (`src/ui/qt`):
 - Decryption profile key material (`decryption_profiles_model.{h,cpp}`, `session_args.h`):
   - One hex contract: `session_args_key_hex_normalize()` drops every `QChar::isSpace()` character, `-` and `:` and a
     leading `0x`/`0X`, for the hex direct types (`session_args_key_type_hex()`: hex, rc4, m17Scrambler, m17Aes) and the
-    managed hex formats only. `session_args_key_value_normalize()` is the per-type form every argv and live-apply path
-    uses (decimal types trimmed). Vendor grammars keep their own (`vendorHexNormalize()`: ASCII whitespace and `0x`).
+    managed hex formats only. `dsd_session::key_value_normalize()` is the per-type form every argv, scan row
+    and profile uses (decimal types trimmed), and `session_args_key_value_normalize()` the same with Qt's types and case
+    mapping for the keys typed into a running session (`CommandBridge`). Vendor grammars keep their own (`vendorHexNormalize()`: ASCII whitespace and `0x`).
     `configuration()` returns a direct profile's value normalised, the stored row keeps what was typed, so
     `CommandBridge::applyDecryptionProfile()` never submits a grouped key past the 72-byte command field.
   - `session_args_key_protocol_error()` is the profile protocol's direct-key rule (P25 hex never 10 digits, NXDN hex

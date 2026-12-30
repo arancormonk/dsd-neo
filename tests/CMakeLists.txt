@@ -6606,6 +6606,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_decryption_profiles
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             Qt6::Qml
@@ -8156,6 +8157,7 @@ if(DSD_ENABLE_QT_UI)
         target_link_libraries(
             dsd-neo_test_ui_qt_qml
             PRIVATE
+                dsd-neo_library
                 dsd-neo_test_qt_session_rules
                 Qt6::Gui
                 Qt6::Qml
@@ -33149,8 +33151,8 @@ if(DSD_ENABLE_QT_UI)
             "UI_QT_DISPLAY_SCALE not registered: Qt6 GuiPrivate (XKB development files on Linux) or Quick not found"
         )
     endif()
-    # What a stored decryption profile gives a start, a scan entry and a running session: the library's against the
-    # window's, from the same JSON text. The bridge's request goes to the test instead of the command queue.
+    # What a stored decryption profile gives a start, a scan entry and a running session, by known answers. The bridge's
+    # request goes to the test instead of the command queue.
     add_executable(
         dsd-neo_test_ui_qt_stored_profile
         ui/test_ui_qt_stored_profile.cpp
@@ -33260,6 +33262,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_controller
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
@@ -34625,6 +34628,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_scan_start_known
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}

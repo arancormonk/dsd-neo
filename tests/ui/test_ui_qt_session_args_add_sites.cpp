@@ -62,7 +62,7 @@ const char* const kSecret = "0A1B2C3D4E";
 class Profiles : public dsd_qt::DecryptionProfileProvider {
   public:
     QVariantMap
-    configuration(const QString& uid, QString* error) const override {
+    configuration(const QString& uid, QString* error, dsd_library::LiveProfile* /*live*/) const override {
         if (error != nullptr) {
             error->clear();
         }

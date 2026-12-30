@@ -1635,7 +1635,7 @@ test_nothing_is_null(void) {
 class Profiles : public dsd_qt::DecryptionProfileProvider {
   public:
     QVariantMap
-    configuration(const QString& uid, QString* error) const override {
+    configuration(const QString& uid, QString* error, dsd_library::LiveProfile* /*live*/) const override {
         if (uid == QLatin1String("other protocol")) {
             return {{"decryptionProtocol", "ysf"}};
         }
