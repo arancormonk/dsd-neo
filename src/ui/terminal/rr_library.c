@@ -206,7 +206,8 @@ rr_library_fold(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* p
 
 int
 rr_library_add(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov) {
-    static const dsd_app_import_marks unseen;
+    dsd_app_import_marks unseen;
+    DSD_MEMSET(&unseen, 0, sizeof unseen);
     return (lib == NULL || csv_path == NULL || prov == NULL) ? -1 : rr_library_fold(lib, csv_path, prov, &unseen);
 }
 
