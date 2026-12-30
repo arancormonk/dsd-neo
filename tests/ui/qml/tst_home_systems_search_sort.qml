@@ -470,7 +470,8 @@ Item {
             testContext.lapseLocationFix();
             search("a");
             compare(titles(), ["Far", "Near"], "the cards fall back to names");
-            compare(item("systemsLocationText").text, "Nearest needs your location");
+            // The rebuild finds the fix gone, and its locationChanged is queued behind it.
+            tryCompare(item("systemsLocationText"), "text", "Nearest needs your location");
             compare(line.detail, "Showing names until a location arrives");
             compare(item("systemsLocationButton").text, "Use my location");
 
@@ -1414,7 +1415,8 @@ Item {
                 reading.forceActiveFocus();
                 verify(reading.activeFocus);
                 var clear = item("systemsNoMatchClear");
-                mouseClick(clear, clear.width / 2, clear.height / 2);
+                tap(clear);
+                compare(savedSystemCards.query, "", "Clear search took the click");
                 settle();
                 verify(!item("systemsNoMatch").enabled, "the panel is held, disabled");
                 tryVerify(function () { return appBack.activeFocus; }, 1000, "the keyboard goes to the Back owner");
