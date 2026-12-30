@@ -2522,8 +2522,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     redirect failure, two threads; also under `tsan-debug`), `RUNTIME_LOG_TAP`, `RUNTIME_UNICODE_PUT_SCALAR`,
     `UI_NCURSES_INIT`, `RUNTIME_BOOTSTRAP_INTERACTIVE`, `RUNTIME_BOOTSTRAP_AUDIO`, `CORE_CSV_IMPORT`,
     `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`, `P25_P1_TDU`, `IO_UDP_BIND`.
-  - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
-    platform in `file_compat_posix.c` and `file_compat_win32.c`
+  - Directory listing: `dsd_dir_list()` (files) and `dsd_dir_list_folders()` (folders, no links to them) in
+    `include/dsd-neo/platform/file_compat.h`, implemented once per platform in `file_compat_posix.c` and
+    `file_compat_win32.c`. On POSIX an entry whose path is 1024 bytes or longer is left out without a word.
   - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
     `dsd_strtod_c()`, `dsd_format_double_c()` (`"%.*g"`, 1..40 digits) and `dsd_format_fixed_c()` (`"%.*f"`, 0..17
     decimals), with snprintf's return on every platform, read and write with a `.` whatever LC_NUMERIC a host set (Qt
@@ -6867,6 +6868,8 @@ suite runs under this compiler.
     first error message for a caller that runs a parser and wants its reason (#832: the import worker's `format`
     detail), as formatted in UTF-8 even when the terminal output falls back to ASCII; other threads are never captured.
     Test: `RUNTIME_LOG`.
+  - The desktop window's data folder without Qt (`user_data_dir.h/.c`, `dsd_user_data_dir()`): see App-Control,
+    Recording folders. Test: `RUNTIME_USER_DATA_DIR`.
   - Frontend-neutral Signal search records, rational range validation, the aggregate
     configuration check engine and frontends share (`dsd_signal_search_validate_config()`)
     and conservative DC/edge-safe capture planning (`signal_search.h/.c`). `signal_search_hooks.h/.c`
@@ -8274,6 +8277,45 @@ suite runs under this compiler.
     or without curl and expat, so the no-expat configuration still builds it. `radioreference/rr_provenance.c`
     reads and writes the plain-text `<file>.rr` sidecars that make a generated CSV refreshable. Both
     frontends consume that header, so the Qt model and the terminal wizard cannot drift apart.
+    The one refresh rule (`radioreference/rr_refresh.c`, `include/dsd-neo/runtime/radioreference_refresh.h`; nothing
+    calls it yet, the two frontends still have rules of their own): `dsd_rr_refresh_build()` takes a fetched system and
+    any number of records, as they were read before the fetch, and answers each in its place: a new text and record, or
+    why the file stays, with its record and listening policy unchanged. A talkgroup list needs no site; a channel map
+    looks up every recorded site id, leaves out and counts what is gone, and stays when all are gone, one is listed
+    twice, or the ids are incomplete. All three listening policies are carried through; a record's one bit alone reads
+    as 2 or 3, and one outside 1 to 3 keeps a talkgroup list as it is. `dsd_rr_refresh_record_refusal()` is the part to
+    ask before anything is fetched. The rule opens no file: whether a file or a record changed meanwhile, and whether a
+    new text loads, is the caller's to check. A caller that makes a record from something other than a `.rr` file also
+    refuses first a row whose kind and type differ, and a site list with a NUL in it, as the window does today
+    (`refreshProvenanceRefusal()`, `site_ids_complete()` in `radio_reference_model.cpp`): a record cannot show either.
+    The answers (`DSD_RR_REFRESH_*`), the sentence the frontends have for each today, and where it is
+    (`rr_wizard_core.c`, `radio_reference_model.cpp`):
+    - `NO_ORIGIN`: "This file does not record which system it came from. Import it again to refresh it."
+      (`k_msg_no_provenance`, `refreshProvenanceRefusal()`).
+    - `IDS_INCOMPLETE`: "This channel map includes a site RadioReference gives no id, so it cannot be refreshed."
+      (`rr_refresh_provenance_refusal()`, `refreshProvenanceRefusal()`).
+    - `OTHER_SYSTEM`: none; both frontends fetch the system the record names.
+    - `SYSTEM_UNKNOWN`: "RadioReference did not say what kind of system this is now, so the stored copy was kept."
+      (`refreshGroupText()` only).
+    - `SITES_GONE`: "RadioReference no longer lists the site this file was built from." (`rr_refresh_complete()`,
+      `refreshChanText()`).
+    - `SITE_SHARED`: "RadioReference now lists more than one site with this file's id, so it was not refreshed." (the
+      same two).
+    - `NONE_LISTED`: "RadioReference has no data for this file any more." (the same two, and `refreshGroupText()`).
+    - `NO_USABLE_ID`: "None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored copy was
+      kept." (`rr_refresh_complete()`, `refreshGroupText()`).
+    - `NOT_MADE`: "The refreshed data could not be turned into a file." (`rr_refresh_complete()`, `refreshChanText()`,
+      `refreshGroupText()`).
+    - `NO_MEMORY`: "Out of memory." (`k_msg_out_of_memory` in the terminal); a refresh says the one for `NOT_MADE`.
+
+    The generators tell too little memory from a refusal only inside the module (`rr_generate_group_text()`,
+    `rr_generate_chan_text()` in `rr_internal.h`); the public ones answer -1 to both. `dsd_rr_import_plan_build()` fails
+    with -1 when either file could not be generated for want of memory, so a file missing from a built plan means that
+    there is nothing to put in it. These allocations go through `rr_calloc()` and `rr_realloc()` (`rr_types.c`), which
+    `rr_test_alloc_fail_after()` has fail in a test that compiles these files with `DSD_NEO_TEST_HOOKS`. Tests:
+    `RUNTIME_RR_REFRESH` (made-up systems, every answer, the bounds, each allocation of the rule and of a plan failing,
+    the differences between the two rules of today) and `RUNTIME_RR_REFRESH_RECORDED` (the recorded systems, byte for
+    byte beside both rules, which `tests/runtime/rr_live_refresh_rules.c` restates, each new text loaded).
   - Map tile fetch (issue #800; `include/dsd-neo/runtime/tile_fetch.h`, `src/runtime/tile_fetch.c`): one blocking
     HTTPS GET of one map tile per `dsd_tile_fetch()` call, for the Qt map's tile worker, which owns the thread, the
     cache and the backoff (UI, Qt, "Map"). The header names no curl or Qt type, includes only `<stddef.h>` and declares
@@ -11117,6 +11159,53 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `APP_CONTROL_LIBRARY_*`: two real programs on one library, one case per process. The test compiles the library's files
     with `DSD_NEO_TEST_HOOKS`, whose `step_hook_for_test()` is called before each step of a change and can fail it, end
     the program there or let the other program act; a new step of a save goes through `do_step()`.
+- Recording folders: `include/dsd-neo/app_control/recording_folder.h` (C),
+  `src/app_control/library/recording_folder.cpp` in `dsd-neo_library`. The folder a session records into, for that
+  session alone, for the terminal. Nothing uses it yet; the window has its own rule in `RecordingStore::beginSession()`,
+  without a lock.
+  - Where: `dsd_app_recording_root()`, "Call recordings" in the window's data folder, which `dsd_user_data_dir()`
+    (`include/dsd-neo/runtime/user_data_dir.h`) finds without Qt: XDG_DATA_HOME or HOME on Linux, the account's home on
+    macOS, the roaming application data as the system says on Windows. The two names in it are those
+    `apps/dsd-gui/main.cpp` sets; `UI_QT_RECORDING_FOLDER` reads them there and compares with `QStandardPaths`.
+  - `dsd_app_recording_folder()` tries the owner's folders in order of name (UTF-16, as the window's), each once, then
+    makes one with the first number that is free. Lock first, then `folder.json`: whoever finds that finds the folder
+    held. The folder it gives has just taken a file (`folder.json` is staged each time and put in place if that works
+    when the name in it is an old one), so a read-only or a full disk is told at the start. Every failure but a taken
+    name, or a folder that is held or gone, ends the search with its own answer.
+  - A folder is the thing on the disk, not its name (`dsd_file_object_t`): it is looked at before it is locked, and its
+    name has to lead to it still after the lock was taken, before `folder.json` is put in place and after that. What was
+    made for a start that got nothing is taken back by `NewFolder` when it is certain that it is that folder and that
+    nobody else has its lock. In doubt it stays, belongs to nobody, and its number is passed over.
+  - `recordings.lock` in the folder is the hold between programs (`<dsd-neo/platform/file_lock.h>`). A list of this
+    program's holds, by what they are on the disk, is the hold within it: without locks (`DSD_APP_RECORDING_UNLOCKED`)
+    that is all there is, and a second program is given the same folder and journal, as before. Trap: a child made by
+    `fork()` alone has that list too.
+  - A hold belongs to one start. The start hands the pointer to the session that was accepted; whoever has it gives it
+    back:
+
+    | Way out of a start | Who gives the folder back |
+    |---|---|
+    | No folder: any answer without a hold | nobody; there is nothing to give back |
+    | Refused after it got the folder, given up, or superseded by a later start | the start |
+    | Accepted, but its session gets no thread | the start, or the session object if the hold went there first |
+    | The session ends | the session, when the engine is through with its clean-up, the last uploads included |
+    | The program is killed | the system (Windows promises no time for it) |
+
+  - `dsd_app_recording_folder_hold()` holds one folder that is there with one try: for whoever looks at its unfinished
+    recordings, rewrites its journal, or waits for it to become free. Without locks it gives no hold.
+  - What a killed program leaves: with `folder.json` a folder that the next start takes; without, for the moment between
+    making the folder and `folder.json`, an empty folder that is nobody's and whose number is skipped.
+  - To the store of the window, of this version and older ones, `recordings.lock` is a file no journal names: not
+    listed, not counted, not removed (`RecordingStore::listFolder()` takes only `TEMP_...` names for unfinished
+    recordings). They do not ask for the lock either.
+  - Which of several free folders of one owner comes first can differ from the window for names with accents on macOS.
+  - HOME or XDG_DATA_HOME with ".." behind a link, or not valid UTF-8, can name another folder than Qt's.
+  - `folder.json` is read by the strict grammar of the library (see above), so one edited by hand can be the owner's for
+    the window and nobody's here.
+  - Tests: `APP_CONTROL_RECORDING_FOLDER_*` (two real programs, one case per process; locks, new folders and the steps
+    of writing `folder.json` go through the test), `RUNTIME_USER_DATA_DIR`, `UI_QT_RECORDING_FOLDER` (names, folders and
+    `folder.json` both ways with the window's store, and the lock file in a folder it lists, compacts and empties),
+    `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`,
   `src/app_control/library/CMakeLists.txt`
 
@@ -29364,7 +29453,8 @@ Additional includes of interest:
   `<dsd-neo/runtime/trunk_scan_hooks.h>`, `<dsd-neo/runtime/trunk_tuning_hooks.h>`,
   `<dsd-neo/runtime/channel_scan_hooks.h>`, `<dsd-neo/runtime/tuner_owner.h>`, `<dsd-neo/runtime/control_pump.h>`,
   `<dsd-neo/runtime/radioreference.h>`, `<dsd-neo/runtime/radioreference_generate.h>`,
-  `<dsd-neo/runtime/radioreference_import.h>`, `<dsd-neo/runtime/rigctl_passband.h>`
+  `<dsd-neo/runtime/radioreference_import.h>`, `<dsd-neo/runtime/radioreference_refresh.h>`,
+  `<dsd-neo/runtime/rigctl_passband.h>`
 - IO: `<dsd-neo/io/rtl_stream_c.h>`, `<dsd-neo/io/rtl_stream.h>`, `<dsd-neo/io/rtl_device.h>`,
   `<dsd-neo/io/rtl_demod_config.h>`, `<dsd-neo/io/rtl_metrics.h>`, `<dsd-neo/io/control.h>`,
   `<dsd-neo/io/rigctl_client.h>`, `<dsd-neo/io/m17_udp.h>`, `<dsd-neo/io/udp_audio.h>`,

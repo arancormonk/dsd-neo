@@ -664,6 +664,9 @@ typedef int (*dsd_dir_list_cb)(const char* name, void* user);
  */
 int dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user);
 
+/** @brief dsd_dir_list() for the folders in @p dir, without "." and ".." and without links to folders. */
+int dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user);
+
 /** @brief dsd_dir_list() with every name in @p dir but "." and "..", whatever it is of: nothing is left out in silence.
  * On Windows a name without a UTF-8 form is an error in a folder that is named in UTF-8 (EILSEQ). */
 int dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user);

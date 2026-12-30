@@ -44,6 +44,7 @@ target_sources(
         input_failure.c
         number_text.c
         path_policy.c
+        user_data_dir.c
         frame_sync_hooks.c
         trunk_scan_hooks.c
         trunk_tuning_hooks.c
@@ -59,6 +60,7 @@ target_sources(
         radioreference/rr_generate.c
         radioreference/rr_import.c
         radioreference/rr_provenance.c
+        radioreference/rr_refresh.c
         rdio_export.c
         p25_optional_hooks.c
         rigctl_query_hooks.c
@@ -230,7 +232,8 @@ target_link_libraries(dsd-neo_runtime PRIVATE dsd-neo_io_iq)
 # The CLI value pass checks vendor keys with the crypto grammar (vendor_key_grammar.c, libc only).
 target_link_libraries(dsd-neo_runtime PRIVATE dsd-neo_crypto)
 if(WIN32)
-    target_link_libraries(dsd-neo_runtime PRIVATE gdi32)
+    # shell32, ole32 and uuid: the user's data folder (user_data_dir.c)
+    target_link_libraries(dsd-neo_runtime PRIVATE gdi32 shell32 ole32 uuid)
 endif()
 
 target_link_libraries(dsd-neo_runtime PRIVATE dsd-neo_warnings)

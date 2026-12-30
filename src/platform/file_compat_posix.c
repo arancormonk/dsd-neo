@@ -887,6 +887,17 @@ dsd_dir_entry_is_any(const char* dir, const char* name) {
     return strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
 }
 
+static int
+dsd_dir_entry_is_folder(const char* dir, const char* name) {
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return 0;
+    }
+    char path[1024];
+    const int n = DSD_SNPRINTF(path, sizeof path, "%s/%s", dir, name);
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    return n > 0 && (size_t)n < sizeof path && dsd_path_type_nofollow(path, &type) == 1 && type == DSD_PATH_TYPE_DIR;
+}
+
 /* The entries of @p dir that @p wanted says yes to. */
 static int
 dsd_dir_walk(const char* dir, int (*wanted)(const char* dir, const char* name), dsd_dir_list_cb cb, void* user) {
@@ -937,6 +948,11 @@ dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
 int
 dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
     return dsd_dir_walk(dir, dsd_dir_entry_is_any, cb, user);
+}
+
+int
+dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user) {
+    return dsd_dir_walk(dir, dsd_dir_entry_is_folder, cb, user);
 }
 
 ssize_t

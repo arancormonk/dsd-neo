@@ -1647,16 +1647,23 @@ dsd_resolve_existing_local_file(const char* requested, char* out, size_t out_siz
     return fclose(fp);
 }
 
+typedef enum { DSD_DIR_FILES, DSD_DIR_FOLDERS, DSD_DIR_ALL } dsd_dir_what;
+
 // What a walk of a folder reports, and to whom.
 typedef struct {
-    int all; // every name but "." and ".."; else the files alone
+    dsd_dir_what what;
     dsd_dir_list_cb cb;
     void* user;
 } dsd_dir_wanted;
 
+// Whether an entry is to be reported: no link to a folder is a folder, and "." and ".." are nothing.
 static int
-dsd_dir_is_wanted(const dsd_dir_wanted* wanted, int is_folder, const char* name) {
-    return wanted->all ? strcmp(name, ".") != 0 && strcmp(name, "..") != 0 : !is_folder;
+dsd_dir_is_wanted(const dsd_dir_wanted* wanted, int is_folder, int is_link, const char* name) {
+    if (wanted->what == DSD_DIR_FILES) {
+        return !is_folder;
+    }
+    return strcmp(name, ".") != 0 && strcmp(name, "..") != 0
+           && (wanted->what == DSD_DIR_ALL || (is_folder && !is_link));
 }
 
 // Split out of dsd_dir_list() to keep it under the CCN ceiling tools/lizard.sh
@@ -1666,8 +1673,11 @@ dsd_dir_is_wanted(const dsd_dir_wanted* wanted, int is_folder, const char* name)
 // @return 0 to keep walking, non-zero when the callback asked to stop.
 static int
 dsd_dir_report_entry(const struct _finddata_t* data, const dsd_dir_wanted* wanted) {
-    return dsd_dir_is_wanted(wanted, (data->attrib & _A_SUBDIR) != 0, data->name) ? wanted->cb(data->name, wanted->user)
-                                                                                  : 0;
+    // _A_SUBDIR also covers "." and "..".
+    return dsd_dir_is_wanted(wanted, (data->attrib & _A_SUBDIR) != 0,
+                             (data->attrib & FILE_ATTRIBUTE_REPARSE_POINT) != 0, data->name)
+               ? wanted->cb(data->name, wanted->user)
+               : 0;
 }
 
 // The wide walk's entry, reported by its UTF-8 name. A name with no UTF-8 form
@@ -1679,11 +1689,12 @@ dsd_dir_report_wide_entry(const WIN32_FIND_DATAW* data, const dsd_dir_wanted* wa
     char name[MAX_PATH * 3];
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data->cFileName, -1, name, (int)sizeof name, NULL, NULL)
         <= 0) {
-        return wanted->all ? -1 : 0;
+        return wanted->what == DSD_DIR_ALL ? -1 : 0;
     }
     // FILE_ATTRIBUTE_DIRECTORY also covers "." and "..".
-    const int is_folder = (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    return dsd_dir_is_wanted(wanted, is_folder, name) && wanted->cb(name, wanted->user) != 0;
+    return dsd_dir_is_wanted(wanted, (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+                             (data->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0, name)
+           && wanted->cb(name, wanted->user) != 0;
 }
 
 wchar_t*
@@ -1835,15 +1846,21 @@ dsd_dir_walk(const char* dir, const dsd_dir_wanted* wanted) {
 // cppcheck-suppress-begin funcArgNamesDifferentUnnamed
 int
 dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
-    const dsd_dir_wanted files = {.all = 0, .cb = cb, .user = user};
+    const dsd_dir_wanted files = {.what = DSD_DIR_FILES, .cb = cb, .user = user};
     return dsd_dir_walk(dir, &files);
 }
 
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
 
 int
+dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user) {
+    const dsd_dir_wanted folders = {.what = DSD_DIR_FOLDERS, .cb = cb, .user = user};
+    return dsd_dir_walk(dir, &folders);
+}
+
+int
 dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
-    const dsd_dir_wanted all = {.all = 1, .cb = cb, .user = user};
+    const dsd_dir_wanted all = {.what = DSD_DIR_ALL, .cb = cb, .user = user};
     return dsd_dir_walk(dir, &all);
 }
 

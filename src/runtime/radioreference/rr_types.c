@@ -28,6 +28,39 @@ dsd_rr_available(void) {
 #endif
 }
 
+#ifdef DSD_NEO_TEST_HOOKS
+static long rr_alloc_fail_after = -1;
+
+void
+rr_test_alloc_fail_after(long successful) {
+    rr_alloc_fail_after = successful;
+}
+#endif
+
+/* Nonzero when a test wants this allocation to fail. */
+static int
+rr_alloc_refused(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (rr_alloc_fail_after == 0) {
+        return 1;
+    }
+    if (rr_alloc_fail_after > 0) {
+        rr_alloc_fail_after--;
+    }
+#endif
+    return 0;
+}
+
+void*
+rr_calloc(size_t count, size_t size) {
+    return rr_alloc_refused() ? NULL : calloc(count, size);
+}
+
+void*
+rr_realloc(void* old, size_t size) {
+    return rr_alloc_refused() ? NULL : realloc(old, size);
+}
+
 int
 rr_array_reserve(void** items, size_t* cap, size_t needed, size_t elem_size) {
     if (items == NULL || cap == NULL || elem_size == 0U) {
@@ -232,7 +265,7 @@ dsd_rr_warning_list_add(dsd_rr_warning_list* list, const char* text) {
         return -1;
     }
 
-    dsd_rr_warning* grown = (dsd_rr_warning*)realloc(list->items, (list->count + 1U) * sizeof(*grown));
+    dsd_rr_warning* grown = (dsd_rr_warning*)rr_realloc(list->items, (list->count + 1U) * sizeof(*grown));
     if (grown == NULL) {
         return -1;
     }

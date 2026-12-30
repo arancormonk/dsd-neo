@@ -1398,6 +1398,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_radioreference_refresh
+  HEADERS_PUBLIC_RUNTIME_RADIOREFERENCE_REFRESH
+  dsd-neo/runtime/radioreference_refresh.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_radioreference_refresh_cxx
+  HEADERS_PUBLIC_RUNTIME_RADIOREFERENCE_REFRESH_CXX
+  dsd-neo/runtime/radioreference_refresh.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_rdio_export
   HEADERS_PUBLIC_RUNTIME_RDIO_EXPORT
   dsd-neo/runtime/rdio_export.h
@@ -1862,6 +1874,30 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_stored_record_cxx
   HEADERS_PUBLIC_APP_CONTROL_STORED_RECORD_CXX
   dsd-neo/app_control/stored_record.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_recording_folder
+  HEADERS_PUBLIC_APP_CONTROL_RECORDING_FOLDER
+  dsd-neo/app_control/recording_folder.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_recording_folder_cxx
+  HEADERS_PUBLIC_APP_CONTROL_RECORDING_FOLDER_CXX
+  dsd-neo/app_control/recording_folder.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_user_data_dir
+  HEADERS_PUBLIC_RUNTIME_USER_DATA_DIR
+  dsd-neo/runtime/user_data_dir.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_user_data_dir_cxx
+  HEADERS_PUBLIC_RUNTIME_USER_DATA_DIR_CXX
+  dsd-neo/runtime/user_data_dir.h
   CXX
 )
 # The library they are kept in. C++ only.
@@ -5330,6 +5366,74 @@ foreach(
     )
     set_tests_properties(
         APP_CONTROL_IMPORT_CHANGE_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# The folder a session records into, between starts of one program and between two real programs. Compiles
+# recording_folder.cpp and library_files.cpp with the locks, new folders and each step of writing folder.json going
+# through the test.
+add_executable(
+    dsd-neo_test_app_control_recording_folder
+    ui/test_app_control_recording_folder.cpp
+    ui/recording_folder_host.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_folder.cpp
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_recording_folder
+    PRIVATE
+        DSD_NEO_TEST_HOOKS
+        dsd_file_lock_take=test_lock_take
+        dsd_mkdir=test_mkdir
+)
+target_include_directories(
+    dsd-neo_test_app_control_recording_folder
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app_control/library
+        ${PROJECT_SOURCE_DIR}/src/app_control/session
+)
+target_link_libraries(
+    dsd-neo_test_app_control_recording_folder
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_core
+        dsd-neo_runtime
+        dsd-neo_platform
+        dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        names
+        order
+        many
+        attempts
+        threads
+        other_program
+        given_back
+        killed
+        killed_making
+        at_once
+        in_between
+        no_locks
+        failures
+        markers
+        links
+        moved
+        taken_back
+        texts
+        arguments
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME APP_CONTROL_RECORDING_FOLDER_${_case_upper}
+        COMMAND dsd-neo_test_app_control_recording_folder ${_case}
+    )
+    set_tests_properties(
+        APP_CONTROL_RECORDING_FOLDER_${_case_upper}
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()
@@ -9027,6 +9131,17 @@ target_link_libraries(
 )
 add_test(NAME RUNTIME_PATH_POLICY COMMAND dsd-neo_test_runtime_path_policy)
 
+# The desktop window's data folder without Qt. UI_QT_RECORDING_FOLDER compares it with Qt's own answer.
+add_executable(
+    dsd-neo_test_runtime_user_data_dir
+    runtime/test_runtime_user_data_dir.c
+)
+target_link_libraries(
+    dsd-neo_test_runtime_user_data_dir
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
+add_test(NAME RUNTIME_USER_DATA_DIR COMMAND dsd-neo_test_runtime_user_data_dir)
+
 add_executable(
     dsd-neo_test_runtime_rdio_export
     runtime/test_runtime_rdio_export.c
@@ -9391,8 +9506,33 @@ target_link_libraries(
 )
 add_test(NAME RUNTIME_RR_IMPORT COMMAND dsd-neo_test_runtime_rr_import)
 
-# Every case in the three suites below starts by parsing a captured response, so
-# without expat they would all assert the stub's refusal rather than anything
+# The one refresh rule, on made-up systems, so outside the expat gate as well.
+# Compiles the generators and the rule itself, with their test hooks, for
+# allocations that fail.
+add_executable(
+    dsd-neo_test_runtime_rr_refresh
+    runtime/test_runtime_rr_refresh.c
+    runtime/rr_live_refresh_rules.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_types.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_generate.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_import.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/radioreference/rr_refresh.c
+)
+target_compile_definitions(
+    dsd-neo_test_runtime_rr_refresh
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_runtime_rr_refresh
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/runtime/radioreference
+)
+target_link_libraries(dsd-neo_test_runtime_rr_refresh PRIVATE dsd-neo_runtime)
+add_test(NAME RUNTIME_RR_REFRESH COMMAND dsd-neo_test_runtime_rr_refresh)
+
+# Every case in the RUNTIME_RR_* suites below starts by parsing a captured response,
+# so without expat they would all assert the stub's refusal rather than anything
 # about RadioReference. The android-shape job builds exactly that configuration
 # on purpose. Register them only where there is a parser, and pin the stub's
 # contract with RUNTIME_RR_NO_EXPAT in the other direction, so the degraded build
@@ -9471,6 +9611,36 @@ if(DSD_HAS_EXPAT)
     )
     add_test(NAME RUNTIME_RR_GENERATE COMMAND dsd-neo_test_runtime_rr_generate)
 
+    # The refresh rule beside the terminal's and the window's of today, on the
+    # recorded systems; every new text goes through the real validators.
+    add_executable(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        runtime/test_runtime_rr_refresh_recorded.c
+        runtime/rr_live_refresh_rules.c
+    )
+    target_include_directories(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/runtime/radioreference
+    )
+    target_compile_definitions(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        PRIVATE "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
+    )
+    target_link_libraries(
+        dsd-neo_test_runtime_rr_refresh_recorded
+        PRIVATE
+            dsd-neo_runtime
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            dsd-neo_test_support
+    )
+    add_test(
+        NAME RUNTIME_RR_REFRESH_RECORDED
+        COMMAND dsd-neo_test_runtime_rr_refresh_recorded
+    )
+
     # The wizard core is compiled directly, never linked: dsd-neo_ui_terminal
     # links ${CURSES_LIBRARIES} PRIVATE, which a static library still propagates
     # as $<LINK_ONLY:>, and the target does not exist at all under
@@ -9515,7 +9685,7 @@ if(DSD_HAS_EXPAT)
 else()
     message(
         STATUS
-        "RUNTIME_RR_SOAP/CLIENT/GENERATE and UI_RR_WIZARD: skipped, expat not available; RUNTIME_RR_NO_EXPAT covers the stub"
+        "RUNTIME_RR_SOAP/CLIENT/GENERATE/REFRESH_RECORDED and UI_RR_WIZARD: skipped, expat not available; RUNTIME_RR_NO_EXPAT covers the stub"
     )
     add_executable(
         dsd-neo_test_runtime_rr_no_expat
@@ -33518,6 +33688,54 @@ if(DSD_ENABLE_QT_UI)
 endif()
 
 if(DSD_ENABLE_QT_UI)
+    # The data folder and the recording folders of programs without Qt (user_data_dir.h, recording_folder.h) against
+    # Qt's own answer and the window's recording store.
+    add_executable(
+        dsd-neo_test_ui_qt_recording_folder
+        ui/test_ui_qt_recording_folder.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_recording_folder
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_recording_folder
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Core
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_recording_folder
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_HOOKS
+            DSD_TEST_GUI_MAIN="${PROJECT_SOURCE_DIR}/apps/dsd-gui/main.cpp"
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_recording_folder
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(
+        NAME UI_QT_RECORDING_FOLDER
+        COMMAND dsd-neo_test_ui_qt_recording_folder
+    )
+    set_tests_properties(
+        UI_QT_RECORDING_FOLDER
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
     # Issue #800: the map's tile cache (RFC 9111 private-cache rules, the disk LRU and the decoded-image bound) and its
     # tile worker (generations, no prefetch, the backoff, https-only templates, the teardown during a stalled
     # transfer), through a fake transport: no network.
