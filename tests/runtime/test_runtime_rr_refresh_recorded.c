@@ -6,8 +6,8 @@
 /*
  * The one refresh rule beside the terminal's and the window's of today (rr_live_refresh_rules.h), on the recorded
  * systems under tests/fixtures/radioreference: each site of a trunked system and several choices of repeaters, both
- * kinds of file and each listening policy. Where a rule of today gives a new text, the new one gives the same bytes, and
- * they load.
+ * kinds of file and each listening policy. Where a rule of today gives a new text, the new one gives the same bytes,
+ * and every one of them loads.
  */
 
 #include "rr_live_refresh_rules.h"
@@ -64,7 +64,7 @@ parse_fixture(const char* part, const char* system, rr_shape shape, void* sink) 
     if (dsd_test_path_join(path, sizeof path, DSD_NEO_TEST_RR_FIXTURE_DIR, leaf) != 0) {
         return -1;
     }
-    FILE* fp = fopen(path, "rb");
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
     if (fp == NULL) {
         return -1;
     }
@@ -115,7 +115,7 @@ same(const dsd_rr_refresh_result* result, const char* text, size_t len) {
 
 /* One file of the system through all three rules. */
 static void
-compare(recorded* r, const char* kind, const char* site_ids, dsd_rr_encrypted_tg_policy policy, int try_loading) {
+compare(recorded* r, const char* kind, const char* site_ids, int policy) {
     dsd_rr_provenance record;
     DSD_MEMSET(&record, 0, sizeof record);
     (void)DSD_SNPRINTF(record.kind, sizeof record.kind, "%s", kind);
@@ -149,7 +149,7 @@ compare(recorded* r, const char* kind, const char* site_ids, dsd_rr_encrypted_tg
     expect("a text where the terminal has one", r->name,
            terminal_says != NULL || result.outcome == DSD_RR_REFRESH_DONE);
 
-    if (try_loading && result.text != NULL) {
+    if (result.text != NULL) {
         expect("the new text loads", r->name, loads(r->path, result.text, result.text_len, is_chan));
     }
     dsd_rr_refresh_results_free(&result, 1U);
@@ -173,22 +173,22 @@ join_ids(const recorded* r, size_t from, size_t step, size_t most, char* out, si
 
 static void
 compare_system(recorded* r) {
-    static const dsd_rr_encrypted_tg_policy k_policies[] = {DSD_RR_TG_KEEP_ENABLED, DSD_RR_TG_EXCLUDE_FULL,
-                                                            DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL};
+    static const int k_policies[] = {DSD_RR_TG_KEEP_ENABLED, DSD_RR_TG_EXCLUDE_FULL,
+                                     DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL};
     char ids[sizeof(((dsd_rr_provenance*)0)->site_ids)];
     for (size_t i = 0; i < COUNT_OF(k_policies); i++) {
         join_ids(r, 0U, 1U, 1U, ids, sizeof ids);
-        compare(r, "group", ids, k_policies[i], 1);
-        compare(r, "group", "", k_policies[i], 0);
+        compare(r, "group", ids, k_policies[i]);
+        compare(r, "group", "", k_policies[i]);
     }
     for (size_t i = 0; i < r->system.site_count; i++) {
         join_ids(r, i, 1U, 1U, ids, sizeof ids);
-        compare(r, "chan", ids, DSD_RR_TG_EXCLUDE_FULL, i == 0U);
+        compare(r, "chan", ids, DSD_RR_TG_EXCLUDE_FULL);
     }
     if (r->info.conventional) {
         for (size_t step = 1U; step <= 3U; step++) {
             join_ids(r, step - 1U, step, r->system.site_count, ids, sizeof ids);
-            compare(r, "chan", ids, DSD_RR_TG_EXCLUDE_FULL, 1);
+            compare(r, "chan", ids, DSD_RR_TG_EXCLUDE_FULL);
         }
     }
 }
@@ -204,7 +204,11 @@ main(void) {
         DSD_FPRINTF(stderr, "FAIL: no scratch folder\n");
         return 1;
     }
-    expect("a path", "scratch", dsd_test_path_join(path, sizeof path, dir, "try.csv") == 0);
+    if (dsd_test_path_join(path, sizeof path, dir, "try.csv") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the scratch folder's path is too long\n");
+        (void)dsd_test_rmdir(dir);
+        return 1;
+    }
     expect("parsed", "type tables",
            parse_fixture("trs_types", "", RR_SHAPE_SUPPORT_TYPE, &maps.types) == 0
                && parse_fixture("trs_flavors", "", RR_SHAPE_SUPPORT_FLAVOR, &maps.flavors) == 0
@@ -251,7 +255,7 @@ main(void) {
         dsd_rr_trs_details_free(&details);
     }
     dsd_rr_support_maps_free(&maps);
-    expect("the tried file goes", "scratch", remove(path) == 0);
+    expect("the tried file goes", "scratch", dsd_remove_file(path) == 0);
     expect("the folder goes", "scratch", dsd_test_rmdir(dir) == 0);
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);

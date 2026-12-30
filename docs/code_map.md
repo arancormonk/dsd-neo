@@ -8260,30 +8260,39 @@ suite runs under this compiler.
     why the file stays, with its record and listening policy unchanged. A talkgroup list needs no site; a channel map
     looks up every recorded site id, leaves out and counts what is gone, and stays when all are gone, one is listed
     twice, or the ids are incomplete. All three listening policies are carried through; a record's one bit alone reads
-    as 2 or 3. `dsd_rr_refresh_record_refusal()` is the part to ask before anything is fetched. It opens no file: whether
-    a file or a record changed meanwhile, and whether a new text loads, is the caller's to check. The answers and the
-    sentences the frontends have for them (`rr_wizard_core.c`, `radio_reference_model.cpp`):
-
-    | Answer (`DSD_RR_REFRESH_*`) | Sentence of today, and where |
-    |---|---|
-    | `NO_ORIGIN` | "This file does not record which system it came from. …": `k_msg_no_provenance`, `refreshProvenanceRefusal()` |
-    | `IDS_INCOMPLETE` | "This channel map includes a site RadioReference gives no id, …": `rr_refresh_provenance_refusal()`, `refreshProvenanceRefusal()` |
-    | `OTHER_SYSTEM` | none; both frontends fetch the system the record names |
-    | `SYSTEM_UNKNOWN` | "RadioReference did not say what kind of system this is now, …": `refreshGroupText()` only |
-    | `SITES_GONE` | "RadioReference no longer lists the site this file was built from.": `rr_refresh_complete()`, `refreshChanText()` |
-    | `SITE_SHARED` | "RadioReference now lists more than one site with this file's id, …": the same two |
-    | `NONE_LISTED` | "RadioReference has no data for this file any more.": the same two, and `refreshGroupText()` |
-    | `NO_USABLE_ID` | "None of the talkgroups RadioReference lists has an ID dsd-neo can use, …": `rr_refresh_complete()`, `refreshGroupText()` |
-    | `NOT_MADE` | "The refreshed data could not be turned into a file.": the same three |
-    | `NO_MEMORY` | "Out of memory.": `k_msg_out_of_memory` in the terminal; a refresh says the one above |
+    as 2 or 3, and one outside 1 to 3 keeps a talkgroup list as it is. `dsd_rr_refresh_record_refusal()` is the part to
+    ask before anything is fetched. The rule opens no file: whether a file or a record changed meanwhile, and whether a
+    new text loads, is the caller's to check. A caller that makes a record from something other than a `.rr` file also
+    refuses first a row whose kind and type differ, and a site list with a NUL in it, as the window does today
+    (`refreshProvenanceRefusal()`, `site_ids_complete()` in `radio_reference_model.cpp`): a record cannot show either.
+    The answers (`DSD_RR_REFRESH_*`), the sentence the frontends have for each today, and where it is
+    (`rr_wizard_core.c`, `radio_reference_model.cpp`):
+    - `NO_ORIGIN`: "This file does not record which system it came from. Import it again to refresh it."
+      (`k_msg_no_provenance`, `refreshProvenanceRefusal()`).
+    - `IDS_INCOMPLETE`: "This channel map includes a site RadioReference gives no id, so it cannot be refreshed."
+      (`rr_refresh_provenance_refusal()`, `refreshProvenanceRefusal()`).
+    - `OTHER_SYSTEM`: none; both frontends fetch the system the record names.
+    - `SYSTEM_UNKNOWN`: "RadioReference did not say what kind of system this is now, so the stored copy was kept."
+      (`refreshGroupText()` only).
+    - `SITES_GONE`: "RadioReference no longer lists the site this file was built from." (`rr_refresh_complete()`,
+      `refreshChanText()`).
+    - `SITE_SHARED`: "RadioReference now lists more than one site with this file's id, so it was not refreshed." (the
+      same two).
+    - `NONE_LISTED`: "RadioReference has no data for this file any more." (the same two, and `refreshGroupText()`).
+    - `NO_USABLE_ID`: "None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored copy was
+      kept." (`rr_refresh_complete()`, `refreshGroupText()`).
+    - `NOT_MADE`: "The refreshed data could not be turned into a file." (`rr_refresh_complete()`, `refreshChanText()`,
+      `refreshGroupText()`).
+    - `NO_MEMORY`: "Out of memory." (`k_msg_out_of_memory` in the terminal); a refresh says the one for `NOT_MADE`.
 
     The generators tell too little memory from a refusal only inside the module (`rr_generate_group_text()`,
-    `rr_generate_chan_text()` in `rr_internal.h`); the public ones answer -1 to both. Their allocations and the rule's
-    go through `rr_calloc()` and `rr_realloc()` (`rr_types.c`), which `rr_test_alloc_fail_after()` has fail in a test
-    that compiles these files with `DSD_NEO_TEST_HOOKS`. Tests: `RUNTIME_RR_REFRESH` (made-up systems, every answer,
-    the bounds, each allocation failing, the differences between the two rules of today) and
-    `RUNTIME_RR_REFRESH_RECORDED` (the recorded systems, byte for byte beside both rules, which
-    `tests/runtime/rr_live_refresh_rules.c` restates).
+    `rr_generate_chan_text()` in `rr_internal.h`); the public ones answer -1 to both. `dsd_rr_import_plan_build()` fails
+    with -1 when either file could not be generated for want of memory, so a file missing from a built plan means that
+    there is nothing to put in it. These allocations go through `rr_calloc()` and `rr_realloc()` (`rr_types.c`), which
+    `rr_test_alloc_fail_after()` has fail in a test that compiles these files with `DSD_NEO_TEST_HOOKS`. Tests:
+    `RUNTIME_RR_REFRESH` (made-up systems, every answer, the bounds, each allocation of the rule and of a plan failing,
+    the differences between the two rules of today) and `RUNTIME_RR_REFRESH_RECORDED` (the recorded systems, byte for
+    byte beside both rules, which `tests/runtime/rr_live_refresh_rules.c` restates, each new text loaded).
   - Map tile fetch (issue #800; `include/dsd-neo/runtime/tile_fetch.h`, `src/runtime/tile_fetch.c`): one blocking
     HTTPS GET of one map tile per `dsd_tile_fetch()` call, for the Qt map's tile worker, which owns the thread, the
     cache and the backoff (UI, Qt, "Map"). The header names no curl or Qt type, includes only `<stddef.h>` and declares

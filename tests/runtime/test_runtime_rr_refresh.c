@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/runtime/radioreference_refresh.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,15 +31,7 @@ static int g_failures = 0;
 
 enum { UNKNOWN_POLICY = 7, UNKNOWN_PROTOCOL = 99 };
 
-/* A listening policy and a protocol that no build knows, as damaged memory would hold them. */
-static dsd_rr_encrypted_tg_policy
-unknown_policy(void) {
-    const int raw = UNKNOWN_POLICY;
-    dsd_rr_encrypted_tg_policy policy = DSD_RR_TG_POLICY_LEGACY;
-    DSD_MEMCPY(&policy, &raw, sizeof policy);
-    return policy;
-}
-
+/* A protocol that no build knows, as damaged memory would hold it. */
 static dsd_rr_protocol
 unknown_protocol(void) {
     const int raw = UNKNOWN_PROTOCOL;
@@ -196,10 +189,14 @@ warned(const dsd_rr_refresh_result* result, const char* needle) {
     return 0;
 }
 
+static int
+same_text(const char* got, size_t got_len, const char* want, size_t want_len) {
+    return got != NULL && want != NULL && got_len == want_len && memcmp(got, want, want_len) == 0;
+}
+
 /* One file through the rule. The caller frees @p result. */
 static void
-refresh_one(const made_up* m, const dsd_rr_provenance* record, dsd_rr_encrypted_tg_policy policy,
-            dsd_rr_refresh_result* result) {
+refresh_one(const made_up* m, const dsd_rr_provenance* record, int policy, dsd_rr_refresh_result* result) {
     const dsd_rr_refresh_file file = {record, policy};
     DSD_MEMSET(result, 0, sizeof *result);
     expect_num("the rule answers", dsd_rr_refresh_build(&m->system, &file, 1U, result), 0);
@@ -207,7 +204,7 @@ refresh_one(const made_up* m, const dsd_rr_provenance* record, dsd_rr_encrypted_
 
 /* The file stays with @p outcome: no text, its own record and its own policy. */
 static void
-expect_stays(const char* what, const made_up* m, const dsd_rr_provenance* record, dsd_rr_encrypted_tg_policy policy,
+expect_stays(const char* what, const made_up* m, const dsd_rr_provenance* record, int policy,
              dsd_rr_refresh_outcome outcome) {
     dsd_rr_refresh_result result;
     refresh_one(m, record, policy, &result);
@@ -215,15 +212,14 @@ expect_stays(const char* what, const made_up* m, const dsd_rr_provenance* record
     expect(what, result.text == NULL && result.text_len == 0U);
     expect_same_record(what, &result.record, record);
     if (policy != DSD_RR_TG_POLICY_LEGACY) {
-        expect_num(what, (long long)result.policy, (long long)policy);
+        expect_num(what, result.policy, policy);
     }
     dsd_rr_refresh_results_free(&result, 1U);
 }
 
 /* The file is refreshed to @p text. */
 static void
-expect_done(const char* what, const made_up* m, const dsd_rr_provenance* record, dsd_rr_encrypted_tg_policy policy,
-            const char* text) {
+expect_done(const char* what, const made_up* m, const dsd_rr_provenance* record, int policy, const char* text) {
     dsd_rr_refresh_result result;
     refresh_one(m, record, policy, &result);
     expect_num(what, (long long)result.outcome, (long long)DSD_RR_REFRESH_DONE);
@@ -287,9 +283,9 @@ test_group_policies(void) {
     static const struct {
         const char* what;
         int bit;
-        dsd_rr_encrypted_tg_policy stored;
+        int stored;
         const char* text;
-        dsd_rr_encrypted_tg_policy policy;
+        int policy;
         int new_bit;
     } k_cases[] = {
         {"the bit alone, off", 0, DSD_RR_TG_POLICY_LEGACY, k_group_full, DSD_RR_TG_EXCLUDE_FULL, 0},
@@ -312,7 +308,7 @@ test_group_policies(void) {
         record_init(&record, "group", "901", k_cases[i].bit);
         refresh_one(&m, &record, k_cases[i].stored, &result);
         expect_str(k_cases[i].what, result.text, k_cases[i].text);
-        expect_num(k_cases[i].what, (long long)result.policy, (long long)k_cases[i].policy);
+        expect_num(k_cases[i].what, result.policy, k_cases[i].policy);
         expect_num(k_cases[i].what, result.record.partial_enc_as_de, k_cases[i].new_bit);
         dsd_rr_refresh_results_free(&result, 1U);
     }
@@ -322,19 +318,21 @@ test_group_policies(void) {
    depend on it, and hands it back as it was. */
 static void
 test_unknown_policy(void) {
+    static const int k_unknown[] = {UNKNOWN_POLICY, DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL + 1, -1, INT_MIN, INT_MAX};
     static made_up m;
-    dsd_rr_provenance record;
-    dsd_rr_refresh_result result;
-    const dsd_rr_encrypted_tg_policy unknown = unknown_policy();
     made_up_init(&m, DSD_RR_PROTO_P25);
-    record_init(&record, "group", "901", 1);
-    expect_stays("a list with an unknown policy", &m, &record, unknown, DSD_RR_REFRESH_NOT_MADE);
-    record_init(&record, "chan", "901", 1);
-    refresh_one(&m, &record, unknown, &result);
-    expect_num("a map with an unknown policy", (long long)result.outcome, (long long)DSD_RR_REFRESH_DONE);
-    expect_num("its policy", (long long)result.policy, UNKNOWN_POLICY);
-    expect_num("its bit", result.record.partial_enc_as_de, 1);
-    dsd_rr_refresh_results_free(&result, 1U);
+    for (size_t i = 0; i < COUNT_OF(k_unknown); i++) {
+        dsd_rr_provenance record;
+        dsd_rr_refresh_result result;
+        record_init(&record, "group", "901", 1);
+        expect_stays("a list with an unknown policy", &m, &record, k_unknown[i], DSD_RR_REFRESH_NOT_MADE);
+        record_init(&record, "chan", "901", 1);
+        refresh_one(&m, &record, k_unknown[i], &result);
+        expect_num("a map with an unknown policy", (long long)result.outcome, (long long)DSD_RR_REFRESH_DONE);
+        expect_num("its policy", result.policy, k_unknown[i]);
+        expect_num("its bit", result.record.partial_enc_as_de, 1);
+        dsd_rr_refresh_results_free(&result, 1U);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -389,6 +387,12 @@ test_new_record(void) {
     m.info.name[0] = '\0';
     refresh_one(&m, &record, DSD_RR_TG_POLICY_LEGACY, &result);
     expect_str("no name", result.record.system_name, "Earlier Name");
+    dsd_rr_refresh_results_free(&result, 1U);
+
+    /* A time before 1970 is none: the reader of a record would refuse it. */
+    m.system.refreshed_at = -5;
+    refresh_one(&m, &record, DSD_RR_TG_POLICY_LEGACY, &result);
+    expect_num("no time", result.record.imported_at, 0);
     dsd_rr_refresh_results_free(&result, 1U);
 }
 
@@ -561,7 +565,12 @@ test_invalid_arguments(void) {
     no_sites.sites = NULL;
     dsd_rr_refresh_system no_talkgroups = m.system;
     no_talkgroups.talkgroups = NULL;
-    const dsd_rr_refresh_system* const k_bad[] = {NULL, &no_info, &no_sites, &no_talkgroups};
+    dsd_rr_site without_freqs[2] = {m.sites[0], m.sites[1]};
+    without_freqs[1].freqs = NULL;
+    dsd_rr_refresh_system no_freqs = m.system;
+    no_freqs.sites = without_freqs;
+    no_freqs.site_count = COUNT_OF(without_freqs);
+    const dsd_rr_refresh_system* const k_bad[] = {NULL, &no_info, &no_sites, &no_talkgroups, &no_freqs};
     for (size_t i = 0; i < COUNT_OF(k_bad); i++) {
         DSD_MEMSET(&result, 0x5A, sizeof result);
         expect_num("a system that is none", dsd_rr_refresh_build(k_bad[i], &file, 1U, &result), -1);
@@ -571,6 +580,15 @@ test_invalid_arguments(void) {
     expect_num("no files", dsd_rr_refresh_build(&m.system, NULL, 1U, &result), -1);
     expect_num("no results", dsd_rr_refresh_build(&m.system, &file, 1U, NULL), -1);
     expect_num("nothing to do", dsd_rr_refresh_build(&m.system, NULL, 0U, NULL), 0);
+    without_freqs[1].freq_count = 0;
+    expect_num("a site that lists no frequency", dsd_rr_refresh_build(&no_freqs, &file, 1U, &result), 0);
+    dsd_rr_refresh_results_free(&result, 1U);
+
+    /* More results than memory can hold: the array cannot be what it is said to be, so nothing is written to it. The
+       size it would have wraps to that of one result or less. */
+    result.sites_gone = 77U;
+    expect_num("too many files", dsd_rr_refresh_build(&m.system, &file, (SIZE_MAX / sizeof result) + 1U, &result), -1);
+    expect_num("and nothing written", (long long)result.sites_gone, 77);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -716,12 +734,13 @@ test_long_names(void) {
 /* ------------------------------------------------------------------------- */
 
 /* Every allocation fails once, with all after it: the answer is "too little memory" or the same text as ever, never
-   that RadioReference lists nothing, and never another text. */
+   that RadioReference lists nothing, and never another text. The text has at least @p least bytes. */
 static void
-check_memory(const char* what, const made_up* m, const dsd_rr_provenance* record) {
+check_memory(const char* what, const made_up* m, const dsd_rr_provenance* record, size_t least) {
     dsd_rr_refresh_result whole;
     refresh_one(m, record, DSD_RR_TG_KEEP_ENABLED, &whole);
     expect_num(what, (long long)whole.outcome, (long long)DSD_RR_REFRESH_DONE);
+    expect(what, whole.text_len >= least);
     long working = 0;
     long refused = 0;
     for (int enough = 0; !enough && working < 1000; working++) {
@@ -730,19 +749,95 @@ check_memory(const char* what, const made_up* m, const dsd_rr_provenance* record
         refresh_one(m, record, DSD_RR_TG_KEEP_ENABLED, &result);
         rr_test_alloc_fail_after(-1);
         if (result.outcome == DSD_RR_REFRESH_DONE) {
-            expect_str(what, result.text, whole.text != NULL ? whole.text : "");
+            expect(what, same_text(result.text, result.text_len, whole.text, whole.text_len));
             enough = result.warnings.count == whole.warnings.count;
         } else {
             expect_num(what, (long long)result.outcome, (long long)DSD_RR_REFRESH_NO_MEMORY);
             expect(what, result.text == NULL);
             expect_same_record(what, &result.record, record);
-            expect_num(what, (long long)result.policy, (long long)DSD_RR_TG_KEEP_ENABLED);
+            expect_num(what, result.policy, DSD_RR_TG_KEEP_ENABLED);
             refused++;
         }
         dsd_rr_refresh_results_free(&result, 1U);
     }
     dsd_rr_refresh_results_free(&whole, 1U);
     expect(what, refused > 1 && working < 1000);
+}
+
+/* The same for the plan of an import of the first site, which the terminal's refresh reads as well: it fails as a
+   whole, or it has both texts. A half is never missing from a plan that was built. */
+static void
+check_plan_memory(const char* what, const made_up* m) {
+    static const size_t k_first[] = {0U};
+    const dsd_rr_import_options options = {-1, -1, 1, DSD_RR_TG_POLICY_LEGACY};
+    dsd_rr_import_plan whole;
+    expect_num(what,
+               dsd_rr_import_plan_build(&m->info, m->system.sites, m->system.site_count, k_first, 1U,
+                                        m->system.talkgroups, m->system.talkgroup_count, &options, &whole),
+               0);
+    expect(what, whole.ok && whole.chan_csv_text != NULL && whole.group_csv_text != NULL);
+    long working = 0;
+    long refused = 0;
+    for (int enough = 0; !enough && working < 1000; working++) {
+        dsd_rr_import_plan plan;
+        rr_test_alloc_fail_after(working);
+        const int rc = dsd_rr_import_plan_build(&m->info, m->system.sites, m->system.site_count, k_first, 1U,
+                                                m->system.talkgroups, m->system.talkgroup_count, &options, &plan);
+        rr_test_alloc_fail_after(-1);
+        if (rc == 0) {
+            expect(what, plan.ok && plan.blocked_reason[0] == '\0');
+            expect(what, same_text(plan.chan_csv_text, plan.chan_csv_len, whole.chan_csv_text, whole.chan_csv_len));
+            expect(what, same_text(plan.group_csv_text, plan.group_csv_len, whole.group_csv_text, whole.group_csv_len));
+            enough = plan.warnings.count == whole.warnings.count;
+        } else {
+            expect(what, plan.chan_csv_text == NULL && plan.group_csv_text == NULL && plan.warnings.items == NULL
+                             && plan.site_ids[0] == '\0' && plan.blocked_reason[0] == '\0');
+            refused++;
+        }
+        dsd_rr_import_plan_free(&plan);
+    }
+    dsd_rr_import_plan_free(&whole);
+    expect(what, refused > 4 && working < 1000);
+}
+
+/* The terminal's refresh never says that RadioReference has nothing for the file when it was memory that failed. */
+static void
+check_terminal_memory(const char* what, const made_up* m, const dsd_rr_provenance* record) {
+    const char* says = k_live_not_made;
+    long working = 0;
+    for (; says != NULL && working < 1000; working++) {
+        char* text = NULL;
+        size_t len = 0;
+        rr_test_alloc_fail_after(working);
+        says = live_terminal_refresh(&m->system, record, &text, &len);
+        rr_test_alloc_fail_after(-1);
+        expect(what, says != k_live_no_data && says != k_live_no_id);
+        free(text);
+    }
+    expect(what, working > 1 && working < 1000);
+}
+
+enum { MANY_ROWS = 100 };
+
+/* Give the first site many channels, numbered from @p first_channel on, and the system many talkgroups: both texts pass
+   the 1,024 bytes that a text begins with. */
+static void
+give_many_rows(made_up* m, int first_channel) {
+    static dsd_rr_site_freq freqs[MANY_ROWS];
+    static dsd_rr_talkgroup talkgroups[MANY_ROWS];
+    DSD_MEMSET(freqs, 0, sizeof freqs);
+    DSD_MEMSET(talkgroups, 0, sizeof talkgroups);
+    for (int i = 0; i < MANY_ROWS; i++) {
+        freqs[i].freq_hz = 851012500LL + (25000LL * i);
+        freqs[i].lcn = i + 1;
+        (void)DSD_SNPRINTF(freqs[i].ch_id, sizeof freqs[i].ch_id, "%d", first_channel + i);
+        freqs[i].is_control = (i == 0) ? 1 : 0;
+        set_talkgroup(&talkgroups[i], 1000U + (uint32_t)i, "A desk", 0, "Office");
+    }
+    m->sites[0].freqs = freqs;
+    m->sites[0].freq_count = MANY_ROWS;
+    m->system.talkgroups = talkgroups;
+    m->system.talkgroup_count = MANY_ROWS;
 }
 
 static void
@@ -759,9 +854,34 @@ test_too_little_memory(void) {
             m.freqs[0][1].ch_id[0] = '\0';
         }
         record_init(&record, "chan", "901,902", 0);
-        check_memory("a map with too little memory", &m, &record);
+        check_memory("a map with too little memory", &m, &record, 1U);
         record_init(&record, "group", "901,902", 0);
-        check_memory("a list with too little memory", &m, &record);
+        check_memory("a list with too little memory", &m, &record, 1U);
+        if (k_protocols[i] != DSD_RR_PROTO_P25_CONV) { /* one repeater has no map */
+            check_plan_memory("a plan with too little memory", &m);
+        }
+    }
+
+    /* Texts that grow past what they begin with. The last is a P25 site with real channel identifiers. */
+    static const struct {
+        dsd_rr_protocol protocol;
+        int first_channel;
+    } k_many[] = {{DSD_RR_PROTO_DMR_TIER3, 100},
+                  {DSD_RR_PROTO_DMR_XPT, 100},
+                  {DSD_RR_PROTO_NXDN48, 100},
+                  {DSD_RR_PROTO_P25, 100},
+                  {DSD_RR_PROTO_P25, 4097}};
+
+    for (size_t i = 0; i < COUNT_OF(k_many); i++) {
+        made_up_init(&m, k_many[i].protocol);
+        give_many_rows(&m, k_many[i].first_channel);
+        record_init(&record, "chan", "901", 0);
+        check_memory("a long map with too little memory", &m, &record, 1025U);
+        check_terminal_memory("the terminal's long map with too little memory", &m, &record);
+        record_init(&record, "group", "901", 0);
+        check_memory("a long list with too little memory", &m, &record, 1025U);
+        check_terminal_memory("the terminal's long list with too little memory", &m, &record);
+        check_plan_memory("a long plan with too little memory", &m);
     }
 
     /* Real P25 channel identifiers are looked at with memory of their own; without it the map would be another one. */
@@ -771,7 +891,7 @@ test_too_little_memory(void) {
     record_init(&record, "chan", "901", 0);
     expect_done("a map with channel identifiers", &m, &record, DSD_RR_TG_POLICY_LEGACY,
                 CHAN_HEADER "4097,851012500\n4099,851037500\n");
-    check_memory("a map with channel identifiers and too little memory", &m, &record);
+    check_memory("a map with channel identifiers and too little memory", &m, &record, 1U);
 
     rr_test_alloc_fail_after(0);
     const dsd_rr_refresh_outcome before = dsd_rr_refresh_record_refusal(&record);
@@ -799,8 +919,9 @@ typedef struct {
     int same_text; /* no two of them gave different texts */
 } three_answers;
 
+/* @p policy as the window's index holds it, or LIVE_NOT_STORED. */
 static three_answers
-ask_all(const made_up* m, const dsd_rr_provenance* record, dsd_rr_encrypted_tg_policy policy) {
+ask_all(const made_up* m, const dsd_rr_provenance* record, int policy) {
     three_answers a;
     char* terminal = NULL;
     char* window = NULL;
@@ -810,14 +931,14 @@ ask_all(const made_up* m, const dsd_rr_provenance* record, dsd_rr_encrypted_tg_p
     DSD_MEMSET(&a, 0, sizeof a);
     a.terminal = live_terminal_refresh(&m->system, record, &terminal, &terminal_len);
     a.window = live_window_refresh(&m->system, record, policy, &window, &window_len);
-    refresh_one(m, record, policy, &result);
+    refresh_one(m, record, policy == LIVE_NOT_STORED ? DSD_RR_TG_POLICY_LEGACY : policy, &result);
     a.outcome = result.outcome;
     a.same_text = 1;
     if (result.text != NULL && terminal != NULL) {
-        a.same_text &= result.text_len == terminal_len && memcmp(result.text, terminal, terminal_len) == 0;
+        a.same_text &= same_text(result.text, result.text_len, terminal, terminal_len);
     }
     if (result.text != NULL && window != NULL) {
-        a.same_text &= result.text_len == window_len && memcmp(result.text, window, window_len) == 0;
+        a.same_text &= same_text(result.text, result.text_len, window, window_len);
     }
     dsd_rr_refresh_results_free(&result, 1U);
     free(terminal);
@@ -839,8 +960,7 @@ test_agrees_where_they_agree(void) {
                     dsd_rr_provenance record;
                     made_up_init(&m, (dsd_rr_protocol)protocol);
                     record_init(&record, is_chan ? "chan" : "group", k_site_ids[i], bit);
-                    const three_answers a =
-                        ask_all(&m, &record, bit ? DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL : DSD_RR_TG_EXCLUDE_FULL);
+                    const three_answers a = ask_all(&m, &record, LIVE_NOT_STORED);
                     if (a.terminal == NULL && a.window == NULL) {
                         expect("both refresh, and so does the rule", a.outcome == DSD_RR_REFRESH_DONE && a.same_text);
                         refreshed++;
@@ -857,7 +977,6 @@ test_agrees_where_they_agree(void) {
 typedef enum {
     MADE_AS_IS,
     MADE_KIND_UNKNOWN,
-    MADE_POLICY_UNKNOWN,
     MADE_WITHOUT_TALKGROUPS,
     MADE_WITH_342_SITES,
 } made_change;
@@ -869,7 +988,7 @@ test_differences(void) {
         const char* what;
         const char* kind;
         const char* site_ids;
-        dsd_rr_encrypted_tg_policy policy;
+        int policy;
         made_change change;
         const char* const* terminal; /* NULL: a new text */
         const char* const* window;
@@ -885,10 +1004,14 @@ test_differences(void) {
          &k_live_no_id, &k_live_unknown_kind, DSD_RR_REFRESH_SYSTEM_UNKNOWN},
         {"a map of an unknown kind of system: neither's, for both halves say the same", "chan", "901",
          DSD_RR_TG_EXCLUDE_FULL, MADE_KIND_UNKNOWN, &k_live_no_data, &k_live_not_made, DSD_RR_REFRESH_SYSTEM_UNKNOWN},
-        {"a policy that is none: the window's", "group", "901", DSD_RR_TG_POLICY_LEGACY, MADE_POLICY_UNKNOWN, NULL,
-         &k_live_not_made, DSD_RR_REFRESH_NOT_MADE},
-        {"no policy but the bit: the terminal's", "group", "901", DSD_RR_TG_POLICY_LEGACY, MADE_AS_IS, NULL,
-         &k_live_not_made, DSD_RR_REFRESH_DONE},
+        {"a policy that is none: the window's", "group", "901", UNKNOWN_POLICY, MADE_AS_IS, NULL, &k_live_not_made,
+         DSD_RR_REFRESH_NOT_MADE},
+        {"a policy of 0 in the window's index: the bit, as the terminal reads it", "group", "901",
+         DSD_RR_TG_POLICY_LEGACY, MADE_AS_IS, NULL, &k_live_not_made, DSD_RR_REFRESH_DONE},
+        {"no policy in the window's index: all read the bit", "group", "901", LIVE_NOT_STORED, MADE_AS_IS, NULL, NULL,
+         DSD_RR_REFRESH_DONE},
+        {"an id with many zeros before it: all", "group", "0000000000000000000000000000000000000901",
+         DSD_RR_TG_EXCLUDE_FULL, MADE_AS_IS, NULL, NULL, DSD_RR_REFRESH_DONE},
         {"no talkgroups: both", "group", "901", DSD_RR_TG_EXCLUDE_FULL, MADE_WITHOUT_TALKGROUPS, &k_live_no_data,
          &k_live_no_data, DSD_RR_REFRESH_NONE_LISTED},
     };
@@ -900,10 +1023,7 @@ test_differences(void) {
         dsd_rr_provenance record;
         made_up_init(&m, k_cases[i].change == MADE_WITH_342_SITES ? DSD_RR_PROTO_DMR_CONV : DSD_RR_PROTO_P25);
         record_init(&record, k_cases[i].kind, k_cases[i].site_ids, 0);
-        dsd_rr_encrypted_tg_policy policy = k_cases[i].policy;
-        if (k_cases[i].change == MADE_POLICY_UNKNOWN) {
-            policy = unknown_policy();
-        } else if (k_cases[i].change == MADE_KIND_UNKNOWN) {
+        if (k_cases[i].change == MADE_KIND_UNKNOWN) {
             set_protocol(&m, DSD_RR_PROTO_UNSUPPORTED);
         } else if (k_cases[i].change == MADE_WITHOUT_TALKGROUPS) {
             m.system.talkgroup_count = 0;
@@ -921,7 +1041,7 @@ test_differences(void) {
             m.system.sites = many;
             m.system.site_count = COUNT_OF(many);
         }
-        const three_answers a = ask_all(&m, &record, policy);
+        const three_answers a = ask_all(&m, &record, k_cases[i].policy);
         const char* const text = "a new text";
         expect_str(k_cases[i].what, a.terminal != NULL ? a.terminal : text,
                    k_cases[i].terminal != NULL ? *k_cases[i].terminal : text);

@@ -16,6 +16,7 @@
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/runtime/radioreference_refresh.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -121,13 +122,23 @@ rr_refresh_chan(const dsd_rr_refresh_system* system, const rr_refresh_sites* sit
     return rr_refresh_generated(rc, result->text, DSD_RR_REFRESH_NONE_LISTED);
 }
 
+/* Whether @p policy is one of the three, so that the enum can hold it. */
+static int
+rr_refresh_policy_known(int policy) {
+    return policy >= (int)DSD_RR_TG_KEEP_ENABLED && policy <= (int)DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
+}
+
 static dsd_rr_refresh_outcome
 rr_refresh_group(const dsd_rr_refresh_system* system, dsd_rr_refresh_result* result) {
     if (system->talkgroup_count == 0U) {
         return DSD_RR_REFRESH_NONE_LISTED;
     }
+    if (!rr_refresh_policy_known(result->policy)) {
+        return DSD_RR_REFRESH_NOT_MADE;
+    }
     const int rc = rr_generate_group_text(system->info->protocol, system->talkgroups, system->talkgroup_count,
-                                          result->policy, &result->text, &result->text_len, &result->warnings);
+                                          (dsd_rr_encrypted_tg_policy)result->policy, &result->text, &result->text_len,
+                                          &result->warnings);
     return rr_refresh_generated(rc, result->text, DSD_RR_REFRESH_NO_USABLE_ID);
 }
 
@@ -137,7 +148,7 @@ static void
 rr_refresh_new_record(const dsd_rr_refresh_system* system, const rr_refresh_sites* sites,
                       dsd_rr_refresh_result* result) {
     dsd_rr_provenance* record = &result->record;
-    record->imported_at = system->refreshed_at;
+    record->imported_at = system->refreshed_at > 0 ? system->refreshed_at : 0;
     if (system->info->name[0] != '\0') {
         rr_copy_field(record->system_name, sizeof(record->system_name), system->info->name);
     }
@@ -145,7 +156,7 @@ rr_refresh_new_record(const dsd_rr_refresh_system* system, const rr_refresh_site
         rr_site_label(&sites->found[0], sites->found_count, dsd_rr_protocol_is_conventional(system->info->protocol),
                       record->site_label, sizeof(record->site_label));
     }
-    if (result->policy >= DSD_RR_TG_KEEP_ENABLED && result->policy <= DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL) {
+    if (rr_refresh_policy_known(result->policy)) {
         record->partial_enc_as_de = (result->policy == DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL) ? 1 : 0;
     }
 }
@@ -199,8 +210,16 @@ rr_refresh_args_ok(const dsd_rr_refresh_system* system, const dsd_rr_refresh_fil
     if (system == NULL || files == NULL || system->info == NULL) {
         return 0;
     }
-    return (system->sites != NULL || system->site_count == 0U)
-           && (system->talkgroups != NULL || system->talkgroup_count == 0U);
+    if ((system->sites == NULL && system->site_count != 0U)
+        || (system->talkgroups == NULL && system->talkgroup_count != 0U)) {
+        return 0;
+    }
+    for (size_t i = 0; i < system->site_count; i++) {
+        if (system->sites[i].freqs == NULL && system->sites[i].freq_count != 0U) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int
@@ -209,7 +228,8 @@ dsd_rr_refresh_build(const dsd_rr_refresh_system* system, const dsd_rr_refresh_f
     if (count == 0U) {
         return 0;
     }
-    if (results == NULL) {
+    /* An array of more results than SIZE_MAX bytes hold cannot exist: @p count is wrong, and so nothing is written. */
+    if (results == NULL || count > SIZE_MAX / sizeof(*results)) {
         return -1;
     }
     DSD_MEMSET(results, 0, count * sizeof(*results));
