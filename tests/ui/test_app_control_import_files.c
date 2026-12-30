@@ -24,11 +24,13 @@
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1435,8 +1437,8 @@ test_install_beside_a_file_that_stays(const char* dir) {
             char tag[64];
             DSD_SNPRINTF(tag, sizeof tag, "stays: %d, step %d", stays, step);
             install_case_init(&ic, dir);
-            rc |=
-                expect_int(tag, seed_both(&ic) | write_file(ic.side[1], "kind = chan\nsid = 6673\nsite_ids = 11\n"), 0);
+            rc |= expect_int(tag, seed_both(&ic), 0);
+            rc |= expect_int(tag, write_file(ic.side[1], "kind = chan\nsid = 6673\nsite_ids = 11\n"), 0);
             const char* const old_side = stays ? "kind = chan\nsid = 6673\nsite_ids = 11\n" : k_kept_side;
             rc |= expect_int(
                 tag,
@@ -1486,6 +1488,29 @@ test_install_beside_a_file_that_stays(const char* dir) {
             empty_folder(dir);
         }
     }
+
+    /* The one that stays comes first, and is saved over while the other one goes in. */
+    install_case_init(&ic, dir);
+    rc |= expect_int("stays, saved over: seeded", seed_both(&ic), 0);
+    rc |= expect_int("stays, saved over: seen",
+                     dsd_path_file_mark(ic.csv[0], &marks.csv) | dsd_path_file_mark(ic.side[0], &marks.sidecar), 0);
+    install_case_keep(&ic, 0, &marks);
+    g_act_on = ic.csv[0];
+    g_act = act_replace;
+    stop_at(DSD_APP_IMPORT_STOP_RENAME, ic.csv[1], 1, act_elsewhere);
+    rc |= expect_int("stays, saved over: refused", dsd_app_import_install(ic.files, 2U, NULL), -1);
+    dsd_app_import_stop_for_test(NULL);
+    rc |= expect_int("stays, saved over: the other is as it was", file_is(ic.csv[1], k_kept_chan), 1);
+    rc |= expect_int("stays, saved over: theirs has no record", exists(ic.side[0]), 0);
+    empty_folder(dir);
+
+    /* A record is that of the very name: nothing in it is filled in. */
+    char named[DSD_TEST_PATH_MAX];
+    (void)dsd_test_path_join(named, sizeof named, dir, "Metro group.csv.rr");
+    rc |= expect_int("named: record", write_file(named, k_kept_side), 0);
+    (void)dsd_test_path_join(named, sizeof named, dir, "Metro$DSD_NEO_TEST_NONE group.csv");
+    rc |= expect_int("named: not borrowed", dsd_app_import_provenance_read(named, &back), -1);
+    empty_folder(dir);
     return rc;
 }
 
@@ -2071,7 +2096,9 @@ waits_for_the_lock(int (*run)(void), int (*meanwhile)(void), int* answer) {
     atomic_store(&call.done, 0);
     dsd_managed_file_lock();
     const int created = dsd_thread_create(&thread, locked_out_run, &call) == 0;
-    for (int i = 0; created && i < 10000 && dsd_managed_file_test_waiters() < 1 && !atomic_load(&call.done); i++) {
+    const uint64_t until_ms = dsd_realtime_mono_ms() + 10000U;
+    while (created && dsd_realtime_mono_ms() < until_ms && dsd_managed_file_test_waiters() < 1
+           && !atomic_load(&call.done)) {
         dsd_sleep_ms(1);
     }
     const int waited = created && dsd_managed_file_test_waiters() >= 1 && !atomic_load(&call.done);
@@ -2201,7 +2228,7 @@ test_delete(const char* dir) {
             rc |= expect_int(k_acts[i].tag, k_acts[i].act(path, ""), 0);
             rc |= expect_int(k_acts[i].tag, run_delete(), -1);
             g_unseen = NULL;
-            rc |= expect_str(k_acts[i].tag, g_delete_text, "Could not delete Sys; still there: group.csv, chan.csv.");
+            rc |= expect_str(k_acts[i].tag, g_delete_text, "Sys changed since it was listed, so nothing was deleted.");
             for (int half = 0; half < 2; half++) {
                 rc |= expect_int(k_acts[i].tag, dsd_path_exists_nofollow(ic->csv[half]), 1);
                 rc |= expect_int(k_acts[i].tag, dsd_path_exists_nofollow(ic->side[half]), 1);
@@ -2233,10 +2260,20 @@ test_delete(const char* dir) {
 /* The numbers of a name that are taken, by either half, from one walk. */
 static int
 test_numbers_taken(const char* dir) {
-    static const char* const k_names[] = {"Net - 2 group.csv",      "Net - 2 (3) chan.csv", "Net - 2 (12) group.csv",
-                                          "Net - 2 (13) group.csv", "Net - 2 (x) chan.csv", "Net - 2 (4) group.csv.rr",
-                                          "Net - 22 (5) group.csv", "Net - 2 (6) other.csv"};
-    int rc = 0;
+    /* No import writes "(1)": that is somebody else's file, and the bare name is free. */
+    int bare = -1;
+    unsigned char only[3];
+    char foreign[DSD_TEST_PATH_MAX];
+    (void)dsd_test_path_join(foreign, sizeof foreign, dir, "Net - 2 (1) group.csv");
+    if (write_file(foreign, "x") == 0) {
+        bare = dsd_app_import_numbers_taken(dir, "Net - 2", only, sizeof only);
+    }
+    empty_folder(dir);
+    static const char* const k_names[] = {"Net - 2 group.csv",      "Net - 2 (3) chan.csv",  "Net - 2 (12) group.csv",
+                                          "Net - 2 (13) group.csv", "Net - 2 (x) chan.csv",  "Net - 2 (4) group.csv.rr",
+                                          "Net - 22 (5) group.csv", "Net - 2 (6) other.csv", "Net - 2 (07) group.csv",
+                                          "Net - 2 (+8) group.csv", "Net - 2 ( 9) chan.csv"};
+    int rc = expect_int("numbers: a one", bare, 0);
     unsigned char taken[13];
     char path[DSD_TEST_PATH_MAX];
     for (size_t i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {

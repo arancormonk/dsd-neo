@@ -219,19 +219,23 @@ dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, s
         }
     }
     dsd_file_lock* claim = NULL;
+    int changed = 0;
     if (import_claim(paths, count, &claim) == 0) {
         /* One hold from the comparison to the last removal: an import of the same names that the user started meanwhile
            is either seen here or comes after it. */
         dsd_managed_file_lock();
-        if (import_half_changed(halves[0]) || import_half_changed(halves[1])) {
-            LOG_ERROR("Imports: %s is not the import that was to be deleted any more, so it is kept\n", import->name);
-        } else {
-            for (int i = 0; i < 2; i++) {
-                removal[i] = halves[i]->path[0] != '\0' ? import_remove_claimed(halves[i]->path) : removal[i];
-            }
+        changed = import_half_changed(halves[0]) || import_half_changed(halves[1]);
+        for (int i = 0; !changed && i < 2; i++) {
+            removal[i] = halves[i]->path[0] != '\0' ? import_remove_claimed(halves[i]->path) : removal[i];
         }
         dsd_managed_file_unlock();
         dsd_file_lock_release(claim);
+    }
+    if (changed) {
+        LOG_ERROR("Imports: %s is not the import that was to be deleted any more, so it is kept\n", import->name);
+        (void)DSD_SNPRINTF(text, text_size, "%.*s changed since it was listed, so nothing was deleted.",
+                           IMPORT_DELETE_NAME_MAX, import->name);
+        return -1;
     }
     return import_delete_text(import->name, removal[0], removal[1], text, text_size);
 }
@@ -727,6 +731,24 @@ import_slot_move_in(import_slot* slot) {
     return 0;
 }
 
+/* Move every slot in, in order. -1 with the rest to be undone. */
+static int
+import_slots_move_in(import_slot* slots, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        /* A sidecar goes in only while its CSV, the next slot, is as it was found: someone's own file gets none. */
+        if ((i % 2U == 0U && !import_slot_unchanged(&slots[i + 1U])) || import_slot_move_in(&slots[i]) != 0) {
+            return -1;
+        }
+    }
+    /* A CSV that stays was looked at before its sidecar went in, and may have been saved over while the rest did. */
+    for (size_t i = 1; i < count; i += 2U) {
+        if (slots[i].stays && !import_slot_unchanged(&slots[i])) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* Move every staged file in, all or none, with the managed-file lock held (<dsd-neo/core/managed_file.h>): a path may be
    a session's group list, which the decoder checks and rewrites under the same lock. A bare rename() fails on Windows
    whenever the destination exists, which is every re-import. */
@@ -752,12 +774,9 @@ import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_
             return -1;
         }
     }
-    for (size_t i = 0; i < count; i++) {
-        /* A sidecar goes in only while its CSV, the next slot, is as it was found: someone's own file gets none. */
-        if ((i % 2U == 0U && !import_slot_unchanged(&slots[i + 1U])) || import_slot_move_in(&slots[i]) != 0) {
-            import_slots_roll_back(slots, count, left);
-            return -1;
-        }
+    if (import_slots_move_in(slots, count) != 0) {
+        import_slots_roll_back(slots, count, left);
+        return -1;
     }
     return 0;
 }
@@ -1027,12 +1046,14 @@ import_note_number(const char* name, void* user) {
     }
     const char* rest = name + len;
     if (strncmp(rest, " (", 2U) == 0) {
-        char* end = NULL;
-        number = strtoul(rest + 2, &end, 10);
-        if (end == rest + 2 || *end != ')') {
+        /* Only as an import writes it: "(1)" and "(02)" are names somebody else gave. */
+        char written[32];
+        number = strtoul(rest + 2, NULL, 10);
+        const int size = DSD_SNPRINTF(written, sizeof written, " (%lu)", number);
+        if (number < 2UL || size <= 0 || strncmp(rest, written, (size_t)size) != 0) {
             return 0;
         }
-        rest = end + 1;
+        rest += size;
     }
     if ((strcmp(rest, " group.csv") == 0 || strcmp(rest, " chan.csv") == 0) && number < ctx->count) {
         ctx->taken[number] = 1U;

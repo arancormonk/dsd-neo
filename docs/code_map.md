@@ -10581,7 +10581,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   import of the same site has none of (kind, system, complete site ids, protocol, at least one usable row; an install
   then writes only its sidecar, and only while both files are still those the check saw, `dsd_app_import_file::stays`),
   `dsd_app_import_numbers_taken()` finds the numbers of a name that are taken with one walk (the wizard asks the taken
-  ones for this same import first, then takes the lowest free one, `rr_import_resolve_stem()`),
+  ones for this same import first, then takes the lowest free one, `rr_import_resolve_stem()`;
+  names are compared letter by letter, so one that Windows or macOS gives in another spelling is not found again),
   and `dsd_app_import_path_conflicts()` says whether a path holds anything but this import (a hand-made file, another
   system, other sites). All but the deletion run on the caller's (UI) thread, and none touches a decoder struct; the
   terminal keeps the grouping, sorting, prompts and every other status message. `UI_TERMINAL_FILE_IO_AUDIT`

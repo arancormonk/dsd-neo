@@ -1060,7 +1060,7 @@ test_delete_says_what_stayed(void) {
 
     /* What is no file any more is nothing of the import, and then the rest stays too (APP_CONTROL_IMPORT_FILES has
        every case). */
-    delete_with(group, chan, group, NULL, "Could not delete Sys; still there: group.csv, chan.csv.");
+    delete_with(group, chan, group, NULL, "Sys changed since it was listed, so nothing was deleted.");
     assert(is_there(group_side) && is_there(chan) && is_there(chan_side));
     clear_unremovable(group);
     assert(remove(group_side) == 0 && remove(chan) == 0 && remove(chan_side) == 0);
@@ -1089,7 +1089,7 @@ test_delete_is_about_the_listed_files(void) {
     assert(ui_chooser_handle_key(KEY_END) == 1 && ui_chooser_handle_key('\n') == 1);
     confirm_delete();
     decoder_deletes();
-    expect_status("Could not delete Sys; still there: group.csv, chan.csv.");
+    expect_status("Sys changed since it was listed, so nothing was deleted.");
     assert(is_there(group) && is_there(chan));
     remove_import(group);
     remove_import(chan);
@@ -1161,7 +1161,7 @@ test_delete_waits_for_the_decoder(void) {
     write_text(made, "1,852012500\n2,852025000\n");
     assert(dsd_replace_file_with_temp(made, chan) == 0);
     decoder_deletes();
-    expect_status("Could not delete Sys; still there: group.csv, chan.csv.");
+    expect_status("Sys changed since it was listed, so nothing was deleted.");
     assert(is_there(group) && is_there(chan));
 
     open_level(3);

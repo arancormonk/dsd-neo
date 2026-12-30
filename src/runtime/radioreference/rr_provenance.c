@@ -20,7 +20,6 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
-#include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <errno.h>
@@ -311,10 +310,9 @@ dsd_rr_provenance_read(const char* csv_path, dsd_rr_provenance* out) {
         return -1;
     }
 
-    /* Runtime path policy, not platform/: this is the reviewed read sink for a
-       file the user selected. Three arguments - the out buffer is mandatory. */
-    char opened[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(rr_path, opened, sizeof opened);
+    /* The very name, with nothing filled in: a file that somebody called
+       "Metro$X group.csv" must not pass for the import "Metro group.csv". */
+    FILE* fp = dsd_fopen_existing_regular_file(rr_path, "rb");
     if (!fp) {
         return -1;
     }

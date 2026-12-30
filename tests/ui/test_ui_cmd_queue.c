@@ -32988,9 +32988,10 @@ test_import_delete_refuses_what_the_session_uses(void) {
         at += (size_t)DSD_SNPRINTF(long_dir + at, sizeof long_dir - at, "%s", "/.");
     }
     rc |= expect_int("delete: long variable set", dsd_test_setenv("DSD_NEO_TEST_IMPORT_DIR", long_dir, 1), 0);
-#if !DSD_PLATFORM_WIN_NATIVE /* where the system opens a path of that length */
-    rc |= expect_delete_in_use("delete: a long path", &opts, &state, &si);
-#endif
+    DSD_SNPRINTF(long_dir + at, sizeof long_dir - at, "%s", "/Sys group.csv");
+    if (dsd_path_is_readable_file(long_dir)) { /* where the system opens a path of that length */
+        rc |= expect_delete_in_use("delete: a long path", &opts, &state, &si);
+    }
 #if !DSD_PLATFORM_WIN_NATIVE
     char link[DSD_TEST_PATH_MAX];
     rc |= expect_int("delete: link path", dsd_test_path_join(link, sizeof link, si.dir, "link.csv"), 0);
@@ -33118,7 +33119,7 @@ test_import_delete_is_always_answered(void) {
     rc |= expect_int("made anew: queued", dsd_app_command_import_delete(&si.request), DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("made anew: drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_delete_answer("made anew: refused", &si, DSD_APP_IMPORT_DELETE_REFUSED,
-                               "Could not delete Sys - North; still there: group.csv, chan.csv.");
+                               "Sys - North changed since it was listed, so nothing was deleted.");
     rc |= expect_int("made anew: both stay", stored_import_files(&si), 4);
     dsd_app_frontend_runtime_stop();
     freeState(&state);

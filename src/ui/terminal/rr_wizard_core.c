@@ -2609,22 +2609,26 @@ rr_import_fail_left(RrWizardCore* w, const dsd_app_import_left* left) {
  * conventional list is its channel map: an earlier one would bring back
  * repeaters the user left out.
  *
- * @return 1 when the half is part of the import, 0 when there is none.
+ * @return 1 when the half is part of the import, 0 when there is none, -1 when
+ *         the stored one stopped fitting since the name was chosen
+ *         (rr_import_half_fits()).
  */
-static size_t
+static int
 rr_import_half(const RrWizardCore* w, const char* kind, const char* text, size_t len, const char* path,
                dsd_rr_provenance* prov, dsd_app_import_marks* marks, dsd_app_import_file* file) {
     if (text != NULL) {
         rr_import_fill_provenance(w, kind, prov);
-    } else if (w->info.conventional
-               || dsd_app_import_half_usable(path, kind, w->sid, w->plan.site_ids, w->plan.protocol, prov, marks)
-                      != 1) {
-        return 0;
     } else {
+        const int usable = w->info.conventional ? 0
+                                                : dsd_app_import_half_usable(path, kind, w->sid, w->plan.site_ids,
+                                                                             w->plan.protocol, prov, marks);
+        if (usable != 1) {
+            return usable;
+        }
         dsd_rr_recipe_from_plan(&w->plan, &prov->recipe);
     }
     *file = (dsd_app_import_file){path, text, len, prov, text == NULL ? marks : NULL};
-    return 1U;
+    return 1;
 }
 
 /** @brief Say that the session refuses the import, and stay on the site list: a refusal is the session's, not a failed
@@ -2643,21 +2647,27 @@ rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan
     dsd_rr_provenance prov[DSD_APP_IMPORT_INSTALL_MAX];
     dsd_app_import_file files[DSD_APP_IMPORT_INSTALL_MAX];
     dsd_app_import_marks marks;
-    const size_t has_group = rr_import_half(w, "group", w->plan.group_csv_text, w->plan.group_csv_len, group_path,
-                                            &prov[0], &marks, &files[0]);
-    const size_t has_chan = rr_import_half(w, "chan", w->plan.chan_csv_text, w->plan.chan_csv_len, chan_path,
-                                           &prov[has_group], &marks, &files[has_group]);
-    const size_t count = has_group + has_chan;
+    dsd_app_import_left left;
+    DSD_MEMSET(&left, 0, sizeof left);
+    const int has_group = rr_import_half(w, "group", w->plan.group_csv_text, w->plan.group_csv_len, group_path,
+                                         &prov[0], &marks, &files[0]);
+    const int has_chan = has_group < 0 ? -1
+                                       : rr_import_half(w, "chan", w->plan.chan_csv_text, w->plan.chan_csv_len,
+                                                        chan_path, &prov[has_group], &marks, &files[has_group]);
+    if (has_chan < 0) {
+        rr_import_fail_left(w, &left);
+        return -1;
+    }
+    const size_t count = (size_t)has_group + (size_t)has_chan;
     char reason[256];
     reason[0] = '\0';
     /* Asked before without the half that is kept (rr_import_check_ready()). */
-    if (rr_wizard_core_apply_block_reason(rr_core_session_opts(w), rr_core_session_state(w), &w->plan, has_group != 0U,
-                                          has_chan != 0U, reason, sizeof(reason))
+    if (rr_wizard_core_apply_block_reason(rr_core_session_opts(w), rr_core_session_state(w), &w->plan, has_group != 0,
+                                          has_chan != 0, reason, sizeof(reason))
         != 0) {
         rr_import_refused_by_session(w, reason);
         return -1;
     }
-    dsd_app_import_left left;
     const int rc = dsd_app_import_install(files, count, &left);
     if (rc == DSD_APP_IMPORT_NOT_NOW) {
         char text[sizeof w->error_text];
@@ -2670,15 +2680,15 @@ rr_import_install_pair(RrWizardCore* w, const char* group_path, const char* chan
         rr_import_fail_left(w, &left);
         return -1;
     }
-    if (has_group != 0U) {
+    if (has_group != 0) {
         (void)DSD_SNPRINTF(w->last_group_path, sizeof(w->last_group_path), "%s", group_path);
     }
-    if (has_chan != 0U) {
+    if (has_chan != 0) {
         (void)DSD_SNPRINTF(w->last_chan_path, sizeof(w->last_chan_path), "%s", chan_path);
     }
-    if (has_group != 0U && w->plan.group_csv_text == NULL) {
+    if (has_group != 0 && w->plan.group_csv_text == NULL) {
         w->kept_half = "talkgroup list";
-    } else if (has_chan != 0U && w->plan.chan_csv_text == NULL) {
+    } else if (has_chan != 0 && w->plan.chan_csv_text == NULL) {
         w->kept_half = "channel map";
     }
     return 0;

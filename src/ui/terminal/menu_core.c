@@ -619,6 +619,8 @@ ui_menu_tick(const dsd_opts* opts, const dsd_state* state) {
     if (!g_overlay_open || g_depth <= 0) {
         return;
     }
+    /* First: what the ticks below say, the answer to a deletion for one, is about what the user is doing here. */
+    ui_menu_follow_decoder_toast(state);
     rr_panel_tick(opts, state);
     scan_list_modal_tick(opts, state);
     /* The RR panel's tick can end it, and the Scan lists modal's closes it with the session it was opened on: a
@@ -628,7 +630,6 @@ ui_menu_tick(const dsd_opts* opts, const dsd_state* state) {
     if (!g_overlay_open || g_depth <= 0) {
         return;
     }
-    ui_menu_follow_decoder_toast(state);
     // Render Prompt overlay (highest priority) - delegate to menu_prompts.c
     if (ui_prompt_active()) {
         ui_prompt_render();
