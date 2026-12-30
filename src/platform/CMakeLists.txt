@@ -11,9 +11,11 @@ if(WIN32)
             sockets_win32.c
             timing_win32.c
             file_compat_win32.c
+            file_lock_win32.c
+            private_dir_win32.c
             posix_compat_win32.c
     )
-    target_link_libraries(dsd-neo_platform PUBLIC ws2_32 ole32)
+    target_link_libraries(dsd-neo_platform PUBLIC ws2_32 ole32 advapi32)
 else()
     target_sources(
         dsd-neo_platform
@@ -23,12 +25,15 @@ else()
             timing_posix.c
             file_compat_posix.c
             file_identity_posix.c
+            file_lock_posix.c
+            private_dir_posix.c
             posix_compat_posix.c
     )
     # Every POSIX file builds with 64-bit file offsets (the top-level CMakeLists.txt). File identities also read a
     # recording dated past 2038 on a 32-bit glibc build: this one file takes 64-bit time as well. 32-bit glibc lays
     # struct stat out differently with it, so the file hands no struct stat, dsd_stat_t or time_t to any other file;
-    # file_compat_posix.c checks its descriptors through this file (dsd_fd_regular_file_internal()).
+    # file_compat_posix.c and file_lock_posix.c check their descriptors through this file
+    # (dsd_fd_regular_file_internal(), dsd_fd_is_at_path_internal()).
     set_source_files_properties(
         file_identity_posix.c
         PROPERTIES COMPILE_DEFINITIONS "_TIME_BITS=64"
@@ -49,6 +54,8 @@ target_sources(
         audio_concealment.c
         c_numeric.cpp
         env.c
+        file_lock.c
+        file_object.c
         input_backlog.c
         nonce.c
         pcm_stream.c

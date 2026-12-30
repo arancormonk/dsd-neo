@@ -26,6 +26,18 @@ int dsd_rename_noreplace_by_reservation(const char* from, const char* to);
  * else, the system's errno when it cannot be read). In file_identity_posix.c, built with 64-bit time as well as the
  * 64-bit file offsets every POSIX file has, so a file dated past 2038 is read too, whatever the caller's time_t is. */
 int dsd_fd_regular_file_internal(int fd);
+
+/* Whether the name @p path, not followed if it is a link, is the file @p fd is open on: 1, 0 when it is another one or
+ * nothing at all, -1 with errno when it cannot be read. In file_identity_posix.c, for the same reason. */
+int dsd_fd_is_at_path_internal(int fd, const char* path);
+
+/* The lock file at @p path (file_lock_posix.c), made with mode 0600 when it is missing: a descriptor open for reading
+ * and writing (an exclusive flock() over NFS needs that), or -1 with errno. Never through a link, never waiting on a
+ * FIFO, and only a regular file (EINVAL otherwise). */
+int dsd_open_lock_file_internal(const char* path);
+
+/* The folder @p path (private_dir_posix.c), open for reading; -1 with errno, for a link at the name too. */
+int dsd_open_folder_nofollow_internal(const char* path);
 #endif
 
 #if DSD_PLATFORM_WIN_NATIVE
@@ -57,6 +69,14 @@ int dsd_win32_extend_long_path(wchar_t** wide, size_t limit);
 
 /* dsd_win32_path_wide() for a call whose limit is not MAX_PATH. */
 int dsd_win32_path_wide_limit(const char* path, size_t limit, wchar_t** out_wide);
+
+/* @p path for a wide call whatever its encoding: as dsd_win32_path_wide_limit() gives it, or read in the ANSI code page
+   when it is not UTF-8, which is how the ANSI call would read it. 0 with *@p out_wide (the caller frees it), or -1 with
+   errno set. */
+int dsd_win32_path_any_wide(const char* path, size_t limit, wchar_t** out_wide);
+
+/* The POSIX errno for a Win32 error from a file call (create, move, find, attributes, lock); EIO for one with none. */
+int dsd_win32_file_errno(unsigned long err);
 
 /*
  * dsd_dir_list()'s search patterns: "<dir>\*", with no second separator when @p dir already ends in one, as a drive

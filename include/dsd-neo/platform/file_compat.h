@@ -250,6 +250,37 @@ void dsd_fsync_parent_dir(const char* path);
  */
 int dsd_replace_file_with_temp(const char* tmp_path, const char* final_path);
 
+/** What became of dsd_replace_file_with_temp_report(). */
+typedef enum {
+    DSD_REPLACE_SYNCED, /**< in place, and the folder synced: it survives a crash as well as the file's data does */
+    DSD_REPLACE_UNSYNCED, /**< in place, but the folder was not synced: a crash or power cut can bring the old file back */
+    DSD_REPLACE_FAILED, /**< not in place */
+} dsd_replace_status;
+
+/** Why the answer was not DSD_REPLACE_SYNCED; zero-filled when it was. */
+typedef struct {
+    int code;        /**< as errno; on Windows EBUSY when the native error is a sharing or lock violation */
+    uint32_t native; /**< the system's own error: GetLastError() on Windows (0 when the call was refused before the
+                          system was asked, or only the sync is missing), errno elsewhere */
+} dsd_replace_error;
+
+/**
+ * @brief dsd_replace_file_with_temp(), saying whether the new name is also on the disk, and why not.
+ *
+ * Renames as dsd_replace_file_with_temp() does and leaves both paths as they were when that fails. The data of
+ * @p tmp_path is the caller's to sync before (dsd_fsync()). Windows has no call that syncs a folder, so the answer there
+ * is never better than DSD_REPLACE_UNSYNCED, with ENOTSUP. There, a @p final_path that another program has open can
+ * also fail as a denial (ERROR_ACCESS_DENIED, EACCES). On a network folder a rename can have happened although it is
+ * reported as failed: whoever must know compares dsd_path_object() with the temporary file's.
+ *
+ * @param tmp_path    Existing temporary file, on the same volume as @p final_path.
+ * @param final_path  Destination path to replace.
+ * @param error       Optional. Receives the reason, of the rename or of the sync.
+ * @return What became of it; errno holds the same reason as error->code unless it is DSD_REPLACE_SYNCED.
+ */
+dsd_replace_status dsd_replace_file_with_temp_report(const char* tmp_path, const char* final_path,
+                                                     dsd_replace_error* error);
+
 /**
  * @brief Rename @p from to @p to unless @p to already exists.
  *
@@ -357,6 +388,36 @@ int dsd_path_canonical(const char* path, char* out, size_t out_size);
  *         which do not compare); @p same is then 0.
  */
 int dsd_path_same_file(const char* a, const char* b, int* same);
+
+/**
+ * @brief Which file or folder something is, whatever its names: what dsd_path_same_file() compares. For comparing while
+ * the file is there, in one run of the program: once a file is gone its number can go to a new one, and FAT and exFAT
+ * number a file anew when it is read again from disk. Whoever is about to undo or overwrite something compares
+ * dsd_file_identity_t and the content as well. Zero-filled, it is nothing's.
+ */
+typedef struct {
+    int kind;             /**< 0 none; 1 device and inode, or a 64-bit file index on Windows; 2 a 128-bit file id */
+    uint64_t volume;      /**< the device, or the volume serial number */
+    unsigned char id[16]; /**< the inode, index or id, as the system lays it out in memory */
+} dsd_file_object_t;
+
+/**
+ * @brief Which file or folder @p path names, following a link at it.
+ * @return 0, or -1 with errno set (ENOENT for a missing file, EINVAL for NULL or an empty path) and @p out zero-filled.
+ */
+int dsd_path_object(const char* path, dsd_file_object_t* out);
+
+/**
+ * @brief Which file the stream @p fp is open on, wherever its name has gone since.
+ * @return 0, or -1 with errno set (EINVAL for a NULL stream or @p out) and @p out zero-filled.
+ */
+int dsd_stream_object(FILE* fp, dsd_file_object_t* out);
+
+/**
+ * @brief Whether @p a and @p b are one file.
+ * @return 1, 0, or -1 when they do not compare: EINVAL when either is NULL or nothing's, EIO when they are of two kinds.
+ */
+int dsd_file_object_same(const dsd_file_object_t* a, const dsd_file_object_t* b);
 
 /**
  * @brief A regular file as one read saw it (dsd_path_file_identity()): its size and modification time then. Two reads
