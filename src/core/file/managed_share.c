@@ -14,6 +14,7 @@
 #include <ctype.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -48,6 +49,7 @@
 #define MANAGED_WAIT_NS    (1000ULL * 1000000ULL) /* how long anybody but the decoding thread waits for the lock */
 #define MANAGED_LEASE_MAX  (16L * 1024L * 1024L)  /* a longer lease is a broken one */
 #define MANAGED_EVERY_FILE "*"
+#define MANAGED_LETTERS    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 /* Where a path leads. */
 enum {
@@ -114,6 +116,11 @@ static MANAGED_THREAD_LOCAL char t_refusal[192];
 int
 dsd_managed_is_shared(void) {
     return s_mode != DSD_MANAGED_UNSHARED;
+}
+
+const char*
+dsd_managed_config_dir(void) {
+    return s_config_dir;
 }
 
 const char*
@@ -473,8 +480,8 @@ managed_lease_names(int number, const managed_target* targets, size_t count) {
     return named;
 }
 
-/* Whether another program uses one of @p targets, or may, with the lock between the programs held. A slot is tried,
-   never waited for: only its holder and somebody who asks this ever lock it, and both hold that lock. */
+/* Whether another program uses one of @p targets, or may; with none, whether another one runs. With the lock between the
+   programs held. A slot is tried, never waited for: only its holder and somebody who asks this ever lock it, and both hold that lock. */
 static int
 managed_used_by_others(const managed_target* targets, size_t count) {
     dsd_mutex_lock(&s_mu);
@@ -488,7 +495,7 @@ managed_used_by_others(const managed_target* targets, size_t count) {
         dsd_file_lock* slot = NULL;
         const dsd_file_lock_status status = dsd_file_lock_take(path, 0, 0U, &slot);
         dsd_file_lock_release(slot);
-        if (status != DSD_FILE_LOCK_OK && managed_lease_names(number, targets, count)) {
+        if (status != DSD_FILE_LOCK_OK && (count == 0U || managed_lease_names(number, targets, count))) {
             return 1;
         }
     }
@@ -497,21 +504,64 @@ managed_used_by_others(const managed_target* targets, size_t count) {
 
 /* ---- the lock between the programs ---- */
 
-/* Take it: a try on the thread that decodes, up to a second elsewhere. */
-static dsd_managed_status
-managed_lock(dsd_file_lock** lock) {
-    char path[MANAGED_PATH_MAX];
+int
+dsd_managed_is_decoding(void) {
+    if (s_mode == DSD_MANAGED_UNSHARED) {
+        return 0;
+    }
     dsd_mutex_lock(&s_mu);
     const int decoding = s_running && s_session != 0U && t_session == s_session;
     dsd_mutex_unlock(&s_mu);
-    const uint64_t deadline_ns = decoding ? 0U : dsd_realtime_mono_ns() + MANAGED_WAIT_NS;
+    return decoding;
+}
+
+int
+dsd_managed_has_slot(void) {
+    t_refusal[0] = '\0';
+    if (s_mode == DSD_MANAGED_UNSHARED) {
+        return 0;
+    }
+    dsd_mutex_lock(&s_mu);
+    const int has_slot = s_slot != NULL;
+    if (!has_slot) {
+        DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not protected: %s", s_no_slot);
+    }
+    dsd_mutex_unlock(&s_mu);
+    return has_slot;
+}
+
+static dsd_managed_status
+managed_lock_until(int shared, uint64_t deadline_ns, dsd_file_lock** lock) {
+    char path[MANAGED_PATH_MAX];
+    const int decoding = dsd_managed_is_decoding();
     errno = ENAMETOOLONG;
-    const dsd_file_lock_status status =
-        managed_path(path, "library.lock") == 0 ? dsd_file_lock_take(path, 0, deadline_ns, lock) : DSD_FILE_LOCK_FAILED;
+    const dsd_file_lock_status status = managed_path(path, "library.lock") == 0
+                                            ? dsd_file_lock_take(path, shared, decoding ? 0U : deadline_ns, lock)
+                                            : DSD_FILE_LOCK_FAILED;
     if (status == DSD_FILE_LOCK_OK) {
         return DSD_MANAGED_OK;
     }
     return managed_refuse(status == DSD_FILE_LOCK_BUSY ? DSD_MANAGED_BUSY : DSD_MANAGED_REFUSED);
+}
+
+/* Take it: a try on the thread that decodes, up to a second elsewhere. */
+static dsd_managed_status
+managed_lock(dsd_file_lock** lock) {
+    return managed_lock_until(0, dsd_realtime_mono_ns() + MANAGED_WAIT_NS, lock);
+}
+
+dsd_managed_status
+dsd_managed_lock(int shared, uint64_t deadline_ns, dsd_file_lock** lock) {
+    *lock = NULL;
+    t_refusal[0] = '\0';
+    if (s_mode == DSD_MANAGED_UNSHARED) {
+        DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not shared by this program");
+        return DSD_MANAGED_REFUSED;
+    }
+    if (s_mode != DSD_MANAGED_SHARED) {
+        return shared ? DSD_MANAGED_OK : managed_refuse(DSD_MANAGED_REFUSED);
+    }
+    return managed_lock_until(shared, deadline_ns, lock);
 }
 
 /* Those of @p paths that are managed, for free(); *@p out is NULL when none is. 0, or -1 without memory. */
@@ -696,12 +746,12 @@ managed_lease_write(int number, const char* text, size_t size) {
     return 0;
 }
 
-/* Publish the lease as it stands, with the lock between the programs held. 0; -1 with the old one still there. */
+/* Publish the lease as it stands in slot @p number, with the lock between the programs held. 0; -1 with the old one still
+   there. */
 static int
-managed_lease_publish(void) {
+managed_lease_publish_in(int number) {
     size_t size = 0;
     dsd_mutex_lock(&s_mu);
-    const int number = s_slot != NULL ? s_slot_number : 0;
     const uint64_t newest = s_entry_serial;
     char* text = managed_lease_text(&size);
     s_stale = 0; /* an entry dropped from here on is one the file has */
@@ -718,6 +768,15 @@ managed_lease_publish(void) {
     dsd_mutex_unlock(&s_mu);
     errno = error;
     return rc;
+}
+
+/* The same in this program's slot. */
+static int
+managed_lease_publish(void) {
+    dsd_mutex_lock(&s_mu);
+    const int number = s_slot != NULL ? s_slot_number : 0;
+    dsd_mutex_unlock(&s_mu);
+    return managed_lease_publish_in(number);
 }
 
 /* What puts a file on the lease: a load, for good, or a command on its way; in the session of @p turn alone. */
@@ -787,14 +846,8 @@ managed_hold(const managed_target* targets, size_t count, managed_holder by) {
     if (managed_hold_known(targets, count, by)) {
         return 0;
     }
-    dsd_mutex_lock(&s_mu);
-    const int has_slot = s_slot != NULL;
-    if (!has_slot) {
-        DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not protected: %s", s_no_slot);
-    }
-    dsd_mutex_unlock(&s_mu);
     dsd_file_lock* lock = NULL;
-    if (!has_slot || managed_lock(&lock) != DSD_MANAGED_OK) {
+    if (!dsd_managed_has_slot() || managed_lock(&lock) != DSD_MANAGED_OK) {
         return -1;
     }
     const size_t added = managed_entries_add(targets, count, by.turn);
@@ -1050,6 +1103,40 @@ managed_remove_in(const char* name, void* user) {
     return 0;
 }
 
+/* Whether @p name is that of a store of the library with the ending dsd_fopen_private_temp_for_replace() gives it. */
+static int
+managed_is_leftover(const char* name) {
+    static const char* const k_stores[] = {"saved_systems.json", "scan_lists.json", "decryption_profiles.json",
+                                           "settings.json"};
+    static const char k_mark[] = ".tmp.";
+    for (size_t i = 0; i < sizeof k_stores / sizeof k_stores[0]; i++) {
+        const size_t len = strlen(k_stores[i]);
+        if (strncmp(name, k_stores[i], len) == 0 && strncmp(name + len, k_mark, sizeof k_mark - 1U) == 0) {
+            const char* const ending = name + len + sizeof k_mark - 1U;
+            return strlen(ending) == 6U && strspn(ending, MANAGED_LETTERS) == 6U;
+        }
+    }
+    return 0;
+}
+
+/* Remove what a program that was stopped left of a store it was writing. */
+static int
+managed_leftover_remove(const char* name, void* user) {
+    return managed_is_leftover(name) ? managed_remove_in(name, user) : 0;
+}
+
+/* The same in the whole library, unless another program runs, which may be writing one now. With the lock between the
+   programs held, and before this one has a thread that writes. */
+static void
+managed_leftovers_clean(void) {
+    char dir[MANAGED_PATH_MAX];
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    if (managed_path(dir, k_roots[ROOT_LIBRARY]) == 0 && dsd_path_type_nofollow(dir, &type) == 1
+        && type == DSD_PATH_TYPE_DIR && dsd_managed_private_dir(dir) == 0 && !managed_used_by_others(NULL, 0U)) {
+        (void)dsd_dir_list(dir, managed_leftover_remove, dir);
+    }
+}
+
 /* Remove the generated files of slot @p number that nobody else uses, with the lock between the programs held. What
    stays is tried again the next time. */
 static void
@@ -1075,13 +1162,11 @@ managed_dirs_clean(int number) {
     t_refusal[0] = '\0';
 }
 
-/* Say, once, that others may be able to look into the folder. */
-static int
-managed_private_dir(const char* path) {
-    static int s_said;
+int
+dsd_managed_private_dir(const char* path) {
+    static atomic_int s_said;
     const int rc = dsd_private_dir(path);
-    if (rc == 1 && !s_said) {
-        s_said = 1;
+    if (rc == 1 && atomic_exchange(&s_said, 1) == 0) {
         LOG_WARN("WARNING: %s: this file system keeps no rights, so other users may be able to read what is in it.\n",
                  path);
     }
@@ -1092,11 +1177,14 @@ managed_private_dir(const char* path) {
    programs held. 0, or -1 with s_no_slot saying why. */
 static int
 managed_slot_take(void) {
+    if (dsd_managed_has_slot()) {
+        return 0; /* another thread of this program was first */
+    }
     char path[MANAGED_PATH_MAX];
     dsd_file_lock* slot = NULL;
     dsd_file_lock_status status = DSD_FILE_LOCK_FAILED;
     int number = 0;
-    if (managed_path(path, k_roots[ROOT_SESSIONS]) == 0 && managed_private_dir(path) == 0) {
+    if (managed_path(path, k_roots[ROOT_SESSIONS]) == 0 && dsd_managed_private_dir(path) == 0) {
         do {
             number++;
             status = managed_slot_path(path, number, ".lock") == 0 ? dsd_file_lock_take(path, 0, 0U, &slot)
@@ -1104,15 +1192,16 @@ managed_slot_take(void) {
         } while (status == DSD_FILE_LOCK_BUSY && number < MANAGED_SLOTS);
     }
     int rc = -1;
-    if (slot != NULL && managed_slot_path(path, number, "") == 0 && managed_private_dir(path) == 0) {
+    if (slot != NULL && managed_slot_path(path, number, "") == 0 && dsd_managed_private_dir(path) == 0) {
+        rc = managed_lease_publish_in(number);
+    }
+    const int error = errno;
+    if (rc == 0) {
+        /* Only now: a session that ends on another thread lets go of what it finds here. */
         dsd_mutex_lock(&s_mu);
         s_slot = slot;
         s_slot_number = number;
         dsd_mutex_unlock(&s_mu);
-        rc = managed_lease_publish();
-    }
-    const int error = errno;
-    if (rc == 0) {
         managed_dirs_clean(number);
         return 0;
     }
@@ -1123,7 +1212,6 @@ managed_slot_take(void) {
         DSD_SNPRINTF(why, sizeof why, "%s cannot be used (%.60s)", k_roots[ROOT_SESSIONS], strerror(error));
     }
     dsd_mutex_lock(&s_mu);
-    s_slot = NULL;
     DSD_MEMCPY(s_no_slot, why, sizeof why);
     dsd_mutex_unlock(&s_mu);
     dsd_file_lock_release(slot);
@@ -1173,9 +1261,24 @@ dsd_managed_share(const char* config_dir, const char* program) {
     }
     if (status == DSD_FILE_LOCK_OK) {
         (void)managed_slot_take(); /* busy: a session tries again when it begins */
+        managed_leftovers_clean();
     }
     dsd_file_lock_release(lock);
     return s_mode;
+}
+
+int
+dsd_managed_take_slot(uint64_t deadline_ns) {
+    dsd_file_lock* lock = NULL;
+    if (dsd_managed_has_slot()) {
+        return 1;
+    }
+    if (s_mode != DSD_MANAGED_SHARED || managed_lock_until(0, deadline_ns, &lock) != DSD_MANAGED_OK) {
+        return 0;
+    }
+    (void)managed_slot_take();
+    dsd_file_lock_release(lock);
+    return dsd_managed_has_slot();
 }
 
 /* ---- the session ---- */
@@ -1321,7 +1424,7 @@ dsd_managed_session_dir(char* out, size_t out_size) {
         }
         if (dsd_path_exists_nofollow(dir) == 0) {
             DSD_SNPRINTF(out, out_size, "%s", dir);
-            return managed_private_dir(dir);
+            return dsd_managed_private_dir(dir);
         }
     }
     return -1;

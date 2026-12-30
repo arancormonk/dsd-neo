@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/** @file
+ * @brief What the parts of APP_CONTROL_LIBRARY_* share: a config folder with a library in it, a second program that
+ * changes the same library when it is told to, and one step of a change that fails, is stopped or lets something
+ * happen. */
+#ifndef DSD_NEO_TESTS_UI_LIBRARY_CHECKS_H
+#define DSD_NEO_TESTS_UI_LIBRARY_CHECKS_H
+
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/stored_record.h>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "library_files.h"
+#include "stored_record_checks.h"
+
+namespace library_checks {
+
+using dsd_library::Fields;
+using dsd_library::FileStep;
+using dsd_library::Library;
+using dsd_library::Row;
+using dsd_library::Saved;
+using dsd_library::Status;
+using dsd_library::StepFate;
+using dsd_library::Store;
+using dsd_library::Text;
+using State = dsd_library::StoredRows::State;
+using stored_record_checks::fields;
+using stored_record_checks::object;
+
+/** Long enough for the slowest machine: what must not end in Busy is given this. */
+constexpr unsigned kPatientMs = 60000;
+
+constexpr const char* kMark = "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d";
+constexpr const char* kOtherMark = "0f0e0d0c0f0e0d0c0f0e0d0c0f0e0d0c";
+constexpr const char* kSystem = "0a0b0c0d-0000-4000-8000-000000000001";
+constexpr const char* kSecond = "0a0b0c0d-0000-4000-8000-000000000002";
+
+/* ---- The folder ---- */
+
+/** @brief The path of @p name in the config folder. */
+std::string at(const std::string& name);
+std::string store_file(Store store);
+void put_text(const std::string& path, const std::string& text);
+/** @brief What is in the file at @p path; "(none)" when it cannot be read. */
+std::string text_at(const std::string& path);
+bool is_there(const std::string& path);
+/** @brief How many files of the library folder have @p part in their name. */
+int files_named(const std::string& part);
+
+/** @brief Makes the library with its mark. */
+void make_library();
+
+/** @brief dsd_managed_share() as the terminal program. After the second program was started: fork() hands it on. */
+void share();
+
+/* ---- Records ---- */
+
+Text wide(const std::string& ascii);
+std::string narrow(const Text& ascii);
+std::vector<std::string> keys_of(const std::vector<dsd_library::Clash>& clashes);
+/** @brief The record @p uid as it is on the disk, as text; "" for none. */
+std::string on_disk(Store store, const std::string& uid);
+/** @brief The value of @p key there. */
+std::string stored_value(Store store, const std::string& uid, const std::string& key);
+/** @brief A record of the library with @p mark. */
+Row record(const std::string& mark, const std::string& uid, const std::string& text);
+
+/* ---- The other program ---- */
+
+/** A second process that loads the library anew for each change it is told to make. */
+class Peer {
+  public:
+    Peer();
+    /** Ends it, and checks that it had nothing to complain about. */
+    ~Peer();
+    Peer(const Peer&) = delete;
+    Peer& operator=(const Peer&) = delete;
+
+    Status save(Store store, const std::string& uid, const std::string& draft) const;
+    Status add(Store store, const std::string& uid, const std::string& draft) const;
+    Status remove(Store store, const std::string& uid) const;
+
+    /** @brief Has it hold the lock between the programs until let_go(). */
+    void hold_lock() const;
+    void let_go() const;
+
+    Status ask(const std::string& what, Store store, const std::string& uid, const std::string& draft) const;
+
+  private:
+    void* m_process;
+};
+
+/** @brief Runs the part @p name of the second process, given @p word, to its end. @return Its exit code. */
+int run_part(const std::string& name, const std::string& word);
+
+/** The answer of a part that was stopped on purpose. */
+constexpr int kStopped = 9;
+
+/* ---- One step ---- */
+
+/** Calls what is given to it before each step, while it lives. */
+class Steps {
+  public:
+    using Before = std::function<StepFate(FileStep step, int number)>;
+
+    /** @param before Called with the step and how many came before it. */
+    explicit Steps(Before before);
+    ~Steps();
+    Steps(const Steps&) = delete;
+    Steps& operator=(const Steps&) = delete;
+
+    static int count();
+};
+
+/** @brief What @p change comes to when @p meanwhile happens once after it was worked out and before it takes the lock. */
+Saved change_while(const std::function<Saved()>& change, const std::function<void()>& meanwhile);
+
+/* ---- The cases outside test_app_control_library.cpp ---- */
+
+int stops();
+int stops_damaged();
+int failures();
+int failures_damaged();
+int failures_reading();
+int failures_of_two();
+int open_elsewhere();
+int memory();
+/** The parts of the second process that they need; -1 for none of them. */
+int faults_part(const std::string& name, const std::string& word);
+
+} // namespace library_checks
+
+#endif /* DSD_NEO_TESTS_UI_LIBRARY_CHECKS_H */

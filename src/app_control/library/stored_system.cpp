@@ -449,8 +449,9 @@ settle_system(const Fields& before, const Fields& draft, Fields* row) {
     keep_unknown(before, draft, u"place", &knows_place, row);
 
     /* A mode chosen without radio settings ends those that were confirmed for the mode before. */
-    if (drafted(u"decodeFlag") && !drafted(u"radioSettings")
-        && text_of(value_in(draft, u"decodeFlag")) != was.decode_flag && row->count(u"radioSettings") != 0) {
+    const Text mode = text_of(value_in(draft, u"decodeFlag"));
+    if (drafted(u"decodeFlag") && !drafted(u"radioSettings") && mode != was.decode_flag
+        && mode != text_of(value_in(before, u"decodeFlag")) && row->count(u"radioSettings") != 0) {
         Fields radio = members_of(row->find(u"radioSettings")->second);
         radio.erase(u"decodeFlag");
         radio.erase(u"modulation");

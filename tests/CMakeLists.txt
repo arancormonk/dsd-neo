@@ -1852,6 +1852,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/stored_record.h
   CXX
 )
+# The library they are kept in. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_CXX
+  dsd-neo/app_control/library.h
+  CXX
+)
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX
@@ -5110,6 +5117,93 @@ add_test(
     NAME APP_CONTROL_STORED_RECORD
     COMMAND dsd-neo_test_app_control_stored_record
 )
+
+# The shared library between two real programs. Compiles the library's own files with their test hooks, which stop, fail
+# or delay each step of a save, and managed_share.c, with the lock, a folder's rights, reads and the clock taken through the test.
+# One case per process: a program shares the managed files until it ends.
+add_executable(
+    dsd-neo_test_app_control_library
+    ui/test_app_control_library.cpp
+    ui/test_app_control_library_faults.cpp
+    ui/library_folder.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_library
+    PRIVATE
+        DSD_NEO_TEST_HOOKS
+        dsd_file_lock_take=test_lock_take
+        dsd_private_dir=test_private_dir
+        dsd_read=test_read
+        dsd_realtime_mono_ns=test_mono_ns
+        dsd_sleep_ns=test_sleep_ns
+)
+target_include_directories(
+    dsd-neo_test_app_control_library
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/library
+)
+target_link_libraries(
+    dsd-neo_test_app_control_library
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_core
+        dsd-neo_runtime
+        dsd-neo_platform
+        dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        unshared
+        no_locks
+        broken_locks
+        private_folder
+        no_rights
+        not_private
+        no_library
+        states
+        damaged
+        missing_ids
+        records
+        groups
+        groups_together
+        whole_edit
+        removals
+        other_library
+        races
+        busy
+        changes
+        leftovers
+        leftovers_elsewhere
+        no_slot
+        slot_later
+        nothing_secret
+        stops
+        stops_damaged
+        failures
+        failures_damaged
+        failures_reading
+        failures_of_two
+        open_elsewhere
+        memory
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME APP_CONTROL_LIBRARY_${_case_upper}
+        COMMAND dsd-neo_test_app_control_library ${_case}
+    )
+    set_tests_properties(
+        APP_CONTROL_LIBRARY_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
 
 if(DSD_ENABLE_TERMINAL_UI)
     add_executable(

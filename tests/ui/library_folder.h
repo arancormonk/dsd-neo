@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* The folder of managed_folder.h and the answers of file_system_probe.h, both C, for the C++ of APP_CONTROL_LIBRARY_*. */
+#ifndef DSD_NEO_TESTS_UI_LIBRARY_FOLDER_H
+#define DSD_NEO_TESTS_UI_LIBRARY_FOLDER_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Makes a temporary folder with a config folder in it, or, given one, goes on in that. */
+void library_folder_make(const char* prefix);
+void library_folder_in(const char* temporary);
+/** Removes all of it. */
+void library_folder_wipe(void);
+/** Removes @p path, a folder with files in it, a link or nothing. */
+void library_folder_empty(const char* path);
+/** The temporary folder, for marks, and the config folder in it. */
+const char* library_folder_marks(void);
+const char* library_folder_config(void);
+
+/** Whether files there can be locked against other programs. */
+int library_folder_has_locks(void);
+/** Whether folders there keep the mode they are given. */
+int library_folder_keeps_modes(void);
+/** Makes the link @p name to @p target; 0 when there can be none. */
+int library_folder_link(const char* target, const char* name);
+/** Waits until the first two slots are free: a program that has ended may hold its locks for a moment longer. */
+void library_folder_await_slots(void);
+/** Says what is left out. @return CTest's code for that. */
+int library_folder_not_checked(const char* what);
+
+/** Has the lock between programs fail as on a file system without locks (1) or otherwise (2). */
+void library_folder_break_locks(int how);
+/** Has the check of a private folder answer @p rc instead of what is true (dsd_private_dir()); 0 ends that. */
+void library_folder_private_answer(int rc);
+/** Has the @p nth read from now on fail, the first being 1; 0 for none. */
+void library_folder_fail_read(int nth);
+/** Stops the clock of the code under test, which then moves by what is slept alone; 0 lets it go on. */
+void library_folder_stop_clock(int on);
+/** How often was slept on the stopped clock, and how long in all. */
+int library_folder_sleeps(uint64_t* total_ns);
+/** How often a lock was asked for that could be waited for. */
+int library_folder_waits(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DSD_NEO_TESTS_UI_LIBRARY_FOLDER_H */

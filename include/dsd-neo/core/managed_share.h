@@ -43,6 +43,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -60,7 +61,8 @@ typedef enum {
  * @brief Share the managed files of @p config_dir, a folder that is there, with the other programs of this user.
  *
  * Once, before the program starts threads. Takes a slot and publishes an empty lease; without a free slot (64 programs
- * run) managed files cannot be used, and the rest of the program runs on.
+ * run) managed files cannot be used, and the rest of the program runs on. When no other program runs, what a stopped one
+ * left half written beside the library's stores is removed.
  *
  * @param program What the others call this one, to follow "in use by the": "terminal program".
  */
@@ -68,6 +70,13 @@ dsd_managed_mode dsd_managed_share(const char* config_dir, const char* program);
 
 /** @brief Whether dsd_managed_share() was called, whatever came of it. */
 int dsd_managed_is_shared(void);
+
+/** @brief The folder given to dsd_managed_share(), resolved; "" before that, and when it could not be resolved. */
+const char* dsd_managed_config_dir(void);
+
+/** @brief dsd_private_dir(), saying in the log, once in the life of the program, that a file system keeps no rights.
+ * @return 0, that included; -1 when the folder is not private. */
+int dsd_managed_private_dir(const char* path);
 
 /** What became of dsd_managed_claim(). */
 typedef enum {
@@ -88,6 +97,28 @@ typedef enum {
  * @return DSD_MANAGED_OK, or why not, with dsd_managed_refusal() saying it.
  */
 dsd_managed_status dsd_managed_claim(const char* const* paths, size_t count, dsd_file_lock** claim);
+
+/**
+ * @brief The lock between the programs alone, for the library's own stores: no session has one of those open, so no lease
+ * is asked.
+ * @param shared Nonzero: to read, beside other readers. Where no lock can be had at all (DSD_MANAGED_NO_LOCKS,
+ *               DSD_MANAGED_BROKEN) reading goes without one: DSD_MANAGED_OK, and NULL.
+ * @param deadline_ns When to give up, on dsd_realtime_mono_ns()'s clock. The thread that decodes tries once.
+ * @param lock Receives what the caller gives to dsd_file_lock_release().
+ * @return DSD_MANAGED_OK, _BUSY or _REFUSED, with dsd_managed_refusal() saying why not. Refused while nothing is shared.
+ */
+dsd_managed_status dsd_managed_lock(int shared, uint64_t deadline_ns, dsd_file_lock** lock);
+
+/** @brief Whether this program holds a slot, so that others know it runs; else dsd_managed_refusal() says why not. Who has
+ * none writes nothing beside a store: the next program to start would take that for a leftover. */
+int dsd_managed_has_slot(void);
+
+/** @brief Take a slot now if this program has none: another one held the lock when it started, or its last session could
+ * not empty its lease. Waits for the lock until @p deadline_ns. @return dsd_managed_has_slot(). */
+int dsd_managed_take_slot(uint64_t deadline_ns);
+
+/** @brief Whether the calling thread is the one that decodes now, which waits for nothing. */
+int dsd_managed_is_decoding(void);
 
 /** @brief Why this thread's last call here said no, to follow "<the file> is": "in use by the terminal program". "" when
  * it did not. */
