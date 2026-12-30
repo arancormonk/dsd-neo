@@ -17,9 +17,9 @@
  *
  * The store owns deletion and its safety (indexed regular files inside a known root, no symlinks, re-checked right
  * before the unlink; never a file the rdio uploader, the player or an export holds; never this process's own temp
- * files), the storage limit (oldest first down to 95%, never a file a saved system plays: setNamedFiles()), the
- * free-space warning and journal compaction (only of a folder no session is using). History rows ask it which
- * recordings their fragments have (CallRecordingProvider), and it tells them when that changes
+ * files), the storage limit (oldest first, by path within one second, down to 95%, never a file a saved system plays:
+ * setNamedFiles()), the free-space warning and journal compaction (only of a folder no session is using). History rows
+ * ask it which recordings their fragments have (CallRecordingProvider), and it tells them when that changes
  * (recordingFragmentsChanged()). Signal search asks it which recordings a detection has (recordingsForDetection(),
  * issue #809), and re-reads them when `revision` moves.
  */
@@ -40,6 +40,8 @@
 #include <QtGlobal>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
+#include <dsd-neo/app_control/recording_limit.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <memory>
@@ -587,27 +589,30 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      * name, or the next root (the owner's, taking no new files). */
     enum class CandidateFolder { Taken, NextName, NextRoot };
 
-    /* A recording the limit may remove, and what it goes in the order of. */
+    /* A recording the limit may remove. */
     struct LimitCandidate {
         QString id;
         QString path;
-        qint64 bytes = 0;
-        qint64 start = 0;
-        quint64 order = 0U;
     };
 
     /* What the limit counts: its usage of the roots it counts, and the recordings in it. */
     struct LimitUsage {
         qint64 limit = 0;
-        /* What a removal brings the total down to. */
-        qint64 target = 0;
         qint64 total = 0;
         /* What was played when it was counted (playedFiles()). */
         QStringList played;
         /* The roots the total counts. */
         QList<bool> rootAvailable;
-        /* Before the files were looked at, the ids to look at; after, the recordings the limit may remove. */
+        /* What an export's selection and the player held when it was counted, until that is listed, and m_holdsRevision
+         * then. */
+        QSet<QString> held;
+        QString playing;
+        quint64 holdsRevision = 0U;
+        /* Before the files were looked at, the ids to look at. */
         QStringList counted;
+        /* After: every recording that counts, for the shared rule (recording_limit.h), and those it may choose from,
+         * whose places in the list are the rule's numbers for them. */
+        QList<dsd_app_limit_recording> recordings;
         QList<LimitCandidate> candidates;
     };
 
@@ -857,14 +862,17 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      * recordings it may remove; before, the ids of the files to look at first. */
     bool countLimitUsage(bool looked, LimitUsage* usage);
     /* countLimitUsage()'s lists, of the @p entries it @p counts: the files to look at first, or with what the limit must
-     * leave (@p kept) known the recordings it may remove, and the total it is held to. */
-    static void listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
-                             const KeptFiles* kept, LimitUsage* usage);
-    /* Remove @p usage's candidates in order until its total is down to its target; true when a root marked away
-     * meanwhile, or another file that is played, means it must be counted again. */
-    bool removeForLimit(LimitUsage* usage, Pass* pass, int* removed, bool* held);
-    /* removeForLimit() found another file, of @p found bytes (-1: none seen), at @p candidate's name: it stays. */
-    void skipChangedForLimit(const LimitCandidate& candidate, qint64 found, LimitUsage* usage, Pass* pass);
+     * leave (@p kept) known the recordings for the shared rule. */
+    void listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
+                      const KeptFiles* kept, LimitUsage* usage) const;
+    /* The shared rule's walk over @p usage's recordings: how many may go, at the front of them in their order. */
+    static size_t beginLimitWalk(LimitUsage* usage, dsd_app_limit_walk* walk);
+    /* Remove the first @p going of @p usage's recordings while @p walk says so; true when a root marked away meanwhile,
+     * or another file that is played, means it must be counted again. */
+    bool removeForLimit(const LimitUsage& usage, size_t going, dsd_app_limit_walk* walk, Pass* pass, int* removed);
+    /* What @p result, of removing the recording @p id for the limit, is to the shared rule; what it skipped is told. A
+     * file of @p found bytes (-1: none seen) that is not the one the index knows is accounted at that size. */
+    dsd_app_limit_outcome limitOutcome(const QString& id, DeleteResult result, qint64 found, Pass* pass);
     /* Whether a session start could make a folder in @p root now. */
     static bool rootWritableNow(const QString& root);
     /* Where recordings go: the active session's root, or when idle the root a session start would take now. */
@@ -991,6 +999,10 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     QStringList m_unprovenInputs;
     QString m_compacting;
     QHash<QString, int> m_holds;
+    /* Moves with every change of m_holds and m_playing: the storage limit counts again then. */
+    quint64 m_holdsRevision = 0U;
+    /* That of the count the limit's removal under way rests on. The worker's. */
+    quint64 m_limitHoldsRevision = 0U;
 
     /* An export's or a save's files, m_storageReads when they were selected, and whether the store was settled then
      * (only such a selection is transferred). */

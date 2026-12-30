@@ -2632,7 +2632,8 @@ removed_soon(const QString& path) {
 
 /* Issue #708: a limit the held recordings kept the store over is enforced again once they are let go: an export's
  * selection and the player wake a pass when they release, and an rdio upload, which has no release, waits for the
- * timed pass (here the test's). Before, nothing tried again until the next publish, rebuild or limit change. */
+ * timed pass (here the test's). Before, nothing tried again until the next publish, rebuild or limit change. While what is
+ * held takes more than the limit comes down to, the others do not go for its sake: the oldest go once it is let go. */
 void
 test_held_recordings_over_the_limit_go_once_released(void) {
     Roots roots;
@@ -2644,26 +2645,28 @@ test_held_recordings_over_the_limit_go_once_released(void) {
                1754714000 + i * 10, 900 + i, 400000);
     }
     s.pass();
-    // The three oldest are in an export when the limit drops to 1 MB: only the newest can go, and 1.2 MB stays.
+    // The three oldest are in an export when the limit drops to 1 MB: they are over it by themselves.
     const QVariantMap exporting =
         s.store.selectRecordings({QStringLiteral("0000000000000099-0"), QStringLiteral("0000000000000099-1"),
                                   QStringLiteral("0000000000000099-2")});
     s.store.setLimitMb(1);
     s.pass();
-    expect("an export's selection keeps the store over its limit",
-           s.store.usedBytes() == 1200000 && !QFileInfo::exists(folder + QStringLiteral("/h3.wav")));
+    expect("an export's selection keeps the store over its limit, and the newest does not go for it",
+           s.store.usedBytes() == 1600000 && QFileInfo::exists(folder + QStringLiteral("/h3.wav")));
     s.store.releaseSelection(exporting.value("selection").toInt());
     expect("the export's end lets the oldest go at once", removed_soon(folder + QStringLiteral("/h0.wav")));
     s.pass();
-    expect("down to 95%", s.store.usedBytes() == 800000 && QFileInfo::exists(folder + QStringLiteral("/h1.wav")));
+    expect("down to 95%, the oldest first", s.store.usedBytes() == 800000
+                                                && !QFileInfo::exists(folder + QStringLiteral("/h1.wav"))
+                                                && QFileInfo::exists(folder + QStringLiteral("/h3.wav")));
 
-    // A recording larger than the limit plays as it is published: the rest go, it stays until the player lets it go.
+    // A recording larger than the limit plays as it is published: it stays until the player lets it go, and so do the rest.
     s.store.setPlayingPath(folder + QStringLiteral("/h4.wav"));
     record(folder, QStringLiteral("0000000000000099-4"), QStringLiteral("h4.wav"), 1754714040, 904, 1200000);
     s.pass();
     expect("the recording that plays keeps the store over its limit",
            QFileInfo::exists(folder + QStringLiteral("/h4.wav"))
-               && !QFileInfo::exists(folder + QStringLiteral("/h2.wav")) && s.store.usedBytes() == 1200000);
+               && QFileInfo::exists(folder + QStringLiteral("/h2.wav")) && s.store.usedBytes() == 2000000);
     s.store.setPlayingPath(QString());
     expect("stopping it lets it go at once", removed_soon(folder + QStringLiteral("/h4.wav")));
     s.pass();
@@ -3321,6 +3324,52 @@ test_limit_leaves_the_rest_when_kept_files_fill_it(void) {
                && s.store.usedBytes() == 2000000 && s.store.removedByLimit() == 1);
 }
 
+/* Recordings that began in the same second go in the order of their paths, whatever order the journals and the folders
+ * were read in: a program without this index then chooses the same ones. The time comes first. */
+void
+test_limit_takes_equal_times_by_path(void) {
+    Roots roots;
+    Store s(roots.list());
+    const QString later = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+    s.store.endSession();
+    const QString first = s.store.beginSession(QStringLiteral("saved"), kUidB, QStringLiteral("Adams"));
+    s.store.endSession();
+    s.pass();
+    // Published in the reverse of the order of the names, one folder after the other. The two names outside ASCII are in
+    // the order of their bytes, which is not the one of their UTF-16 units.
+    const QString wide = QString::fromUtf8("\xEF\xBC\xA1.wav");
+    const QString symbol = QString::fromUtf8("\xF0\x9F\x93\xBB.wav");
+    const QStringList names = {symbol, wide, QStringLiteral("b.wav"), QStringLiteral("a.wav")};
+    int number = 0;
+    for (const QString& folder : {later, first}) {
+        for (const QString& name : names) {
+            record(folder, QStringLiteral("00000000000000B2-%1").arg(number), name, 1754716000, 1000 + number, 400000);
+            number++;
+        }
+        s.pass();
+    }
+    record(first, QStringLiteral("00000000000000B2-8"), QStringLiteral("0.wav"), 1754716001, 1008, 400000);
+    record(later, QStringLiteral("00000000000000B2-9"), QStringLiteral("z.wav"), 1754715999, 1009, 400000);
+    s.pass();
+
+    // Each limit lets one more go: 95% of 3 MB holds seven of these, of 2 MB four, of 1 MB two.
+    const auto left = [&](const QString& folder, const QString& name) {
+        return QFileInfo::exists(folder + QLatin1Char('/') + name);
+    };
+    s.limitQuietly(3);
+    expect("the oldest goes first, then the first paths of the next second",
+           s.store.usedBytes() == 2800000 && !left(later, QStringLiteral("z.wav"))
+               && !left(first, QStringLiteral("a.wav")) && !left(first, QStringLiteral("b.wav")) && left(first, wide));
+    s.limitQuietly(2);
+    expect("then the names outside ASCII by their bytes, and the next folder",
+           s.store.usedBytes() == 1600000 && !left(first, wide) && !left(first, symbol)
+               && !left(later, QStringLiteral("a.wav")) && left(later, QStringLiteral("b.wav")));
+    s.limitQuietly(1);
+    expect("and what began last stays, whatever its name",
+           s.store.usedBytes() == 800000 && !left(later, QStringLiteral("b.wav")) && !left(later, wide)
+               && left(later, symbol) && left(first, QStringLiteral("0.wav")));
+}
+
 /* A system that is saved while the limit removes can make what stays more than the limit by itself. That is counted
  * again, and the others do not go for its sake. */
 void
@@ -3355,6 +3404,54 @@ test_limit_counts_again_when_a_system_is_saved(void) {
     expect("one goes, and the last stays once three are played", left_of_five(folder) == QLatin1String("0134")
                                                                      && s.store.usedBytes() == 1600000
                                                                      && s.store.removedByLimit() == 1);
+}
+
+/* The player takes a recording, or lets one go, while the limit removes: it is counted again, and what goes is what would
+ * have gone had it been so from the start. */
+void
+test_limit_counts_again_when_a_hold_changes(void) {
+    for (const bool starts : {true, false}) {
+        Roots roots;
+        Store s(roots.list(), false);
+        QString folder;
+        // The uploader is asked last before each removal, outside the store's lock: the time to do it is when one is gone.
+        std::atomic<int> gone{0};
+        s.store.setUploadHoldsForTest([&](const QString&) {
+            int one = 1;
+            if (gone.compare_exchange_strong(one, 2)) {
+                s.store.setPlayingPath(starts ? folder + QStringLiteral("/k2.wav") : QString());
+            }
+            return false;
+        });
+        s.store.setRemoveForTest([&](const QString& path, QString* error) {
+            gone++;
+            *error = QStringLiteral("refused");
+            return QFile::remove(path);
+        });
+        s.start();
+        folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s.store.endSession();
+        const QList<qint64> sizes =
+            starts ? QList<qint64>{400000, 400000, 1200000} : QList<qint64>{800000, 100000, 100000, 100000, 100000};
+        for (int i = 0; i < sizes.size(); i++) {
+            record(folder, QStringLiteral("00000000000000C3-%1").arg(i), QStringLiteral("k%1.wav").arg(i),
+                   1754717000 + i * 10, 1100 + i, sizes.at(i));
+        }
+        s.pass();
+        if (!starts) {
+            s.store.setPlayingPath(folder + QStringLiteral("/k0.wav"));
+        }
+        s.limitQuietly(1);
+        if (starts) {
+            expect("the newest plays once the oldest is gone, and the next stays",
+                   left_of_five(folder) == QLatin1String("12") && s.store.usedBytes() == 1600000);
+            s.store.setPlayingPath(QString());
+            s.pass(); // the one that wakes, while what its callbacks use is there
+        } else {
+            expect("the oldest is let go once the next is gone, and goes before the others",
+                   left_of_five(folder) == QLatin1String("234") && s.store.usedBytes() == 300000);
+        }
+    }
 }
 
 /* What a session plays stays while it starts and runs, whatever becomes of its saved system meanwhile, and is the
@@ -7463,7 +7560,9 @@ main(int argc, char** argv) {
     test_limit_compares_the_files_systems_play();
     test_limit_keeps_a_systems_file_from_the_first_pass();
     test_limit_leaves_the_rest_when_kept_files_fill_it();
+    test_limit_takes_equal_times_by_path();
     test_limit_counts_again_when_a_system_is_saved();
+    test_limit_counts_again_when_a_hold_changes();
     test_limit_keeps_what_the_session_plays();
     test_limit_runs_as_a_sessions_hold_ends();
     test_search_key_parse_and_compaction();

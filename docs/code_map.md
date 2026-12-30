@@ -10589,6 +10589,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   waiting (`may_be_lost`); the mark stays across reads that cannot reach the newest while results keep coming, and
   the first read that drains ends the wait of each marked row still waiting, the row showing the view with no note.
   Tests: `APP_CONTROL_SCAN_LIST_ROWS`, `HEADERS_PUBLIC_APP_CONTROL_SCAN_LIST_ROWS[_CXX]`.
+  `include/dsd-neo/app_control/recording_limit.h` and `src/app_control/recording_limit.cpp` are the one rule for which
+  call recordings go when they take more than their storage limit: pure, no file and no clock, for every program that
+  applies the limit to the recordings folder. `dsd_app_recording_limit_begin()` takes the limit, the time and all
+  recordings that count, and puts those that may go at the front in their order: the oldest first, those of one second
+  by the bytes of their paths, for which the caller gives the comparison. A recording that `stays`, or is `held` for now
+  by the player, an export or an upload, counts, unless all that stay are over the target (`limit / 100 * 95`) by
+  themselves: then the others are held to the limit on their own. One in a folder another program holds (`elsewhere`)
+  stays until an hour after its file was written; no caller sets that yet. The walk goes on while
+  `dsd_app_recording_limit_next()` says so; `dsd_app_recording_limit_note()` takes what each removal came to (gone, no
+  recording any more, not readable, another size, held, refused), and `dsd_app_recording_limit_retry()` tells whether
+  one that was held is the reason to try again. Asking again before each removal what has to stay, and beginning anew
+  when that, what is held or the storage changed, is the caller's part. Tests: `APP_CONTROL_RECORDING_LIMIT` (edges, order, outcomes,
+  and 20,000 generated sets held to the answers of the window's earlier arithmetic),
+  `HEADERS_PUBLIC_APP_CONTROL_RECORDING_LIMIT[_CXX]`. The window's store asks it ("Call recording store" below).
   `include/dsd-neo/app_control/config_files.h` and `src/app_control/config_files.c` (issue #672, B11/B18) are the user
   config file's reads and writes the terminal's Config menu asks for (with `import_files` below, so the terminal's menu
   callbacks and actions do no file I/O):
@@ -25319,9 +25333,15 @@ Qt Quick frontend (`src/ui/qt`):
     (`test_limit_counts_the_size_its_unlink_check_found`). Each removal
     checks that again under the unlink's lock: a folder unread or a pass asked for since the count (a session start
     adopting a folder of older recordings) ends the walk (`DeleteResult::Stale`), and the limit runs again once the
-    store is settled (`test_limit_walk_stops_when_its_count_goes_stale`):
-    over the limit, the oldest by journaled start (an unfinished one by its file time) go, skipping held files, until
-    the total is at 95%; a file already gone is taken off the total without counting as removed. A total over the
+    store is settled (`test_limit_walk_stops_when_its_count_goes_stale`). Which recordings go, in which order and what
+    counts is the shared rule's (`recording_limit.h`, App control), which the store asks in `beginLimitWalk()` and tells
+    what each removal came to (`limitOutcome()`):
+    over the limit, the oldest by journaled start (an unfinished one by its file time) go, but no held file, until
+    the total is at 95% (what an export or the player holds counts as what
+    stays: over the 95% by itself, it takes no other with it. `m_holdsRevision` moves with every change of it; a removal
+    asks it under the lock of the unlink, and the limit counts again then, 32 times a pass at most; what uploads is found out at its own removal, `DSD_APP_LIMIT_HELD`); those of one second go in the byte order of their paths, not in the index's, which depends on
+    when a journal or a folder was read (`test_limit_takes_equal_times_by_path`); a file already gone is taken off the
+    total without counting as removed. A total over the
     limit is first checked against the disk: every file it counts is looked at as `recheckRecordings()` looks (on the
     worker, only when over), so one deleted behind the store's back (over USB, by a file manager) leaves the index
     (kept and away when its root went), and the total is summed again before anything goes. When the held files

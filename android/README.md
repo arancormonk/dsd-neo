@@ -1197,8 +1197,8 @@ digital voice, or about 3 hours of analog FM). Over the limit, DSD-neo deletes t
 of it, and Settings says how many it removed. A recording that is playing on its own from its sheet, being saved or
 exported, or being uploaded is skipped (Play all parts and History playlists hold no files), and deleted once it is let
 go if the recordings are still over the limit. A recording that a saved system plays as its file is never deleted for
-the limit; it counts towards it. When such recordings alone take more than 95% of it, the others are held to the limit by
-themselves. While Record calls is on and the phone has less than 200 MB free,
+the limit; it counts towards it. When such recordings, with those skipped for now, take more than 95% of it by themselves,
+the others are held to the limit on their own. While Record calls is on and the phone has less than 200 MB free,
 Settings warns. A full phone stops the call being recorded where it was, keeps what was written, and is reported;
 recording starts again with the next call once there is room.
 

@@ -51,6 +51,7 @@ target_sources(
         rx_tone_view.c
         receive_note.c
         receive_view.c
+        recording_limit.cpp
         recording_view.c
         scan_avoid_view.c
         scan_entry_toast.c
