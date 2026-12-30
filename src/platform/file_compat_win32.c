@@ -344,6 +344,47 @@ dsd_win32_path_wide(const char* path, wchar_t** out_wide) {
     return dsd_win32_path_wide_limit(path, MAX_PATH, out_wide);
 }
 
+/* @p path read in the ANSI code page, or NULL with errno set; the caller frees it. */
+static wchar_t*
+dsd_win32_ansi_to_wide(const char* path) {
+    const int len = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (len <= 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    wchar_t* wide = (wchar_t*)calloc((size_t)len, sizeof(wchar_t));
+    if (!wide) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, wide, len) <= 0) {
+        free(wide);
+        errno = EINVAL;
+        return NULL;
+    }
+    return wide;
+}
+
+int
+dsd_win32_path_any_wide(const char* path, size_t limit, wchar_t** out_wide) {
+    const int kind = dsd_win32_path_wide_limit(path, limit, out_wide);
+    if (kind != 0) {
+        return kind < 0 ? -1 : 0;
+    }
+    wchar_t* wide = dsd_win32_ansi_to_wide(path);
+    if (!wide) {
+        return -1;
+    }
+    if (dsd_win32_extend_long_path(&wide, limit) != 0) {
+        const int saved_errno = errno;
+        free(wide);
+        errno = saved_errno;
+        return -1;
+    }
+    *out_wide = wide;
+    return 0;
+}
+
 int
 dsd_remove_file(const char* path) {
     if (!path || path[0] == '\0') {
@@ -464,9 +505,8 @@ dsd_private_stream_mode(const char* mode, char* out, size_t out_size) {
     return 0;
 }
 
-/* The POSIX errno for a Win32 error from a file call (create, move, find, attributes). */
-static int
-dsd_win32_file_errno(DWORD err) {
+int
+dsd_win32_file_errno(unsigned long err) {
     static const struct {
         DWORD win_error;
         int posix_error;
@@ -850,8 +890,10 @@ dsd_win32_move(const char* from, const char* to, DWORD flags, DWORD* out_err) {
     return moved ? 0 : 1;
 }
 
-int
-dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
+/* The move of dsd_replace_file_with_temp() alone, answering as dsd_win32_move() does. */
+static int
+dsd_replace_move(const char* tmp_path, const char* final_path, DWORD* out_err) {
+    *out_err = ERROR_SUCCESS;
     if (!tmp_path || tmp_path[0] == '\0' || !final_path || final_path[0] == '\0') {
         errno = EINVAL;
         return -1;
@@ -860,13 +902,37 @@ dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
         errno = EISDIR;
         return -1;
     }
+    return dsd_win32_move(tmp_path, final_path, MOVEFILE_REPLACE_EXISTING, out_err);
+}
+
+int
+dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
     DWORD err = ERROR_SUCCESS;
-    const int rc = dsd_win32_move(tmp_path, final_path, MOVEFILE_REPLACE_EXISTING, &err);
+    const int rc = dsd_replace_move(tmp_path, final_path, &err);
     if (rc > 0) {
         /* Never a copy: another volume is a failure the caller can tell from a denial. */
         errno = err == ERROR_NOT_SAME_DEVICE ? EXDEV : err == ERROR_NOT_ENOUGH_MEMORY ? ENOMEM : EACCES;
     }
     return rc == 0 ? 0 : -1;
+}
+
+dsd_replace_status
+dsd_replace_file_with_temp_report(const char* tmp_path, const char* final_path, dsd_replace_error* error) {
+    DWORD err = ERROR_SUCCESS;
+    const int rc = dsd_replace_move(tmp_path, final_path, &err);
+    int code = ENOTSUP; /* moved, and Windows has no call that syncs a folder */
+    if (rc < 0) {
+        code = errno;
+    } else if (rc > 0) {
+        /* Somebody has one of the two files open, which passes: apart from a denial, unlike dsd_win32_file_errno(). */
+        code = err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION ? EBUSY : dsd_win32_file_errno(err);
+    }
+    if (error) {
+        error->code = code;
+        error->native = (uint32_t)err;
+    }
+    errno = code;
+    return rc == 0 ? DSD_REPLACE_UNSYNCED : DSD_REPLACE_FAILED;
 }
 
 int
@@ -1059,22 +1125,15 @@ dsd_path_canonical(const char* path, char* out, size_t out_size) {
     return rc;
 }
 
-/* A file's identity: the volume serial number and 128-bit file id FileIdInfo gives, exact on ReFS, whose ids do not fit
-   64 bits; or, where FileIdInfo is not supported (before Windows 8, some file systems), the volume serial number and
-   64-bit file index GetFileInformationByHandle() gives, held in the low bytes of @c id. The two kinds carry the volume
-   serial number at different widths, so only two of one kind compare. */
-typedef struct {
-    int exact; /* from FileIdInfo */
-    ULONGLONG volume;
-    unsigned char id[16];
-} dsd_file_id;
-
+/* Which file @p h is open on: the volume serial number and 128-bit file id FileIdInfo gives (kind 2), exact on ReFS,
+   whose ids do not fit 64 bits; or, where FileIdInfo is not supported (before Windows 8, some file systems), the volume
+   serial number and 64-bit file index GetFileInformationByHandle() gives, held in the low bytes of @c id (kind 1). The
+   two kinds carry the volume serial number at different widths, so only two of one kind compare. */
 static int
-dsd_handle_identity(HANDLE h, dsd_file_id* out) {
-    DSD_MEMSET(out, 0, sizeof *out);
+dsd_handle_object(HANDLE h, dsd_file_object_t* out) {
     FILE_ID_INFO info;
     if (GetFileInformationByHandleEx(h, FileIdInfo, &info, sizeof info)) {
-        out->exact = 1;
+        out->kind = 2;
         out->volume = info.VolumeSerialNumber;
         DSD_MEMCPY(out->id, info.FileId.Identifier, sizeof out->id);
         return 0;
@@ -1085,15 +1144,23 @@ dsd_handle_identity(HANDLE h, dsd_file_id* out) {
         return -1;
     }
     const ULONGLONG index = ((ULONGLONG)legacy.nFileIndexHigh << 32) | legacy.nFileIndexLow;
+    out->kind = 1;
     out->volume = legacy.dwVolumeSerialNumber;
     DSD_MEMCPY(out->id, &index, sizeof index);
     return 0;
 }
 
-/* The identity of the file at @p path, which opens from any spelling of its name. The handle asks only for attributes
-   and shares every access, so it never stands in the way of a writer or a delete. */
-static int
-dsd_file_identity(const char* path, dsd_file_id* out) {
+/* The path opens from any spelling of its name. The handle asks only for attributes and shares every access, so it never
+   stands in the way of a writer or a delete. */
+int
+dsd_path_object(const char* path, dsd_file_object_t* out) {
+    if (out) {
+        DSD_MEMSET(out, 0, sizeof *out);
+    }
+    if (!path || path[0] == '\0' || !out) {
+        errno = EINVAL;
+        return -1;
+    }
     /* Wide or ANSI as dsd_win32_path_wide() chooses (file_compat.h's note), never both. */
     wchar_t* wide = NULL;
     const int kind = dsd_win32_path_wide(path, &wide);
@@ -1111,11 +1178,25 @@ dsd_file_identity(const char* path, dsd_file_id* out) {
         errno = dsd_path_errno(err);
         return -1;
     }
-    const int rc = dsd_handle_identity(h, out);
+    const int rc = dsd_handle_object(h, out);
     const int saved_errno = errno;
     CloseHandle(h);
     errno = saved_errno;
     return rc;
+}
+
+int
+dsd_stream_object(FILE* fp, dsd_file_object_t* out) {
+    if (out) {
+        DSD_MEMSET(out, 0, sizeof *out);
+    }
+    const int fd = fp ? _fileno(fp) : -1;
+    const HANDLE h = fd >= 0 ? (HANDLE)_get_osfhandle(fd) : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE || !out) {
+        errno = EINVAL;
+        return -1;
+    }
+    return dsd_handle_object(h, out);
 }
 
 int
@@ -1127,18 +1208,17 @@ dsd_path_same_file(const char* a, const char* b, int* same) {
         errno = EINVAL;
         return -1;
     }
-    dsd_file_id id_a;
-    dsd_file_id id_b;
-    if (dsd_file_identity(a, &id_a) != 0 || dsd_file_identity(b, &id_b) != 0) {
+    dsd_file_object_t object_a;
+    dsd_file_object_t object_b;
+    if (dsd_path_object(a, &object_a) != 0 || dsd_path_object(b, &object_b) != 0) {
         return -1;
     }
-    /* Identities of two kinds carry the volume serial number at different widths, so they do not compare: the caller
-       compares the paths instead. One volume gives every file the same kind. */
-    if (id_a.exact != id_b.exact) {
-        errno = EIO;
+    /* Two kinds do not compare: the caller compares the paths instead. One volume gives every file the same kind. */
+    const int answer = dsd_file_object_same(&object_a, &object_b);
+    if (answer < 0) {
         return -1;
     }
-    *same = id_a.volume == id_b.volume && memcmp(id_a.id, id_b.id, sizeof id_a.id) == 0;
+    *same = answer;
     return 0;
 }
 

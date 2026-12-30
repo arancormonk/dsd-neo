@@ -2583,6 +2583,33 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     with errno (ENOENT for a missing one). The trunk-scan list merge compares companion paths by it, and falls back to
     the paths when it fails. Test: `PLATFORM_FILE_COMPAT` (POSIX: spellings, a hard link, a symbolic link, two files, a
     missing file)
+    What it compares is `dsd_file_object_t`, for a path (`dsd_path_object()`, links followed), for an open stream
+    (`dsd_stream_object()`), and by `dsd_file_object_same()` (`src/platform/file_object.c`; two kinds do not compare,
+    EIO). A number can go to a new file once its own is gone, so it tells two files apart, never that one is unchanged:
+    whoever is about to undo or overwrite compares `dsd_file_identity_t` (next item) and the content too. Test:
+    `PLATFORM_FILE_REPLACE_OBJECTS`
+  - A lock between programs: `include/dsd-neo/platform/file_lock.h` (`src/platform/file_lock.c` waits,
+    `file_lock_posix.c` and `file_lock_win32.c` make one try). `flock()` or `LockFileEx()` on byte 0 of an empty file
+    that is never removed; exclusive or shared, one try or a deadline on `dsd_time_monotonic_ns()`. Every acquisition
+    opens the file itself, so two threads exclude each other as two programs do, and a shared lock is never turned into an
+    exclusive one. POSIX checks after the lock that the name is still that file, opens it again if not, and unlocks
+    before it closes, so a child left by `fork()` does not keep a lock its parent gave up; such a child never unlocks.
+    Windows shares no delete, so the name cannot go to another file. "Not supported here" is an answer apart from a
+    failure. The POSIX opens are in `file_compat_posix.c`. Nothing uses the lock yet. Tests: `PLATFORM_FILE_LOCK_*` (two
+    real processes, `tests/test_support/second_process.h`), `PLATFORM_SHARED_FILE_SEAMS`
+  - A private folder: `dsd_private_dir()` in `include/dsd-neo/platform/private_dir.h`
+    (`src/platform/private_dir_posix.c`, `private_dir_win32.c`) makes or corrects one folder and touches nothing in it; it
+    speaks for the folder and for what is made in it, not for what was there or is moved in. 0 private, 1 rights are not
+    kept or cannot be relied on (FAT, exFAT, a macOS volume that ignores ownership, a Windows volume without a volume
+    GUID path, so any network share, where a list naming this computer's user could shut that user out), -1 not private.
+    What is set is read back: owner, no rights for others and on macOS no access list; on Windows a protected list of
+    exactly two grants, this user and the system, set with `SetKernelObjectSecurity()`, since `SetSecurityInfo()` would
+    rewrite the lists of everything below. Nothing uses it yet. Tests: `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
+    their own source), `PLATFORM_SHARED_FILE_SEAMS`
+  - A replacement that reports: `dsd_replace_file_with_temp_report()` renames as `dsd_replace_file_with_temp()` does
+    and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
+    EBUSY; never better than "not synced" there, which has no folder sync). Nothing uses it yet. Tests:
+    `PLATFORM_FILE_REPLACE_*`, `PLATFORM_SHARED_FILE_SEAMS`
   - One file's identity (issue #902): `dsd_path_file_identity()` reads a regular file's `dsd_file_identity_t` without
     following a link: its size and modification time, whole seconds and nanoseconds apart so no date the file system
     keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` in a file of its own,

@@ -142,6 +142,62 @@ dsd_fd_regular_file_internal(int fd) {
     return 0;
 }
 
+static void
+dsd_stat_file_object(const struct stat* st, dsd_file_object_t* out) {
+    const uint64_t inode = (uint64_t)st->st_ino;
+    out->kind = 1;
+    out->volume = (uint64_t)st->st_dev;
+    DSD_MEMCPY(out->id, &inode, sizeof inode);
+}
+
+int
+dsd_path_object(const char* path, dsd_file_object_t* out) {
+    if (out) {
+        DSD_MEMSET(out, 0, sizeof *out);
+    }
+    if (!path || path[0] == '\0' || !out) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return -1;
+    }
+    dsd_stat_file_object(&st, out);
+    return 0;
+}
+
+int
+dsd_stream_object(FILE* fp, dsd_file_object_t* out) {
+    if (out) {
+        DSD_MEMSET(out, 0, sizeof *out);
+    }
+    const int fd = fp ? fileno(fp) : -1;
+    if (fd < 0 || !out) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        return -1;
+    }
+    dsd_stat_file_object(&st, out);
+    return 0;
+}
+
+int
+dsd_fd_is_at_path_internal(int fd, const char* path) {
+    struct stat open_st;
+    struct stat path_st;
+    if (fstat(fd, &open_st) != 0) {
+        return -1;
+    }
+    if (lstat(path, &path_st) != 0) {
+        return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
+    }
+    return open_st.st_dev == path_st.st_dev && open_st.st_ino == path_st.st_ino;
+}
+
 /* Here, with 64-bit file offsets, so a capture over 2 GiB is a file on a 32-bit build too (issue #947): the lstat() of
    one built without them fails with EOVERFLOW, and `-i` refused such a capture before libsndfile could open it. */
 int

@@ -2326,6 +2326,31 @@ dsd_neo_add_public_header_smoke_test(
 )
 
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_platform_file_lock
+  HEADERS_PUBLIC_PLATFORM_FILE_LOCK
+  dsd-neo/platform/file_lock.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_platform_file_lock_cxx
+  HEADERS_PUBLIC_PLATFORM_FILE_LOCK_CXX
+  dsd-neo/platform/file_lock.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_platform_private_dir
+  HEADERS_PUBLIC_PLATFORM_PRIVATE_DIR
+  dsd-neo/platform/private_dir.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_platform_private_dir_cxx
+  HEADERS_PUBLIC_PLATFORM_PRIVATE_DIR_CXX
+  dsd-neo/platform/private_dir.h
+  CXX
+)
+
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_io_tcp_quality_metrics
   HEADERS_PUBLIC_IO_TCP_QUALITY_METRICS
   dsd-neo/io/tcp_quality_metrics.h
@@ -23409,6 +23434,189 @@ if(UNIX)
     add_test(
         NAME PLATFORM_FILE_COMPAT_FIFO
         COMMAND dsd-neo_test_platform_file_compat_fifo
+    )
+endif()
+
+# The lock between programs, by two real processes and by threads of one. One case per process, so that a case the file
+# system cannot show is reported as skipped by itself.
+add_executable(
+    dsd-neo_test_platform_file_lock
+    platform/test_platform_file_lock.c
+    test_support/second_process.c
+)
+target_include_directories(
+    dsd-neo_test_platform_file_lock
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_platform_file_lock
+    PRIVATE dsd-neo_platform dsd-neo_runtime dsd-neo_test_support
+)
+set(_file_lock_cases
+    alone_against_all
+    shared_with_shared
+    deadline_ends
+    deadline_succeeds
+    holder_killed
+    started_program
+    kill_after_end
+    marks
+    threads
+    counter
+    lock_file
+    refused_paths
+    link
+)
+if(WIN32)
+    list(APPEND _file_lock_cases held_file_stays)
+else()
+    list(
+        APPEND _file_lock_cases
+        fifo
+        started_program_low
+        started_program_high
+        holder_stopped
+        fork_parent_dies
+        fork_parent_releases
+        fork_child_releases
+        deleted_by_hand
+    )
+endif()
+foreach(_case IN LISTS _file_lock_cases)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME PLATFORM_FILE_LOCK_${_case_upper}
+        COMMAND dsd-neo_test_platform_file_lock ${_case}
+    )
+    set_tests_properties(
+        PLATFORM_FILE_LOCK_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# A folder only this user can enter: modes, owners and links on POSIX, the access lists themselves on Windows.
+if(WIN32)
+    add_executable(
+        dsd-neo_test_platform_private_dir
+        platform/test_platform_private_dir_win32.c
+    )
+    # It takes src/platform/private_dir_win32.c in, to get between its calls.
+    target_include_directories(
+        dsd-neo_test_platform_private_dir
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/platform
+    )
+    set(_private_dir_cases
+        new_folder
+        open_folder
+        other_lists
+        contents_untouched
+        link
+        other_computer
+        not_a_folder
+    )
+else()
+    add_executable(
+        dsd-neo_test_platform_private_dir
+        platform/test_platform_private_dir.c
+    )
+    set(_private_dir_cases
+        new_folder
+        wide_folder
+        contents_untouched
+        other_owner
+        not_a_folder
+        link
+        inherited_grants
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_platform_private_dir
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_platform_private_dir
+    PRIVATE dsd-neo_platform dsd-neo_test_support
+)
+foreach(_case IN LISTS _private_dir_cases)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME PLATFORM_PRIVATE_DIR_${_case_upper}
+        COMMAND dsd-neo_test_platform_private_dir ${_case}
+    )
+    set_tests_properties(
+        PLATFORM_PRIVATE_DIR_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# A replacement that says what became of it, each answer provoked for real, and which file something is.
+add_executable(
+    dsd-neo_test_platform_file_replace
+    platform/test_platform_file_replace.c
+)
+target_include_directories(
+    dsd-neo_test_platform_file_replace
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_platform_file_replace
+    PRIVATE dsd-neo_platform dsd-neo_test_support
+)
+set(_file_replace_cases in_place failed objects)
+if(WIN32)
+    list(APPEND _file_replace_cases open_elsewhere)
+else()
+    list(APPEND _file_replace_cases unsynced denied other_volume)
+endif()
+foreach(_case IN LISTS _file_replace_cases)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME PLATFORM_FILE_REPLACE_${_case_upper}
+        COMMAND dsd-neo_test_platform_file_replace ${_case}
+    )
+    set_tests_properties(
+        PLATFORM_FILE_REPLACE_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# What those three make of answers a system rarely gives, through GNU ld --wrap seams.
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+)
+    add_executable(
+        dsd-neo_test_platform_shared_file_seams
+        platform/test_platform_shared_file_seams.c
+    )
+    target_include_directories(
+        dsd-neo_test_platform_shared_file_seams
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_platform_shared_file_seams
+        PRIVATE dsd-neo_platform dsd-neo_test_support
+    )
+    target_link_options(
+        dsd-neo_test_platform_shared_file_seams
+        PRIVATE
+            -Wl,--wrap=flock
+            -Wl,--wrap=fchmod
+            -Wl,--wrap=fsync
+            -Wl,--wrap=geteuid
+            -Wl,--wrap=dsd_time_monotonic_ns
+            -Wl,--wrap=dsd_sleep_ns
+            -Wl,--wrap=dsd_fd_is_at_path_internal
+            -Wl,--wrap=fstatfs
+            -Wl,--wrap=fstatfs64
+    )
+    add_test(
+        NAME PLATFORM_SHARED_FILE_SEAMS
+        COMMAND dsd-neo_test_platform_shared_file_seams
+    )
+    set_tests_properties(
+        PLATFORM_SHARED_FILE_SEAMS
+        PROPERTIES SKIP_RETURN_CODE 77
     )
 endif()
 

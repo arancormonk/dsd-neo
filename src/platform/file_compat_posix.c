@@ -411,6 +411,29 @@ dsd_fopen_append_existing_regular(const char* path) {
     return fp;
 }
 
+int
+dsd_open_lock_file_internal(const char* path) {
+    /* O_NONBLOCK keeps the open from waiting on a FIFO, O_NOCTTY from taking a terminal: neither is a lock file. */
+    const int flags = O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY;
+    int fd = -1;
+    do {
+        fd = open(path, flags, (mode_t)0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd >= 0 && dsd_fd_regular_file_internal(fd) != 0) {
+        return dsd_close_failed_fd(fd);
+    }
+    return fd;
+}
+
+int
+dsd_open_folder_nofollow_internal(const char* path) {
+    int fd = -1;
+    do {
+        fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
+    return fd;
+}
+
 static void
 dsd_set_cloexec_best_effort(int fd) {
 #ifdef FD_CLOEXEC
@@ -454,10 +477,12 @@ dsd_fopen_private_temp_for_replace(const char* final_path, char* tmp_path, size_
     return fp;
 }
 
-void
-dsd_fsync_parent_dir(const char* path) {
+/* Sync the folder @p path is in: 0, or -1 with errno set. */
+static int
+dsd_sync_parent_dir(const char* path) {
     if (!path || path[0] == '\0') {
-        return;
+        errno = EINVAL;
+        return -1;
     }
 
     const char* slash = strrchr(path, '/');
@@ -466,7 +491,8 @@ dsd_fsync_parent_dir(const char* path) {
     if (slash && slash != path) {
         size_t len = (size_t)(slash - path);
         if (len >= sizeof(dir_buf)) {
-            return;
+            errno = ENAMETOOLONG;
+            return -1;
         }
         DSD_MEMCPY(dir_buf, path, len);
         dir_buf[len] = '\0';
@@ -483,10 +509,19 @@ dsd_fsync_parent_dir(const char* path) {
     flags |= O_CLOEXEC;
 #endif
     int fd = open(dir, flags);
-    if (fd >= 0) {
-        (void)fsync(fd);
-        (void)close(fd);
+    if (fd < 0) {
+        return -1;
     }
+    if (fsync(fd) != 0) {
+        return dsd_close_failed_fd(fd);
+    }
+    (void)close(fd);
+    return 0;
+}
+
+void
+dsd_fsync_parent_dir(const char* path) {
+    (void)dsd_sync_parent_dir(path);
 }
 
 /* A directory source is refused before any move: rename() would move a whole tree, which the callers' contract (one
@@ -497,8 +532,9 @@ dsd_move_source_is_directory(const char* path) {
     return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-int
-dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
+/* The rename of dsd_replace_file_with_temp() alone: 0, or -1 with errno set and both names as they were. */
+static int
+dsd_replace_rename(const char* tmp_path, const char* final_path) {
     if (!tmp_path || tmp_path[0] == '\0' || !final_path || final_path[0] == '\0') {
         errno = EINVAL;
         return -1;
@@ -507,11 +543,31 @@ dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
         errno = EISDIR;
         return -1;
     }
-    if (rename(tmp_path, final_path) != 0) {
+    return rename(tmp_path, final_path) == 0 ? 0 : -1;
+}
+
+int
+dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
+    if (dsd_replace_rename(tmp_path, final_path) != 0) {
         return -1;
     }
     dsd_fsync_parent_dir(final_path);
     return 0;
+}
+
+dsd_replace_status
+dsd_replace_file_with_temp_report(const char* tmp_path, const char* final_path, dsd_replace_error* error) {
+    dsd_replace_status status = DSD_REPLACE_SYNCED;
+    if (dsd_replace_rename(tmp_path, final_path) != 0) {
+        status = DSD_REPLACE_FAILED;
+    } else if (dsd_sync_parent_dir(final_path) != 0) {
+        status = DSD_REPLACE_UNSYNCED;
+    }
+    if (error) {
+        error->code = status == DSD_REPLACE_SYNCED ? 0 : errno;
+        error->native = (uint32_t)error->code;
+    }
+    return status;
 }
 
 #ifndef RENAME_NOREPLACE
@@ -647,12 +703,12 @@ dsd_path_same_file(const char* a, const char* b, int* same) {
         errno = EINVAL;
         return -1;
     }
-    struct stat st_a;
-    struct stat st_b;
-    if (stat(a, &st_a) != 0 || stat(b, &st_b) != 0) {
+    dsd_file_object_t object_a;
+    dsd_file_object_t object_b;
+    if (dsd_path_object(a, &object_a) != 0 || dsd_path_object(b, &object_b) != 0) {
         return -1;
     }
-    *same = st_a.st_dev == st_b.st_dev && st_a.st_ino == st_b.st_ino;
+    *same = dsd_file_object_same(&object_a, &object_b);
     return 0;
 }
 
