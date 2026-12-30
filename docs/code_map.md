@@ -2522,8 +2522,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     redirect failure, two threads; also under `tsan-debug`), `RUNTIME_LOG_TAP`, `RUNTIME_UNICODE_PUT_SCALAR`,
     `UI_NCURSES_INIT`, `RUNTIME_BOOTSTRAP_INTERACTIVE`, `RUNTIME_BOOTSTRAP_AUDIO`, `CORE_CSV_IMPORT`,
     `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`, `P25_P1_TDU`, `IO_UDP_BIND`.
-  - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
-    platform in `file_compat_posix.c` and `file_compat_win32.c`
+  - Directory listing: `dsd_dir_list()` (files) and `dsd_dir_list_folders()` (folders, no links to them) in
+    `include/dsd-neo/platform/file_compat.h`, implemented once per platform in `file_compat_posix.c` and
+    `file_compat_win32.c`. On POSIX an entry whose path is 1024 bytes or longer is left out without a word.
   - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
     `dsd_strtod_c()`, `dsd_format_double_c()` (`"%.*g"`, 1..40 digits) and `dsd_format_fixed_c()` (`"%.*f"`, 0..17
     decimals), with snprintf's return on every platform, read and write with a `.` whatever LC_NUMERIC a host set (Qt
@@ -6847,6 +6848,8 @@ suite runs under this compiler.
     first error message for a caller that runs a parser and wants its reason (#832: the import worker's `format`
     detail), as formatted in UTF-8 even when the terminal output falls back to ASCII; other threads are never captured.
     Test: `RUNTIME_LOG`.
+  - The desktop window's data folder without Qt (`user_data_dir.h/.c`, `dsd_user_data_dir()`): see App-Control, Recording
+    folders. Test: `RUNTIME_USER_DATA_DIR`.
   - Frontend-neutral Signal search records, rational range validation, the aggregate
     configuration check engine and frontends share (`dsd_signal_search_validate_config()`)
     and conservative DC/edge-safe capture planning (`signal_search.h/.c`). `signal_search_hooks.h/.c`
@@ -11065,6 +11068,46 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `APP_CONTROL_LIBRARY_*`: two real programs on one library, one case per process. The test compiles the library's files
     with `DSD_NEO_TEST_HOOKS`, whose `step_hook_for_test()` is called before each step of a change and can fail it, end
     the program there or let the other program act; a new step of a save goes through `do_step()`.
+- Recording folders: `include/dsd-neo/app_control/recording_folder.h` (C), `src/app_control/library/recording_folder.cpp`
+  in `dsd-neo_library`. The folder a session records into, for that session alone, for the terminal. Nothing uses it yet;
+  the window has its own rule in `RecordingStore::beginSession()`, without a lock.
+  - Where: `dsd_app_recording_root()`, "Call recordings" in the window's data folder, which `dsd_user_data_dir()`
+    (`include/dsd-neo/runtime/user_data_dir.h`) finds without Qt: XDG_DATA_HOME or HOME on Linux, the account's home on
+    macOS, the roaming application data as the system says on Windows. The two names in it are those
+    `apps/dsd-gui/main.cpp` sets; `UI_QT_RECORDING_FOLDER` reads them there and compares with `QStandardPaths`.
+  - `dsd_app_recording_folder()` tries the owner's folders in order of name (UTF-16, as the window's), each once, then
+    makes one with the first number that is free. Lock first, then `folder.json`: whoever finds that finds the folder
+    held. The folder it gives has just taken a file (`folder.json` is staged each time and put in place when the name in it
+    is an old one), so a read-only or a full disk is told at the start. Every failure but a taken name or a held folder
+    ends the search with its own answer, and what was made for it is removed again.
+  - `recordings.lock` in the folder is the hold between programs (`<dsd-neo/platform/file_lock.h>`). A list of this
+    program's holds, by resolved path, is the hold within it: without locks (`DSD_APP_RECORDING_UNLOCKED`) that is all
+    there is, and a second program is given the same folder and journal, as before. Trap: a child made by `fork()` alone
+    has that list too.
+  - A hold belongs to one start. The start hands the pointer to the session that was accepted; whoever has it gives it
+    back:
+
+    | Way out of a start | Who gives the folder back |
+    |---|---|
+    | No folder: any answer without a hold | nobody; there is nothing to give back |
+    | Refused after it got the folder, given up, or superseded by a later start | the start |
+    | Accepted, but its session gets no thread | the start, or the session object if the hold went there first |
+    | The session ends | the session, when the engine is through with its clean-up, the last uploads included |
+    | The program is killed | the system (Windows promises no time for it) |
+
+  - `dsd_app_recording_folder_hold()` holds one folder that is there with one try: for whoever looks at its unfinished
+    recordings, rewrites its journal, or waits for it to become free. Without locks it gives no hold.
+  - What a killed program leaves: with `folder.json` a folder that the next start takes; without, for the moment between
+    making the folder and `folder.json`, an empty folder that is nobody's and whose number is skipped.
+  - To the store of the window, of this version and older ones, `recordings.lock` is a file no journal names: not listed,
+    not counted, not removed (`RecordingStore::listFolder()` takes only `TEMP_...` names for unfinished recordings). They
+    do not ask for the lock either.
+  - `folder.json` is read by the strict grammar of the library (see above), so one edited by hand can be the owner's for
+    the window and nobody's here.
+  - Tests: `APP_CONTROL_RECORDING_FOLDER_*` (two real programs, one case per process; locks, new folders and the steps of
+    writing `folder.json` go through the test), `RUNTIME_USER_DATA_DIR`, `UI_QT_RECORDING_FOLDER` (names, folders and
+    `folder.json` both ways with the window's store, and the lock file in a folder it lists, compacts and empties),
+    `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
 - Build files: `src/app_control/CMakeLists.txt`, `src/app_control/session/CMakeLists.txt`,
   `src/app_control/library/CMakeLists.txt`
 

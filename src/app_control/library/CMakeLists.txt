@@ -1,4 +1,5 @@
-# The saved systems, scan lists, decryption profiles and settings that the programs share, without Qt and without the engine.
+# The saved systems, scan lists, decryption profiles, settings and recording folders that the programs share, without Qt and
+# without the engine.
 add_library(dsd-neo_library STATIC)
 
 target_sources(
@@ -12,6 +13,7 @@ target_sources(
         library_operations.cpp
         library_references.cpp
         record_compare.cpp
+        recording_folder.cpp
         stored_json.cpp
         stored_profile.cpp
         stored_scan_list.cpp
