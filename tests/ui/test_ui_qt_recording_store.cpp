@@ -3414,14 +3414,14 @@ test_limit_counts_again_when_a_hold_changes(void) {
         Roots roots;
         Store s(roots.list(), false);
         QString folder;
-        // Asked before each removal, outside the store's lock: the time to do it is when one is gone.
+        // The uploader is asked last before each removal, outside the store's lock: the time to do it is when one is gone.
         std::atomic<int> gone{0};
-        s.store.setNamedFiles([&](QStringList*) {
+        s.store.setUploadHoldsForTest([&](const QString&) {
             int one = 1;
             if (gone.compare_exchange_strong(one, 2)) {
                 s.store.setPlayingPath(starts ? folder + QStringLiteral("/k2.wav") : QString());
             }
-            return true;
+            return false;
         });
         s.store.setRemoveForTest([&](const QString& path, QString* error) {
             gone++;
