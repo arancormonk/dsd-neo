@@ -468,36 +468,20 @@ rr_plan_site_id_shared(const dsd_rr_site* sites, size_t site_count, const size_t
     return 0;
 }
 
-/**
- * @brief Name what the selection covers, for the file stem and the browser.
- *
- * Counted rather than named only where naming would mislead: a conventional
- * import of several repeaters is a set, not a place. One repeater IS a place,
- * so it is named like any single site.
- *
- * @param sites        Caller's site array.
- * @param chosen       Indexes into @p sites, selection order.
- * @param chosen_count Number of indexes; must be >= 1.
- * @param conventional Non-zero for a repeater selection.
- * @param out          Destination buffer; always NUL-terminated on return.
- * @param out_sz       Destination size in bytes, passed explicitly.
- */
-static void
-rr_plan_site_label(const dsd_rr_site* sites, const size_t* chosen, size_t chosen_count, int conventional, char* out,
-                   size_t out_sz) {
+void
+rr_site_label(const dsd_rr_site* first, size_t count, int conventional, char* out, size_t out_sz) {
     out[0] = '\0';
-    if (conventional && chosen_count > 1U) {
-        (void)DSD_SNPRINTF(out, out_sz, "%zu repeaters", chosen_count);
+    if (conventional && count > 1U) {
+        (void)DSD_SNPRINTF(out, out_sz, "%zu repeaters", count);
         return;
     }
-    const dsd_rr_site* site = &sites[chosen[0]];
     char scratch[256];
-    const size_t len = rr_collapse_display_label(site->descr, scratch, sizeof(scratch));
+    const size_t len = rr_collapse_display_label(first->descr, scratch, sizeof(scratch));
     if (len == 0U) {
         /* No description at all is common. site_number is the RF site, which
          * repeats within a system - fine for a label the user reads next to the
          * system name, and never acceptable in site_ids. */
-        (void)DSD_SNPRINTF(out, out_sz, "Site %d", site->site_number);
+        (void)DSD_SNPRINTF(out, out_sz, "Site %d", first->site_number);
         return;
     }
     (void)DSD_SNPRINTF(out, out_sz, "%.*s", (int)rr_utf8_prefix(scratch, len, out_sz - 1U), scratch);
@@ -662,7 +646,7 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
         return rr_plan_block(plan, "Too many repeaters to record for a later refresh. Select fewer of them.");
     }
 
-    rr_plan_site_label(sites, idx, chosen_count, info->conventional, plan->site_label, sizeof(plan->site_label));
+    rr_site_label(&sites[idx[0]], chosen_count, info->conventional, plan->site_label, sizeof(plan->site_label));
 
     const int shared_id = rr_plan_site_id_shared(sites, site_count, idx, info->conventional ? chosen_count : 1U);
     dsd_rr_site* chosen_sites = rr_plan_copy_sites(sites, idx, chosen_count);
@@ -732,22 +716,32 @@ rr_site_ids_walk(const char* site_ids, int* seen, size_t* count) {
 }
 
 int
-dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
-    size_t n = 0;
-    if (count != NULL) {
-        *count = 0;
-    }
+rr_site_ids_parse(const char* site_ids, int** ids, size_t* count) {
+    *ids = NULL;
+    *count = 0;
     if (site_ids == NULL || site_ids[0] == '\0') {
         return 0;
     }
     /* Every field holds at least one digit and a comma, so this bounds the ids the list can hold. */
-    int* seen = (int*)calloc(strlen(site_ids) / 2U + 1U, sizeof(*seen));
+    int* seen = (int*)rr_calloc((strlen(site_ids) / 2U) + 1U, sizeof(*seen));
     if (seen == NULL) {
+        return -1;
+    }
+    if (!rr_site_ids_walk(site_ids, seen, count)) {
+        free(seen);
         return 0;
     }
-    const int complete = rr_site_ids_walk(site_ids, seen, &n);
-    free(seen);
-    if (complete && count != NULL) {
+    *ids = seen;
+    return 1;
+}
+
+int
+dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
+    int* ids = NULL;
+    size_t n = 0;
+    const int complete = rr_site_ids_parse(site_ids, &ids, &n) == 1;
+    free(ids);
+    if (count != NULL) {
         *count = n;
     }
     return complete;

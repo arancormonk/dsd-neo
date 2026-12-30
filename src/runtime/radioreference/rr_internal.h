@@ -11,11 +11,63 @@
 #ifndef DSD_NEO_SRC_RUNTIME_RADIOREFERENCE_RR_INTERNAL_H
 #define DSD_NEO_SRC_RUNTIME_RADIOREFERENCE_RR_INTERNAL_H
 
+#include <dsd-neo/runtime/radioreference.h>
+#include <dsd-neo/runtime/radioreference_generate.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** calloc() and realloc() of the generators and the refresh rule, which a test can have fail. */
+void* rr_calloc(size_t count, size_t size);
+void* rr_realloc(void* old, size_t size);
+
+#ifdef DSD_NEO_TEST_HOOKS
+/** Let @p successful more of these allocations work and every later one fail; -1 lets all work again. */
+void rr_test_alloc_fail_after(long successful);
+#endif
+
+/** What the two generators below answer. The public ones say -1 for either failure. */
+enum {
+    RR_GENERATE_OK = 0,         /**< Done; no text means that there is nothing to write. */
+    RR_GENERATE_REFUSED = -1,   /**< Invalid arguments, or a row that does not fit its line. */
+    RR_GENERATE_NO_MEMORY = -2, /**< An allocation failed. */
+};
+
+/** dsd_rr_generate_group_csv_with_policy(), telling too little memory from a refusal. */
+int rr_generate_group_text(dsd_rr_protocol protocol, const dsd_rr_talkgroup* talkgroups, size_t count,
+                           dsd_rr_encrypted_tg_policy policy, char** out, size_t* out_len,
+                           dsd_rr_warning_list* warnings);
+
+/** dsd_rr_generate_chan_csv(), telling too little memory from a refusal. */
+int rr_generate_chan_text(dsd_rr_protocol protocol, const dsd_rr_site* sites, size_t site_count, char** out,
+                          size_t* out_len, dsd_rr_warning_list* warnings);
+
+/**
+ * @brief The ids of a recorded site list, by the rule of dsd_rr_site_ids_complete().
+ *
+ * @param site_ids Recorded list, or NULL.
+ * @param ids      Receives the ids in their order when the list is complete, else NULL; caller frees.
+ * @param count    Receives their number, else 0.
+ * @return 1 when the list is complete, 0 when it is not, -1 when there was too little memory to tell.
+ */
+int rr_site_ids_parse(const char* site_ids, int** ids, size_t* count);
+
+/**
+ * @brief Name what a selection of sites covers (dsd_rr_import_plan::site_label).
+ *
+ * Counted rather than named only where naming would mislead: a conventional
+ * import of several repeaters is a set, not a place. One repeater IS a place,
+ * so it is named like any single site.
+ *
+ * @param first        The selection's first site.
+ * @param count        Number of sites in it; must be >= 1.
+ * @param conventional Non-zero for a repeater selection.
+ * @param out          Destination buffer; always NUL-terminated on return.
+ * @param out_sz       Destination size in bytes, passed explicitly.
+ */
+void rr_site_label(const dsd_rr_site* first, size_t count, int conventional, char* out, size_t out_sz);
 
 /**
  * @brief Grow a heap array to hold at least `needed` elements, doubling as it goes.
