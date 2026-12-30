@@ -1459,12 +1459,13 @@ test_failed_update_leaves_the_file(bool viaRefresh) {
 }
 
 /* A RadioReference library file updated with the user's own bytes no longer describes the site the saved systems
- * naming it came from. They let go of it first, as a removal clears references before the file goes: when that save
- * fails the update is refused (`save`) with the file and the rows as they were; when the install fails after it, the
- * rows stay cleared over the file's old bytes. A RadioReference refresh keeps them, and so does an update of a file that
- * never came from RadioReference (the site's own key list): it says nothing about the site. */
+ * naming it came from. They let go of it once the bytes are there, or may be: an update that fails (its file open
+ * elsewhere on Windows, a folder that cannot be written) leaves the file and costs them nothing. When their own save
+ * fails after it, the update stands and its result says so (`sitesKept`). A RadioReference refresh keeps the site, and
+ * so does an update of a file that never came from RadioReference (the site's own key list): it says nothing about the
+ * site. */
 void
-test_user_replace_lets_go_first() {
+test_user_replace_lets_go_after_the_move() {
     TestHost host;
     dsd_qt::SavedSystemsModel systems;
     while (systems.count() > 0 && systems.remove(0)) {}
@@ -1518,7 +1519,7 @@ test_user_replace_lets_go_first() {
     {
         // A RadioReference refresh is trusted: the rows keep their site.
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         expect("lets go: a refresh lands",
                library.refreshGeneratedFile(library.rowForPath(path), original).value("ok").toBool());
         expect("lets go: a refresh keeps the rows' site", grouped());
@@ -1526,7 +1527,7 @@ test_user_replace_lets_go_first() {
     {
         // A file the user picked says nothing about the site: updating the site's keys keeps it grouped.
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         const QVariantMap updated = replaceAndWait(library, library.rowForPath(keyPath),
                                                    QUrl::fromLocalFile(newKeys).toString(), "new-keys.csv");
         expect("lets go: a key list update lands", updated.value("ok").toBool());
@@ -1534,21 +1535,35 @@ test_user_replace_lets_go_first() {
     }
     {
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         const QString store = dsd_qt::json_store_path("saved_systems.json");
         expect("lets go: systems store blocked", QFile::rename(store, store + ".held") && QDir().mkdir(store));
-        const QVariantMap refused = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+        const QVariantMap updated = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
         expect("lets go: systems store unblocked", QDir().rmdir(store) && QFile::rename(store + ".held", store));
-        expect("lets go: a failed let-go refuses the update", refused.value("error") == "save");
-        expect("lets go: the file keeps its bytes", read_file(path) == before);
-        expect("lets go: the library keeps its counts and provenance",
-               library.get(library.rowForPath(path)).value("accepted").toInt() == 1
-                   && library.get(library.rowForPath(path)).value("origin") == "radioreference");
+        expect("lets go: a failed let-go does not refuse the update",
+               updated.value("ok").toBool() && read_file(path) == after);
+        expect("lets go: the result says the systems keep their site", updated.value("sitesKept").toBool());
+        expect("lets go: the file is the user's own all the same",
+               library.get(library.rowForPath(path)).value("origin") == "");
         expect("lets go: the rows keep their site", grouped());
+        importedAgain(library);
+    }
+    {
+        // The index cannot be saved: nothing was moved, so nothing is asked.
+        dsd_qt::ImportedFilesModel library(&host);
+        int calls = 0;
+        library.setAfterUserReplace([&calls](const QString&) { return ++calls > 0; });
+        const QString store = dsd_qt::json_store_path("imported_files.json");
+        expect("lets go: index blocked", QFile::rename(store, store + ".held") && QDir().mkdir(store));
+        const QVariantMap refused = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+        expect("lets go: index unblocked", QDir().rmdir(store) && QFile::rename(store + ".held", store));
+        expect("lets go: an unsaved index refuses the update",
+               refused.value("error") == "save" && read_file(path) == before);
+        expect("lets go: an unsaved index asks nothing of the rows", calls == 0);
     }
     {
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         library.setReplaceFile([](const QString&, const QString&) {
             errno = EIO;
             return -1;
@@ -1558,14 +1573,51 @@ test_user_replace_lets_go_first() {
         expect("lets go: the file keeps its bytes after a failed install", read_file(path) == before);
         expect("lets go: the library keeps its provenance after a failed install",
                library.get(library.rowForPath(path)).value("origin") == "radioreference");
-        expect("lets go: the rows stay cleared", cleared());
+        expect("lets go: a failed install costs the rows nothing", grouped());
+        dsd_qt::SavedSystemsModel reloaded;
+        expect("lets go: nor after a restart",
+               reloaded.get(0).value("rrSiteId").toInt() == 3 && reloaded.get(0).value("avoidSite").toBool());
     }
-    expect("lets go: the site again", systems.update(0, site) && systems.setAvoidSite(0, true) && grouped());
+    {
+        // The install fails, and the index cannot be put back either: the old bytes are there, so the row goes on
+        // saying so, the next save of the index writes that, and a later update still ends the site.
+        const QString index = dsd_qt::json_store_path("imported_files.json");
+        {
+            dsd_qt::ImportedFilesModel library(&host);
+            library.setAfterUserReplace(letGo);
+            library.setReplaceFile([&index](const QString&, const QString&) {
+                expect("lets go: index blocked at the move",
+                       QFile::rename(index, index + ".held") && QDir().mkdir(index));
+                errno = EIO;
+                return -1;
+            });
+            const QVariantMap failed = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+            expect("lets go: index unblocked after the move",
+                   QDir().rmdir(index) && QFile::rename(index + ".held", index));
+            expect("lets go: an index that cannot be put back is reported",
+                   failed.value("error") == "save" && !failed.value("detail").toString().isEmpty());
+            const QVariantMap row = library.get(library.rowForPath(path));
+            expect("lets go: the row says what the file still is", read_file(path) == before
+                                                                       && row.value("origin") == "radioreference"
+                                                                       && row.value("accepted").toInt() == 1);
+            expect("lets go: and the systems keep their site", grouped());
+            expect("lets go: another change saves the index",
+                   importAndWait(library, original, "another.csv", "group").value("ok").toBool());
+        }
+        dsd_qt::ImportedFilesModel library(&host);
+        expect("lets go: with the row as the file is",
+               library.get(library.rowForPath(path)).value("origin") == "radioreference");
+        library.setAfterUserReplace(letGo);
+        expect("lets go: a later update ends the site",
+               replaceAndWait(library, library.rowForPath(path), url, "replacement.csv").value("ok").toBool()
+                   && cleared());
+        importedAgain(library);
+    }
     {
         // The install happened and was reported as failed (possible on a network folder): the file is the user's own by
         // then, and must not go on as RadioReference's, whose refresh would write over it.
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         library.setReplaceFile([](const QString& staged, const QString& stored) {
             const int rc = dsd_replace_file_with_temp(staged.toUtf8().constData(), stored.toUtf8().constData());
             errno = EIO;
@@ -1575,22 +1627,33 @@ test_user_replace_lets_go_first() {
         expect("lets go: an install reported as failed lands",
                updated.value("ok").toBool() && read_file(path) == after);
         expect("lets go: its file is the user's own", library.get(library.rowForPath(path)).value("origin") == "");
+        expect("lets go: and its rows let go of the site", cleared());
         importedAgain(library);
     }
-    {
+    for (const bool systemsSave : {true, false}) {
         // It happened, was reported as failed, and cannot be told any more: someone else's file is there by then.
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         library.setReplaceFile([](const QString& staged, const QString& stored) {
             const bool done = dsd_replace_file_with_temp(staged.toUtf8().constData(), stored.toUtf8().constData()) == 0
                               && write_file(stored, "id,mode,name\n1,A,Theirs\n");
             errno = done ? EIO : EINVAL;
             return -1;
         });
+        const QString store = dsd_qt::json_store_path("saved_systems.json");
+        expect("lets go: systems store blocked for an untold one",
+               systemsSave || (QFile::rename(store, store + ".held") && QDir().mkdir(store)));
         const QVariantMap untold = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
+        expect("lets go: systems store unblocked after it",
+               systemsSave || (QDir().rmdir(store) && QFile::rename(store + ".held", store)));
         expect("lets go: an install that cannot be told is reported",
                untold.value("error") == "untold"
                    && untold.value("detail").toString().startsWith(QFileInfo(path).fileName() + " may or may not"));
+        expect("lets go: the rows let go when nobody can tell, unless they cannot be saved",
+               systemsSave ? cleared() : grouped());
+        expect("lets go: and the report says when they could not be",
+               untold.value("detail").toString().contains("The systems that use it could not be saved.")
+                   == !systemsSave);
         expect("lets go: its file does not go on as RadioReference's",
                library.get(library.rowForPath(path)).value("origin") == "");
         dsd_qt::ImportedFilesModel reloaded(&host);
@@ -1600,7 +1663,7 @@ test_user_replace_lets_go_first() {
     {
         // Without a look at the staged file no outcome could be told, so nothing is begun.
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        library.setAfterUserReplace(letGo);
         g_staging_unseen = true;
         const QVariantMap refused = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
         g_staging_unseen = false;
@@ -1611,13 +1674,19 @@ test_user_replace_lets_go_first() {
     }
     {
         dsd_qt::ImportedFilesModel library(&host);
-        library.setBeforeUserReplace(letGo);
+        bool movedFirst = false;
+        library.setAfterUserReplace([&](const QString& stored) {
+            movedFirst = stored == path && read_file(stored) == after && grouped();
+            return letGo(stored);
+        });
         const QVariantMap updated = replaceAndWait(library, library.rowForPath(path), url, "replacement.csv");
         expect("lets go: an update lands", updated.value("ok").toBool() && read_file(path) == after);
+        expect("lets go: the file was there before the rows let go", movedFirst);
+        expect("lets go: with nothing more to say", !updated.contains("sitesKept"));
         expect("lets go: and the rows let go of the site", cleared());
         expect("lets go: the file is the user's own now", library.get(library.rowForPath(path)).value("origin") == "");
         int calls = 0;
-        library.setBeforeUserReplace([&calls](const QString&) { return ++calls > 0; });
+        library.setAfterUserReplace([&calls](const QString&) { return ++calls > 0; });
         expect("lets go: a second update",
                replaceAndWait(library, library.rowForPath(path), QUrl::fromLocalFile(original).toString(), "again.csv")
                    .value("ok")
@@ -2191,7 +2260,7 @@ test_file_origin_through_removal() {
         expect("origin: no row is no RadioReference file",
                !model.fromRadioReference(-1) && !model.fromRadioReference(99));
         int calls = 0;
-        model.setBeforeUserReplace([&calls](const QString&) { return ++calls > 0; });
+        model.setAfterUserReplace([&calls](const QString&) { return ++calls > 0; });
         const QString replacement = fixtures.filePath("replacement.csv");
         expect("origin: replacement fixture", write_file(replacement, "id,mode,name\n43,A,Tactical\n"));
         expect("origin: the user's list updated in place",
@@ -2406,9 +2475,9 @@ test_async_channel_bundles() {
     }
 }
 
-/* A replace whose move fails and whose rollback cannot be saved either: the index on disk holds the new state, so the
- * rows in memory follow it, the answer is "save" with a detail, the stored bytes stay the old ones, and a bundle's new
- * revision stays journaled for the next start to settle. */
+/* A replace whose move fails and whose rollback cannot be saved either: the index on disk holds the new state, but the
+ * stored bytes are the old ones, so the rows in memory stay as they were and the next save of the index writes them. The
+ * answer is "save" with a detail, and a bundle's new revision stays journaled for the next start to settle. */
 void
 test_replace_double_failure() {
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
@@ -2443,8 +2512,9 @@ test_replace_double_failure() {
     expect("the index was blocked between the save and the rollback", blocked && unblockIndex());
     expect("a replace whose rollback cannot be saved answers save with a detail",
            single.value("error") == "save" && !single.value("detail").toString().isEmpty());
-    expect("the rows in memory follow the index on disk", model.get(model.rowForPath(stored)).value("accepted") == 2
-                                                              && indexedAccepted(stored) == 2 && entries.size() == 1);
+    expect("the rows in memory say what the file is, whatever the index on disk says",
+           model.get(model.rowForPath(stored)).value("accepted") == 1 && indexedAccepted(stored) == 2
+               && entries.isEmpty());
     expect("the stored file keeps its old bytes", read_file(stored) == kept);
 
     blocked = false;
@@ -2452,6 +2522,7 @@ test_replace_double_failure() {
     const QVariantMap bundle = importAndWait(model, bundled, "bundled.csv", "chan", storedMap);
     expect("the index was blocked for the bundle's rollback", blocked && unblockIndex());
     expect("a bundle replace whose rollback cannot be saved answers save", bundle.value("error") == "save");
+    expect("the next save of the index put the first row right", indexedAccepted(stored) == 1);
     const QStringList now = revisionsOf(root);
     QStringList added = now;
     for (const QString& revision : revisions) {
@@ -2964,7 +3035,7 @@ test_shared_with_another_program() {
     const QString site =
         model.importGeneratedFile(source.filePath("a.csv"), "site.csv", "group", origin).value("path").toString();
     int asked = 0;
-    model.setBeforeUserReplace([&asked](const QString&) { return ++asked > 0; });
+    model.setAfterUserReplace([&asked](const QString&) { return ++asked > 0; });
     const QDateTime longAgo = QDateTime::fromSecsSinceEpoch(1000000000);
     QFile stored(store);
     expect("the index's time is set back", !site.isEmpty() && stored.open(QIODevice::ReadWrite)
@@ -2979,7 +3050,7 @@ test_shared_with_another_program() {
     other.uses({});
     expect("a free site's file is updated",
            importAndWait(model, source.filePath("b.csv"), "b.csv", "group", site).value("ok").toBool() && asked == 1);
-    model.setBeforeUserReplace({});
+    model.setAfterUserReplace({});
 
     // What a stopped import left: another program may be running from it.
     const QString left = importsDirPath() + "/bundles/55555555-5555-5555-5555-555555555555";
@@ -6354,7 +6425,7 @@ main(int argc, char** argv) {
         expect("initialization signal is available", host.metaObject()->indexOfSignal("sessionInitialized()") >= 0);
     }
     test_metadata_failure_keeps_file();
-    test_user_replace_lets_go_first();
+    test_user_replace_lets_go_after_the_move();
     test_new_file_move_reported_as_failed();
     test_refresh_finds_a_twin();
     test_update_waits_for_decoder_rewrite(false);

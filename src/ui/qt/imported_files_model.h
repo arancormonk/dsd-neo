@@ -89,15 +89,19 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Replace how a failed batch adopt removes its files (tests: a removal that fails). */
     void setRemoveFile(RemoveFile removeFile);
 
-    /** What must let go of a library file's old meaning before the user's own bytes replace it; false refuses. */
-    using BeforeUserReplace = std::function<bool(const QString& path)>;
+    /** What must let go of a library file's old meaning once the user's own bytes replaced it; false: it could not. */
+    using AfterUserReplace = std::function<bool(const QString& path)>;
     /**
-     * @brief Run @p hook with the stored path before an update (Update from file) of a RadioReference file installs
-     * the user's bytes; never for a refresh, nor for a file without RadioReference provenance. False refuses the
-     * update with `save` before the index or the file changes; a later failure leaves what the hook did. qt_ui.cpp
-     * points it at SavedSystemsModel::invalidatePathProvenance().
+     * @brief Run @p hook with the stored path after an update (Update from file) of a RadioReference file installed the
+     * user's bytes, or may have (`untold`); never for a refresh, for a file without RadioReference provenance, nor for
+     * an update that left the file as it was, whatever refused it. False leaves the update in place and is told in its
+     * result: `sitesKept`, or in an untold one's detail. A program that ends between the move and the hook leaves the
+     * file marked as the user's own and what names it as it was, until an edit of its tuning or files. Nothing tries
+     * again at a start: a system can name a user's own file and have its site all the same (its key list, a talkgroup
+     * list saved from a session), and no store tells the two apart. qt_ui.cpp points it at
+     * SavedSystemsModel::invalidatePathProvenance().
      */
-    void setBeforeUserReplace(BeforeUserReplace hook);
+    void setAfterUserReplace(AfterUserReplace hook);
 
     /** @brief Every library row type the model can validate; a row of any other type cannot be used. */
     static QStringList knownTypes();
@@ -173,8 +177,9 @@ class ImportedFilesModel : public QAbstractListModel {
      *                    (<dsd-neo/core/managed_file.h>), and the caller asks a running session to reload it.
      * @return The request id (> 0); importFinished() answers it exactly once, queued, a refusal included. Result keys:
      *         ok, error, detail, path, name, type, accepted, skipped, limitBytes, noSpace. error is "" or "empty"
-     *         (ok, no usable row) on success, else too_large (limitBytes), read, local (noSpace), format (detail),
-     *         changed (detail), stale, busy, save (detail), path or cancelled.
+     *         (ok, no usable row) on success, with sitesKept true when the systems naming a replaced RadioReference
+     *         file could not be saved without its site (setAfterUserReplace()), else too_large (limitBytes), read,
+     *         local (noSpace), format (detail), changed (detail), stale, busy, save (detail), path or cancelled.
      */
     Q_INVOKABLE int beginImport(const QString& reference, const QString& fileName, const QString& type,
                                 const QVariantMap& companions, const QString& replacePath);
@@ -491,9 +496,13 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Take @p next, which replaced row @p row, as the library, and notify. */
     void applyReplacement(int row, QList<Row> next);
     /* The answer for a replacement that did not go in: @p refused with the index put back as it was, when @p untouched says
-       that the file is the old one for certain. */
+       that the file is the old one for certain. The rows stay as they are then, also when the index cannot be put back:
+       its next save writes them. When nobody can tell and the update @p endsSite, what names the file lets go of its site
+       (letGoOfSite()). */
     QVariantMap replacementFailed(int row, QList<Row> next, const QStringList& created, const QVariantMap& refused,
-                                  bool untouched);
+                                  bool untouched, bool endsSite);
+    /** @brief Have what names row @p row's file let go of its site (setAfterUserReplace()); false when it could not. */
+    bool letGoOfSite(int row) const;
     static Row newRow(const QString& path, const QString& type, int accepted, int skipped, const QVariantMap& origin);
     /** @brief A successful import's result for @p row. */
     static QVariantMap rowResult(const Row& row);
@@ -519,7 +528,7 @@ class ImportedFilesModel : public QAbstractListModel {
     QPointer<ImportService> m_imports;
     ReplaceFile m_replaceFile;
     RemoveFile m_removeFile;
-    BeforeUserReplace m_beforeUserReplace;
+    AfterUserReplace m_afterUserReplace;
     QList<Row> m_rows;
     QStringList m_pruned_paths;
     /* The paths of m_pruned_paths whose rows were the user's own files (prunedUserFile()). */

@@ -475,7 +475,7 @@ class SavedSystemsModel : public QAbstractListModel {
      * @brief Clear the RadioReference provenance and geography of every system whose CSV fields name @p path, keeping
      * the path. Persists first.
      *
-     * Called before the user's own bytes replace a library file in place: the file no longer describes the site the
+     * Called once the user's own bytes replaced a library file in place: the file no longer describes the site the
      * rows came from. Returns false, with every row unchanged, when the save fails; true when nothing names @p path.
      */
     Q_INVOKABLE bool invalidatePathProvenance(const QString& path);

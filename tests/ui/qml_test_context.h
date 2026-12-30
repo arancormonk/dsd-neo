@@ -9481,7 +9481,7 @@ class Setup : public QObject {
             return row >= 0 && imported_files->get(row).value("type") == "trunkTargets";
         });
         // As qt_ui.cpp's wire_library_replace(), an update lets the saved systems naming the file go of their site.
-        imported_files->setBeforeUserReplace(
+        imported_files->setAfterUserReplace(
             [saved_systems](const QString& path) { return saved_systems->invalidatePathProvenance(path); });
         starter->setDecryptionProfiles(profiles);
         session_args->setDecryptionProfiles(profiles);

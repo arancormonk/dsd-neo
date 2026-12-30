@@ -206,8 +206,18 @@ Item {
             // A new import lands at a new path no session uses yet.
             if (updated && screen.usable(result))
                 screen.reloadIfInUse(qsTr("Updated"), result);
+            if (result.sitesKept === true)
+                screen.addSitesKept();
             screen.announceProblem();
         }
+    }
+    // The systems naming an updated RadioReference file let go of its site
+    // once the file is there; these could not be saved. The update stands, so
+    // the line says what is left to do, under a problem it already reports.
+    function addSitesKept() {
+        var kept = qsTr("The file was updated, but the systems that use it could not be saved. They still show their RadioReference site; edit them to change that.");
+        notice = noticeIsProblem ? notice + "\n" + kept : kept;
+        noticeIsProblem = true;
     }
     // An import that went wrong is read out once, each time it happens.
     function announceProblem() {

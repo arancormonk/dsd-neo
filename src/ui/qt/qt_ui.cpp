@@ -209,11 +209,11 @@ wire_saved_systems(SessionArgsBuilder* sessionArgs, SavedSystemsModel* systems) 
 }
 
 // A library file replaced with the user's own bytes no longer describes the RadioReference site the saved
-// systems naming it came from; they let go of that before the bytes are installed.
+// systems naming it came from; they let go of that once the bytes are there, so a failed update costs them nothing.
 static void
 wire_library_replace(ImportedFilesModel* files, SavedSystemsModel* systems) {
     const QPointer<SavedSystemsModel> guarded(systems);
-    files->setBeforeUserReplace(
+    files->setAfterUserReplace(
         [guarded](const QString& path) { return guarded.isNull() || guarded->invalidatePathProvenance(path); });
 }
 

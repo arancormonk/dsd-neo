@@ -144,6 +144,46 @@ Item {
             verify(tc.screen.noticeIsProblem);
         }
 
+        // An update of a RadioReference file has the systems naming it let go of their site once the file is there.
+        // When they cannot be saved the update stands, and the screen says what is left to do, read out once as an
+        // alert; what the decoder refused meanwhile stays above it.
+        function test_update_says_when_the_systems_keep_their_site_data() {
+            return [{tag: "no session", running: false, takes: true, first: ""},
+                    {tag: "a session", running: true, takes: true, first: ""},
+                    {tag: "a decoder that refuses", running: true, takes: false,
+                     first: "Updated, but the decoder is not accepting commands\n"}];
+        }
+        function test_update_says_when_the_systems_keep_their_site(data) {
+            var picked = testContext.writeFixtureCsv("site-groups.csv", "id,mode,name\n1001,A,Dispatch\n");
+            var generated = importedFiles.importGeneratedFile(picked, "Site group.csv", "group",
+                                                              {origin: "radioreference", rrSid: 12, rrSiteIds: "3", rrKind: "group"});
+            verify(generated.ok);
+            var row = savedSystems.count;
+            verify(savedSystems.add({name: "Metro", rrSid: 12, rrSiteId: 3, siteName: "North", groupCsvPath: generated.path}));
+            var store = testContext.storePath("saved_systems.json");
+            testContext.setHostRunning(data.running);
+            commands.setListCommandsAccepted(data.takes);
+            var said = tc.screen.announcements;
+            verify(testContext.blockPath(store, true));
+            try {
+                update(generated.path, testContext.writeFixtureCsv("own-groups.csv", "id,mode,name\n1001,A,Mine\n1002,A,Too\n"));
+            } finally {
+                verify(testContext.blockPath(store, false));
+            }
+            try {
+                compare(tc.screen.notice, data.first + "The file was updated, but the systems that use it could not be saved. They still show their RadioReference site; edit them to change that.");
+                verify(tc.screen.noticeIsProblem);
+                compare(findChild(tc.screen, "importsNotice").Accessible.role, Accessible.AlertMessage);
+                compare(tc.screen.announcements, said + 1);
+                compare(tc.screen.announced, tc.screen.notice);
+                compare(commands.listCommands(), data.running ? ["reloadGroupList " + generated.path] : []);
+                compare(importedFiles.get(importedFiles.rowForPath(generated.path)).accepted, 2);
+                compare(savedSystems.get(row).rrSiteId, 3);
+            } finally {
+                verify(savedSystems.remove(row));
+            }
+        }
+
         function test_no_reload_for_nothing_new_data() {
             return [{tag: "cancelled"}, {tag: "no usable rows"}, {tag: "empty channel map"}, {tag: "new import"}];
         }

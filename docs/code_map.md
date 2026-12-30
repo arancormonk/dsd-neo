@@ -27818,14 +27818,23 @@ Qt Quick frontend (`src/ui/qt`):
   decoder's rewrite check and its replace never straddle a Qt install. The lock covers the one rename, never the copy,
   and marks `DSD_MANAGED_FILE_STEP_INSTALLED` once the file is in place. The move is the last step, so nothing is ever
   rolled back over the file: a failure before it (the index cannot be saved) leaves the file as it was, and a failed
-  move puts the old index back. Before an update (never a refresh) of a file with RadioReference provenance (`origin`
-  "radioreference" or an `rrSid`) touches the index, `setBeforeUserReplace()`'s hook runs with the stored path:
-  `qt_ui.cpp`'s `wire_library_replace()` points it at `SavedSystemsModel::invalidatePathProvenance()`, since the user's
-  own bytes no longer describe the RadioReference site the systems naming the file came from. A file the user
-  picked (a key list, say) never described the site, so its update asks nothing of them. Dependency first, as a removal
-  clears references before the file goes: a failed save there refuses the update with `save` and nothing changes; an
-  index save or move that fails after it leaves those rows cleared over the file's old bytes, which is safe
-  (`test_user_replace_lets_go_first`). Bundle replaces (channel maps, target lists) take the same path.
+  move puts the old index back. When that save fails too, the rows in memory still say what the file is, and the next
+  save of the index writes them. After an update (never a refresh) of a file with RadioReference provenance (`origin`
+  "radioreference" or an `rrSid`) has moved the user's bytes in, `setAfterUserReplace()`'s hook runs with the stored
+  path: `qt_ui.cpp`'s `wire_library_replace()` points it at `SavedSystemsModel::invalidatePathProvenance()`, since the
+  user's own bytes no longer describe the RadioReference site the systems naming the file came from. A file the user
+  picked (a key list, say) never described the site, so its update asks nothing of them. The move comes first: one that
+  fails (the file open elsewhere on Windows, a folder that cannot be written), like an index that cannot be saved,
+  leaves the file and costs the systems nothing, their site, avoid and place included. The hook also runs when nobody
+  can tell whether the file moved (`untold`), since it may be the user's own by then. A failed save of the systems
+  refuses nothing: the update stands, its result carries `sitesKept`, and `ImportsScreen.qml` (`addSitesKept()`) says
+  on its notice line, whatever the reload of a running session says, that the systems still show their site and are to
+  be edited; an untold one's detail says it. A program killed between the move and the hook leaves the same: the file
+  marked as the user's own, so no refresh is offered, and systems that show the site until an edit of their tuning or
+  files. Decided limit: no start tries again, since a system naming a user's own file can have its site rightly (its
+  key list, or a talkgroup list saved from a session: `attachGroupList()`), and nothing stored tells the two apart
+  (`test_user_replace_lets_go_after_the_move`,
+  `tst_imports_live_reload.qml`). Bundle replaces (channel maps, target lists) take the same path.
   `ImportsScreen.qml` then calls `reloadIfInUse()` for a `group` or `chan` row whenever a session runs,
   after an update (not a new import, a cancel or an unusable file) and after a refresh: it posts
   `CommandBridge::reloadGroupList(path)` / `reloadChannelMap(path)`, and the decoder reloads the file only if it is
