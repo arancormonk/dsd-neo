@@ -85,7 +85,7 @@ typedef struct {
     dsd_rr_provenance record;
     dsd_rr_refresh_outcome outcome;
     /** The policy that belongs to the record, 1 to 3: the bit alone reads as 2 or 3. An unknown one is given back as it
-     * was. */
+     * was, and so is 0 when there is no record. */
     int policy;
 } dsd_rr_refresh_result;
 

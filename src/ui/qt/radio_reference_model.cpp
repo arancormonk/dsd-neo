@@ -2003,10 +2003,9 @@ RadioReferenceModel::buildPlanFor(const std::vector<size_t>& selected, const QVa
                                  withTalkgroups ? m_talkgroupData.items : nullptr,
                                  withTalkgroups ? m_talkgroupData.count : 0U, &opts, &plan)
         != 0) {
-        /* A hard builder failure is the same class of failure the generator
-         * already reported this way. */
+        /* Too little memory, for either file: the arguments are never invalid here. */
         dsd_rr_import_plan_free(&plan);
-        map.insert(QStringLiteral("blockedReason"), tr("The channel map could not be generated."));
+        map.insert(QStringLiteral("blockedReason"), tr("There is not enough memory for this import. Try again."));
         map.insert(QStringLiteral("warnings"), QVariantList());
         return map;
     }

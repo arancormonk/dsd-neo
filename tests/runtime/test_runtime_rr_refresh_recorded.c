@@ -197,7 +197,7 @@ int
 main(void) {
     static const char* const k_systems[] = {"p25", "capplus", "dmr_tier3", "nxdn", "edacs", "dmr_conv", "tetra"};
     char dir[DSD_TEST_PATH_MAX];
-    char path[DSD_TEST_PATH_MAX];
+    static char path[DSD_TEST_PATH_MAX]; /* static, as what points to it is */
     dsd_rr_support_maps maps;
     DSD_MEMSET(&maps, 0, sizeof maps);
     if (dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_rr_refresh") == NULL) {

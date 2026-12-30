@@ -439,6 +439,7 @@ test_records_that_rule_it_out(void) {
     refresh_one(&m, NULL, DSD_RR_TG_POLICY_LEGACY, &result);
     expect_num("no record", (long long)result.outcome, (long long)DSD_RR_REFRESH_NO_ORIGIN);
     expect("no record: nothing made up", result.record.kind[0] == '\0' && result.record.sid == 0);
+    expect_num("no record: no policy either", result.policy, (long long)DSD_RR_TG_POLICY_LEGACY);
     expect_num("no record", (long long)dsd_rr_refresh_record_refusal(NULL), (long long)DSD_RR_REFRESH_NO_ORIGIN);
     dsd_rr_refresh_results_free(&result, 1U);
 }
@@ -790,8 +791,12 @@ check_plan_memory(const char* what, const made_up* m) {
             expect(what, same_text(plan.group_csv_text, plan.group_csv_len, whole.group_csv_text, whole.group_csv_len));
             enough = plan.warnings.count == whole.warnings.count;
         } else {
+            expect_num(what, rc, -1);
             expect(what, plan.chan_csv_text == NULL && plan.group_csv_text == NULL && plan.warnings.items == NULL
                              && plan.site_ids[0] == '\0' && plan.blocked_reason[0] == '\0');
+            expect(what, plan.chan_csv_len == 0U && plan.group_csv_len == 0U && plan.warnings.count == 0U
+                             && plan.site_count == 0 && plan.tune_hz == 0 && !plan.ok && !plan.awaiting_selection
+                             && plan.site_label[0] == '\0' && plan.decode_flag[0] == '\0' && plan.freq_mhz[0] == '\0');
             refused++;
         }
         dsd_rr_import_plan_free(&plan);

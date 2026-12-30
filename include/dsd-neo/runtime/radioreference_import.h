@@ -168,8 +168,8 @@ typedef struct {
  * A BLOCKED plan is a successful build: the return value is 0, `ok` is 0 and
  * `blocked_reason` says why. -1 is reserved for invalid arguments and allocation
  * failure, one while either file was generated included, and leaves the plan
- * zeroed: a file is missing from a built plan only when there is nothing to put
- * in it.
+ * zeroed: a file is missing from a plan that is not blocked only when there is
+ * nothing to put in it.
  *
  * The caller owns the result and must call dsd_rr_import_plan_free() on every
  * path, including blocked ones (warnings may already be populated).
