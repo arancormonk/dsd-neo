@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include "dsd-neo/platform/platform.h"
+#include "dsd-neo/platform/posix_compat.h"
+#include "file_system_probe.h"
 #include "test_support.h"
 
 #if DSD_PLATFORM_WIN_NATIVE
@@ -135,6 +137,46 @@ expect_callback_can_stop(void) {
     return rc;
 }
 
+/* The folders alone, by their names, and no link to one. */
+static int
+expect_lists_folders(void) {
+    static const char* const leaves[] = {"file", "Zo\xC3\xAB", ".hidden", "link"};
+
+    enum { count = sizeof leaves / sizeof leaves[0] };
+
+    char scratch[DSD_TEST_PATH_MAX];
+    char paths[count][DSD_TEST_PATH_MAX];
+    if (dsd_test_mkdtemp(scratch, sizeof scratch, "dsd_neo_dir_folders") == NULL) {
+        return 1;
+    }
+    int rc = 0;
+    for (int i = 0; i < count; i++) {
+        rc |= dsd_test_path_join(paths[i], sizeof paths[i], scratch, leaves[i]) != 0;
+    }
+    FILE* fp = dsd_fopen_private(paths[0], "w");
+    rc |= fp == NULL || fclose(fp) != 0;
+    rc |= dsd_mkdir(paths[1], 0700) != 0 || dsd_mkdir(paths[2], 0700) != 0;
+    const int linked = dsd_test_make_link(paths[1], paths[3], 1);
+
+    DirListSink sink;
+    DSD_MEMSET(&sink, 0, sizeof sink);
+    rc |= dsd_dir_list_folders(scratch, sink_cb, &sink) != 0 || sink.count != 2;
+    rc |= !sink_has(&sink, leaves[1]) || !sink_has(&sink, leaves[2]);
+    DSD_MEMSET(&sink, 0, sizeof sink);
+    sink.stop_after = 1;
+    rc |= dsd_dir_list_folders(scratch, sink_cb, &sink) != 0 || sink.count != 1;
+    rc |= dsd_dir_list_folders(paths[0], sink_cb, &sink) != -1;
+    rc |= dsd_dir_list_folders(NULL, sink_cb, &sink) != -1 || errno != EINVAL;
+    rc |= dsd_dir_list_folders(scratch, NULL, &sink) != -1 || errno != EINVAL;
+
+    if (linked && dsd_remove_file(paths[3]) != 0) {
+        rc |= dsd_rmdir(paths[3]) != 0; /* a link to a folder on Windows */
+    }
+    rc |= dsd_remove_file(paths[0]) != 0 || dsd_rmdir(paths[1]) != 0 || dsd_rmdir(paths[2]) != 0;
+    rc |= dsd_rmdir(scratch) != 0;
+    return rc;
+}
+
 static int
 expect_rejects_bad_arguments(void) {
     char scratch[DSD_TEST_PATH_MAX];
@@ -166,6 +208,7 @@ main(void) {
     int rc = 0;
     rc |= expect_lists_regular_files();
     rc |= expect_callback_can_stop();
+    rc |= expect_lists_folders();
     rc |= expect_rejects_bad_arguments();
     return rc;
 }

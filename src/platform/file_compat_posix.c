@@ -836,10 +836,20 @@ dsd_dir_entry_is_regular_file(const char* dir, const char* name) {
     return (dsd_stat_path(path, &st) == 0 && dsd_stat_is_regular(&st)) ? 1 : 0;
 }
 
-// Cppcheck 2.21 loses the final prototype name after a callback typedef parameter.
-// cppcheck-suppress-begin funcArgNamesDifferentUnnamed
-int
-dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
+static int
+dsd_dir_entry_is_folder(const char* dir, const char* name) {
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return 0;
+    }
+    char path[1024];
+    const int n = DSD_SNPRINTF(path, sizeof path, "%s/%s", dir, name);
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    return n > 0 && (size_t)n < sizeof path && dsd_path_type_nofollow(path, &type) == 1 && type == DSD_PATH_TYPE_DIR;
+}
+
+/* The entries of @p dir that @p wanted says yes to. */
+static int
+dsd_dir_walk(const char* dir, int (*wanted)(const char* dir, const char* name), dsd_dir_list_cb cb, void* user) {
     if (!dir || dir[0] == '\0' || !cb) {
         errno = EINVAL;
         return -1;
@@ -860,7 +870,7 @@ dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
             list_errno = errno; // 0 means a clean end of directory
             break;
         }
-        if (!dsd_dir_entry_is_regular_file(dir, ent->d_name)) {
+        if (!wanted(dir, ent->d_name)) {
             continue;
         }
         if (cb(ent->d_name, user) != 0) {
@@ -875,7 +885,19 @@ dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
     return list_errno == 0 ? 0 : -1;
 }
 
+// Cppcheck 2.21 loses the final prototype name after a callback typedef parameter.
+// cppcheck-suppress-begin funcArgNamesDifferentUnnamed
+int
+dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
+    return dsd_dir_walk(dir, dsd_dir_entry_is_regular_file, cb, user);
+}
+
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
+
+int
+dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user) {
+    return dsd_dir_walk(dir, dsd_dir_entry_is_folder, cb, user);
+}
 
 ssize_t
 dsd_read(int fd, void* buf, size_t count) {

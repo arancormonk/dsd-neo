@@ -1604,35 +1604,48 @@ dsd_resolve_existing_local_file(const char* requested, char* out, size_t out_siz
     return fclose(fp);
 }
 
+// What a walk of a folder reports, and to whom.
+typedef struct {
+    int folders; // the folders in it, else the files
+    dsd_dir_list_cb cb;
+    void* user;
+} dsd_dir_wanted;
+
+// Whether an entry is to be reported: no link to a folder is a folder, and "." and ".." are nothing.
+static int
+dsd_dir_is_wanted(int is_folder, int is_link, const char* name, int folders) {
+    if (!folders || !is_folder) {
+        return !folders && !is_folder;
+    }
+    return !is_link && strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
+}
+
 // Split out of dsd_dir_list() to keep it under the CCN ceiling tools/lizard.sh
 // enforces, the same way dsd_dir_entry_is_regular_file() is split out on the
 // POSIX side; it carries the per-entry rejection the walk applies.
 //
 // @return 0 to keep walking, non-zero when the callback asked to stop.
 static int
-dsd_dir_report_entry(const struct _finddata_t* data, dsd_dir_list_cb cb, void* user) {
-    // _A_SUBDIR also covers "." and "..", so no separate name test is needed.
-    if ((data->attrib & _A_SUBDIR) != 0) {
-        return 0;
-    }
-    return cb(data->name, user);
+dsd_dir_report_entry(const struct _finddata_t* data, const dsd_dir_wanted* wanted) {
+    return dsd_dir_is_wanted((data->attrib & _A_SUBDIR) != 0, 0, data->name, wanted->folders)
+               ? wanted->cb(data->name, wanted->user)
+               : 0;
 }
 
 // The wide walk's entry, reported by its UTF-8 name. A name with no UTF-8 form
 // (an unpaired surrogate) is skipped: no UTF-8 path could open it.
 static int
-dsd_dir_report_wide_entry(const WIN32_FIND_DATAW* data, dsd_dir_list_cb cb, void* user) {
-    // FILE_ATTRIBUTE_DIRECTORY also covers "." and "..".
-    if ((data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        return 0;
-    }
+dsd_dir_report_wide_entry(const WIN32_FIND_DATAW* data, const dsd_dir_wanted* wanted) {
     // cFileName holds MAX_PATH UTF-16 units, NUL included; each takes at most 3 UTF-8 bytes.
     char name[MAX_PATH * 3];
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data->cFileName, -1, name, (int)sizeof name, NULL, NULL)
         <= 0) {
         return 0;
     }
-    return cb(name, user);
+    return dsd_dir_is_wanted((data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+                             (data->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0, name, wanted->folders)
+               ? wanted->cb(name, wanted->user)
+               : 0;
 }
 
 wchar_t*
@@ -1678,7 +1691,7 @@ dsd_dir_list_ansi_pattern(const char* dir, char* out, size_t out_size) {
 // A UTF-8 folder (the app's own, named in any script) is walked with the wide
 // calls and its entries reported by UTF-8 names, whatever the ANSI code page.
 static int
-dsd_dir_list_wide(const wchar_t* wide_dir, dsd_dir_list_cb cb, void* user) {
+dsd_dir_list_wide(const wchar_t* wide_dir, const dsd_dir_wanted* wanted) {
     wchar_t* pattern = dsd_dir_list_wide_pattern(wide_dir);
     // The pattern is two characters longer than the folder, so it can need the extended form when the folder did not.
     if (!pattern) {
@@ -1702,7 +1715,7 @@ dsd_dir_list_wide(const wchar_t* wide_dir, dsd_dir_list_cb cb, void* user) {
 
     int list_errno = 0;
     for (;;) {
-        if (dsd_dir_report_wide_entry(&data, cb, user) != 0) {
+        if (dsd_dir_report_wide_entry(&data, wanted) != 0) {
             break; // the callback stopped the walk; not an error
         }
         if (!FindNextFileW(handle, &data)) {
@@ -1721,7 +1734,7 @@ dsd_dir_list_wide(const wchar_t* wide_dir, dsd_dir_list_cb cb, void* user) {
 
 // A folder named in the ANSI code page (a command line's): ANSI names.
 static int
-dsd_dir_list_ansi(const char* dir, dsd_dir_list_cb cb, void* user) {
+dsd_dir_list_ansi(const char* dir, const dsd_dir_wanted* wanted) {
     char pattern[1024];
     if (dsd_dir_list_ansi_pattern(dir, pattern, sizeof pattern) != 0) {
         return -1;
@@ -1735,7 +1748,7 @@ dsd_dir_list_ansi(const char* dir, dsd_dir_list_cb cb, void* user) {
 
     int list_errno = 0;
     for (;;) {
-        if (dsd_dir_report_entry(&data, cb, user) != 0) {
+        if (dsd_dir_report_entry(&data, wanted) != 0) {
             break; // the callback stopped the walk; not an error
         }
         // Cleared per iteration so a callback's own errno cannot be mistaken for a
@@ -1760,27 +1773,39 @@ dsd_dir_list_ansi(const char* dir, dsd_dir_list_cb cb, void* user) {
     return list_errno == 0 ? 0 : -1;
 }
 
-// Cppcheck 2.21 loses the final prototype name after a callback typedef parameter.
-// cppcheck-suppress-begin funcArgNamesDifferentUnnamed
-int
-dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
-    if (!dir || dir[0] == '\0' || !cb) {
+static int
+dsd_dir_walk(const char* dir, const dsd_dir_wanted* wanted) {
+    if (!dir || dir[0] == '\0' || !wanted->cb) {
         errno = EINVAL;
         return -1;
     }
     wchar_t* wide = NULL;
     const int kind = dsd_win32_path_wide(dir, &wide);
     if (kind <= 0) {
-        return kind < 0 ? -1 : dsd_dir_list_ansi(dir, cb, user);
+        return kind < 0 ? -1 : dsd_dir_list_ansi(dir, wanted);
     }
-    const int rc = dsd_dir_list_wide(wide, cb, user);
+    const int rc = dsd_dir_list_wide(wide, wanted);
     const int saved_errno = errno;
     free(wide);
     errno = saved_errno;
     return rc;
 }
 
+// Cppcheck 2.21 loses the final prototype name after a callback typedef parameter.
+// cppcheck-suppress-begin funcArgNamesDifferentUnnamed
+int
+dsd_dir_list(const char* dir, dsd_dir_list_cb cb, void* user) {
+    const dsd_dir_wanted files = {.folders = 0, .cb = cb, .user = user};
+    return dsd_dir_walk(dir, &files);
+}
+
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
+
+int
+dsd_dir_list_folders(const char* dir, dsd_dir_list_cb cb, void* user) {
+    const dsd_dir_wanted folders = {.folders = 1, .cb = cb, .user = user};
+    return dsd_dir_walk(dir, &folders);
+}
 
 ssize_t
 dsd_read(int fd, void* buf, size_t count) {
