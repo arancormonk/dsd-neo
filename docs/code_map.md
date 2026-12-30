@@ -10873,34 +10873,37 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     protocol table, each against the window's own, over known lists, every type of value and random lists).
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
   terminal will share: saved systems, scan lists and settings, in the JSON the window writes. Without Qt, the engine or
-  a file: so far it takes stored records apart and reads, compares and settles saved systems. Nothing uses it yet, and
-  the window still reads its files itself.
+  a file: so far it reads, compares and settles stored records. Nothing uses it yet, and the window still reads its
+  files itself.
   - `include/dsd-neo/app_control/stored_record.h` (C++ only, standard library only): a `Row` keeps each field of a
     record as its JSON text, in storage that is wiped when it is freed (`Json`). `split_rows()` takes a file apart and
-    `join_rows()` writes it byte for byte as the window does. `read_system()` makes a plain struct of a whole record,
-    `system_input()` the session plan's input of that. Too little memory is `CannotRead` from `split_rows()` and
-    `std::bad_alloc` from all else, never an empty object. The limits on a file hold for what comes from outside and for
-    the file as it would be written, not for a value that is read again.
+    `join_rows()` writes it byte for byte as the window does. `read_system()`, `read_scan_list()` and `read_settings()`
+    make a plain struct of a whole record, `system_input()` and `scan_list_input()` the session plan's input of that.
+    Too little memory is `CannotRead` from `split_rows()` and `std::bad_alloc` from all else, never an empty object. The
+    limits on a file hold for what comes from outside and for the file as it would be written, not for a value that is
+    read again.
   - `stored_json.{h,cpp}`: values. A text goes straight to UTF-16, so a NUL and half of a surrogate pair survive. A
     whole number stays whole up to 64 bits however it is written ("1.0", "1e3"). A `Json` always has the one spelling
     that `split_rows()` gives it: two values are equal when their bytes are. A byte order mark at the start of a text
     goes when the text comes from a file and has no escape, as Qt drops it there, but not when a `Json` is read again.
-  - `record_table.h`: a table with a line for each field: its key, its member, how it is read and compared, its group,
-    what else it clashes with (`fields_clash()`), and whether a message may show it. A field that is an object also says
-    which members it knows; the others are compared by their text. A new field needs its member, its line and, if a
-    start needs it, its line in `system_input()`. What can hold an option, a password or the query of an address is not
-    shown: the decode flag, hosts and paths.
-  - `stored_system.cpp`: the table and the rules of single fields. They follow `SavedSystemsModel::load()`, so a change
-    of a stored field there belongs here too. A value that is not of its field's type is read by the one rule at the top
-    of `stored_record.h`, whatever the Qt version does; the few values where Qt differs are in
-    `check_known_differences()` of the test.
+  - `record_table.h`: one table for each store, a line for each field: its key, its member, how it is read and compared,
+    its group, what else it clashes with (`fields_clash()`), and whether a message may show it. A field that is an
+    object also says which members it knows; the others are compared by their text. A new field needs its member, its
+    line and, if a start needs it, its line in `system_input()` or `scan_list_input()`. What can hold an option, a
+    password or the query of an address is not shown: the decode flag, hosts and paths.
+  - `stored_system.cpp`, `stored_scan_list.cpp`, `stored_settings.cpp`: the tables and the rules of single fields. They
+    follow the window's models (`SavedSystemsModel::load()`, `ScanListsModel`, the getters of `AppPrefs`), so a change
+    of a stored field there belongs here too. The ranges of a Signal search stay text. A value that is not of its
+    field's type is read by the one rule at the top of `stored_record.h`, whatever the Qt version does; the few values
+    where Qt differs are in `check_known_differences()` of the test.
   - `record_compare.cpp`: `differing_fields()` compares what the readers make of two whole records, `settle()` makes an
     edited record ready to be saved. Trap: fields hang on each other (a key's kind stored as 0, the site's fields
-    without a site, a position's halves, radio settings under another mode). Where an edit changes one, `settle()`
-    writes what the other meant before or means now, or an old value comes back with a later edit. Members nobody knows
-    stay in an object that an edit replaces, but not in the radio settings, because a start refuses them. A place that
-    is imported again with ids alone gets its names and states from the caller, as in
-    `SavedSystemsModel::fillPlaceNames()`.
+    without a site, a position's halves, a list's file and its entries, radio settings under another mode). Where an
+    edit changes one, `settle()` writes what the other meant before or means now, or an old value comes back with a
+    later edit. Members nobody knows stay in an object or a scan list's entry that an edit replaces, but not in the radio
+    settings, because a start refuses them. A new app receiver keeps the stored settings of the other kinds, as
+    `app_receiver_to_stored()` does. A place that is imported again with ids alone gets its names and states from the
+    caller, as in `SavedSystemsModel::fillPlaceNames()`.
   - The grammar is `dsd_json_scan()`'s, which is strict. `QJsonDocument` also reads unknown escapes (`\x`), raw control
     characters in a text, `1.` and `.5`. The window never writes them, but a file edited by hand can hold them: here it
     is `Damaged`, without rows.

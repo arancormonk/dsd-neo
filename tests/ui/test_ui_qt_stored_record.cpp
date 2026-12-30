@@ -9,7 +9,8 @@
  *
  * The same JSON text goes through a model of the window, as the content of its file, and through stored_record.h. Both
  * have to give a start the same input and arguments, find the same fields different in two records, save the same after
- * an edit and write a file byte for byte the same. This file has the parts that all records share and the saved systems.
+ * an edit and write a file byte for byte the same. This file has the parts that all records share and the saved systems; the scan lists and
+ * the settings are in test_ui_qt_stored_record_lists.cpp.
  */
 
 #include <QByteArray>
@@ -651,5 +652,7 @@ main(int argc, char** argv) {
     stored_record_test::check_numbers_and_texts();
     stored_record_test::check_files();
     stored_record_test::check_systems();
+    stored_record_test::check_scan_lists();
+    stored_record_test::check_settings();
     return stored_record_test::failures() == 0 ? 0 : 1;
 }

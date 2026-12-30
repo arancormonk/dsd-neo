@@ -5,12 +5,12 @@
 
 /**
  * @file
- * @brief Stored saved systems, scan lists and shared settings: taken apart and written as the window writes its own files.
- * Saved systems are read, compared and made ready to be saved.
+ * @brief Stored saved systems, scan lists and shared settings: read as the window reads its own files, compared, and
+ * made ready to be saved.
  *
- * A record keeps each field as the text it was stored as (Fields). A StoredSystem is what read_system() makes of a
- * whole record: a field's meaning can hang on another one, so no field is read alone. Fields the reader does not know
- * are kept, and compared by their text.
+ * A record keeps each field as the text it was stored as (Fields). The structs are what a reader makes of a whole record
+ * (read_system() and the like): a field's meaning can hang on another one, so no field is read alone. Fields the readers
+ * do not know are kept, and compared by their text.
  *
  * A value that is not of its field's type is read by one rule, the same in every build:
  * - A text field takes a number or true/false as it is written; anything else reads as empty.
@@ -188,6 +188,127 @@ StoredSystem read_system(const Fields& fields);
  * the file made from dmr_channels, the app receiver and the ranges of a Signal search. */
 dsd_session::SystemInput system_input(const StoredSystem& system);
 
+/* ---- Scan lists ---- */
+
+/** A number of a scan list, which is checked by its text and used as a number. */
+struct StoredNumber {
+    OptionalInt number;
+    /** Empty for a stored null. */
+    Text text;
+};
+
+/** One target of a scan list. */
+struct StoredScanEntry {
+    /** Empty for one that has none. */
+    Text uid;
+    /** "system" or "freq". */
+    Text kind = u"freq";
+    Text system_uid;
+    Text name;
+    Text protocol;
+    Text freq_mhz;
+    bool enabled = true;
+    /* Not valid for a value whose text is no whole number. */
+    OptionalInt dwell_ms = {true, 0};
+    OptionalInt hold_ms = {true, 0};
+    OptionalInt gain_db = {true, -1};
+    Text modulation;
+    /** "inherit", "profile" or "none". */
+    Text decryption_mode = u"inherit";
+    Text profile_uid;
+    /** The members of the entry that are none of these. */
+    Fields unknown;
+};
+
+struct StoredScanList {
+    Text name;
+    Text source = u"usb";
+    /** Whether the source was stored as text: a start checks the endpoint only then. */
+    bool source_is_text = true;
+    Text host;
+    dsd_session::PortInput port = {true, 1234};
+    dsd_session::AirspyInput airspy;
+    Text rtl_serial;
+    dsd_session::BiasTeeInput bias_tee = {false, false, {true, -1}};
+    Text bias_text = u"-1";
+    Text ppm;
+    StoredNumber gain_db = {{true, -1}, u"-1"};
+    StoredNumber bandwidth_khz = {{true, -1}, u"-1"};
+    bool voice_only = false;
+    bool skip_silent = false;
+    StoredNumber dwell_ms = {{true, 0}, u"0"};
+    StoredNumber hold_ms = {{true, 0}, u"0"};
+    Text group_csv;
+    Text source_csv;
+    std::int64_t last_heard = 0;
+    bool is_draft = false;
+    /** "csv" for the targets of a file, "entries" for its own. */
+    Text target_source = u"entries";
+    /** Empty unless target_source is "csv". */
+    Text targets_csv;
+    /** None when target_source is "csv". */
+    std::vector<StoredScanEntry> entries;
+};
+
+StoredScanList read_scan_list(const Fields& fields);
+
+/** @brief What @p list gives a scan. The targets come from its entries or its file, and are not in it. */
+dsd_session::ScanListInput scan_list_input(const StoredScanList& list);
+
+/* ---- Settings ---- */
+
+/** A shortcut pinned to the start screen. */
+struct StoredPin {
+    /** "system", "site", "scan", "search" or "explore". */
+    Text kind;
+    /** Of a system or a site its id in one form; empty for the last two. */
+    Text uid;
+};
+
+/** The receiver a Signal search or Explore was last started on. */
+struct StoredTuner {
+    /** "usb", "airspy" or "rtltcp"; empty for none yet. */
+    Text source;
+    Text host;
+    int port = 1234;
+};
+
+/** The settings the programs share. Each reads as its default when it is left out or holds what it cannot. */
+struct StoredSettings {
+    Text last_started_kind;
+    Text last_started_uid;
+    /** The other scan lists of the scan last started. */
+    std::vector<Text> last_started_companions;
+    std::vector<StoredPin> pinned;
+    bool skip_encrypted = true;
+    bool persist_lockouts = true;
+    double hangtime_sec = 2.0;
+    bool auto_ppm = false;
+    bool relaxed_crc = false;
+    Text extra_args;
+    int gain_db = 30;
+    int ppm = 0;
+    int bandwidth_khz = 48;
+    bool bias_tee = false;
+    Text squelch = dsd_session::kDefaultSquelch;
+    /** Damaged when one is stored that cannot be used; left out is no choice. */
+    dsd_session::AppReceiver receiver;
+    Text rr_username;
+    Text rr_app_key;
+    StoredTuner explore;
+    Text explore_freq_mhz;
+    StoredTuner search;
+    /** The ranges of a Signal search as they are stored. What one may hold is the search's own rule. */
+    Json search_ranges = {'[', ']'};
+    bool record_calls = false;
+    bool record_unknown_only = false;
+    int recording_limit_mb = 1000;
+    int analog_max_gap_ms = dsd_session::kDefaultMaxGapMs;
+    int analog_preroll_ms = dsd_session::kDefaultPrerollMs;
+};
+
+StoredSettings read_settings(const Fields& fields);
+
 /* ---- Comparing and saving ---- */
 
 /** Fields that are one to the user: a change of any of them is a change of the group. Bits, for FieldRule::with. */
@@ -197,7 +318,11 @@ enum FieldGroup : unsigned {
     kModeGroup = 1U << 1,
     kSiteGroup = 1U << 2,
     kKeysGroup = 1U << 3,
-    kProfileGroup = 1U << 4
+    kProfileGroup = 1U << 4,
+    kTargetsGroup = 1U << 5,
+    kExploreGroup = 1U << 6,
+    kSearchGroup = 1U << 7,
+    kLastStartedGroup = 1U << 8
 };
 
 struct FieldRule {
@@ -216,9 +341,8 @@ FieldRule field_rule(Store store, const Text& key);
 bool fields_clash(Store store, const Text& key, const Text& other);
 
 /** @brief The fields that do not mean the same in @p a and @p b, two records of @p store. Known fields are compared by
- * what the reader makes of the whole record, unknown ones by their text, also inside a field that is an object. Scan
- * lists and settings have no reader yet: all their fields are unknown. The id is not compared, nor is what follows from
- * another field. */
+ * what the reader makes of the whole record, unknown ones by their text, also inside a field that is an object and
+ * inside a scan list's entries. The id is not compared, nor is what follows from another field. */
 std::vector<Text> differing_fields(Store store, const Fields& a, const Fields& b);
 
 /**
@@ -226,9 +350,10 @@ std::vector<Text> differing_fields(Store store, const Fields& a, const Fields& b
  * is empty.
  *
  * Where the meaning of a field that @p draft leaves alone hangs on one it changes, the field gets the value it had or
- * now has, so that no old value comes back with a later change. The id stays. So does what the reader does not know
+ * now has, so that no old value comes back with a later change. The id stays. So does what the readers do not know
  * inside an object that @p draft replaces, but for the radio settings: a start refuses one that nobody knows, and new
- * ones end that.
+ * ones end that. In a scan list's entries it stays with the first entry of the same id. A new app receiver keeps what
+ * is stored for the other kinds of receiver, unless it is damaged itself.
  *
  * What an editor does before it saves is the caller's: to end the site when the tuning changes, and to give a place that
  * is imported again with ids alone the names and states it had.

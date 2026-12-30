@@ -396,6 +396,24 @@ input_facts(const dsd_session::SystemInput& input) {
     return out;
 }
 
+Facts
+input_facts(const dsd_session::ScanListInput& input) {
+    Facts out = tuner_facts(input.tuner);
+    out.insert({{QStringLiteral("file_path"), fact(input.file_path)},
+                {QStringLiteral("group_csv"), fact(input.group_csv)},
+                {QStringLiteral("source_csv"), fact(input.source_csv)},
+                {QStringLiteral("gain_text"), fact(input.gain_text)},
+                {QStringLiteral("bandwidth_text"), fact(input.bandwidth_text)},
+                {QStringLiteral("bias_text"), fact(input.bias_text)},
+                {QStringLiteral("dwell_ms"), fact(input.dwell_ms)},
+                {QStringLiteral("hold_ms"), fact(input.hold_ms)},
+                {QStringLiteral("dwell_text"), fact(input.dwell_text)},
+                {QStringLiteral("hold_text"), fact(input.hold_text)},
+                {QStringLiteral("voice_only"), fact(input.voice_only)},
+                {QStringLiteral("skip_silent"), fact(input.skip_silent)}});
+    return out;
+}
+
 QStringList
 differing(const Facts& a, const Facts& b) {
     QStringList out;

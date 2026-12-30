@@ -11,6 +11,7 @@
 #ifndef DSD_NEO_SRC_APP_CONTROL_LIBRARY_STORED_JSON_H_
 #define DSD_NEO_SRC_APP_CONTROL_LIBRARY_STORED_JSON_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -51,6 +52,13 @@ Fields members_of(const Json& json);
 /** @brief The elements of a list; none for any other value. */
 std::vector<Json> elements_of(const Json& json);
 
+/** @brief The object in the @p size bytes at @p text, which came from outside, in @p out; false when it is none, or holds
+ * a number anywhere that no double can hold, for which the window refuses all of it. */
+bool parse_object(const char* text, std::size_t size, Fields* out);
+
+/** @brief The same for a list. */
+bool parse_list(const char* text, std::size_t size, std::vector<Json>* out);
+
 /* The readings. Each leaves *out alone and returns false when there is none. */
 
 /** @brief A text as it is, a number or yes/no as it is written, anything else as empty. */
@@ -59,6 +67,7 @@ bool int64_of(const Value& value, std::int64_t* out);
 bool int_of(const Value& value, int* out);
 bool real_of(const Value& value, double* out);
 bool flag_of(const Value& value);
+OptionalInt optional_int(const Value& value);
 
 Json text_json(const Text& text);
 Json whole_json(std::int64_t value);

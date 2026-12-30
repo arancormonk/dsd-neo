@@ -72,6 +72,11 @@ void take(const Json& stored, dsd_session::AirspyInput* out);
 /** @brief FieldRow::knows for Airspy settings. */
 bool knows_airspy(const Text& member);
 
+void take(const Json& stored, StoredNumber* out);
+
+/** @brief The number of a scan list's entry, which is read by its text: true, a fraction and "5.0" are none. */
+void take(const Json& stored, OptionalInt* out);
+
 /* ---- Comparing two members ---- */
 
 template <typename T>
@@ -86,6 +91,11 @@ same(double a, double b) {
 }
 
 inline bool
+same(const OptionalInt& a, const OptionalInt& b) {
+    return a.valid == b.valid && a.value == b.value;
+}
+
+inline bool
 same(const dsd_session::OptionalText& a, const dsd_session::OptionalText& b) {
     return a.present == b.present && a.text == b.text;
 }
@@ -95,7 +105,18 @@ same(const dsd_session::DmrChannel& a, const dsd_session::DmrChannel& b) {
     return a.lpcn == b.lpcn && a.hz == b.hz;
 }
 
+inline bool
+same(const StoredPin& a, const StoredPin& b) {
+    return a.kind == b.kind && a.uid == b.uid;
+}
+
+inline bool
+same(const StoredNumber& a, const StoredNumber& b) {
+    return same(a.number, b.number) && a.text == b.text;
+}
+
 bool same(const dsd_session::AirspyInput& a, const dsd_session::AirspyInput& b);
+bool same(const StoredScanEntry& a, const StoredScanEntry& b);
 
 template <typename T>
 bool
@@ -170,9 +191,13 @@ read_fields(const Table<Record>& table, const Fields& fields, Record* record) {
 }
 
 const Table<StoredSystem>& system_table();
+const Table<StoredScanList>& scan_list_table();
+const Table<StoredSettings>& settings_table();
 
 /* The dependent rules of settle(). */
 void settle_system(const Fields& before, const Fields& draft, Fields* row);
+void settle_scan_list(const Fields& before, const Fields& draft, Fields* row);
+void settle_settings(const Fields& before, const Fields& draft, Fields* row);
 
 /** @brief Writes @p value into field @p key of @p row when it has one: a field left out reads as its default. */
 void overwrite(Fields* row, const char16_t* key, Json value);
