@@ -59,7 +59,7 @@ typedef struct {
     size_t gone;  /**< how many FILE_GONE follow them in @c entries: what they were, for who clears what names them */
 } dsd_app_import_list;
 
-/** What became of dsd_app_import_list_read(). */
+/** What became of dsd_app_import_list_read() and dsd_app_import_names_read(). */
 typedef enum {
     DSD_APP_IMPORTS_READ = 0,
     DSD_APP_IMPORTS_BUSY,   /**< another program holds the lock: worth another try */

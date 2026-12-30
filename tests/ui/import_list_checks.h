@@ -40,4 +40,15 @@ dsd_import_record record_from(const char* text);
 dsd_app_import_outcome put_alone(const char* path, const dsd_app_import_entry* there, const char* text,
                                  const dsd_import_record* record, const char* revision);
 
+/** The cases in test_app_control_import_list_names.c. */
+int case_names_free(void);
+int case_names_pairs(void);
+int case_names_left_records(void);
+int case_names_limits(void);
+int case_names_cleaned(void);
+int case_names_letters(void);
+int case_names_all_taken(void);
+int case_names_refused(void);
+int case_names_opened(void);
+
 #endif /* DSD_NEO_TESTS_UI_IMPORT_LIST_CHECKS_H */

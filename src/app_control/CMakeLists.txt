@@ -39,6 +39,7 @@ target_sources(
         import_change.c
         import_files.c
         import_list.c
+        import_naming.c
         menu_services.c
         next_start_check.c
         notification_status.c

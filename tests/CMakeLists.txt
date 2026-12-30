@@ -1759,6 +1759,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_naming
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING
+  dsd-neo/app_control/import_naming.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_naming_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING_CXX
+  dsd-neo/app_control/import_naming.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_import_record
   HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD
   dsd-neo/runtime/import_record.h
@@ -5490,14 +5502,17 @@ foreach(
     )
 endforeach()
 
-# All imports with their records, beside another real program. import_list.c is compiled with the looks at files and
-# folders taken through the test, managed_share.c with the lock between the programs. One case per process, as above.
+# All imports with their records, and free names for new ones, beside another real program. import_list.c and
+# import_naming.c are compiled with the looks at files and folders taken through the test, managed_share.c with the lock
+# between the programs. One case per process, as above.
 add_executable(
     dsd-neo_test_app_control_import_list
     ui/test_app_control_import_list.c
+    ui/test_app_control_import_list_names.c
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_naming.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
 )
 target_compile_definitions(
@@ -5538,6 +5553,15 @@ foreach(
         put_bundle
         take_away
         times
+        names_free
+        names_pairs
+        names_left_records
+        names_limits
+        names_cleaned
+        names_letters
+        names_all_taken
+        names_refused
+        names_opened
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(

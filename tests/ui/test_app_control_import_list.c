@@ -5,17 +5,19 @@
 
 /*
  * APP_CONTROL_IMPORT_LIST_*: all imports with their records, beside another program
- * (dsd-neo/app_control/import_list.h). One case for each run, named by the first argument, since a program shares its
+ * (dsd-neo/app_control/import_list.h), and free names for new ones (import_naming.h, in
+ * test_app_control_import_list_names.c). One case for each run, named by the first argument, since a program shares its
  * files until it ends.
  *
- * import_list.c and managed_share.c are built for this test (tests/CMakeLists.txt): the first with the looks at files
- * and folders asked for through here, the second with the lock between the programs.
+ * import_list.c, import_naming.c and managed_share.c are built for this test (tests/CMakeLists.txt): the first two with
+ * the looks at files and folders asked for through here, the third with the lock between the programs.
  */
 
 #include <assert.h>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/import_naming.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -45,7 +47,7 @@ dsd_file_lock_status dsd_file_lock_take(const char* path, int shared, uint64_t d
 int dsd_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user);
 int dsd_path_file_mark(const char* path, dsd_file_mark_t* out);
 FILE* dsd_fopen_existing_regular_file(const char* path, const char* mode);
-/* What import_list.c calls for them. */
+/* What import_list.c and import_naming.c call for them. */
 int test_dir_list_all(const char* dir, dsd_dir_list_cb cb, void* user);
 int test_path_file_mark(const char* path, dsd_file_mark_t* out);
 FILE* test_fopen_existing_regular_file(const char* path, const char* mode);
@@ -270,8 +272,10 @@ list_counts(size_t shown, size_t gone) {
 static int
 list_fails(dsd_app_imports_answer answer) {
     dsd_app_import_list list;
+    dsd_app_import_names* names = NULL;
     DSD_MEMSET(&list, 0x55, sizeof list);
-    return dsd_app_import_list_read(&list) == answer && list.entries == NULL && list.count == 0U && list.gone == 0U;
+    return dsd_app_import_list_read(&list) == answer && list.entries == NULL && list.count == 0U && list.gone == 0U
+           && dsd_app_import_names_read(&names) == answer && names == NULL;
 }
 
 dsd_app_import_state
@@ -542,6 +546,11 @@ case_strange_name(void) {
     for (g_listed_before = 0; g_listed_before < 5; g_listed_before++) {
         put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
         assert(list_counts(2U, 1U));
+        dsd_app_import_names* names = NULL;
+        char path[DSD_APP_IMPORT_PATH_MAX];
+        assert(dsd_app_import_names_read(&names) == DSD_APP_IMPORTS_READ);
+        assert(dsd_app_import_names_file(names, "a.csv", 0, path) == 0 && is_path_of(path, "imports/a (2).csv"));
+        dsd_app_import_names_free(names);
     }
     make_folder(here("imports/bundles"));
     DSD_SNPRINTF(g_unlisted, sizeof g_unlisted, "bundles"); /* a bundle could be missed there */
@@ -979,7 +988,17 @@ case_times(void) {
             const uint64_t took = dsd_time_monotonic_ns() - start;
             best = took < best ? took : best;
         }
-        DSD_FPRINTF(stderr, "%d imports: listed in %.2f ms\n", count, (double)best / 1e6);
+        const uint64_t start = dsd_time_monotonic_ns();
+        dsd_app_import_names* names = NULL;
+        char group[DSD_APP_IMPORT_PATH_MAX];
+        char chan[DSD_APP_IMPORT_PATH_MAX];
+        assert(dsd_app_import_names_read(&names) == DSD_APP_IMPORTS_READ);
+        for (int i = 0; i < 200; i++) {
+            assert(dsd_app_import_names_pair(names, "Example - Site", group, chan) == 0);
+        }
+        dsd_app_import_names_free(names);
+        DSD_FPRINTF(stderr, "%d imports: listed in %.2f ms, 200 names more found in %.1f ms\n", count,
+                    (double)best / 1e6, (double)(dsd_time_monotonic_ns() - start) / 1e6);
     }
     return 0;
 }
@@ -1014,6 +1033,15 @@ static const named_case k_cases[] = {
     {"put_bundle", case_put_bundle},
     {"take_away", case_take_away},
     {"times", case_times},
+    {"names_free", case_names_free},
+    {"names_pairs", case_names_pairs},
+    {"names_left_records", case_names_left_records},
+    {"names_limits", case_names_limits},
+    {"names_cleaned", case_names_cleaned},
+    {"names_letters", case_names_letters},
+    {"names_all_taken", case_names_all_taken},
+    {"names_refused", case_names_refused},
+    {"names_opened", case_names_opened},
 };
 
 /* main(), and what a second process comes to. */
