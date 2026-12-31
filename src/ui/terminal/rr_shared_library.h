@@ -29,8 +29,7 @@ typedef struct {
     const dsd_app_import_entry* group;      /**< NULL for none */
     const dsd_app_import_entry* chan;       /**< NULL for none */
     const dsd_app_import_entry* unreadable; /**< not NULL: there is nothing else, and it can only be deleted */
-    int half;   /**< its first file has the ending of one of two, so that another can complete it */
-    int in_use; /**< the session names one of its files */
+    int in_use;                             /**< the session names one of its files */
     /** Its place in the list, when another looks the same on the screen or its own name begins with "#"; else 0. */
     size_t number;
 } RrSharedRow;
@@ -47,8 +46,7 @@ typedef struct {
 /**
  * @brief Read the imports from RadioReference, and those of any kind that cannot be read, in the browser's order.
  *
- * Two files are one system when one ends in " group.csv" and the other in " chan.csv", all before that is the same, and
- * they are from the same RadioReference system. Any other file from there is a row of its own.
+ * Two files are one system when dsd_app_import_pairs() says so. Any other file from there is a row of its own.
  * @param chan_in_use  The session's channel map and talkgroup list, to mark the rows; "" for none.
  * @param group_in_use The same.
  * @return As dsd_app_import_list_read(); @p out is empty unless that is DSD_APP_IMPORTS_READ.

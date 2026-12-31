@@ -25,10 +25,7 @@
 #include <stddef.h>
 
 /** @brief Ceiling on systems held; a scan that meets it sets RrLibrary::overflow. */
-#define RR_LIBRARY_MAX      128
-
-/** @brief Longest file stem this grouping key holds; longer files are skipped. */
-#define RR_LIBRARY_STEM_MAX 256
+#define RR_LIBRARY_MAX 128
 
 /** @brief One stored import, folded from its generated file halves. */
 typedef struct {
@@ -41,7 +38,7 @@ typedef struct {
      * grouping on it would fold separate counties into one row. The stem is
      * exactly what one import owns: both of its halves and nothing else.
      */
-    char stem[RR_LIBRARY_STEM_MAX];
+    char stem[DSD_APP_IMPORT_STEM_MAX];
     int sid;                         /**< RadioReference system id; what a refresh re-fetches. */
     char name[128];                  /**< System name from the sidecar, for display. */
     char site_label[96];             /**< What this import covers; "" for a file imported before labels. */
@@ -83,7 +80,7 @@ void rr_library_init(RrLibrary* lib);
  * @param prov     Its parsed provenance.
  * @return 0 when folded, -1 when the library is full (overflow is set), when
  *         @p prov has no usable sid or kind, when the stem does not fit
- *         RR_LIBRARY_STEM_MAX, or when an argument is NULL.
+ *         DSD_APP_IMPORT_STEM_MAX, or when an argument is NULL.
  */
 int rr_library_add(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov);
 
@@ -146,9 +143,6 @@ void rr_library_display_name(const RrLibrarySystem* s, char* out, size_t out_sz)
 
 /** @brief The file name of @p path: what follows its last separator, which is '/' alone where '\\' can be in a name. */
 const char* rr_library_leaf(const char* path);
-
-/** @brief Which half of a system the generated file @p csv_path is, and its @p stem. @return -1 when it is none. */
-int rr_library_half_of(const char* csv_path, const dsd_rr_provenance* prov, int* is_chan, char* stem, size_t stem_sz);
 
 /** @brief Begin the row of @p stem with what the record of one of its files says; it has no half yet. */
 void rr_library_start_row(RrLibrarySystem* sys, const char* stem, const dsd_rr_provenance* prov);

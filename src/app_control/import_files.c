@@ -22,9 +22,11 @@
 #include <string.h>
 
 #ifdef _WIN32
-#define IMPORT_PATH_SEP '\\'
+#define IMPORT_PATH_SEP  '\\'
+#define IMPORT_PATH_SEPS "\\/"
 #else
-#define IMPORT_PATH_SEP '/'
+#define IMPORT_PATH_SEP  '/'
+#define IMPORT_PATH_SEPS "/"
 #endif
 
 typedef struct {
@@ -86,6 +88,37 @@ dsd_app_imports_list(const char* dir, dsd_app_import_visit_fn visit, void* user)
        could not be walked is a real fault. */
     dsd_stat_t st;
     return (dsd_stat_path(dir, &st) != 0) ? 1 : -1;
+}
+
+/* What follows the last separator of @p path. */
+static const char*
+import_leaf(const char* path) {
+    const char* leaf = path;
+    for (const char* p = path; *p != '\0'; p++) {
+        leaf = strchr(IMPORT_PATH_SEPS, *p) != NULL ? p + 1 : leaf;
+    }
+    return leaf;
+}
+
+int
+dsd_app_import_half_of(const char* csv_path, const dsd_rr_provenance* prov, int* is_chan, char* stem,
+                       size_t stem_size) {
+    /* Without a system id nothing can be fetched again or used as a system. */
+    const int chan = strcmp(prov->kind, "chan") == 0;
+    if (prov->sid <= 0 || (!chan && strcmp(prov->kind, "group") != 0)) {
+        return -1;
+    }
+    const char* leaf = import_leaf(csv_path);
+    const char* ending = chan ? " chan.csv" : " group.csv";
+    const size_t leaf_len = strlen(leaf);
+    const size_t ending_len = strlen(ending);
+    if (leaf_len <= ending_len || leaf_len - ending_len >= stem_size
+        || strcmp(leaf + (leaf_len - ending_len), ending) != 0) {
+        return -1;
+    }
+    *is_chan = chan;
+    (void)DSD_SNPRINTF(stem, stem_size, "%.*s", (int)(leaf_len - ending_len), leaf);
+    return 0;
 }
 
 int

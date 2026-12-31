@@ -135,21 +135,6 @@ row_order(const void* lhs, const void* rhs) {
     return by_site != 0 ? by_site : strcmp(first_file(a)->path, first_file(b)->path);
 }
 
-/* The row that the file @p stem of @p entry completes, or NULL. The other half has another ending, so that names lie
-   between them in the order of the paths. */
-static RrSharedRow*
-row_to_complete(RrSharedRow* rows, size_t count, const char* stem, const dsd_app_import_entry* entry, int is_chan) {
-    for (size_t i = count; i > 0U; i--) {
-        RrSharedRow* row = &rows[i - 1U];
-        const dsd_app_import_entry* other = is_chan ? row->group : row->chan;
-        if (row->half && other != NULL && (is_chan ? row->chan : row->group) == NULL
-            && row->system.sid == entry->record.rr.sid && strcmp(row->system.stem, stem) == 0) {
-            return row;
-        }
-    }
-    return NULL;
-}
-
 static void
 row_take(RrSharedRow* row, const dsd_app_import_entry* entry, int is_chan) {
     const dsd_app_import_marks marks = {entry->seen.file, entry->seen.record};
@@ -177,16 +162,8 @@ rows_add(RrSharedRow* rows, size_t count, const dsd_app_import_entry* entry) {
     if (rr->sid <= 0 || (!is_chan && strcmp(rr->kind, "group") != 0)) {
         return count; /* the user's own: the pickers have those */
     }
-    char stem[RR_LIBRARY_STEM_MAX];
-    next->half = rr_library_half_of(entry->path, rr, &is_chan, stem, sizeof stem) == 0;
-    if (next->half) {
-        RrSharedRow* row = row_to_complete(rows, count, stem, entry, is_chan);
-        if (row != NULL) {
-            row_take(row, entry, is_chan);
-            next->half = 0;
-            return count;
-        }
-    } else {
+    char stem[DSD_APP_IMPORT_STEM_MAX];
+    if (dsd_app_import_half_of(entry->path, rr, &is_chan, stem, sizeof stem) != 0) {
         DSD_STRNCPY(stem, rr_library_leaf(entry->path), sizeof stem - 1U);
         stem[sizeof stem - 1U] = '\0';
     }
@@ -196,6 +173,17 @@ rows_add(RrSharedRow* rows, size_t count, const dsd_app_import_entry* entry) {
     }
     row_take(next, entry, is_chan);
     return count + 1U;
+}
+
+/* Put @p entry into the row of @p first, the other file of its pair. */
+static void
+rows_complete(RrSharedRow* rows, size_t count, const dsd_app_import_entry* first, const dsd_app_import_entry* entry) {
+    for (size_t i = count; i > 0U; i--) {
+        if (rows[i - 1U].group == first || rows[i - 1U].chan == first) {
+            row_take(&rows[i - 1U], entry, strcmp(entry->record.rr.kind, "chan") == 0);
+            return;
+        }
+    }
 }
 
 static int
@@ -211,14 +199,23 @@ rr_shared_library_read(RrSharedLibrary* out, const char* chan_in_use, const char
     if (answer != DSD_APP_IMPORTS_READ || out->list.count == 0U) {
         return answer;
     }
+    const dsd_app_import_entry* entries = out->list.entries;
+    size_t* other = (size_t*)calloc(out->list.count, sizeof *other);
     out->rows = (RrSharedRow*)calloc(out->list.count, sizeof *out->rows);
-    if (out->rows == NULL) {
+    if (out->rows == NULL || other == NULL) {
+        free(other);
         rr_shared_library_free(out);
         return DSD_APP_IMPORTS_FAILED;
     }
+    dsd_app_import_pairs(entries, out->list.count, other);
     for (size_t i = 0; i < out->list.count; i++) {
-        out->count = rows_add(out->rows, out->count, &out->list.entries[i]);
+        if (other[i] < i) {
+            rows_complete(out->rows, out->count, &entries[other[i]], &entries[i]);
+        } else {
+            out->count = rows_add(out->rows, out->count, &entries[i]);
+        }
     }
+    free(other);
     for (size_t i = 0; i < out->list.count; i++) {
         out->rows[i].in_use = row_is_in_use(&out->rows[i], chan_in_use, group_in_use);
     }

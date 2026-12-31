@@ -55,6 +55,22 @@ typedef int (*dsd_app_import_visit_fn)(const char* path, const char* name, const
  */
 int dsd_app_imports_list(const char* dir, dsd_app_import_visit_fn visit, void* user);
 
+/** @brief Room for what the names of a pair have in common, terminator included; a longer one is no half of a pair. */
+#define DSD_APP_IMPORT_STEM_MAX 256
+
+/**
+ * @brief Which half of a RadioReference pair the stored import @p csv_path is: "<stem> group.csv", the talkgroup list,
+ * or "<stem> chan.csv", the channel map. Two halves with one stem in one folder are a pair.
+ *
+ * The system id does not tell a pair: one system is stored once for each of its sites.
+ * @param prov    Its record, which has to have a system id, and the kind that the name says.
+ * @param is_chan Receives 1 for the channel map, else 0.
+ * @param stem    Receives the stem; untouched when it is no half.
+ * @return 0; -1 when it is no half, or the stem does not fit in @p stem_size: a part of it would pass for another.
+ */
+int dsd_app_import_half_of(const char* csv_path, const dsd_rr_provenance* prov, int* is_chan, char* stem,
+                           size_t stem_size);
+
 /**
  * @brief Create the imports directory (dsd_user_imports_dir()) and its parents with mode 0700.
  * @return 0 when it exists afterwards, -1 otherwise.

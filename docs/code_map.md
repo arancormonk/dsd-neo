@@ -10682,6 +10682,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_import_half_usable()` says, under the managed-file lock, whether a stored CSV can stand in for a half an
   import of the same site has none of (kind, system, complete site ids, protocol, at least one usable row; an install
   then writes only its sidecar, and only while both files are still those the check saw, `dsd_app_import_file::stays`),
+  `dsd_app_import_half_of()` is the one rule for which half of a pair a stored file is, by its ending and its record,
   `dsd_app_import_numbers_taken()` finds the numbers of a name that are taken with one walk (the wizard asks the taken
   ones for this same import first, then takes the lowest free one, `rr_import_resolve_stem()`;
   names are compared letter by letter, so one that Windows or macOS gives in another spelling is not found again),
@@ -10738,6 +10739,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   - A folder that cannot be listed, also half way through, fails the whole list; nobody may clear or save anything then.
     A list is empty only when the folders were walked and nothing was in them, or when `imports` is certainly not there
     and the config folder is.
+  - `dsd_app_import_pairs()` tells which entries are the two files of one RadioReference system: both halves by
+    `dsd_app_import_half_of()` with one stem, in one folder, and one system id. The terminal's browser makes its rows
+    with it.
   - Nothing is changed by listing. An import whose file is gone (FILE_GONE, so its record was understood) comes after
     the others. It is the library's removal that takes its record away, since that holds the lock and knows who names a
     file and which bundle belongs to whom. Until then a new import can go over it with a record of its own, unless it
@@ -23286,7 +23290,8 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     wizard's status is posted when the apply is queued, so it never says "applied"; an import that wrote no file
     resolves no folder or stem and says "no files to save" (and, if the queue refuses it, that nothing was saved)
   - Imported RadioReference systems: `rr_library.{h,c}` is the curses-free model of the imports directory
-    (folds the group-list and channel-map halves of an import back into one system by RR system id, sorts,
+    (folds the group-list and channel-map halves of an import back into one system by the stem of their names,
+    `dsd_app_import_half_of()`, sorts,
     marks the in-use one, formats a row; capped at `RR_LIBRARY_MAX`) and `rr_panel.c` presents it as the
     **Imported Systems** browser. `csv_picker.{h,c}` offers the same directory's files of one `kind` to the
     "Import channel map/group list CSV..." menu items, with an "Enter a path..." row falling back to the plain
@@ -23301,11 +23306,11 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     sentences in `rr_shared_library.{h,c}`.
     - They list what `dsd_app_import_list_read()` gives, without a limit: whichever program imported it, and what cannot
       be read as "cannot be read". A list that cannot be read is an error with its sentence, never an empty list; the
-      picker shows it above its path row. Two files are one row when they end in " group.csv" and " chan.csv", have the
-      rest of the name in common and one system id. Rows that are the same as they are drawn, in the list or as a title,
-      get their place in the list, "#3 ", and their files' path below `imports` as far as there is room; the picker's do
-      too (`rr_shared_number_same()`, one sort). The browser shows files from RadioReference and all that cannot be read,
-      the picker those of its kind under the name in their record.
+      picker shows it above its path row. Two files are one row when `dsd_app_import_pairs()` says so. Rows that are the
+      same as they are drawn, in the list or as a title, get their place in the list, "#3 ", and their files' path below
+      `imports` as far as there is room; the picker's do too (`rr_shared_number_same()`, one sort). The browser shows
+      files from RadioReference and all that cannot be read, the picker those of its kind under the name in their
+      record.
     - Whatever looks at a file, waits for a lock or puts a file on the session's lease (also sending a command that
       names one) is a job (`ui_job.{h,c}`): one at a time on its own thread, handed back by `ui_job_tick()` from
       `ui_menu_tick()`. What the decoder said since the job's command went stays on the status line (`ui_job_sends()`,

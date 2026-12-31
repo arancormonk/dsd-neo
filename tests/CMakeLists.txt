@@ -5761,6 +5761,7 @@ add_executable(
     ui/test_app_control_import_list_names.c
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_files.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_naming.c
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
@@ -5798,6 +5799,8 @@ foreach(
         bundles
         gone
         doubles
+        pairs
+        pairs_long
         newcomer
         read_again
         elsewhere

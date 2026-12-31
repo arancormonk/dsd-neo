@@ -18,6 +18,7 @@
 #include <dsd-neo/runtime/import_name.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/radioreference_import.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -376,6 +377,46 @@ void
 dsd_app_import_list_free(dsd_app_import_list* list) {
     free(list->entries);
     DSD_MEMSET(list, 0, sizeof *list);
+}
+
+/* Whether @p a and @p b are in one folder, as the paths are spelled. */
+static int
+one_folder(const char* a, const char* b) {
+    const size_t len = (size_t)(leaf_of(a) - a);
+    return (size_t)(leaf_of(b) - b) == len && strncmp(a, b, len) == 0;
+}
+
+/* The place before @p at of the half that makes a pair with @p entries[at], which has @p stem; @p at for none. */
+static size_t
+other_half(const dsd_app_import_entry* entries, size_t at, const char* stem, const size_t* other) {
+    const dsd_rr_provenance* rr = &entries[at].record.rr;
+    for (size_t i = at; i > 0U; i--) {
+        const dsd_app_import_entry* before = &entries[i - 1U];
+        char its_stem[DSD_APP_IMPORT_STEM_MAX];
+        int is_chan = 0;
+        /* What costs nothing to ask comes first: there can be thousands of one system. */
+        if (before->state == DSD_APP_IMPORT_VALID && other[i - 1U] == i - 1U && before->record.rr.sid == rr->sid
+            && strcmp(before->record.rr.kind, rr->kind) != 0 && one_folder(before->path, entries[at].path)
+            && dsd_app_import_half_of(before->path, &before->record.rr, &is_chan, its_stem, sizeof its_stem) == 0
+            && strcmp(its_stem, stem) == 0) {
+            return i - 1U;
+        }
+    }
+    return at;
+}
+
+void
+dsd_app_import_pairs(const dsd_app_import_entry* entries, size_t count, size_t* other) {
+    for (size_t i = 0; i < count; i++) {
+        char stem[DSD_APP_IMPORT_STEM_MAX];
+        int is_chan = 0;
+        other[i] = i;
+        if (entries[i].state == DSD_APP_IMPORT_VALID
+            && dsd_app_import_half_of(entries[i].path, &entries[i].record.rr, &is_chan, stem, sizeof stem) == 0) {
+            other[i] = other_half(entries, i, stem, other);
+            other[other[i]] = i;
+        }
+    }
 }
 
 /* ---- a change ---- */
