@@ -786,6 +786,17 @@ case_right_to_a_missing_root() {
     make(second_folder());
     record(second_folder(), "1", 2 * kMb, kOld);
     window.pass_until([&]() { return window.store->removedByLimit() == 1; });
+    window.store.reset();
+
+    /* It keeps the limit from no other root: neither one that nothing was recorded in yet, nor one whose drive is away. */
+    for (const QString& other : {place(QStringLiteral("not made")), place(QStringLiteral("no drive/recordings"))}) {
+        record(second_folder(), "2", 2 * kMb, kOld);
+        Window both(1, false);
+        both.store->setRoots({other, root()});
+        both.start();
+        both.pass_until([&]() { return both.store->removedByLimit() == 1; });
+        CHECK(!QFileInfo::exists(other));
+    }
 }
 
 /* The end of the store takes no longer than it may, also when it comes among many files. */

@@ -3615,7 +3615,12 @@ RecordingStore::mayApplyLimit(bool* gained) {
     }
     bool may = true;
     for (int i = 0; i < roots.size(); i++) {
-        may = m_tidyLocks[static_cast<size_t>(i)].take(roots.at(i)) && may;
+        if (!m_tidyLocks[static_cast<size_t>(i)].take(roots.at(i))) {
+            // One that has nothing in the count, as its drive is away or nothing was recorded there, keeps nobody from
+            // applying the limit to the others.
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            may = may && !(m_rootAvailable.value(i) && rootHoldsRowsLocked(i));
+        }
     }
     *gained = may && !m_mayApplyLimit;
     m_mayApplyLimit = may;

@@ -25552,7 +25552,8 @@ Qt Quick frontend (`src/ui/qt`):
       one that went away is why the folder could not be looked at.
     - The limit: the worker tries for `tidy.lock` at each pass and keeps it (`RecordingTidyLock`, one for each root, for
       the folder that is there now); without it nothing goes, and as soon as it has it the limit is applied. A root that
-      is not there gives no right to it. Once there is too much, it is asked who has each folder that counts, once for
+      is not there gives no right to it, and does not keep the limit from another root while nothing of it is in the
+      count (`mayApplyLimit()`). Once there is too much, it is asked who has each folder that counts, once for
       each count (`askForLimit()`), so that what stays is known before the limit chooses. In a folder of another program
       a recording stays for an hour after its file was written, and one whose line says `rdio` for as long as that
       program has the folder. Each removal looks at the folder again and holds it until the file is gone; a folder that
