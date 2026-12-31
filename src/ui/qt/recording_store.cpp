@@ -2553,6 +2553,10 @@ RecordingStore::compactFolder(const QString& path) {
     qint64 offset = 0;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
+        // As the store stops, the index may hold only the part of a journal that was read again until then.
+        if (stopping()) {
+            return false;
+        }
         // A session that starts now waits in beginSession() until this compaction is over.
         if (m_allActive || m_active.contains(path) || m_unproven.contains(path) || !compactableLocked(path)) {
             return false;
