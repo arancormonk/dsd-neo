@@ -28957,6 +28957,25 @@ Qt Quick frontend (`src/ui/qt`):
     RadioReference generator), so a new producer token must join it. Passphrases are NFC UTF-8 of at least 8 code
     points (`backup_passphrase_ok()`); the byte and normalized copies the backup code makes are wiped, the strings
     QML hands it cannot be.
+  - From the library (`backup_library.{h,cpp}`, module-private): when `dsd_library::source()` is the library,
+    `backup_take_snapshot()` reads that instead of the window's stores, and the same builder, self-check and sealing
+    follow. The root is the config folder; its `imports` can be a link and is resolved by itself
+    (`Snapshot::canonicalImports`). `imported_files.json` has a row for each import, made from its record; a record that
+    nobody understands is listed as "Imported file <name>" in `notIncluded`. `rrRecipe` is a key of such a row that
+    older versions pass over (`protocol`, `tuneHz`, `trunking`, `scanList`, `simulcast`, `esk`, `systemName`,
+    `siteLabel`; not there without a usable recipe). The records that the list of imports names are not carried, nor a
+    system's `addedBy`. A bundle whose id has a dot, which older versions refuse, is carried as its file alone. What a
+    record names is found as those that open it find it (`~`, `$NAME`; a link is not carried), and a file that is not
+    carried is named as the record has it. 29 settings come from the library (`AppPrefs::sharedKeys()`, the keys of
+    `settings_table()` that are portable), the other 11 from the window's file, the avoid list from memory. Another
+    program can change all of this meanwhile: the content of the library and the marks of every import and bundle file
+    are remembered (`LibraryLook`; the walk through the bundles is the worker's, before it reads the first file, and the
+    builder takes a bundle's files from it), and looked at again once the archive is built. Anything new, gone or
+    changed starts it over, three times at most, then `SourceChanged`. A lock that another program holds counts as a
+    change. `Snapshot::unreadable` names `library/<store>` for each store that is not whole or that Qt cannot read (a
+    number beyond a double), `library` for all of it (also when this run has no lists), and `imports`, also for a bundle
+    folder in which not every name can be told, which only the export finds; the sheet has no words for these yet.
+    Tests: `UI_QT_BACKUP_LIBRARY_*`, and `UI_QT_BACKUP_ARCHIVE` for the bytes of a backup of the window's own lists.
   - Envelope verdicts (`backup_archive.{h,cpp}`): `backup_open()` judges the header with `dsd_backup_check_header()`, so
     its status tells a file without the magic (`ERR_NOT_BACKUP`) from a damaged backup (`ERR_FORMAT`), and
     `backup_error_from_seal_status()` maps NOT_BACKUP → `NotBackup`, VERSION (above 1) → `NewerVersion`, FORMAT (magic,

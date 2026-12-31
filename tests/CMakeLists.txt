@@ -8165,6 +8165,86 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_backup_archive
     )
 
+    # A backup made from the library that the programs share, beside another
+    # real program where that changes something meanwhile. It links the whole UI
+    # library, so the deferred engine link below applies.
+    add_executable(
+        dsd-neo_test_ui_qt_backup_library
+        ui/test_ui_qt_backup_library.cpp
+        ui/recording_folder_host.c
+        ui/recording_tidy_host.c
+        test_support/second_process.c
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_backup_library
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_backup_library
+        PRIVATE dsd-neo_ui_qt dsd-neo_library dsd-neo_crypto
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_backup_library
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples"
+    )
+    foreach(
+        _case
+        IN
+        ITEMS
+            whole
+            shared_keys
+            older_readers
+            linked_imports
+            paths
+            records
+            no_bundles
+            changed_early
+            changed_late
+            added_early
+            added_late
+            removed_early
+            removed_late
+            companion
+            system_added
+            restless
+            busy
+            unreadable
+            beyond_qt
+            unlisted_folder
+            model
+    )
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME UI_QT_BACKUP_LIBRARY_${_case_upper}
+            COMMAND dsd-neo_test_ui_qt_backup_library ${_case}
+        )
+        set_tests_properties(
+            UI_QT_BACKUP_LIBRARY_${_case_upper}
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        )
+    endforeach()
+    # The second program of this one has Qt as well, which a process made by
+    # fork() alone cannot have on macOS.
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME UI_QT_BACKUP_LIBRARY_RESTORED
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/ui/second_window_check.py
+                $<TARGET_FILE:dsd-neo_test_ui_qt_backup_library> restored
+        )
+        set_tests_properties(
+            UI_QT_BACKUP_LIBRARY_RESTORED
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        )
+    endif()
+
     # Staging a validated backup and applying it at the next start (issue
     # #580): the journaled, crash-safe apply, with archives built from the real
     # models' stores and every named step driven through the fault seam. It
@@ -14939,6 +15019,7 @@ foreach(
     dsd-neo_test_ui_qt_sign_in_autofill
     dsd-neo_test_ui_qt_rr_saved_password
     dsd-neo_test_ui_qt_backup_archive
+    dsd-neo_test_ui_qt_backup_library
     dsd-neo_test_ui_qt_backup_apply
     dsd-neo_test_ui_qt_backup_model
     dsd-neo_test_ui_qt_replay_store

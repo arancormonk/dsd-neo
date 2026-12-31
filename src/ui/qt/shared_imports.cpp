@@ -23,7 +23,6 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cstdio>
-#include <iterator>
 #include <map>
 #include <mutex>
 #include <qflags.h>
@@ -53,6 +52,7 @@
 #include <dsd-neo/runtime/radioreference_generate.h>
 
 #include "abandoned_workers.h"
+#include "import_kinds.h"
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "realtime_clock.h"
@@ -76,30 +76,6 @@ constexpr qint64 kTimeStepMs = 3000;
 /* Another program can take a free name before a change goes in. */
 constexpr int kNameTries = 4;
 constexpr quint64 kSlotWaitNs = 250ULL * 1000000ULL;
-
-struct KindName {
-    const char* kind;
-    const char* type;
-};
-
-/* A record's kinds and the library's types. */
-constexpr KindName kKinds[] = {{"group", "group"},       {"chan", "chan"},        {"iden", "p25Bandplan"},
-                               {"src", "src"},           {"keysDec", "keysDec"},  {"keysHex", "keysHex"},
-                               {"vertex", "vertexKeys"}, {"tgkeys", "dmrTgKeys"}, {"targets", "trunkTargets"}};
-
-QString
-type_of(const char* kind) {
-    const auto* const found = std::find_if(std::begin(kKinds), std::end(kKinds),
-                                           [kind](const KindName& name) { return qstrcmp(name.kind, kind) == 0; });
-    return found != std::end(kKinds) ? QString::fromLatin1(found->type) : QString();
-}
-
-const char*
-kind_of(const QString& type) {
-    const auto* const found = std::find_if(std::begin(kKinds), std::end(kKinds),
-                                           [&type](const KindName& name) { return type == QLatin1String(name.type); });
-    return found != std::end(kKinds) ? found->kind : "";
-}
 
 bool
 same_mark(const dsd_file_mark_t& a, const dsd_file_mark_t& b) {
@@ -213,7 +189,7 @@ import_of(const dsd_app_import_entry& entry) {
     out->path = QDir::fromNativeSeparators(QString::fromUtf8(entry.path));
     out->key = shared_import_key(out->path);
     out->name = QString::fromUtf8(dsd_app_import_shown_name(&entry));
-    out->type = out->readable() ? type_of(entry.record.rr.kind) : QString();
+    out->type = out->readable() ? import_type_of(entry.record.rr.kind) : QString();
     out->mark = shared_import_mark(entry.seen);
     out->accepted = entry.record.usable;
     out->skipped = entry.record.malformed;
@@ -369,7 +345,7 @@ shown_name(const QString& wanted, const QString& leaf) {
 dsd_import_record
 record_of(const SharedPut& what, const QString& name) {
     dsd_import_record record = {};
-    DSD_SNPRINTF(record.rr.kind, sizeof record.rr.kind, "%s", kind_of(what.type));
+    DSD_SNPRINTF(record.rr.kind, sizeof record.rr.kind, "%s", import_kind_of(what.type));
     /* The window's index takes a file without an answer for this one. */
     record.policy = DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
     record.rr.partial_enc_as_de = 1;

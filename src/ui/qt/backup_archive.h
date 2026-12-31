@@ -27,6 +27,10 @@
  * carries, under the restoring root's imports/ directory. backup_build_archive() sanitizes its copy of the stores so
  * every backup passes that same validation, and checks that it does before returning.
  *
+ * Source: a program that works on its own lists (dsd_library::source()) backs up its five stores and the imports below
+ * its data root. One that works on the library backs up that, with a row of imported_files.json made from each import's
+ * record; its root is the config folder. The archive has one form for both, and older versions read either.
+ *
  * Only backup_take_snapshot() touches app state (settings, stores, the in-memory avoid list) and must run on the UI
  * thread. Every other function is free of shared state and safe to call from a worker thread.
  */
@@ -38,6 +42,7 @@
 #include <QJsonArray>
 #include <QList>
 #include <QMap>
+#include <QSharedPointer>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -196,11 +201,17 @@ struct Summary {
 /** @p summary as a QVariantMap with the field names above. */
 QVariantMap summary_to_map(const Summary& summary);
 
+/** The library and the imports as they were at one look (backup_library.cpp). */
+struct LibraryLook;
+
 /** Everything a backup is built from, read on the UI thread. */
 struct Snapshot {
-    QString root;          /**< json_store_root(). */
+    QString root;          /**< json_store_root(); of a library its config folder. */
     QString canonicalRoot; /**< The root with symlinks resolved; empty when it does not exist. */
-    QVariantMap prefs;     /**< AppPrefs::readPortable(). */
+    /** Where root + "/imports" leads, which can be a link beside a library. Empty for a program's own lists, whose
+        imports are never behind one. */
+    QString canonicalImports;
+    QVariantMap prefs; /**< AppPrefs::readPortable(); with a library, the shared ones of it from there. */
     QMap<QString, QJsonArray> stores;
     QList<quint32> avoids; /**< The in-memory permanent avoid list. */
     QString app;           /**< GIT_TAG. */
@@ -208,8 +219,11 @@ struct Snapshot {
     /** The files whose content the backup would carry but could not read (issue #828), by file name: a store
         json_store_read() finds Unreadable now, kAvoidsFileName while the signal-search store reports it Unreadable,
         and settings_recovery_prefs_file_name() while the settings run on their scratch copy. Each would otherwise go
-        into the backup as an empty or partial list, and its restore would replace the file with that. */
+        into the backup as an empty or partial list, and its restore would replace the file with that. With a library
+        "library/saved_systems.json" and the like, "library" for all of it, and "imports". */
     QStringList unreadable;
+    /** Null for a program's own lists. */
+    QSharedPointer<LibraryLook> library;
 };
 
 /**
@@ -219,6 +233,9 @@ struct Snapshot {
  * run is read from the clean file now at its path, and the avoid list once its unreadable file was kept aside (the
  * in-memory list is then what the store saves): neither is listed in Snapshot::unreadable. A kept
  * "<name>.unreadable-N" file is never part of a backup.
+ *
+ * With a library it waits up to a quarter of a second, twice, for another program that changes something. When that was
+ * not enough the snapshot has no lists yet, and backup_build_archive() reads them.
  */
 Snapshot backup_take_snapshot();
 
@@ -235,6 +252,8 @@ struct BuildResult {
     /** Holds key material in the clear: seal it, then wipe it with DSD_SECURE_ZERO. */
     QByteArray archive;
     Summary summary;
+    /** With BackupError::Unreadable: what could not be read (Snapshot::unreadable). */
+    QStringList unreadable;
     /** Why a build failed, for logs; never key material. */
     QString detail;
 };
@@ -256,9 +275,14 @@ struct BuildResult {
  * carried. Carried channel maps that name companion files by absolute path are listed too. Exceeding a cap fails with
  * TooLarge.
  *
+ * A snapshot of a library is looked at again once the archive is built. When the library, an import or a file of a bundle
+ * is new, gone or another one, all is read again and built anew, three times at most, then it fails with SourceChanged.
+ *
  * @param cancel Optional; checked between files. A raised flag ends the build with BuildResult::cancelled set.
+ * @param built  Optional, for tests: called for a library with each archive that is built, before it is looked at again.
  */
-BuildResult backup_build_archive(const Snapshot& snapshot, const std::atomic<bool>* cancel = nullptr);
+BuildResult backup_build_archive(const Snapshot& snapshot, const std::atomic<bool>* cancel = nullptr,
+                                 const std::function<void(const BuildResult& result)>& built = {});
 
 /** One carried file inside an archive. */
 struct ArchiveFile {
