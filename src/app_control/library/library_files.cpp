@@ -279,6 +279,21 @@ read_files(const std::vector<std::string>& paths) {
     return out;
 }
 
+bool
+write_new_file(const std::string& path, const Json& text) {
+    std::FILE* const fp = dsd_fopen_private(path.c_str(), "wbx");
+    bool ok = fp != nullptr && write_whole(dsd_fileno(fp), text);
+    int error = errno;
+    if (fp != nullptr && std::fclose(fp) != 0 && ok) {
+        error = errno;
+        ok = false;
+    }
+    if (!ok) {
+        LOG_ERROR("Library: %s cannot be written: %s\n", path.c_str(), std::strerror(error));
+    }
+    return ok;
+}
+
 StagedFile::StagedFile(const std::string& path, const Json& text) : m_path(path), m_digest(digest_of(text)) {
     std::vector<char> name(path.size() + 32);
     m_name.reserve(name.size()); /* so that nothing can go wrong between the open and the close */

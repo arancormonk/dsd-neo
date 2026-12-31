@@ -127,9 +127,14 @@ dsd_app_import_outcome dsd_app_import_take_away(dsd_app_import_change* change, c
  */
 dsd_app_import_outcome dsd_app_import_commit(dsd_app_import_change* change, dsd_app_import_left* left);
 
+/** @brief Do what takes the disk's time and needs no lock, once all is put into @p change with the files of its bundles:
+ * for dsd_app_import_commit_locked(), which looks at everything again. @return As dsd_app_import_commit(), but that
+ * nothing is changed yet. */
+dsd_app_import_outcome dsd_app_import_prepare(dsd_app_import_change* change);
+
 /** @brief The same for one who holds the lock between the programs (dsd_managed_lock(), not shared). Nothing that this
  * program's own session uses is changed either. What is replaced is copied with the lock held then, where there are no
- * hard links. */
+ * hard links, and the new bundles are synced, unless dsd_app_import_prepare() has done both. */
 dsd_app_import_outcome dsd_app_import_commit_locked(dsd_app_import_change* change, dsd_app_import_left* left);
 
 /**

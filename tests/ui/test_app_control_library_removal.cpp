@@ -263,58 +263,6 @@ everything() {
     return out;
 }
 
-/* ---- Every step ---- */
-
-/* Counts the steps of the library and of the change of the imports together, and asks what becomes of each. */
-class AllSteps {
-  public:
-    /* With how many came before it, and whether it changes something that others can see. */
-    using Before = std::function<StepFate(int number, bool changes)>;
-
-    explicit AllSteps(const Before& before)
-        : m_steps([before](FileStep step, int /*number*/) {
-              const bool changes = step == FileStep::Replace || step == FileStep::Done || step == FileStep::Remove;
-              const StepFate fate = before(g_number++, changes);
-              errno = EIO;
-              return fate != StepFate::Go && step == FileStep::Close ? StepFate::DoneButFails : fate;
-          }) {
-        g_number = 0;
-        g_before = before;
-        dsd_app_import_change_steps_for_test(import_step);
-    }
-
-    ~AllSteps() {
-        dsd_app_import_change_steps_for_test(nullptr);
-        g_before = nullptr;
-    }
-
-    AllSteps(const AllSteps&) = delete;
-    AllSteps& operator=(const AllSteps&) = delete;
-
-    static int
-    count() {
-        return g_number;
-    }
-
-  private:
-    static dsd_app_import_fate
-    import_step(dsd_app_import_step /*step*/, const char* /*from*/, const char* /*to*/) {
-        const StepFate fate = g_before(g_number++, true);
-        errno = EIO;
-        return fate == StepFate::Go     ? DSD_APP_IMPORT_STEP_GO
-               : fate == StepFate::Fail ? DSD_APP_IMPORT_STEP_FAIL
-                                        : DSD_APP_IMPORT_STEP_DONE_BUT_FAIL;
-    }
-
-    static int g_number;
-    static Before g_before;
-
-    Steps m_steps;
-};
-
-int AllSteps::g_number;
-AllSteps::Before AllSteps::g_before;
-
 /* What is removed at every step: a channel map and a talkgroup list from RadioReference and a target list with a
    bundle, named by two systems and a scan list. */
 const Names&

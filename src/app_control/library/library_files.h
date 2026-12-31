@@ -82,6 +82,9 @@ std::vector<FileText> read_files(const std::vector<std::string>& paths);
 
 std::uint64_t digest_of(const Json& text);
 
+/** @brief Writes @p text to @p path, a new file for this user alone; why it cannot be is in the log. */
+bool write_new_file(const std::string& path, const Json& text);
+
 /** A private file beside the one it is to replace. It goes with this object unless it was put in place. */
 class StagedFile {
   public:

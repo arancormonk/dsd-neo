@@ -178,6 +178,11 @@ struct Removed {
 /** What was read last. */
 struct Loaded;
 
+/* A backup and what adding it comes to: <dsd-neo/app_control/library_backup.h>. */
+struct Backup;
+struct AddPlan;
+struct AddedAll;
+
 /** One for a program, used by one thread at a time. References and pointers to rows are good until the next call that
  * is not const. */
 class Library {
@@ -283,6 +288,21 @@ class Library {
      * Clash with the fields that are others, and the file stays what it is.
      */
     Saved attach_list(const Row& started, const PickedFile& list);
+
+    /* A backup (<dsd-neo/app_control/library_backup.h>). Not for the thread that decodes. Each waits for other programs
+       for about five seconds: one that is just starting counts as using every file. */
+
+    /** @brief What adding @p backup comes to, for the question before add_all(). Nothing is changed. */
+    AddPlan plan_add(const Backup& backup);
+
+    /**
+     * @brief Adds what of @p backup is not here, if that is still what @p agreed says, of the library it says that of.
+     *
+     * Its files first, then its profiles, systems and scan lists, with one hold of the lock: no other program sees a
+     * record without what it names. The profiles come without what the decoder takes, so no record is held to them: the
+     * window makes that when it loads the library.
+     */
+    AddedAll add_all(const Backup& backup, const AddPlan& agreed);
 
     /* Imports (<dsd-neo/app_control/import_list.h>). Not for the thread that decodes. Where the list of all is needed
        it is read with a wait of its own (dsd_app_import_list_read()). */

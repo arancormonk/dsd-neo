@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -76,7 +77,7 @@ put_text(const std::string& path, const std::string& text) {
     const std::string staged = path + ".put";
     std::FILE* const fp = dsd_fopen_private(staged.c_str(), "wb");
     CHECK(fp != nullptr && std::fwrite(text.data(), 1, text.size(), fp) == text.size() && std::fclose(fp) == 0);
-    CHECK(dsd_replace_file_with_temp(staged.c_str(), path.c_str()) == 0);
+    CHECK(dsd_move_over(staged.c_str(), path.c_str()) == 0);
 }
 
 std::string
@@ -289,7 +290,7 @@ be_peer() {
         } else if (order[0] == "let-go") {
             dsd_file_lock_release(held);
         } else if (order[0] != "end" && !obey_reference(&library, order, &answer)
-                   && !obey_removal(&library, order, &answer)) {
+                   && !obey_removal(&library, order, &answer) && !obey_adding(&library, order, &answer)) {
             answer = obey(&library, order);
         }
         put_text(in_temporary("answer"), std::to_string(static_cast<int>(answer)));
@@ -323,6 +324,48 @@ Steps::~Steps() {
 int
 Steps::count() {
     return g_steps;
+}
+
+static int g_all_steps;
+static bool g_locked;
+static AllSteps::Before g_before_all;
+
+static dsd_app_import_fate
+before_import_step(dsd_app_import_step /*step*/, const char* /*from*/, const char* /*to*/) {
+    const StepFate fate = g_before_all(g_all_steps++, true);
+    errno = EIO;
+    return fate == StepFate::Go     ? DSD_APP_IMPORT_STEP_GO
+           : fate == StepFate::Fail ? DSD_APP_IMPORT_STEP_FAIL
+                                    : DSD_APP_IMPORT_STEP_DONE_BUT_FAIL;
+}
+
+AllSteps::AllSteps(const Before& before)
+    : m_steps([before](FileStep step, int /*number*/) {
+          g_locked = g_locked || step == FileStep::Locked;
+          const bool changes = step == FileStep::Replace || step == FileStep::Done || step == FileStep::Remove;
+          const StepFate fate = before(g_all_steps++, changes);
+          errno = EIO;
+          return fate != StepFate::Go && step == FileStep::Close ? StepFate::DoneButFails : fate;
+      }) {
+    g_all_steps = 0;
+    g_locked = false;
+    g_before_all = before;
+    dsd_app_import_change_steps_for_test(before_import_step);
+}
+
+AllSteps::~AllSteps() {
+    dsd_app_import_change_steps_for_test(nullptr);
+    g_before_all = nullptr;
+}
+
+int
+AllSteps::count() {
+    return g_all_steps;
+}
+
+bool
+AllSteps::is_locked() {
+    return g_locked;
 }
 
 Saved
@@ -1710,6 +1753,15 @@ const Named kCases[] = {{"unshared", unshared},
                         {"removed_uncertain", removed_uncertain},
                         {"removed_times", removed_times},
                         {"names_handed", names_handed},
+                        {"adding_twice", adding_twice},
+                        {"adding_what_is_here", adding_what_is_here},
+                        {"adding_files", adding_files},
+                        {"adding_beside", adding_beside},
+                        {"adding_stops", adding_stops},
+                        {"adding_failures", adding_failures},
+                        {"adding_told_failed", adding_told_failed},
+                        {"adding_refused", adding_refused},
+                        {"adding_memory", adding_memory},
                         {"start_first", start_first},
                         {"start_config_folder", start_config_folder},
                         {"start_reasons", start_reasons},
@@ -1755,6 +1807,9 @@ clean_up() {
     for (const char* const folder : {"imports" SEP ".staging", "imports" SEP "bundles", "before", "other"}) {
         (void)dsd_remove_tree(at(folder).c_str());
     }
+    for (const char* const folder : {"staged", "staged-2"}) {
+        (void)dsd_remove_tree(in_temporary(folder).c_str());
+    }
     for (const char* const mark : {"go", "done", "order", "answer", "stays", "swap", "away", "waits"}) {
         dsd_test_mark_clear(marks(), mark);
     }
@@ -1773,7 +1828,8 @@ run(int argc, char** argv) {
             }
         }
         int rc = -1;
-        for (int (*const more)(const std::string&, const std::string&) : {faults_part, removal_part, start_part_of}) {
+        for (int (*const more)(const std::string&, const std::string&) :
+             {faults_part, removal_part, adding_part, start_part_of}) {
             rc = rc >= 0 ? rc : more(argv[2], argv[4]);
         }
         return rc;

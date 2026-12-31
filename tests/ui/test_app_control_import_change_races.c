@@ -468,6 +468,7 @@ int
 case_bundle_synced(void) {
     const char* bundle = here("imports/bundles/b1");
     const dsd_app_import_seen none = nothing_seen();
+    dsd_test_process* holder = start_waiting("hold-lock", "");
     share();
     for (int fails = 0; fails < 2; fails++) {
         char built[path_size];
@@ -497,6 +498,27 @@ case_bundle_synced(void) {
         dsd_app_import_change_free(change);
         assert(changes_left() == 0);
     }
+    /* Another program holds the lock. A change that was made ready is not synced again for the commit; one that was not is,
+       each time, and so is one that was refused since: somebody can have written into the bundle. */
+    go_on();
+    for (int prepared = 0; prepared < 2; prepared++) {
+        char built[path_size];
+        char inner[path_size + 16];
+        dsd_app_import_change* change = begun();
+        assert(put_in(change, here("imports/bundles/b1/main.csv"), &none, "main\n", RECORD_OWN, bundle)
+               == DSD_APP_IMPORT_CHANGE_DONE);
+        assert(dsd_app_import_bundle_dir(change, built, sizeof built) == 0);
+        DSD_SNPRINTF(inner, sizeof inner, "%s/keys.csv", built);
+        put_file(inner, "keys\n");
+        assert(!prepared || dsd_app_import_prepare(change) == DSD_APP_IMPORT_CHANGE_DONE);
+        (void)syncs_since(0);
+        assert(dsd_app_import_commit(change, NULL) == DSD_APP_IMPORT_CHANGE_NOT_NOW);
+        assert((syncs_since(0) == 0) == prepared);
+        put_file(inner, "other keys\n");
+        assert(dsd_app_import_commit(change, NULL) == DSD_APP_IMPORT_CHANGE_NOT_NOW && syncs_since(0) >= 4);
+        dsd_app_import_change_free(change);
+    }
+    let_go(holder);
     return 0;
 }
 

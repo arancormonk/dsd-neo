@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "../session/text_rules.h"
+#include "import_entries.h"
 #include "library_change.h"
 #include "library_commit.h"
 #include "library_files.h"
@@ -74,45 +75,6 @@ struct Goner {
     std::vector<dsd_file_object_t> inside;
 };
 
-/* All imports, freed at the end. */
-class ImportList {
-  public:
-    ImportList() = default;
-
-    ~ImportList() { dsd_app_import_list_free(&m_list); }
-
-    ImportList(const ImportList&) = delete;
-    ImportList& operator=(const ImportList&) = delete;
-
-    Status
-    read() {
-        dsd_app_import_list_free(&m_list);
-        const dsd_app_imports_answer answer = dsd_app_import_list_read(&m_list);
-        return answer == DSD_APP_IMPORTS_READ   ? Status::Ok
-               : answer == DSD_APP_IMPORTS_BUSY ? Status::Busy
-                                                : Status::CannotRead;
-    }
-
-    const dsd_app_import_entry*
-    begin() const {
-        return m_list.entries;
-    }
-
-    /* The first of those whose file is gone. */
-    const dsd_app_import_entry*
-    gone() const {
-        return m_list.entries + m_list.count;
-    }
-
-    const dsd_app_import_entry*
-    end() const {
-        return gone() + m_list.gone;
-    }
-
-  private:
-    dsd_app_import_list m_list = {};
-};
-
 struct Removal {
     std::vector<dsd_app_import_entry> picked;
     std::vector<FileUser> may_lose;
@@ -131,18 +93,6 @@ struct Removal {
     bool begun = false;
     Removed out;
 };
-
-bool
-same_mark(const dsd_file_mark_t& a, const dsd_file_mark_t& b) {
-    return a.object.kind == 0 ? b.object.kind == 0 : dsd_file_mark_same(&a, &b) == 1;
-}
-
-/* Whether @p a and @p b saw the same import, or both nothing. */
-bool
-same_seen(const dsd_app_import_seen& a, const dsd_app_import_seen& b) {
-    const bool bundle = a.bundle.kind == 0 ? b.bundle.kind == 0 : dsd_file_object_same(&a.bundle, &b.bundle) == 1;
-    return bundle && same_mark(a.file, b.file) && same_mark(a.record, b.record);
-}
 
 std::string
 import_name(const char* path) {
@@ -677,19 +627,6 @@ find_left(const ImportList& all) {
     return out;
 }
 
-/* Why nothing of the imports is changed on this thread, or by this program; Ok when it can be. */
-Status
-may_remove() {
-    if (dsd_managed_is_decoding() != 0) {
-        LOG_ERROR("Library: no import is removed by the thread that decodes\n");
-        return Status::Failed;
-    }
-    const dsd_managed_mode mode = dsd_managed_current_mode();
-    return mode == DSD_MANAGED_SHARED     ? Status::Ok
-           : mode == DSD_MANAGED_UNSHARED ? Status::NotShared
-                                          : Status::ReadOnly;
-}
-
 /* What is certain without another look at a removal that was not finished: any store may be another one by now, once
    that was begun with. Asks for no memory. */
 Removed
@@ -768,7 +705,7 @@ leave_named(Loaded* loaded, std::uint64_t deadline_ns, std::vector<Goner>* left)
 
 Status
 remove_left(Loaded* loaded, std::uint64_t deadline_ns) {
-    const Status may = may_remove();
+    const Status may = may_change_imports();
     ImportList all;
     const Status read = may == Status::Ok ? all.read() : may;
     if (read != Status::Ok || all.gone() == all.end()) {
@@ -801,10 +738,22 @@ remove_left(Loaded* loaded, std::uint64_t deadline_ns) {
 
 } // namespace
 
+Status
+may_change_imports() {
+    if (dsd_managed_is_decoding() != 0) {
+        LOG_ERROR("Library: no import is changed by the thread that decodes\n");
+        return Status::Failed;
+    }
+    const dsd_managed_mode mode = dsd_managed_current_mode();
+    return mode == DSD_MANAGED_SHARED     ? Status::Ok
+           : mode == DSD_MANAGED_UNSHARED ? Status::NotShared
+                                          : Status::ReadOnly;
+}
+
 Removed
 Library::users_of(const std::vector<dsd_app_import_entry>& files) {
     Removed out;
-    out.status = may_remove();
+    out.status = may_change_imports();
     if (out.status == Status::ReadOnly) {
         out.status = Status::Ok; /* it can be read all the same */
     }
@@ -825,7 +774,7 @@ Removed
 Library::remove_files(const std::string& from, const std::vector<dsd_app_import_entry>& files,
                       const std::vector<FileUser>& may_lose) {
     Removed out;
-    out.status = may_remove();
+    out.status = may_change_imports();
     if (out.status != Status::Ok) {
         return out;
     }

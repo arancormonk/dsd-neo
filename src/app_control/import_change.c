@@ -68,6 +68,7 @@ struct dsd_app_import_change {
     import_entry* entries;
     size_t count;
     size_t capacity;
+    int ready;           /* dsd_app_import_prepare() has done its part, for the next commit */
     int broken;          /* an import could not be added, or a commit has failed or moved: it does nothing any more */
     int done;            /* a commit has worked: what was staged is in place */
     int keeps;           /* the folder stays: something in it may be all there is of it */
@@ -460,6 +461,7 @@ change_add(dsd_app_import_change* change, const char* path, const char* bundle, 
         return NULL;
     }
     import_entry* entry = change_grow(change);
+    change->ready = 0;
     if (entry != NULL) {
         DSD_SNPRINTF(entry->path[PLACE_RECORD], CHANGE_PATH_MAX, "%s.rr", there);
         DSD_SNPRINTF(entry->path[PLACE_BUNDLE], CHANGE_PATH_MAX, "%s", with);
@@ -728,6 +730,9 @@ keep_make_ready(const dsd_app_import_change* change) {
 static dsd_app_import_outcome
 change_prepare(dsd_app_import_change* change) {
     dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
+    if (change->ready) {
+        return outcome;
+    }
     for (size_t i = 0; i < change->count; i++) {
         for (int which = 0; outcome == DSD_APP_IMPORT_CHANGE_DONE && !change->entries[i].takes && which < PLACE_COUNT;
              which++) {
@@ -1063,6 +1068,28 @@ change_try(dsd_app_import_change* change, int locked, dsd_app_import_left* left)
     return outcome;
 }
 
+/* The change is over, and the log says why. */
+static void
+change_failed(dsd_app_import_change* change) {
+    change->broken = 1;
+    LOG_ERROR("Imports: a change failed at %s: %s\n", change->trouble != NULL ? change->trouble : "its start",
+              strerror(change->trouble != NULL ? change->error : ENOMEM));
+}
+
+dsd_app_import_outcome
+dsd_app_import_prepare(dsd_app_import_change* change) {
+    if (change->broken) {
+        return DSD_APP_IMPORT_CHANGE_FAILED;
+    }
+    const dsd_app_import_outcome checked = change_check(change);
+    const dsd_app_import_outcome outcome = checked == DSD_APP_IMPORT_CHANGE_DONE ? change_prepare(change) : checked;
+    change->ready = outcome == DSD_APP_IMPORT_CHANGE_DONE;
+    if (outcome == DSD_APP_IMPORT_CHANGE_FAILED) {
+        change_failed(change);
+    }
+    return outcome;
+}
+
 static dsd_app_import_outcome
 change_commit(dsd_app_import_change* change, int locked, dsd_app_import_left* left) {
     dsd_app_import_left unread;
@@ -1079,10 +1106,9 @@ change_commit(dsd_app_import_change* change, int locked, dsd_app_import_left* le
     }
     const dsd_app_import_outcome outcome = change_try(change, locked, left);
     change->done = outcome == DSD_APP_IMPORT_CHANGE_DONE;
+    change->ready = 0; /* until another try somebody can write into a bundle */
     if (outcome == DSD_APP_IMPORT_CHANGE_FAILED) {
-        change->broken = 1;
-        LOG_ERROR("Imports: a change failed at %s: %s\n", change->trouble != NULL ? change->trouble : "its start",
-                  strerror(change->trouble != NULL ? change->error : ENOMEM));
+        change_failed(change);
     }
     if (change->broken) {
         change_discard(change);
