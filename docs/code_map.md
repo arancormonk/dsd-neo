@@ -5579,12 +5579,13 @@ suite runs under this compiler.
       list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
       `dsd_managed_use_profile()` does it for a decryption profile's reference where a session takes its keys.
-    - Session: `dsd_runtime_bootstrap()` begins it (the lease reads `*`, every file), narrows it to the files used once
-      the options are loaded and before the setup's questions (a start that cannot is refused), and ends it when it
+    - Session: `dsd_runtime_bootstrap()` begins it (the lease reads `*`, every file; `dsd_managed_session_begin()` says
+      whether that stands, and a start made from the shared lists must not go on without), narrows it to the files used
+      once the options are loaded and before the setup's questions (a start that cannot is refused), and ends it when it
       starts no session; `engine_cleanup()` and `dsd_engine_release_outputs()` end it otherwise. While
-      `dsd_managed_session_running()` is on (from the lifecycle start to the clean-up), whatever the session's thread asks
-      is tried once and never waited for; every other thread waits up to a second. A session end that cannot be published
-      lets the slot go, which says the same.
+      `dsd_managed_session_running()` is on (from the lifecycle start to the clean-up), whatever the session's thread
+      asks is tried once and never waited for; every other thread waits up to a second. A session end that cannot be
+      published lets the slot go, which says the same.
     - Commands: `dsd_app_command_submit()` reserves the files a command will load before it is queued
       (`src/app_control/command_files.c` has the table, with each text field's own capacity: a name without an end in it
       refuses the command) and refuses it when it cannot; the two reloads "if it is in use" reserve nothing. The queued
