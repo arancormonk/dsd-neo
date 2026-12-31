@@ -27,9 +27,11 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtLogging>
+#include <atomic>
 #include <dsd-neo/platform/platform.h>
 #include <memory>
 #include <stdio.h>
+#include <thread>
 #include <vector>
 
 #if !DSD_PLATFORM_WIN_NATIVE
@@ -167,6 +169,45 @@ test_a_race(const QString& root) {
         }
         (void)child->waitForFinished(10000);
     }
+}
+
+/* Starts at once make the same folders, and one of them its lock, in between any two looks of another. None may take that
+   for a folder that cannot be used. */
+void
+test_starts_at_once(const QString& root) {
+    std::atomic<int> refused{0};
+    const auto at_once = [&refused](const QString& folder, int looks) {
+        std::vector<std::thread> starts;
+        starts.reserve(4);
+        for (int i = 0; i < 4; i++) {
+            starts.emplace_back([&refused, folder, looks] {
+                for (int k = 0; k < looks; k++) {
+                    SingleInstance instance({folder}, "at once");
+                    refused += instance.findPlacesForTest() ? 0 : 1;
+                }
+            });
+        }
+        return starts;
+    };
+    for (int i = 0; i < 200; i++) {
+        for (std::thread& start : at_once(root + QStringLiteral("/%1/dsd-neo/data").arg(i), 1)) {
+            start.join();
+        }
+    }
+    check("at once: the folders", refused == 0);
+
+    refused = 0;
+    std::vector<std::thread> starts = at_once(root, 1000);
+    for (int i = 0; i < 1000; i++) {
+        QFile lock(root + QStringLiteral("/window.lock")); // made and gone again, as a holder does
+        (void)lock.open(QIODevice::WriteOnly);
+        lock.close();
+        (void)lock.remove();
+    }
+    for (std::thread& start : starts) {
+        start.join();
+    }
+    check("at once: the lock", refused == 0);
 }
 
 void
@@ -328,6 +369,7 @@ main(int argc, char** argv) {
     for (int i = 0; i < 3; i++) {
         test_a_race(dir.filePath(QStringLiteral("race%1").arg(i)));
     }
+    test_starts_at_once(dir.filePath("l"));
     test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
     test_other_runtime_folders(dir.filePath("j"));
 #if !DSD_PLATFORM_WIN_NATIVE

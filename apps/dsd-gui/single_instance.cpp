@@ -153,13 +153,26 @@ SingleInstance::~SingleInstance() {
     }
 }
 
-/* The folders as the system knows them, each once: two names can be one folder. */
+/* @p folder as the system knows it, made when it is missing; empty when it cannot be. On Windows QDir::mkpath() fails when
+   another start makes one of the folders above it at the same moment, so it is asked again: each time one more is there. */
+QString
+SingleInstance::makeFolder(const QString& folder) {
+    constexpr int kTries = 20;
+    for (int i = 0; i < kTries; i++) {
+        if (QDir().mkpath(folder)) {
+            return QFileInfo(folder).canonicalFilePath();
+        }
+    }
+    return {};
+}
+
+/* The folders, each once: two names can be one folder. */
 bool
 SingleInstance::findPlaces() {
     m_places.clear();
     QStringList known;
     for (const QString& folder : m_folders) {
-        const QString path = QDir().mkpath(folder) ? QFileInfo(folder).canonicalFilePath() : QString();
+        const QString path = makeFolder(folder);
         if (path.isEmpty()) {
             return false;
         }
@@ -170,9 +183,12 @@ SingleInstance::findPlaces() {
         Place place;
         place.name = server_name(QString::fromLatin1(digest(path.toUtf8())));
         const QString lock = path + QStringLiteral("/window.lock");
-        const QFileInfo there(lock);
-        if (!there.isFile() && there.exists()) { // in this order: a holder that leaves takes it away meanwhile
-            return false;                        // Qt reads who holds it, which for a pipe never ends
+        // One look for both answers, since a holder can make it or take it away in between. Where it was missing Qt looks
+        // again on Windows, and what is found then has both answers too.
+        QFileInfo there(lock);
+        there.stat();
+        if (there.exists() && !there.isFile()) {
+            return false; // Qt reads who holds it, which for a pipe never ends
         }
         place.lock = std::make_unique<QLockFile>(lock);
         place.lock->setStaleLockTime(0); // however old, a lock is its process's while that runs

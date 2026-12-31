@@ -17,11 +17,18 @@
 #define DSD_NEO_SRC_UI_QT_RECORDING_SESSIONS_H_
 
 #include <QString>
+#include <memory>
 
 namespace dsd_qt {
 
 /** @brief The journal a session writes in its recording folder (--wav-journal <folder>/recordings.jsonl). */
 constexpr char kRecordingJournalFileName[] = "recordings.jsonl";
+
+/** @brief A session's recording folder, which no other session gets meanwhile: none of any program, or, where the file
+ * system has no working locks, none of this one (recording_locks.h). The last copy that goes gives it back, on any
+ * thread, and does not wait for the disk while the recording store is there; after that it does so itself and can wait.
+ * Null while nothing is shared. */
+using RecordingHold = std::shared_ptr<void>;
 
 class RecordingSessions {
   public:
@@ -35,6 +42,15 @@ class RecordingSessions {
      * shares one folder. Empty when no recording root is available.
      */
     virtual QString beginSession(const QString& kind, const QString& uid, const QString& name) = 0;
+
+    /**
+     * @brief The hold of the folder that the last beginSession() gave, once: the start's from then on. It goes to the
+     * host with the start (DecoderHost::offerSessionHold()), whose session keeps it until its thread has ended.
+     */
+    virtual RecordingHold
+    takeSessionHold() {
+        return {};
+    }
 
     /**
      * @brief The session about to start plays the file at @p path. Said before beginSession(); the storage limit then

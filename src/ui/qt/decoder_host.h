@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "recording_selection_token.h"
+#include "recording_sessions.h"
 
 class QRect;
 
@@ -1368,6 +1369,22 @@ class DecoderHost : public QObject {
      */
     virtual bool start(const QStringList& argv) = 0;
 
+    /**
+     * @brief The hold of the recording folder that the next start's argv names, right before that start; and nothing
+     * right after it, which gives back what the start did not take.
+     *
+     * A host whose sessions run in this process takes it first of all in start() (takeSessionHold()): a refused start
+     * drops it, an accepted one keeps it with its session until that session's thread has ended.
+     */
+    void
+    offerSessionHold(RecordingHold hold) {
+        m_sessionHold = std::move(hold);
+    }
+
+    /** @brief start() with @p hold offered for it. False also when what heard of the start deleted this host: the
+     * caller asks it for nothing more unless this is true, or it knows that the host is there. */
+    bool startHolding(const QStringList& argv, RecordingHold hold);
+
     /** @brief Request a graceful stop. Returns immediately; watch @c running. */
     virtual void stop() = 0;
 
@@ -1708,6 +1725,12 @@ class DecoderHost : public QObject {
     void fileAccessRequestDone(qint64 requestId, const QString& outcome);
 
   protected:
+    /** @brief What offerSessionHold() has for the start that runs now, once. */
+    RecordingHold
+    takeSessionHold() {
+        return std::exchange(m_sessionHold, {});
+    }
+
     /**
      * @brief The folder that holds the package's licence and notice files and their index (licenseFiles()); empty
      * when the package carries none. The base host: none.
@@ -1945,6 +1968,7 @@ class DecoderHost : public QObject {
     mutable std::vector<std::weak_ptr<DocumentImportTransport>> m_importTransports; // guarded by the lock
     mutable std::vector<std::weak_ptr<DocumentSaveTransport>> m_saveTransports;     // guarded by the lock
     PlaybackReading m_playback;
+    RecordingHold m_sessionHold; // offerSessionHold()
     /* The running transfer's selection, -1 with none, and whether it is an I/Q capture's (issue #940). */
     int m_transferSelection = -1;
     bool m_transferCapture = false;

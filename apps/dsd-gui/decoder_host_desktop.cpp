@@ -22,13 +22,15 @@
 #include "diagnostics_log.h"
 #include "notice_folder.h"
 #include "quit_coordinator.h"
+#include "recording_sessions.h"
 
 namespace dsd_gui {
 
 /* One session and the thread it runs on. */
 class SessionThread : public QThread {
   public:
-    explicit SessionThread(std::vector<std::string> args) : m_args(std::move(args)) {
+    SessionThread(std::vector<std::string> args, dsd_qt::RecordingHold hold)
+        : m_args(std::move(args)), m_hold(std::move(hold)) {
         setObjectName(QStringLiteral("dsd-neo-engine"));
         // As much as the command line's decoder has on its main thread; macOS gives a thread half a megabyte.
         setStackSize(8U * 1024U * 1024U);
@@ -53,6 +55,7 @@ class SessionThread : public QThread {
   private:
     EngineRun m_session;
     std::vector<std::string> m_args;
+    const dsd_qt::RecordingHold m_hold; // its recording folder, until the last upload is through and this object goes
 };
 
 /* @p text in @p out, written there and nowhere else: an option can be a radio key, and @p out is what is wiped. */
@@ -215,6 +218,7 @@ DecoderHostDesktop::terminalReason() const {
 
 bool
 DecoderHostDesktop::start(const QStringList& argv) {
+    dsd_qt::RecordingHold hold = takeSessionHold(); // first: what hears of an end may start a session of its own
     const QPointer<DecoderHostDesktop> self(this);
     refresh(); // a session that has just ended makes room
     if (self == nullptr) {
@@ -227,7 +231,7 @@ DecoderHostDesktop::start(const QStringList& argv) {
     for (size_t i = 0; i < args.size(); i++) {
         put_utf8(argv.at(static_cast<qsizetype>(i)), args[i]);
     }
-    m_session = std::make_unique<SessionThread>(std::move(args));
+    m_session = std::make_unique<SessionThread>(std::move(args), std::move(hold));
     m_sessionNumber++;
     // Queued: it is handled here, on the UI's thread, once the session's own thread is done.
     connect(m_session.get(), &QThread::finished, this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);

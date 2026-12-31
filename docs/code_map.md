@@ -83,7 +83,8 @@ Generated (do not edit/commit):
     only saves; one that comes about waits 2 s for the session and 1 s for the saves.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
-    another desktop session, or with another `DSD_NEO_CONFIG`, is told so.
+    another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
+    folders and look at a lock that appears meanwhile, which Qt on Windows answers wrongly without the care taken there.
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
   - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
     command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
@@ -11284,8 +11285,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     the program there or let the other program act; a new step of a save goes through `do_step()`.
 - Recording folders: `include/dsd-neo/app_control/recording_folder.h` (C),
   `src/app_control/library/recording_folder.cpp` in `dsd-neo_library`. The folder a session records into, for that
-  session alone, for the terminal. Nothing uses it yet; the window has its own rule in `RecordingStore::beginSession()`,
-  without a lock.
+  session alone. The window uses it once the programs share their files ("Recording folders shared with other programs",
+  below); until then it has its own rule in `RecordingStore::beginSession()`, without a lock. No terminal uses it yet.
   - Where: `dsd_app_recording_root()`, "Call recordings" in the window's data folder, which `dsd_user_data_dir()`
     (`include/dsd-neo/runtime/user_data_dir.h`) finds without Qt: XDG_DATA_HOME or HOME on Linux, the account's home on
     macOS, the roaming application data as the system says on Windows. The two names in it are those
@@ -11321,9 +11322,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     the lock or is still making the folder, and writes nothing to the log.
   - What a killed program leaves: with `folder.json` a folder that the next start takes; without, for the moment between
     making the folder and `folder.json`, an empty folder that is nobody's and whose number is skipped.
-  - To the store of the window, of this version and older ones, `recordings.lock` is a file no journal names: not
-    listed, not counted, not removed (`RecordingStore::listFolder()` takes only `TEMP_...` names for unfinished
-    recordings). They do not ask for the lock either.
+  - To the store of a window that shares nothing, of this version and older ones, `recordings.lock` is a file no journal
+    names: not listed, not counted, not removed (`RecordingStore::listFolder()` takes only `TEMP_...` names for
+    unfinished recordings). It does not ask for the lock either.
   - Which of several free folders of one owner comes first can differ from the window for names with accents on macOS.
   - HOME or XDG_DATA_HOME with ".." behind a link, or not valid UTF-8, can name another folder than Qt's.
   - `folder.json` is read by the strict grammar of the library (see above), so one edited by hand can be the owner's for
@@ -11334,18 +11335,21 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
 - The storage limit without the window: `include/dsd-neo/app_control/recording_tidy.h` (C),
   `src/app_control/library/recording_tidy.cpp` in `dsd-neo_library`. One pass over the recording folders for the
-  terminal, on a thread of its own. Nothing calls it yet, and the window does not take its lock yet.
+  terminal, on a thread of its own. Nothing calls it yet. The window takes its lock once the programs share their files.
   - `tidy.lock` in the recordings folder has one program at a time apply the limit: `dsd_app_recording_tidy_lock()`
     takes it with one try for as long as the caller wants (the window), `dsd_app_recording_tidy()` for its one pass.
     Where there are no locks nobody but the window applies the limit.
   - A count reads every folder with an owner anew: `folder.json`, the journal line by line, and one look at each file
     it names that never follows a link. What is counted is what `RecordingStore` counts, with the same rules for a
     line, a name, the last line of an id or a file, and an unfinished file's name; `UI_QT_RECORDING_TIDY` runs both
-    over the same made-up folders. Different on purpose: a journal names a recording only with ".wav" at its end, so
-    never `folder.json`, itself or the lock file, and never an unfinished one, which is known by its own name; a file
-    behind a link inside a folder does not count at all; and of a folder that was copied with its journal the last one
-    by name counts (the window keeps one of them, whichever it read last). A journal is read as far as it went when it
-    was opened; one that ends before that was not read, and a line over 16 MiB is passed over without keeping it.
+    over the same made-up folders. A journal names a recording only with ".wav" at its end, so never `folder.json`,
+    itself or the lock file, and never an unfinished one, which is known by its own name; of a folder that was copied
+    with its journal the last one by name counts, of the files that are there (the window reads the folders in that
+    order too, but one whose journal grows later counts from then on). Different on purpose: a file behind a link inside
+    a folder does not count at all, and nothing goes from a folder of another program, where the window goes by the hour
+    and the upload.
+    A journal is read as far as it went when it was opened; one that ends before that was not read, and a line over
+    16 MiB is passed over without keeping it.
   - It removes only from a folder that this program has for certain: `dsd_app_recording_folder_share()` gives it the
     folder's lock for the removal (for several in a row at most about 50 ms), its own or a hand on the hold of a
     session, which then frees the folder only once the pass is through with it. In a folder that is busy otherwise, or
@@ -25270,11 +25274,11 @@ Qt Quick frontend (`src/ui/qt`):
     `test_unread_folder_offers_no_paths`); while a read continues after a session start between its slices marked the
     folder unread, a share can still take a path from the committed view, and a History call's part buttons play by path
     (limits below). A journal is compacted only in a folder read and on storage not seen away since, checked again right
-    before the rewrite is committed (`compactableLocked()`, `test_compaction_waits_for_a_rescan`), and none
-    begins once the store stops, which can end a read between two slices (`test_stop_during_a_read_again_keeps_the_journal`). A journal tail is
-    applied only while its folder is still read with the session-start count its cursor was taken with, so an owner
-    lookup that failed meanwhile ends it (`test_owner_lookup_failure_ends_a_tail_in_flight`). A recheck that finds a
-    link, a folder or a FIFO at a recording's name settles a delete waiting for it as skipped, told
+    before the rewrite is committed (`compactableLocked()`, `test_compaction_waits_for_a_rescan`), and none begins once
+    the store stops, which can end a read between two slices (`test_stop_during_a_read_again_keeps_the_journal`). A
+    journal tail is applied only while its folder is still read with the session-start count its cursor was taken with,
+    so an owner lookup that failed meanwhile ends it (`test_owner_lookup_failure_ends_a_tail_in_flight`). A recheck that
+    finds a link, a folder or a FIFO at a recording's name settles a delete waiting for it as skipped, told
     (`test_recheck_finding_a_link_tells_its_delete`). A folder read opens and reads the journal before it lists or looks
     at any file, and a folder whose folder.json or journal could not be read is tried again no more often than every 30
     s (`Folder::retryAtMs`, `deferFolderReadLocked()`; `test_unreadable_journal_retry_backs_off`). A folder's read,
@@ -25445,8 +25449,8 @@ Qt Quick frontend (`src/ui/qt`):
     worker: a file gone or no longer regular leaves the index, its fragments announced; one still there has its size
     read again. Decided limits: the canonical check and the unlink are not one atomic step, which a parent swapped for
     a symlink between them could exploit; the roots are app-private storage, so only the app can make that swap. The
-    store assumes one app process per set of roots (the Qt UI ships only on Android): another live instance's temp
-    files carry another token and would read as unfinished.
+    store assumes one app process per set of roots while the programs share nothing: another live instance's temp files
+    carry another token and would read as unfinished.
   - Limit (D2): `limitMb` (decimal MB, 0 none) applies only once the app has set it (`setLimitMb()`; a first pass
     never applies the 1000 MB default to someone who chose more), then after each publish, at start and on a change,
     and only with the index settled as the refusals have it (`storageReadLocked()`: no pass asked for, no folder on
@@ -25554,6 +25558,70 @@ Qt Quick frontend (`src/ui/qt`):
     at most 0.8-1.1 ms (20,000) and 2-2.7 ms (50,000). A pass that finds nothing new costs 0.02-0.13 ms; one publish
     (tail, sums, delivery) 0.27 ms at 2,000, 1.8-2 ms at 20,000 and 4.3-9 ms at 50,000, on the worker; a History read
     0.04 us.
+  - Recording folders shared with other programs (`recording_locks.{h,cpp}`, `m_locks` in the store): from `start()` on
+    when `dsd_managed_current_mode()` is `DSD_MANAGED_SHARED` then, which no program and never the Android app comes to
+    yet. `m_locks` is null otherwise, and nothing of this is asked: no lock file is made. The folders, `recordings.lock`
+    and `tidy.lock` are those of `recording_folder.h` and `recording_tidy.h` (App control).
+    - A session's folder: `beginSession()` asks for it on a thread of `RecordingLocks` and waits up to two seconds
+      (`kFolderWaitMs`), so a disk that does not answer costs a start its recording, not the window its life; an answer
+      that comes later is dropped, and the folder given back before the next start is answered. The hold is a
+      `RecordingHold` (`recording_sessions.h`): the last copy that goes gives the folder back, on that thread. It passes
+      from the store to the starter (`takeSessionHold()`), to the host right before the start
+      (`DecoderHost::offerSessionHold()`), and `DecoderHostDesktop::start()` takes it first of all, before `refresh()`,
+      whose slots can start another session. A refused start and one without a thread drop it; the session's
+      `SessionThread` keeps it until `settle()` has joined that thread, uploads included. So each attempt gives back its
+      own folder and no other, and the next start, asked for after that on the same thread, finds it free. A hold that
+      outlives the store gives the folder back itself, on the thread where it goes, which can wait for the disk. What
+      hears of a start can delete the host: the starters look with a `QPointer` whether it is still there before they
+      ask it for anything more.
+    - A look (`RecordingLook`) is the one place where the worker asks who has a folder: held here meanwhile, a session
+      of this program, another program (also when the lock fails or the folder cannot be looked at), or nobody can tell
+      (no locks). Looks, new holds and holds given back take turns (`State::turn`), so a look never sends a start of
+      this program to another folder, and a session's folder stays its own until the look is over. No mutex of the store
+      is held while one is asked for.
+    - In a folder of another program (`Folder::use`) the `TEMP_...` files are being recorded: not listed, not counted,
+      not deleted. A delete the user asked for of one that was listed before is told as skipped. The journal is only
+      read. Finished recordings are listed, counted and deleted as any other, but for one whose line says `rdio`: a
+      delete the user asked for of that waits, as it does for an upload of this program, until a look finds the folder
+      given back. Closing the app does not wait for that, and forgets it (`deleting()`). So a read of single folders
+      keeps the deletes that wait, unless the recording is another owner's now (`dropDeletes()`); a root that is listed
+      again drops them all, as always. Before anything is taken from the index because of a look, the root is asked for:
+      one that went away is why the folder could not be looked at.
+    - The limit: the worker tries for `tidy.lock` at each pass and keeps it (`RecordingTidyLock`, one for each root, for
+      the folder that is there now); without it nothing goes, and as soon as it has it the limit is applied. A root that
+      is not there gives no right to it. One without that right does not keep the limit from another root while nothing
+      of it is in the count (`mayApplyLimit()`, by the count's own rule, `isCounted()`). Once there is too much, it is
+      asked who has each folder that counts, once for each count (`askForLimit()`), so that what stays is known before
+      the limit chooses. In a folder of another program a recording stays for an hour after its file was written, and
+      one whose line says `rdio` for as long as that program has the folder. Each removal looks at the folder again and
+      holds it until the file is gone; a folder that changed hands since, taken or given back, has everything counted
+      again (`m_holdsRevision`; one that was given back is read first, once until the next look at the folders, so that
+      one which keeps changing hands does not have one pass follow another: `readFreedFolders()`). Unfinished files that
+      a read finds make the limit due, whatever had the folder read. What others keep over the limit is tried again
+      after `m_folderLookMs`.
+    - Once a minute, idle passes included, and after a session of this program (`lookAtSharedFolders()`): folders that
+      are new in the root, folders that another program left, and unfinished files that nobody has told of (a program
+      that came and was killed in between). Such a folder is read again as a whole. One that is free and has nothing
+      unfinished is not locked for that.
+    - A journal is read on from the cursor, and rewritten with its folder held, only while it is for certain the file
+      that was read (`Folder::journal`, `journalFile()`). When it is another one, which another window wrote, or that
+      cannot be told, the folder is read again. None there is a name that is missing, and no other failure.
+    - The end: the thread that asks for folders ends first, then the worker makes one last pass and lets go of
+      `tidy.lock`. The passes end after two seconds (`m_stopAtMs`): each loop of them asks `outOfTime()`, and nothing is
+      taken from what a loop had by then.
+    - Without locks no journal is rewritten and nothing unfinished is listed; this window applies the limit, and since
+      nobody can tell who records, what is younger than an hour stays. Uploads have only that hour there, or none of
+      them would ever go.
+    - Names in an export and in History's (`entryNamesLocked()`): the owner's first folder by name, whichever a
+      recording lies in; a name that is taken gets " (2)", also by one that differs only by case or by how an accent is
+      written. They are given in the order of the folders, not of the list, so both exports name a recording alike.
+    - Decided limits: a clock that is set forward makes a recording look an hour old; a folder that is copied, and its
+      journal rewritten while the copy has the recordings, no longer names them once the copy goes; what a session of
+      another program plays is not known here, unless a saved system names it; a finished recording that another window
+      deleted is listed until something looks at its file, as one that somebody deletes by hand.
+    - Tests: `UI_QT_RECORDING_SHARED_*` (one case per process, two real programs), `GUI_RECORDING_HOLD_*` (each way out
+      of a start and a slow upload, over the real host and engine), `UI_QT_RECORDING_TIDY` (both limits over the same
+      folders, with copied journals).
   - Tests: `UI_QT_RECORDING_STORE` (the tail, the decoder's own writer, History roles from the store, compaction,
     roots away vs emptied, changes behind the store, folders by uid, deletion safety, the limit, unfinished temp files,
     free space, export selection, a session running when the UI loads (a polled host), a start that does not wait for

@@ -66,6 +66,12 @@ class SingleInstance : public QObject {
         return m_places.empty() ? QString() : m_places.front().name;
     }
 
+    /** @brief The first step of claim(): make the folders, and see that each can have a lock. */
+    bool
+    findPlacesForTest() {
+        return findPlaces();
+    }
+
   Q_SIGNALS:
     /** @brief A second start asked for this window. */
     void raiseRequested();
@@ -78,6 +84,7 @@ class SingleInstance : public QObject {
         std::unique_ptr<QLocalServer> server;
     };
 
+    static QString makeFolder(const QString& folder);
     bool findPlaces();
     const Place* takeAll();
     void listen(Place& place);

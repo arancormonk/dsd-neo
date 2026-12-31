@@ -33695,6 +33695,7 @@ if(DSD_ENABLE_QT_UI)
         # #708: a queued share's hold in the real recording store.
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_locks.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
     )
     target_include_directories(
@@ -33704,6 +33705,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_android_host
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
@@ -33977,6 +33979,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_locks.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
         # The saved systems whose files the storage limit keeps.
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
@@ -33993,6 +33996,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_recording_store
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Core
             Qt6::Gui
@@ -34031,6 +34035,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_locks.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
     )
     target_include_directories(
@@ -34080,6 +34085,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_locks.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
     )
     target_include_directories(
@@ -34115,6 +34121,122 @@ if(DSD_ENABLE_QT_UI)
         UI_QT_RECORDING_TIDY
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300
     )
+
+    # The window's recording store beside other programs on the same root, two real ones where the other one matters.
+    # Compiles the folders' and the limit's locks with their attempts going through the test.
+    add_executable(
+        dsd-neo_test_ui_qt_recording_shared
+        ui/test_ui_qt_recording_shared.cpp
+        ui/recording_folder_host.c
+        ui/recording_tidy_host.c
+        test_support/second_process.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_folder.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_tidy.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_locks.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_recording_shared
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/app_control
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_recording_shared
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Core
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_recording_shared
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_HOOKS
+            dsd_file_lock_take=test_lock_take
+            dsd_mkdir=test_mkdir
+            dsd_path_object=test_path_object
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_recording_shared
+        PROPERTIES AUTOMOC ON
+    )
+    foreach(
+        _case
+        IN
+        ITEMS
+            two_sessions
+            killed
+            killed_between_looks
+            new_folders
+            limit_elsewhere
+            taken_before_a_removal
+            taken_before_a_delete
+            one_applies_the_limit
+            delete_waits_for_an_upload
+            asked_before_the_count
+            given_back_before_a_removal
+            limit_for_new_folders
+            root_gone_before_a_look
+            untold_journal
+            right_to_a_missing_root
+            root_without_a_count
+            delete_ended_by_a_read
+            limit_for_a_read
+            restless_folder
+            late_answer
+            no_time_left
+            accented_names
+            last_pass
+            starts
+            slow_disk
+            no_locks
+            broken_locks
+            export_names
+            journal_names
+            other_root
+            not_shared
+    )
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME UI_QT_RECORDING_SHARED_${_case_upper}
+            COMMAND dsd-neo_test_ui_qt_recording_shared ${_case}
+        )
+        set_tests_properties(
+            UI_QT_RECORDING_SHARED_${_case_upper}
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        )
+    endforeach()
+    # The second program of these two is a window as well, which a process made by fork() alone cannot be on macOS.
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        foreach(_case IN ITEMS two_windows old_window)
+            string(TOUPPER "${_case}" _case_upper)
+            add_test(
+                NAME UI_QT_RECORDING_SHARED_${_case_upper}
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/ui/second_window_check.py
+                    $<TARGET_FILE:dsd-neo_test_ui_qt_recording_shared> ${_case}
+            )
+            set_tests_properties(
+                UI_QT_RECORDING_SHARED_${_case_upper}
+                PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+            )
+        endforeach()
+    endif()
 
     # Issue #800: the map's tile cache (RFC 9111 private-cache rules, the disk LRU and the decoded-image bound) and its
     # tile worker (generations, no prefetch, the backoff, https-only templates, the teardown during a stalled
@@ -36967,6 +37089,50 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    # Who has a session's recording folder, at each way out of a start and until the session's thread has ended.
+    add_executable(
+        dsd-neo_test_gui_recording_hold
+        gui/test_gui_recording_hold.cpp
+        ui/recording_folder_host.c
+    )
+    target_include_directories(
+        dsd-neo_test_gui_recording_hold
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/ui
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_recording_hold
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    foreach(
+        _case
+        IN
+        ITEMS
+            ended
+            refused
+            never_asked
+            superseded
+            host_goes
+            no_thread
+            closing
+            scan_list
+            slow_upload
+    )
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME GUI_RECORDING_HOLD_${_case_upper}
+            COMMAND dsd-neo_test_gui_recording_hold ${_case}
+        )
+        set_tests_properties(
+            GUI_RECORDING_HOLD_${_case_upper}
+            PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                SKIP_RETURN_CODE 77
+                TIMEOUT 300
+        )
+    endforeach()
     add_executable(
         dsd-neo_test_gui_console_capture
         gui/test_gui_console_capture.cpp
