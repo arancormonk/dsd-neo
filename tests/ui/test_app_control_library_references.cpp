@@ -60,7 +60,9 @@ import_file(const std::string& name) {
 
 Text
 path_text(const std::string& path) {
-    return dsd_session::from_c_text(path);
+    const std::string home = library_folder_marks();
+    const bool expands = home.find('$') != std::string::npos && path.compare(0, home.size(), home) == 0;
+    return dsd_session::from_c_text(expands ? "~" + path.substr(home.size()) : path);
 }
 
 PickedFile
@@ -580,12 +582,30 @@ added_together() {
     CHECK(library.add(Store::Systems, same, {}, nullptr, nullptr).status == Status::OtherLibrary);
     CHECK(library.add(Store::Settings, same, {}, nullptr, nullptr).status == Status::Failed);
     CHECK(library.add(Store::Systems, std::vector<Row>(), {}, nullptr, nullptr).status == Status::Ok);
+    /* A file that all of them name is looked at once with the lock. */
+    int resolved = 0;
+    {
+        const Steps steps([&resolved](FileStep step, int /*number*/) {
+            resolved = step == FileStep::Locked ? library_folder_resolved() : resolved;
+            return StepFate::Go;
+        });
+        const std::string names_it = object(naming(u"groupCsvPath", path));
+        CHECK(library.add(Store::Systems, drafts(names_it), picked(), nullptr, nullptr).status == Status::Ok);
+    }
+    CHECK(library_folder_resolved() == resolved + 1);
     /* The entries of two new lists with the same ids. */
     const std::vector<Row> lists =
         two(record(kMark, "l1", R"({"entries":[{"uid":"e"}]})"), record(kMark, "l2", R"({"entries":[{"uid":"e"}]})"));
     CHECK(library.add(Store::ScanLists, lists, {}, nullptr, nullptr).status == Status::Ok);
-    CHECK(stored_value(Store::ScanLists, "l1", "entries").find("\"e\"") != std::string::npos);
-    CHECK(stored_value(Store::ScanLists, "l2", "entries").find("\"e\"") == std::string::npos);
+    std::vector<std::string> ids;
+    for (const char* const list : {"l1", "l2"}) {
+        const std::vector<dsd_library::StoredScanEntry> entries =
+            dsd_library::read_scan_list(library.find(Store::ScanLists, wide(list))->fields).entries;
+        CHECK(entries.size() == 1 && fields(on_disk(Store::ScanLists, list)).count(u"entries") == 1);
+        ids.push_back(narrow(entries[0].uid));
+        CHECK(stored_value(Store::ScanLists, list, "entries").find("\"" + ids.back() + "\"") != std::string::npos);
+    }
+    CHECK(ids[0] == "e" && !ids[1].empty() && ids[1] != "e");
     /* What the caller has to have so is asked at every try, on what is stored then. */
     int asked = 0;
     const Library::Check check = [&asked](const Library& now) {

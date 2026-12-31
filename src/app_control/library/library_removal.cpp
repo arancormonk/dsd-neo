@@ -4,11 +4,11 @@
  */
 
 /*
- * Imports that go, with their records and bundles: those the user picked, and what is left of others.
+ * Imports that go, with their records and bundles: those the user picked, and the records that are left of others.
  *
  * Who names them is worked out on the rows before the lock is asked for, as every change is (library_commit.h), and so
- * is whose a bundle is. With the lock each import is looked at again, and each list that was read; then the stores are
- * put in place, and then the files go in one change of <dsd-neo/app_control/import_change.h>.
+ * is whose a bundle is and what is in it. With the lock each import is looked at again, and each list that was read;
+ * then the stores are put in place, and then the files go in one change of <dsd-neo/app_control/import_change.h>.
  *
  * That another record has a bundle is seen before the lock alone. No program makes a second record for one
  * (dsd_app_import_put_record()): a copy made by hand has it, and a hand asks for no lock.
@@ -17,8 +17,9 @@
 #include <dsd-neo/app_control/library.h>
 
 #include <algorithm>
-#include <cstddef>
+#include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
@@ -27,8 +28,10 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/log.h>
+#include <exception>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -51,29 +54,22 @@ namespace dsd_library {
 namespace {
 
 constexpr char kBundles[] = "imports/bundles/";
-constexpr std::size_t kBundlesLength = sizeof kBundles - 1;
+/* So many records that are left go with one hold of the lock. A change takes 4,096, but compares each with each:
+   seconds, in which no other program saves anything. */
+constexpr std::size_t kMostLeft = 256;
 
 /* ---- What goes ---- */
 
 /* An import that is to go. */
 struct Goner {
-    enum class Takes {
-        /* It lies in a bundle that another one takes, or there is nothing of it. */
-        Nothing,
-        Itself,
-        WithBundle
-    };
-
     dsd_app_import_entry entry = {};
     /* Below the config folder. */
     std::string name;
     /* The id of its bundle; empty for none. */
     std::string bundle;
-    /* It lies in that. */
-    bool inside = false;
-    /* Another record, that stays, has the bundle. */
-    bool shared = false;
-    Takes takes = Takes::Itself;
+    /* That goes with it, and these are the files in it. */
+    bool with_bundle = false;
+    std::vector<dsd_file_object_t> inside;
 };
 
 /* All imports, freed at the end. */
@@ -118,13 +114,17 @@ class ImportList {
 struct Removal {
     std::vector<dsd_app_import_entry> picked;
     std::vector<FileUser> may_lose;
+    /* Of all that were picked: the answer when there is no memory left for a better one. */
+    std::vector<std::string> paths;
     bool only_asked = false;
     std::uint64_t deadline_ns = 0;
 
     /* What follows is made anew for each try. */
     std::vector<Goner> goners;
-    std::unique_ptr<Namings> namings;
+    Namings namings;
     std::shared_ptr<dsd_app_import_change> change;
+    /* All was as it was to be, and the stores were about to be put in place. */
+    bool begun = false;
     Removed out;
 };
 
@@ -141,122 +141,163 @@ same_seen(const dsd_app_import_seen& a, const dsd_app_import_seen& b) {
 }
 
 std::string
-import_name(const char* path, bool* untold) {
+import_name(const char* path) {
     char name[2 * DSD_APP_IMPORT_PATH_MAX] = "";
-    *untold = dsd_managed_import_name(path, name, sizeof name) == DSD_MANAGED_UNTOLD;
+    (void)dsd_managed_import_name(path, name, sizeof name);
     return name;
-}
-
-/* The id of the bundle that @p name, below the config folder, lies in; empty for none. */
-std::string
-bundle_around(const std::string& name) {
-    const std::size_t end =
-        name.compare(0, kBundlesLength, kBundles) == 0 ? name.find('/', kBundlesLength) : std::string::npos;
-    return end != std::string::npos ? name.substr(kBundlesLength, end - kBundlesLength) : std::string();
-}
-
-/* An id has letters of ASCII alone, whose case some file systems do not tell apart. */
-bool
-same_id(const std::string& a, const std::string& b) {
-    return !a.empty() && dsd_strcasecmp(a.c_str(), b.c_str()) == 0;
 }
 
 Goner
 goner_of(const dsd_app_import_entry& entry) {
+    const std::string bundles = kBundles;
     Goner out;
-    bool untold = false;
     out.entry = entry;
-    out.name = import_name(entry.path, &untold);
-    out.bundle = bundle_around(out.name);
-    out.inside = !out.bundle.empty();
-    out.bundle = out.inside ? out.bundle : std::string(entry.record.bundle);
-    out.takes = entry.state == DSD_APP_IMPORT_NO_RECORD ? Goner::Takes::Nothing : Goner::Takes::Itself;
+    out.name = import_name(entry.path);
+    const bool inside = out.name.compare(0, bundles.size(), bundles) == 0;
+    const std::size_t end = inside ? out.name.find('/', bundles.size()) : std::string::npos;
+    out.bundle = end != std::string::npos ? out.name.substr(bundles.size(), end - bundles.size())
+                                          : std::string(entry.record.bundle);
     return out;
 }
 
-/* Whether the bundle of @p goner is anybody's guess: its record was not understood, and it lies in none. */
+/* The bundle that @p goner has is there. */
 bool
-hides_bundle(const Goner& goner) {
-    return goner.entry.state == DSD_APP_IMPORT_UNREADABLE && !goner.inside && goner.entry.record.rr.kind[0] == '\0';
+has_bundle(const Goner& goner) {
+    return goner.entry.seen.bundle.kind != 0;
 }
 
-/* The imports of @p all that are not among @p goners. */
-std::vector<Goner>
-others_than(const std::vector<Goner>& goners, const ImportList& all) {
-    std::vector<Goner> out;
-    for (const dsd_app_import_entry& entry : all) {
-        const bool goes = std::any_of(goners.begin(), goners.end(), [&entry](const Goner& goner) {
-            return dsd_file_object_same(&goner.entry.seen.record.object, &entry.seen.record.object) == 1;
-        });
-        if (!goes) {
-            out.push_back(goner_of(entry));
-        }
-    }
-    return out;
-}
-
-/* Settles which of @p goners takes a bundle along: the last that has it, or the one that lies in it, whose folder takes
-   the others in it along. @return Those that stay and may have any bundle. */
-std::vector<std::string>
-settle_bundles(const ImportList& all, std::vector<Goner>* goners) {
-    const std::vector<Goner> others = others_than(*goners, all);
-    std::map<std::string, Goner*> takers;
-    for (Goner& goner : *goners) {
-        goner.shared = std::any_of(others.begin(), others.end(),
-                                   [&goner](const Goner& other) { return same_id(goner.bundle, other.bundle); });
-        if (goner.bundle.empty() || goner.shared || goner.takes == Goner::Takes::Nothing) {
-            continue;
-        }
-        Goner*& taker = takers[goner.bundle];
-        taker = taker == nullptr || goner.inside || !taker->inside ? &goner : taker;
-    }
-    for (Goner& goner : *goners) {
-        const auto taker = takers.find(goner.bundle);
-        if (taker != takers.end()) {
-            goner.takes = taker->second == &goner ? Goner::Takes::WithBundle
-                          : goner.inside          ? Goner::Takes::Nothing
-                                                  : goner.takes;
-        }
-    }
-    std::vector<std::string> hidden;
-    for (const Goner& other : others) {
-        if (hides_bundle(other)) {
-            hidden.emplace_back(other.entry.path);
-        }
-    }
-    return hidden;
-}
-
-/* Which of @p goners, or a file of the bundle it takes, is at @p place: null for none. False when nobody can tell. */
+/* Whether @p entry is the import @p goner. By its path: two records can be one file with two names. */
 bool
-find_goner(const std::vector<Goner>& goners, const NamedPlace& place, const Goner** out) {
-    *out = nullptr;
-    if (place.there == NamedPlace::There::Unknown) {
-        return false;
-    }
-    bool by_name = false;
-    for (const Goner& goner : goners) {
-        const dsd_file_object_t& file = goner.entry.seen.file.object;
-        const int same = file.kind != 0 && place.object.kind != 0 ? dsd_file_object_same(&file, &place.object) : 0;
-        if (same != 0) {
-            *out = &goner;
-            return same == 1;
-        }
-        by_name = by_name || file.kind == 0 || goner.takes == Goner::Takes::WithBundle;
-    }
-    if (!by_name) {
+is_goner(const dsd_app_import_entry& entry, const Goner& goner) {
+    return std::strcmp(entry.path, goner.entry.path) == 0
+           || (dsd_file_object_same(&entry.seen.record.object, &goner.entry.seen.record.object) == 1
+               && dsd_strcasecmp(import_name(entry.path).c_str(), goner.name.c_str()) == 0);
+}
+
+/* Whether the record of @p entry has the bundle of @p goner too, or may: one that nobody understands and that lies in
+   no bundle may have any. */
+bool
+may_have_bundle(const dsd_app_import_entry& entry, const Goner& goner) {
+    if (goner.bundle == entry.record.bundle) {
         return true;
     }
-    bool untold = false;
-    const std::string name = import_name(place.path.c_str(), &untold);
-    const std::string around = bundle_around(name);
-    const auto goner = std::find_if(goners.begin(), goners.end(), [&name, &around](const Goner& g) {
-        return (g.entry.seen.file.object.kind == 0 && !name.empty() && g.name == name)
-               || (g.takes == Goner::Takes::WithBundle && same_id(around, g.bundle));
-    });
-    *out = goner != goners.end() ? &*goner : nullptr;
-    return !untold;
+    return entry.seen.bundle.kind != 0 ? dsd_file_object_same(&entry.seen.bundle, &goner.entry.seen.bundle) != 0
+                                       : entry.state == DSD_APP_IMPORT_UNREADABLE && entry.record.rr.kind[0] == '\0';
 }
+
+/* Whether the bundle of @p goner is there and no other record of @p all has it, not even one that goes as well. */
+bool
+takes_bundle(const ImportList& all, const Goner& goner) {
+    return has_bundle(goner) && std::none_of(all.begin(), all.end(), [&goner](const dsd_app_import_entry& entry) {
+               return may_have_bundle(entry, goner) && !is_goner(entry, goner);
+           });
+}
+
+struct Names {
+    std::vector<std::string> all;
+    bool failed = false;
+};
+
+/* Nothing can be thrown through the walk. */
+int
+add_name(const char* name, void* user) {
+    Names* const names = static_cast<Names*>(user);
+    try {
+        names->all.emplace_back(name);
+    } catch (const std::exception&) {
+        names->failed = true;
+    }
+    return names->failed ? 1 : 0;
+}
+
+/* Adds the files in the folder @p path, and in those in it, to @p out; of a link what it leads to. False when that
+   cannot be told. */
+bool
+read_objects(const std::string& path, std::vector<dsd_file_object_t>* out) {
+    std::vector<std::string> folders(1, path);
+    while (!folders.empty()) {
+        const std::string folder = folders.back();
+        Names names;
+        folders.pop_back();
+        if (dsd_dir_list_all(folder.c_str(), add_name, &names) != 0 || names.failed) {
+            return false;
+        }
+        for (const std::string& name : names.all) {
+            std::string at = folder;
+            at.append("/").append(name);
+            dsd_path_type type = DSD_PATH_TYPE_OTHER;
+            dsd_file_object_t object;
+            const int there = dsd_path_type_nofollow(at.c_str(), &type);
+            if (there == 1 && type == DSD_PATH_TYPE_DIR) {
+                folders.push_back(at);
+            } else if (there == 1 && dsd_path_object(at.c_str(), &object) == 0) {
+                out->push_back(object);
+            } else if (there < 0 || errno != ENOENT) { /* a link to nowhere is told by its name */
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* Whether @p object is one of @p files: 1, 0, or -1 when they do not compare. */
+int
+is_among(const std::vector<dsd_file_object_t>& files, const dsd_file_object_t& object) {
+    int found = 0;
+    for (auto file = files.begin(); found == 0 && file != files.end(); ++file) {
+        found = dsd_file_object_same(&*file, &object);
+    }
+    return found;
+}
+
+/* Whether the import @p goner, or a file of the bundle that goes with it, is at @p place: 1, 0, or -1 when nobody can
+   tell. By the file; only one that is not there by its name, whatever the case of its letters. */
+int
+is_at(const Goner& goner, const NamedPlace& place) {
+    const dsd_file_object_t& file = goner.entry.seen.file.object;
+    if (place.there == NamedPlace::There::Unknown) {
+        return -1;
+    }
+    if (place.there == NamedPlace::There::Yes) {
+        const int same = file.kind != 0 ? dsd_file_object_same(&file, &place.object) : 0;
+        return same != 0 ? same : is_among(goner.inside, place.object);
+    }
+    if (file.kind != 0 && !goner.with_bundle) {
+        return 0;
+    }
+    const std::string bundle = kBundles + goner.bundle + "/";
+    const bool same = file.kind == 0 && dsd_strcasecmp(place.name.c_str(), goner.name.c_str()) == 0;
+    const bool inside = goner.with_bundle && dsd_strncasecmp(place.name.c_str(), bundle.c_str(), bundle.size()) == 0;
+    return place.name_told ? static_cast<int>(same || inside) : -1;
+}
+
+/* Who of @p goners is at a place, asked once for each. */
+class Finder {
+  public:
+    explicit Finder(const std::vector<Goner>& goners) : m_goners(goners) {}
+
+    /* False when nobody can tell; else @p out is null for none. */
+    bool
+    find(const NamedPlace& place, const Goner** out) {
+        const auto known = m_found.find(&place);
+        if (known != m_found.end()) {
+            *out = known->second.second;
+            return known->second.first;
+        }
+        int at = 0;
+        *out = nullptr;
+        for (auto goner = m_goners.begin(); at == 0 && goner != m_goners.end(); ++goner) {
+            at = is_at(*goner, place);
+            *out = at == 1 ? &*goner : nullptr;
+        }
+        m_found[&place] = std::make_pair(at >= 0, *out);
+        return at >= 0;
+    }
+
+  private:
+    const std::vector<Goner>& m_goners;
+    std::map<const NamedPlace*, std::pair<bool, const Goner*>> m_found;
+};
 
 /* ---- Who names them ---- */
 
@@ -289,45 +330,48 @@ has_site_of(const Loaded& now, const Text& uid, const Text& key, const Goner& go
     return ended != row->fields;
 }
 
+/* @p naming of the import @p goner, null when it may be of any. */
+FileUser
+user_of(const Loaded& now, const Naming& naming, const Goner* goner) {
+    FileUser out;
+    out.store = naming.store;
+    out.uid = naming.uid;
+    out.key = naming.key;
+    out.through = naming.through;
+    if (goner != nullptr) {
+        out.file = goner->entry.path;
+        out.can_let_go = naming.store != Store::Profiles && naming.through.empty()
+                         && goner->entry.state != DSD_APP_IMPORT_UNREADABLE;
+        out.ends_site =
+            out.can_let_go && naming.store == Store::Systems && has_site_of(now, naming.uid, naming.key, *goner);
+    }
+    return out;
+}
+
 std::vector<FileUser>
-find_users(const Loaded& now, const Removal& removal, const std::vector<std::string>& hidden) {
+find_users(const Loaded& now, Removal* removal) {
     std::vector<FileUser> out;
-    for (const Naming& naming : removal.namings->all()) {
-        const Goner* goner = nullptr;
-        const bool told = find_goner(removal.goners, naming.place, &goner);
-        if (told && goner == nullptr) {
-            continue;
-        }
-        FileUser user;
-        user.store = naming.store;
-        user.uid = naming.uid;
-        user.key = naming.key;
-        user.through = naming.through;
-        if (told) {
-            user.file = goner->entry.path;
-            user.can_let_go = naming.store != Store::Profiles && naming.through.empty()
-                              && goner->entry.state != DSD_APP_IMPORT_UNREADABLE;
-            user.ends_site =
-                user.can_let_go && naming.store == Store::Systems && has_site_of(now, naming.uid, naming.key, *goner);
-        }
-        out.push_back(user);
-    }
-    for (const Goner& goner : removal.goners) {
-        if (goner.takes == Goner::Takes::WithBundle && goner.entry.seen.bundle.kind != 0) {
-            std::transform(hidden.begin(), hidden.end(), std::back_inserter(out), [&goner](const std::string& path) {
-                FileUser user;
-                user.file = goner.entry.path;
-                user.through = path;
-                return user;
-            });
-        }
-    }
+    Finder finder(removal->goners);
+    removal->namings.read(
+        now,
+        [&finder](const NamedPlace& list) {
+            const Goner* goner = nullptr;
+            return finder.find(list, &goner) && goner != nullptr;
+        },
+        [&](const Naming& naming) {
+            const Goner* goner = nullptr;
+            const bool told = finder.find(*naming.place, &goner);
+            if (!told || goner != nullptr) {
+                out.push_back(user_of(now, naming, goner));
+            }
+        });
     return out;
 }
 
 bool
 same_user(const FileUser& a, const FileUser& b) {
-    return a.store == b.store && a.uid == b.uid && a.key == b.key && a.file == b.file && a.ends_site == b.ends_site;
+    const bool same = a.store == b.store && a.uid == b.uid && a.key == b.key && a.file == b.file;
+    return same && a.through == b.through && a.ends_site == b.ends_site && a.can_let_go == b.can_let_go;
 }
 
 /* The stores without the names that @p users, all of whom can let go, have for the files. They are in the order of the
@@ -378,7 +422,7 @@ are_used(const std::vector<Goner>& goners) {
     std::vector<std::string> names;
     for (const Goner& goner : goners) {
         names.emplace_back(goner.entry.path);
-        if (goner.takes == Goner::Takes::WithBundle) {
+        if (goner.with_bundle) {
             names.push_back(bundle_path(goner));
         }
     }
@@ -393,13 +437,13 @@ is_used(const Goner& goner) {
     return are_used(std::vector<Goner>(1, goner));
 }
 
-/* Has the change take @p goner away. */
+/* Has the change take @p goner away, which there is something of. */
 dsd_app_import_outcome
 add_goner(const Goner& goner, dsd_app_import_change* change) {
-    if (goner.takes == Goner::Takes::Nothing) {
+    if (goner.entry.state == DSD_APP_IMPORT_NO_RECORD) {
         return DSD_APP_IMPORT_CHANGE_DONE;
     }
-    if (goner.takes == Goner::Takes::WithBundle || goner.bundle.empty()) {
+    if (goner.with_bundle || !has_bundle(goner)) {
         return dsd_app_import_take_away_entry(change, &goner.entry);
     }
     dsd_app_import_seen alone = goner.entry.seen;
@@ -428,7 +472,7 @@ is_ready(Removal* removal) {
     if (!files.empty()) {
         return Status::FileChanged;
     }
-    if (!removal->namings->lists_same() || !removal->change) {
+    if (!removal->namings.lists_same() || !removal->change) {
         return Status::Busy;
     }
     if (are_used(removal->goners)) {
@@ -450,7 +494,7 @@ is_ready(Removal* removal) {
     return Status::Ok;
 }
 
-/* Takes all files away, or none. */
+/* Takes all that was added away, or nothing. */
 bool
 take_all(Removal* removal) {
     (void)do_step(FileStep::Remove, removal->goners.front().name, []() { return true; });
@@ -477,19 +521,10 @@ begin_change(Removal* removal) {
     return removal->change != nullptr;
 }
 
-void
-read_namings(const Loaded& now, Removal* removal) {
-    const std::vector<Goner>& goners = removal->goners;
-    removal->namings.reset(new Namings(now, [&goners](const NamedPlace& list) {
-        const Goner* goner = nullptr;
-        return find_goner(goners, list, &goner) && goner != nullptr;
-    }));
-}
-
-/* The picked imports as they are now, and which of them has a bundle that goes with it. */
+/* The picked imports as they are now, and what goes with them. */
 Status
-look_at_picked(Removal* removal, std::vector<std::string>* hidden) {
-    bool bundles = false;
+look_at_picked(Removal* removal) {
+    std::vector<Goner>& goners = removal->goners;
     for (const dsd_app_import_entry& picked : removal->picked) {
         if (dsd_managed_place_of(picked.path, 0) != DSD_MANAGED_IMPORT) {
             LOG_ERROR("Library: what is no imported file is not removed\n");
@@ -503,35 +538,43 @@ look_at_picked(Removal* removal, std::vector<std::string>* hidden) {
             LOG_ERROR("Library: %s has no record: it is the user's own, and is not removed\n", picked.path);
             return Status::Failed;
         }
-        removal->goners.push_back(goner_of(now));
-        bundles = bundles || !removal->goners.back().bundle.empty();
+        goners.push_back(goner_of(now));
     }
     if (!removal->out.files.empty()) {
         return Status::FileChanged;
     }
-    ImportList all;
-    const Status read = bundles ? all.read() : Status::Ok;
-    if (bundles && read == Status::Ok) {
-        *hidden = settle_bundles(all, &removal->goners);
+    if (std::none_of(goners.begin(), goners.end(), has_bundle)) {
+        return Status::Ok;
     }
-    return read;
+    ImportList all;
+    const Status read = all.read();
+    if (read != Status::Ok) {
+        return read;
+    }
+    const bool told = std::all_of(goners.begin(), goners.end(), [&all](Goner& goner) {
+        goner.with_bundle = takes_bundle(all, goner);
+        return !goner.with_bundle || read_objects(bundle_path(goner), &goner.inside);
+    });
+    if (!told) {
+        LOG_ERROR("Library: a bundle cannot be read, so nobody knows who names a file in it\n");
+    }
+    return told ? Status::Ok : Status::CannotRead;
 }
 
 Change
 picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     removal->goners.clear();
+    removal->namings = Namings();
     removal->out = Removed();
     if (!all_whole(now)) {
         return only(Status::CannotRead); /* who knows what it names */
     }
-    std::vector<std::string> hidden;
-    const Status looked = look_at_picked(removal.get(), &hidden);
+    const Status looked = look_at_picked(removal.get());
     if (looked != Status::Ok) {
         return only(looked);
     }
-    read_namings(now, removal.get());
     std::vector<FileUser>& users = removal->out.users;
-    users = find_users(now, *removal, hidden);
+    users = find_users(now, removal.get());
     const std::vector<FileUser>& may_lose = removal->may_lose;
     const bool agreed = std::all_of(users.begin(), users.end(), [&may_lose](const FileUser& user) {
         return user.can_let_go && std::any_of(may_lose.begin(), may_lose.end(), [&user](const FileUser& known) {
@@ -551,95 +594,46 @@ picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     out.writes = let_go(now, users);
     out.condition = [removal](Saved* saved) {
         saved->status = is_ready(removal.get());
-        if (saved->status != Status::Ok) {
-            removal->out.users.clear();
+        if (saved->status == Status::InUse) {
+            removal->out.users.clear(); /* it is a session */
         }
+        removal->begun = saved->status == Status::Ok;
         return saved->status == Status::Ok;
     };
     out.finish = [removal]() { return take_all(removal.get()); };
     return out;
 }
 
-/* Whether @p a and @p b differ in the case of letters at most: a change takes no two such. */
+/* Takes away the records of @p left, whose file was gone, that are still as they were and that no session uses; with
+   the lock. */
 bool
-same_name(const Goner& a, const Goner& b) {
-    return dsd_strcasecmp(a.name.c_str(), b.name.c_str()) == 0;
-}
-
-/* Which records of imports whose file is gone can go, in @p removal. */
-void
-find_left(const Loaded& now, const ImportList& all, Removal* removal) {
-    std::vector<Goner>& goners = removal->goners;
-    std::transform(all.gone(), all.end(), std::back_inserter(goners), goner_of);
-    const std::vector<std::string> hidden = settle_bundles(all, &goners);
-    const auto has_bundle = [](const Goner& goner) {
-        return !goner.bundle.empty() && goner.entry.seen.bundle.kind != 0;
-    };
-    const bool asks = std::any_of(goners.begin(), goners.end(), has_bundle);
-    const bool can_tell = all_whole(now) && hidden.empty();
-    std::vector<std::string> named;
-    if (asks && can_tell) {
-        read_namings(now, removal);
-        for (const dsd_app_import_entry& entry : all) { /* nobody is asked, so a list that no record names counts too */
-            const std::string kind = entry.record.rr.kind;
-            if (kind == "chan" || kind == "targets") {
-                removal->namings->add_list(entry.path, kind == "chan");
-            }
-        }
-        const std::vector<FileUser> users = find_users(now, *removal, hidden);
-        std::transform(users.begin(), users.end(), std::back_inserter(named),
-                       [](const FileUser& user) { return user.file; });
-    }
-    const auto stays = [&](const Goner& goner) {
-        return has_bundle(goner)
-               && (!can_tell || goner.shared || std::any_of(named.begin(), named.end(), [&goner](const std::string& f) {
-                      return f.empty() || f == goner.entry.path;
-                  }));
-    };
-    goners.erase(std::remove_if(goners.begin(), goners.end(), stays), goners.end());
-    /* The list has them in the order of their paths, where such need not be neighbours. */
-    std::sort(goners.begin(), goners.end(), [](const Goner& a, const Goner& b) {
-        const int order = dsd_strcasecmp(a.name.c_str(), b.name.c_str());
-        return order != 0 ? order < 0 : a.name < b.name;
-    });
-    goners.erase(std::unique(goners.begin(), goners.end(), same_name), goners.end());
-}
-
-/* Takes those away that are still left and that no session uses. */
-bool
-take_left(Removal* removal) {
-    if (!removal->change || (removal->namings && !removal->namings->lists_same())) {
-        return true; /* the next time */
-    }
-    for (const Goner& goner : removal->goners) {
+take_left(const std::vector<Goner>& left, dsd_app_import_change* change) {
+    const bool used = are_used(left);
+    for (const Goner& goner : left) {
         dsd_app_import_entry now;
-        const bool left = dsd_app_import_read(goner.entry.path, &now) == DSD_APP_IMPORT_FILE_GONE
-                          && same_seen(now.seen, goner.entry.seen);
-        if (left && !is_used(goner) && add_goner(goner, removal->change.get()) != DSD_APP_IMPORT_CHANGE_DONE) {
+        const bool gone = dsd_app_import_read(goner.entry.path, &now) == DSD_APP_IMPORT_FILE_GONE;
+        if (!gone || !same_seen(now.seen, goner.entry.seen) || (used && is_used(goner))) {
+            continue;
+        }
+        if (dsd_app_import_take_away_entry(change, &now) != DSD_APP_IMPORT_CHANGE_DONE) {
             return false;
         }
     }
-    return take_all(removal);
+    return dsd_app_import_commit_locked(change, nullptr) == DSD_APP_IMPORT_CHANGE_DONE;
 }
 
-Change
-left_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
-    ImportList all;
-    removal->goners.clear();
-    removal->namings.reset();
-    const Status read = all.read();
-    if (read != Status::Ok) {
-        return only(read);
+/* The records that may go: none whose bundle is there, for who names a file in that is not asked here, no two whose
+   names differ in the case of letters alone, which no change takes, and no more than kMostLeft. Those are for the next
+   time. */
+std::vector<Goner>
+find_left(const ImportList& all) {
+    std::vector<Goner> out;
+    for (const dsd_app_import_entry* entry = all.gone(); entry != all.end() && out.size() < kMostLeft; ++entry) {
+        const auto is_twin = [entry](const Goner& goner) { return dsd_strcasecmp(goner.entry.path, entry->path) == 0; };
+        if (entry->seen.bundle.kind == 0 && std::none_of(out.begin(), out.end(), is_twin)) {
+            out.push_back(goner_of(*entry));
+        }
     }
-    find_left(now, all, removal.get());
-    if (removal->goners.empty()) {
-        return only(Status::Ok);
-    }
-    if (!begin_change(removal.get())) {
-        return only(Status::Failed);
-    }
-    Change out = only(Status::Ok);
-    out.finish = [removal]() { return take_left(removal.get()); };
     return out;
 }
 
@@ -657,40 +651,70 @@ may_remove() {
 }
 
 Status
-remove_left(Loaded* loaded, std::uint64_t deadline_ns) {
+remove_left(std::uint64_t deadline_ns) {
     const Status may = may_remove();
-    if (may != Status::Ok) {
-        return may;
+    ImportList all;
+    const Status read = may == Status::Ok ? all.read() : may;
+    if (read != Status::Ok || all.gone() == all.end()) {
+        return read;
     }
-    const Saved done = guarded([&]() {
-        const std::shared_ptr<Removal> removal = std::make_shared<Removal>();
-        removal->deadline_ns = deadline_ns;
-        return commit(loaded, deadline_ns, nullptr,
-                      [&removal](const Loaded& now) { return left_removed(now, removal); });
-    });
-    return done.status;
+    const std::vector<Goner> left = find_left(all);
+    if (left.empty()) {
+        return Status::Ok;
+    }
+    if (dsd_managed_take_slot(deadline_ns) == 0) {
+        LOG_ERROR("Library: no record of an import is removed: this program is %s\n", dsd_managed_refusal());
+        return Status::ReadOnly;
+    }
+    const std::unique_ptr<dsd_app_import_change, decltype(&dsd_app_import_change_free)> change(
+        dsd_app_import_change_new(), dsd_app_import_change_free);
+    if (!change) {
+        return Status::Failed;
+    }
+    dsd_file_lock* taken = nullptr;
+    (void)do_step(FileStep::Lock, left.front().name, []() { return true; });
+    const dsd_managed_status locked = dsd_managed_lock(0, deadline_ns, &taken);
+    const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
+    if (locked != DSD_MANAGED_OK) {
+        return locked == DSD_MANAGED_BUSY ? Status::Busy : Status::Failed;
+    }
+    return take_left(left, change.get()) ? Status::Ok : Status::Failed;
 }
 
-/* What came of a removal that was not finished, on the rows as they are stored now. */
+/* What is certain without another look at a removal that was not finished: any store may be another one by now, once
+   that was begun with. Asks for no memory. */
+Removed
+left_at_most(Removal* removal) {
+    Removed out = std::move(removal->out);
+    if (out.users.empty() && !removal->begun) {
+        out.users = std::move(removal->may_lose); /* it was not found out who else */
+    }
+    out.let_go = removal->begun && !out.users.empty();
+    out.files = std::move(removal->paths);
+    return out;
+}
+
+/* Says in @p out, left_at_most(), what is left of @p picked, now that @p now names them. */
 void
-say_what_is_left(const Loaded& now, Removal* removal) {
-    std::vector<FileUser>& users = removal->out.users;
-    const std::size_t before = users.size();
-    users.erase(std::remove_if(users.begin(), users.end(),
-                               [&now](const FileUser& user) {
-                                   const Row* const row =
-                                       find_row(now.at(user.store).stored.rows, user.store, user.uid);
-                                   return row == nullptr || text_of(value_in(row->fields, user.key.c_str())).empty();
-                               }),
-                users.end());
-    removal->out.let_go = users.size() != before;
-    removal->out.files.clear();
-    for (const dsd_app_import_entry& picked : removal->picked) {
-        const std::string path = picked.path;
-        if (dsd_path_exists_nofollow(path.c_str()) != 0 || dsd_path_exists_nofollow((path + ".rr").c_str()) != 0) {
-            removal->out.files.push_back(path);
+say_what_is_left(const std::vector<dsd_app_import_entry>& picked, const Removed& now, Removed* out) {
+    std::vector<std::string> files;
+    for (const dsd_app_import_entry& entry : picked) {
+        const std::string path = entry.path;
+        const bool is_there =
+            dsd_path_exists_nofollow(path.c_str()) != 0 || dsd_path_exists_nofollow((path + ".rr").c_str()) != 0;
+        if (is_there || std::any_of(now.users.begin(), now.users.end(), [&path](const FileUser& user) {
+                return user.file == path;
+            })) {
+            files.push_back(path);
         }
     }
+    out->let_go = std::any_of(out->users.begin(), out->users.end(), [&now](const FileUser& user) {
+        return std::none_of(now.users.begin(), now.users.end(), [&user](const FileUser& u) {
+            return u.store == user.store && u.uid == user.uid && u.key == user.key;
+        });
+    });
+    out->files = std::move(files);
+    out->users = now.users;
 }
 
 } // namespace
@@ -731,32 +755,49 @@ Library::remove_files(const std::vector<dsd_app_import_entry>& files, const std:
         removal = std::make_shared<Removal>();
         removal->picked = files;
         removal->may_lose = may_lose;
+        std::transform(files.begin(), files.end(), std::back_inserter(removal->paths),
+                       [](const dsd_app_import_entry& entry) { return std::string(entry.path); });
         removal->deadline_ns = until;
         return commit(m_loaded.get(), until, nullptr,
                       [&removal](const Loaded& now) { return picked_removed(now, removal); });
     });
     const Status status = done.status;
-    (void)guarded([&]() {
-        if (removal && (status == Status::Failed || status == Status::MaybeSaved)) {
-            say_what_is_left(*m_loaded, removal.get());
-        } else if (removal && status != Status::InUse) {
-            removal->out.users.clear();
-        }
-        return Saved();
-    });
+    const bool unfinished = status == Status::Failed || status == Status::MaybeSaved;
     if (removal) {
-        out = std::move(removal->out);
+        out = unfinished ? left_at_most(removal.get()) : std::move(removal->out);
+    }
+    if (unfinished) {
+        (void)guarded([&]() {
+            std::vector<dsd_app_import_entry> picked = files;
+            for (dsd_app_import_entry& entry : picked) {
+                const std::string path = entry.path;
+                (void)dsd_app_import_read(path.c_str(), &entry);
+            }
+            const Removed now = users_of(picked);
+            if (now.status == Status::Ok) {
+                say_what_is_left(picked, now, &out);
+            }
+            return Saved();
+        });
+    } else if (status != Status::InUse) {
+        out.users.clear();
     }
     out.status = status;
     if (status == Status::Ok) {
-        (void)remove_left(m_loaded.get(), until);
+        (void)remove_left_records();
     }
     return out;
 }
 
 Status
-Library::remove_left_records() {
-    return remove_left(m_loaded.get(), deadline_in(m_wait_ms));
+Library::remove_left_records() const {
+    const std::uint64_t until = deadline_in(m_wait_ms);
+    const Saved done = guarded([until]() {
+        Saved out;
+        out.status = remove_left(until);
+        return out;
+    });
+    return done.status;
 }
 
 Status

@@ -128,8 +128,7 @@ struct FileUser {
     Store store = Store::Systems;
     /** The record. Empty for a profile without an id. */
     Text uid;
-    /** Its field that names the file, or the list @c through. Empty: no record, but the import @c through, which cannot
-        be read, so that nobody knows whether the bundle is its own. */
+    /** Its field that names the file, or the list @c through. */
     Text key;
     /** The import, as dsd_app_import_entry::path has it. Empty when nobody can tell which file is named: any, then. */
     std::string file;
@@ -147,12 +146,14 @@ struct Removed {
     /** Ok: all of them are gone. Busy, FileChanged, InUse, CannotRead, ReadOnly, NotShared: nothing was changed. */
     Status status = Status::Failed;
     /** InUse: all who name one of the files, also those who may lose it, to ask again; none when a session uses one
-        (dsd_managed_refusal()). Failed, MaybeSaved: those who name one still. */
+        (dsd_managed_refusal()). Failed, MaybeSaved: those who name one now, as the stores were read again after it.
+        When they could not be, all who named one before: then load() has to come before anybody is asked again. */
     std::vector<FileUser> users;
     /** FileChanged: the imports that are not as they were picked. InUse: one that a session uses. Failed, MaybeSaved:
-        those of which something is still there. */
+        those of which something is still there or that somebody still names; all, when the stores could not be read. To
+        remove these again, as they are then, finishes it. None when there was no memory to begin with. */
     std::vector<std::string> files;
-    /** Failed, MaybeSaved: somebody has let go of a file already. To remove those in @c files again finishes it. */
+    /** Failed, MaybeSaved: somebody has let go of a file already, or may have, when the stores could not be read. */
     bool let_go = false;
     /** Failed: what is not certain to be as it was, and the folder with what was there (dsd_app_import_commit()). */
     dsd_app_import_left left = {};
@@ -278,14 +279,18 @@ class Library {
      *
      * Each has to be as @p files has it, from dsd_app_import_list_read() or dsd_app_import_read(). No session uses one,
      * and nobody names one but those in @p may_lose, in the same way. One that is not there at all any more is only let
-     * go of; a file without a record is the user's own and refused. A bundle goes with the last import that has it.
+     * go of; a file without a record is the user's own and refused.
+     *
+     * A bundle goes with its import, unless another record has it too, picked or not, which only a hand can make, or
+     * may have it, as one that nobody understands: it stays then, and the import goes alone. Who names a file in a
+     * bundle that goes names the import.
      *
      * Saved systems let go of the files first, then scan lists, and one without its target list is a draft then. A
      * system is no longer the site that a file from RadioReference came with, which the import's record says, or any
      * file that is not its talkgroup list. Then all files go in one change. Stopped half way, or failed, no record
      * names a file that is gone, and doing it again with what is there then finishes it.
      *
-     * Then the records without a file go (remove_left_records()); that this fails is not said.
+     * Then the records without a file go (remove_left_records(), with a wait of its own); that this fails is not said.
      * @param may_lose What the user agreed to (users_of()). Who is in it and names none of the files does no harm.
      */
     Removed remove_files(const std::vector<dsd_app_import_entry>& files, const std::vector<FileUser>& may_lose);
@@ -293,11 +298,11 @@ class Library {
     /**
      * @brief Takes away the records of imports whose file is gone. To be called once after a program has started.
      *
-     * With its bundle, if that is there, when nothing names a file in it, also no list among the imports that no record
-     * names, and no other record has it; else the record stays. So does one that a session uses.
+     * One whose bundle is still there stays, for somebody can name a file in that; remove_files() takes both. So does
+     * one that a session uses, and what is more than 256. The library is not needed for this.
      * @return Ok also when there was none, or some had to stay.
      */
-    Status remove_left_records();
+    Status remove_left_records() const;
 
     /** @brief Hands every file that a saved system, a scan list or a profile names in a field to
      * dsd_app_import_names_add(), before a new import gets a name. Those of the records as they were loaded last.

@@ -411,9 +411,17 @@ check_removal_memory(Library* library) {
         [&] { removed = library->remove_files(files, users); },
         [&](bool failed) {
             const bool done = removed.status == Status::Ok;
+            const bool named = stored_value(Store::Systems, kSystem, "groupCsvPath") != "\"\"";
             CHECK(failed || done);
             CHECK(done == !is_there(path) && done == !is_there(path + ".rr"));
-            CHECK(!done || stored_value(Store::Systems, kSystem, "groupCsvPath") == "\"\"");
+            CHECK(!done || !named);
+            if (removed.status == Status::Failed && !removed.files.empty()) {
+                /* No memory comes back here, so once the stores were begun with nobody can tell. */
+                CHECK(removed.files.size() == 1 && removed.files[0] == path && removed.users.size() == 1);
+                CHECK(removed.let_go || named);
+            } else {
+                CHECK(!removed.let_go && (done || named));
+            }
             CHECK(files_named(".tmp.") == 0);
         });
 }

@@ -18,7 +18,6 @@
 #include <set>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "library_files.h"
 #include "library_references.h"
@@ -34,33 +33,28 @@ struct Naming {
     Text key;
     /** The list that has it; empty for the field itself. */
     std::string through;
-    /** Unknown also for a list that is there and cannot be understood: it may name anything. */
-    NamedPlace place;
+    /** One for each path, as long as the Namings are there. Unknown also for a list that is there and cannot be
+        understood: it may name anything. */
+    const NamedPlace* place = nullptr;
 };
 
-/** Reads the lists, so it is made before the lock is asked for, and lists_same() is asked with it. */
+/** Reads the lists, so that is done before the lock is asked for, and lists_same() is asked with it. */
 class Namings {
   public:
+    /** Whether a list is one of those that go: what it names is nothing to anybody then. */
     using Goes = std::function<bool(const NamedPlace& list)>;
+    using Each = std::function<void(const Naming& naming)>;
 
-    /** @param goes Whether a list is one of those that go: what it names is nothing to anybody then. */
-    Namings(const Loaded& now, const Goes& goes);
+    /** @brief Hands every name to @p each, in the order of the stores, their records and the fields. */
+    void read(const Loaded& now, const Goes& goes, const Each& each);
 
-    /** @brief Adds what the import @p path has in it, a channel map or a target list, whether a record names that or
-     * not; without a record and a field. */
-    void add_list(const std::string& path, bool channel_map);
-
-    /** In the order of the stores, their records and the fields; then add_list(). */
-    const std::vector<Naming>&
-    all() const {
-        return m_all;
-    }
-
-    /** @brief Whether the lists are still the files that were read. */
+    /** @brief Whether the lists are still the files that were read, and those that were not there still are not. */
     bool lists_same() const;
 
   private:
     struct List {
+        /** Where it is, and what was there. */
+        std::string path;
         FileLook look;
         bool understood = false;
         /** What it names, and whether that is a channel map, which names files too. */
@@ -68,10 +62,9 @@ class Namings {
     };
 
     const NamedPlace& place(const std::string& path, bool expanded);
-    const List& list(const std::string& path, bool channel_map);
-    void follow(const Naming& by, bool channel_map, const Goes& goes);
+    const List& list(const std::string& path, const NamedPlace& where, bool channel_map);
+    void follow(const Naming& by, const std::string& path, bool channel_map, const Goes& goes, const Each& each);
 
-    std::vector<Naming> m_all;
     std::map<std::pair<std::string, bool>, NamedPlace> m_places;
     std::map<std::pair<std::string, bool>, List> m_lists;
 };

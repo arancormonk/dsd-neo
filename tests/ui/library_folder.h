@@ -7,11 +7,17 @@
 #ifndef DSD_NEO_TESTS_UI_LIBRARY_FOLDER_H
 #define DSD_NEO_TESTS_UI_LIBRARY_FOLDER_H
 
+#include <dsd-neo/platform/file_compat.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* What library_references.cpp calls for dsd_path_canonical() and dsd_path_object() (tests/CMakeLists.txt). */
+int test_path_canonical(const char* path, char* out, size_t out_size);
+int test_path_object(const char* path, dsd_file_object_t* out);
 
 /** Makes a temporary folder with a config folder in it, or, given one, goes on in that. */
 void library_folder_make(const char* prefix);
@@ -41,6 +47,12 @@ void library_folder_break_locks(int how);
 void library_folder_private_answer(int rc);
 /** Has the @p nth read from now on fail, the first being 1; 0 for none. */
 void library_folder_fail_read(int nth);
+/** Has nobody be able to tell which file a path whose end is @p end leads to; "" for none. */
+void library_folder_fail_object(const char* end);
+/** How many paths of records were resolved so far. */
+int library_folder_resolved(void);
+/** How long the lock between the programs was held alone the last time, by this program. */
+uint64_t library_folder_held_ns(void);
 /** Stops the clock of the code under test, which then moves by what is slept alone; 0 lets it go on. */
 void library_folder_stop_clock(int on);
 /** How often was slept on the stopped clock, and how long in all. */

@@ -11204,17 +11204,24 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       itself: only for whose a bundle is, which no program changes.
     - Who names a file (`library_namings.cpp`): the fields (`files_of()`), and what a channel map or a target list in
       `imports` or `library` that a field names has in it, as `dsd_app_scan_csv_inspect()` reads it. A list elsewhere
-      is not read; one that cannot be understood may name anything. Paths are compared by the object they lead to
-      (`place_named()`), once for each path, so 200 files and 1,000 systems do not ask 200,000 times; one that is not
-      there by its name below the config folder. What nobody can place counts as naming the file.
-    - `may_lose` is made of the answer of `users_of()`: store, id, field, file and whether a site ends with it.
-      Anything else is `InUse` with all who name the files. A profile, who names a file through a list, and who names
-      an import that cannot be read never let go. Whether a site ends is what `end_site()` would change; a talkgroup
-      list ends it only when its record has a system id.
-    - A bundle goes with the last import that has it (`settle_bundles()`), and a field or list that names a file in it
-      is one that names the import. While a record that nobody understands is there, it may have any bundle.
-    - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal. One whose
-      bundle is there stays while anything names a file in that, here also a list that no record names.
+      is not read; one that cannot be understood may name anything; one that is not there is noted, and one that came
+      or changed by the time the lock is held is `Busy`. A map that a target list names is not understood when its
+      path has a `$`: the inspector expands it and the decoder does not.
+    - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
+      ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
+      A to Z. What nobody can place counts as naming the file.
+    - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` is compared. Anything else is `InUse`
+      with all who name the files. A profile, who names a file through a list, and who names an import that cannot be
+      read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only when its
+      record has a system id, or when there is no record any more: nobody knows then.
+    - A bundle goes only with an import that is the only one whose record has it (`takes_bundle()`), picked or not; a
+      record that nobody understands may have it. Else the import goes alone and the folder stays. What is in a bundle
+      that goes is told by the files in it, read once, so a link into it or another case of its path names it too.
+    - After `Failed` and `MaybeSaved` the stores are read again, and the answer has who names the files now and which
+      are left: with exactly these it is finished. When they cannot be read it has all who named one before.
+    - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal: at most
+      256, and none whose bundle is there, since who names a file in that would have to be asked. It takes the lock
+      itself and needs no store.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

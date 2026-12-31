@@ -79,7 +79,8 @@ std::string system_with(const std::string& more);
 void put_stores(const std::string& systems, const std::string& lists, const std::string& profiles);
 /** @brief The path of the import @p name. */
 std::string import_file(const std::string& name);
-/** @brief A path of this machine, which can have any character in it. */
+/** @brief A path of this machine, which can have any character in it, as a record has it: what it expands to is @p
+ * path. */
 Text path_text(const std::string& path);
 dsd_library::PickedFile pick(const std::string& path);
 /** @brief The edit that names @p path in the field @p key. */
@@ -174,9 +175,11 @@ int removed_damaged();
 int removed_modes();
 int removed_left();
 int removed_left_bundles();
+int removed_left_many();
 int removed_races();
 int removed_stops();
 int removed_failures();
+int removed_uncertain();
 int removed_times();
 int names_handed();
 /** The parts of the second process that they need; -1 for none of them. */

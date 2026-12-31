@@ -17,6 +17,8 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -54,10 +56,19 @@ struct NamedFile {
 /** @brief The CSV files that the record @p fields names. */
 std::vector<NamedFile> files_of(Store store, const Fields& fields);
 
+/** The files that were picked for one change, for all of its records: each is looked at once with the lock. */
+struct Picks {
+    explicit Picks(const std::vector<PickedFile>& files) : picked(files) {}
+
+    std::vector<PickedFile> picked;
+    /** Whether a path leads to the file that was picked there, or out of the managed folders. */
+    std::map<Text, bool> looked;
+};
+
 /** @brief The condition (Change::condition) that each file in `imports` or `library` that @p next names and @p before does
- * not is there as @p picked says; none when it names no other file. */
+ * not is there as @p picks says; none when it names no other file. The @p picks are of one try. */
 std::function<bool(Saved*)> files_as_picked(Store store, const Fields& before, const Fields& next,
-                                            const std::vector<PickedFile>& picked);
+                                            const std::shared_ptr<Picks>& picks);
 
 /** Where a path leads. Two are one file when their objects are, however either is spelled. */
 struct NamedPlace {
@@ -69,9 +80,13 @@ struct NamedPlace {
     };
 
     There there = There::Unknown;
-    /** As it is opened, with the links in it resolved when something is there. */
+    /** As it is opened, with the links in it resolved, as far as the system does that, when something is there. */
     std::string path;
     dsd_file_object_t object = {};
+    /** Of an import that is not there, its name below the config folder (dsd_managed_import_name()), and whether that
+     * could be told: not behind a link to a folder that is gone. */
+    std::string name;
+    bool name_told = true;
 };
 
 /** @brief Where @p path leads: with @p expanded as a function that opens a file for the user takes it, as a record's

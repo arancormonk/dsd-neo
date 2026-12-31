@@ -5271,10 +5271,18 @@ target_compile_definitions(
     PRIVATE
         DSD_NEO_TEST_HOOKS
         dsd_file_lock_take=test_lock_take
+        dsd_file_lock_release=test_lock_release
         dsd_private_dir=test_private_dir
         dsd_read=test_read
         dsd_realtime_mono_ns=test_mono_ns
         dsd_sleep_ns=test_sleep_ns
+)
+# Only this asks through the test where a path leads.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
+    PROPERTIES
+        COMPILE_DEFINITIONS
+            "dsd_path_canonical=test_path_canonical;dsd_path_object=test_path_object"
 )
 target_include_directories(
     dsd-neo_test_app_control_library
@@ -5348,9 +5356,11 @@ foreach(
         removed_modes
         removed_left
         removed_left_bundles
+        removed_left_many
         removed_races
         removed_stops
         removed_failures
+        removed_uncertain
         removed_times
         names_handed
 )

@@ -38,7 +38,7 @@ constexpr const char* kProfilePrefix = DSD_MANAGED_PROFILE;
    files. */
 Change
 checked(const Loaded& now, Store store, const Text& uid, const Fields& before, const Fields& next,
-        const std::vector<PickedFile>& files, Change change) {
+        const std::shared_ptr<Picks>& files, Change change) {
     const Verdict verdict = judge(now, store, uid, before, next);
     if (verdict.status != Status::Ok) {
         Change out = only(verdict.status, uid);
@@ -60,6 +60,7 @@ added(const Loaded& now, Store store, const std::vector<Draft>& drafts, const st
     if (unreadable(now, store)) {
         return only(Status::CannotRead);
     }
+    const std::shared_ptr<Picks> picks = std::make_shared<Picks>(files);
     std::vector<Row> rows = now.at(store).stored.rows;
     std::vector<std::pair<Text, std::function<bool(Saved*)>>> conditions;
     for (const Draft& draft : drafts) {
@@ -72,7 +73,7 @@ added(const Loaded& now, Store store, const std::vector<Draft>& drafts, const st
         row.fields = draft.fields;
         settle(store, Fields(), draft.fields, &row.fields);
         row.fields[u"uid"] = text_json(draft.uid);
-        const Change change = checked(now, store, draft.uid, Fields(), row.fields, files, only(Status::Ok));
+        const Change change = checked(now, store, draft.uid, Fields(), row.fields, picks, only(Status::Ok));
         if (change.saved.status != Status::Ok) {
             return change;
         }
@@ -111,7 +112,7 @@ edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, c
     if (merged.changes.empty()) {
         return only(Status::Ok, opened.uid);
     }
-    return checked(now, store, opened.uid, present->fields, merged.fields, files,
+    return checked(now, store, opened.uid, present->fields, merged.fields, std::make_shared<Picks>(files),
                    write_record(now, store, *present, merged.fields));
 }
 

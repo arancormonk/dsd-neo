@@ -143,7 +143,8 @@ attached(const Loaded& now, const Row& started, const PickedFile& list) {
     }
     Fields fields = present->fields;
     fields[u"groupCsvPath"] = text_json(list.path);
-    const auto condition = files_as_picked(Store::Systems, present->fields, fields, {list});
+    const auto condition = files_as_picked(Store::Systems, present->fields, fields,
+                                           std::make_shared<Picks>(std::vector<PickedFile>(1, list)));
     Change out = write_record(now, Store::Systems, *present, std::move(fields));
     out.condition = condition;
     return out;

@@ -1522,9 +1522,11 @@ const Named kCases[] = {{"unshared", unshared},
                         {"removed_modes", removed_modes},
                         {"removed_left", removed_left},
                         {"removed_left_bundles", removed_left_bundles},
+                        {"removed_left_many", removed_left_many},
                         {"removed_races", removed_races},
                         {"removed_stops", removed_stops},
                         {"removed_failures", removed_failures},
+                        {"removed_uncertain", removed_uncertain},
                         {"removed_times", removed_times},
                         {"names_handed", names_handed}};
 

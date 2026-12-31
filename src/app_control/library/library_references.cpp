@@ -20,6 +20,7 @@
 #include <dsd-neo/runtime/path_policy.h>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -327,14 +328,20 @@ opened_path(const Text& path) {
 
 /* Whether @p path leads out of the managed folders, or to the file that was picked there. */
 bool
-is_as_picked(const Text& path, const std::vector<PickedFile>& picked) {
-    if (dsd_managed_place_of(dsd_session::c_text(path).c_str(), 1) == DSD_MANAGED_ELSEWHERE) {
-        return true;
+is_as_picked(const Text& path, Picks* picks) {
+    const auto known = picks->looked.find(path);
+    if (known != picks->looked.end()) {
+        return known->second;
     }
-    const dsd_file_mark_t now = pick_file(path).mark;
-    return std::any_of(picked.begin(), picked.end(), [&path, &now](const PickedFile& pick) {
-        return pick.path == path && dsd_file_mark_same(&pick.mark, &now) == 1;
-    });
+    bool as_picked = dsd_managed_place_of(dsd_session::c_text(path).c_str(), 1) == DSD_MANAGED_ELSEWHERE;
+    if (!as_picked) {
+        const dsd_file_mark_t now = pick_file(path).mark;
+        as_picked = std::any_of(picks->picked.begin(), picks->picked.end(), [&path, &now](const PickedFile& pick) {
+            return pick.path == path && dsd_file_mark_same(&pick.mark, &now) == 1;
+        });
+    }
+    picks->looked.emplace(path, as_picked);
+    return as_picked;
 }
 
 } // namespace
@@ -401,7 +408,7 @@ files_of(Store store, const Fields& fields) {
 }
 
 std::function<bool(Saved*)>
-files_as_picked(Store store, const Fields& before, const Fields& next, const std::vector<PickedFile>& picked) {
+files_as_picked(Store store, const Fields& before, const Fields& next, const std::shared_ptr<Picks>& picks) {
     const std::vector<NamedFile> old = files_of(store, before);
     std::vector<NamedFile> named = files_of(store, next);
     const auto is_old = [&old](const NamedFile& file) {
@@ -411,10 +418,10 @@ files_as_picked(Store store, const Fields& before, const Fields& next, const std
     if (named.empty()) {
         return nullptr;
     }
-    return [store, named, picked](Saved* saved) {
+    return [store, named, picks](Saved* saved) {
         std::vector<Text> changed;
         for (const NamedFile& file : named) {
-            if (!is_as_picked(file.path, picked)
+            if (!is_as_picked(file.path, picks.get())
                 && std::find(changed.begin(), changed.end(), file.key) == changed.end()) {
                 changed.push_back(file.key);
             }
@@ -440,7 +447,12 @@ place_named(const std::string& path, bool expanded) {
         out.path = opened;
     }
     if (dsd_path_object(out.path.c_str(), &out.object) != 0) {
-        out.there = errno == ENOENT || errno == ENOTDIR ? NamedPlace::There::No : NamedPlace::There::Unknown;
+        if (errno == ENOENT || errno == ENOTDIR) {
+            char name[4096] = "";
+            out.there = NamedPlace::There::No;
+            out.name_told = dsd_managed_import_name(out.path.c_str(), name, sizeof name) != DSD_MANAGED_UNTOLD;
+            out.name = name;
+        }
     } else if (dsd_path_canonical(out.path.c_str(), resolved, sizeof resolved) == 0) {
         out.there = NamedPlace::There::Yes;
         out.path = resolved;

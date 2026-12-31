@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../session/text_rules.h"
 #include "library_commit.h"
@@ -46,73 +47,76 @@ Namings::place(const std::string& path, bool expanded) {
     return known != m_places.end() ? known->second : m_places.emplace(key, place_named(path, expanded)).first->second;
 }
 
-/* What the list at @p path names, as the decoder reads it. Looked at before it is read: a change in between shows. */
+/* What the list @p path, which leads to @p where, names, as the decoder reads it. Looked at before it is read, so that
+   a change in between shows, and noted too when it is not there: it can come. */
 const Namings::List&
-Namings::list(const std::string& path, bool channel_map) {
+Namings::list(const std::string& path, const NamedPlace& where, bool channel_map) {
     const auto key = std::make_pair(path, channel_map);
     const auto known = m_lists.find(key);
     if (known != m_lists.end()) {
         return known->second;
     }
-    List read;
-    read.look = look_at(path);
-    const dsd_app_scan_csv_callbacks callbacks = {nullptr, note_reference, &read.names, nullptr};
-    read.understood = dsd_app_scan_csv_inspect(path.c_str(), nullptr, channel_map ? 1 : 0, &callbacks, nullptr, 0) == 0;
-    return m_lists.emplace(key, std::move(read)).first->second;
+    List content;
+    content.path = where.path;
+    content.look = look_at(where.path);
+    content.understood = where.there == NamedPlace::There::No;
+    if (!content.understood) {
+        const dsd_app_scan_csv_callbacks callbacks = {nullptr, note_reference, &content.names, nullptr};
+        content.understood =
+            dsd_app_scan_csv_inspect(path.c_str(), nullptr, channel_map ? 1 : 0, &callbacks, nullptr, 0) == 0;
+    }
+    return m_lists.emplace(key, std::move(content)).first->second;
 }
 
-/* Adds what the list that @p by names has in it, and what the channel maps in that have. */
+/* Hands over what the list has in it that @p by names as @p path, and what the channel maps in that have. The path is
+   as it is written, since the reader expands it as the decoder does; one with a '$' from a list, which the decoder
+   takes as it stands, is not understood then. */
 void
-Namings::follow(const Naming& by, bool channel_map, const Goes& goes) {
-    if (by.place.there != NamedPlace::There::Yes || !is_kept_here(by.place.path) || goes(by.place)) {
+Namings::follow(const Naming& by, const std::string& path, bool channel_map, const Goes& goes, const Each& each) {
+    if (by.place->there == NamedPlace::There::Unknown || !is_kept_here(by.place->path) || goes(*by.place)) {
         return;
     }
-    const List& read = list(by.place.path, channel_map);
+    const List& content = list(path, *by.place, channel_map);
     Naming named = by;
-    named.through = by.place.path;
-    if (!read.understood) {
-        named.place = NamedPlace();
-        m_all.push_back(named);
+    named.through = by.place->path;
+    if (!content.understood) {
+        named.place = &place(std::string(), false); /* anywhere */
+        each(named);
         return;
     }
-    for (const auto& name : read.names) {
-        named.place = place(name.first, false);
-        m_all.push_back(named);
+    for (const auto& name : content.names) {
+        named.place = &place(name.first, false);
+        each(named);
         if (name.second && !channel_map) {
-            follow(named, true, goes);
+            follow(named, name.first, true, goes, each);
         }
     }
 }
 
-Namings::Namings(const Loaded& now, const Goes& goes) {
+void
+Namings::read(const Loaded& now, const Goes& goes, const Each& each) {
     for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
         for (const Row& row : now.at(store).stored.rows) {
             for (const NamedFile& file : files_of(store, row.fields)) {
+                const std::string path = dsd_session::c_text(file.path);
                 Naming named;
                 named.store = store;
                 named.uid = row.uid;
                 named.key = file.key;
-                named.place = place(dsd_session::c_text(file.path), true);
-                m_all.push_back(named);
+                named.place = &place(path, true);
+                each(named);
                 if (file.key == u"chanCsvPath" || file.key == u"targetsCsvPath") {
-                    follow(named, file.key == u"chanCsvPath", goes);
+                    follow(named, path, file.key == u"chanCsvPath", goes, each);
                 }
             }
         }
     }
 }
 
-void
-Namings::add_list(const std::string& path, bool channel_map) {
-    Naming named;
-    named.place = place(path, false);
-    follow(named, channel_map, [](const NamedPlace& /*list*/) { return false; });
-}
-
 bool
 Namings::lists_same() const {
     return std::all_of(m_lists.begin(), m_lists.end(),
-                       [](const auto& list) { return same_look(look_at(list.first.first), list.second.look); });
+                       [](const auto& list) { return same_look(look_at(list.second.path), list.second.look); });
 }
 
 } // namespace dsd_library
