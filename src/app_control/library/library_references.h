@@ -15,7 +15,10 @@
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -53,13 +56,42 @@ struct NamedFile {
 /** @brief The CSV files that the record @p fields names. */
 std::vector<NamedFile> files_of(Store store, const Fields& fields);
 
-/** @brief The condition (Change::condition) that each file in `imports` or `library` that @p next names and @p before does
- * not is there as @p picked says; none when it names no other file. */
-std::function<bool(Saved*)> files_as_picked(Store store, const Fields& before, const Fields& next,
-                                            const std::vector<PickedFile>& picked);
+/** The files that were picked for one change, for all of its records: each is looked at once with the lock. */
+struct Picks {
+    explicit Picks(const std::vector<PickedFile>& files) : picked(files) {}
 
-/** @brief Whether a record's @p path is the file at @p file, however either is spelled: 1, 0, or -1 when nobody can tell. */
-int names_file(const Text& path, const std::string& file);
+    std::vector<PickedFile> picked;
+    /** Whether a path leads to the file that was picked there, or out of the managed folders. */
+    std::map<Text, bool> looked;
+};
+
+/** @brief The condition (Change::condition) that each file in `imports` or `library` that @p next names and @p before does
+ * not is there as @p picks says; none when it names no other file. The @p picks are of one try. */
+std::function<bool(Saved*)> files_as_picked(Store store, const Fields& before, const Fields& next,
+                                            const std::shared_ptr<Picks>& picks);
+
+/** Where a path leads. Two are one file when their objects are, however either is spelled. */
+struct NamedPlace {
+    enum class There {
+        No,
+        Yes,
+        /** Nobody can tell where it leads. */
+        Unknown
+    };
+
+    There there = There::Unknown;
+    /** As it is opened, with the links in it resolved, as far as the system does that, when something is there. */
+    std::string path;
+    dsd_file_object_t object = {};
+    /** Of an import that is not there, its name below the config folder (dsd_managed_import_name()), and whether that
+     * could be told: not behind a link to a folder that is gone. */
+    std::string name;
+    bool name_told = true;
+};
+
+/** @brief Where @p path leads: with @p expanded as a function that opens a file for the user takes it, as a record's
+ * paths are, else as it stands. */
+NamedPlace place_named(const std::string& path, bool expanded);
 
 } // namespace dsd_library
 

@@ -11144,9 +11144,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     in full, the rest by checksums that `DSD_NEO_TEST_PRINT_ANSWERS=1` prints the answers of.
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
   terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
-  `<config dir>/library`. Without Qt. The target links `dsd-neo_app_control`, for the rule of the recordings' storage
-  limit, and is never linked by it. Of all this the window uses `use_profile()`; it still reads and writes its files
-  itself.
+  `<config dir>/library`. Without Qt. The target links `dsd-neo_app_control`, for the removal of imports, the engine's
+  reader of lists and the rule of the recordings' storage limit, and is never linked by it. Of all this the window uses
+  `use_profile()`; it still reads and writes its files itself.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
@@ -11193,10 +11193,43 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       field with a path belongs in `files_of()`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
-      is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it. `remove_file()` has the systems let
-      go of a file, then the scan lists, then removes it and last its sidecar, in one hold of the lock: stopped anywhere,
-      no record names a file that is gone, and doing it again finishes it. When it cannot be told whether a record means the
-      file, nothing is removed. It does not go through `dsd_app_import_remove()`, which would ask for the same lock.
+      is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.
+    - `add()` of several records goes in with one save, each held to what one is. Its `Check` is asked whenever the
+      change is worked out, on the rows it is worked out on, so it holds when they go in.
+    - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
+      records and bundles. **Nothing calls it yet.** Order: all is worked out on the rows and the new stores are
+      written; the lock; each import, each list that was read and the leases are looked at, and the imports are added
+      to one change (`import_change.h`); the systems are put in place, then the scan lists;
+      `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for one import at a
+      time. Stopped or failed anywhere, no record names a file that is gone, and doing it again with what is there
+      then finishes it. The list of all imports is read before the lock, since `dsd_app_import_list_read()` takes it
+      itself: only for whose a bundle is, which no program changes.
+    - Who names a file (`library_namings.cpp`): the fields (`files_of()`), and what a channel map or a target list in
+      `imports` or `library` that a field names has in it, as `dsd_app_scan_csv_inspect()` reads it. A list elsewhere
+      is not read; one that cannot be understood may name anything; one that is not there is noted, and one that came
+      or changed by the time the lock is held is `Busy`. What a list names is resolved already, and
+      what opens it expands it a second time. Where that could make another path of it (a `$`, a `~`), whether anything
+      is there or not, it may be any file; not to follow it is a choice here, on the safe side. All of this is read with
+      the shared lock, so never in the middle of another program's change.
+    - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
+      ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
+      A to Z. What nobody can place counts as naming the file.
+    - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` is compared. Anything else is `InUse`
+      with all who name the files. A profile, who names a file through a list, and who names an import that cannot be
+      read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only when its
+      record has a system id, or when there is no record any more: nobody knows then.
+    - The checks of a removal hold against every program that takes the lock. What a hand does to links, folders,
+      records or files in its moments is not excluded: a link that is turned, a second hard link of a record, a link
+      to a folder inside a bundle, two records that name one bundle in two spellings. An agreement belongs to the
+      library it was given for (`Removed::mark`).
+    - A bundle goes only with an import that is the only one whose record has it (`takes_bundle()`), picked or not; a
+      record that nobody understands may have it. Else the import goes alone and the folder stays. What is in a bundle
+      that goes is told by the files in it, read once, so a link into it or another case of its path names it too.
+    - After `Failed` and `MaybeSaved` the stores are read again, and the answer has who names the files now and which
+      are left: with exactly these it is finished. When they cannot be read it has all who named one before.
+    - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal: at most
+      256, and none whose bundle is there, since who names a file in that would have to be asked. It takes the lock
+      itself and needs no store.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.
