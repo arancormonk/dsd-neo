@@ -39,6 +39,11 @@ struct dsd_app_recording_hold {
     dsd_file_object_t object = {};
     dsd_file_lock* lock = nullptr;
     dsd_app_recording_hold* next = nullptr;
+    /* Both are read and written with the mutex of the list held. How many have the hold: the lock is given back when
+       the last one lets go. */
+    unsigned hands = 1;
+    /* The lock is had, and not only asked for, and the folder is finished if it is a new one. */
+    bool locked = false;
 };
 
 namespace dsd_library {
@@ -64,14 +69,50 @@ constexpr std::uint64_t kWaitNs = 250000000;
 std::mutex g_holds_mutex;
 dsd_app_recording_hold* g_holds = nullptr;
 
+/* The one for the folder @p object, with the mutex held; NULL for none. */
+dsd_app_recording_hold*
+listed(const dsd_file_object_t& object) {
+    dsd_app_recording_hold* hold = g_holds;
+    while (hold != nullptr && dsd_file_object_same(&hold->object, &object) != 1) {
+        hold = hold->next;
+    }
+    return hold;
+}
+
+/* Notes whether @p hold has its lock and can be shared. */
+void
+note_lock(dsd_app_recording_hold* hold, bool locked) {
+    const std::lock_guard<std::mutex> guard(g_holds_mutex);
+    hold->locked = locked;
+}
+
+/* One more hand on the hold this program has for the folder @p object with its lock taken; NULL when it has none. */
+dsd_app_recording_hold*
+shared(const dsd_file_object_t& object) {
+    const std::lock_guard<std::mutex> guard(g_holds_mutex);
+    dsd_app_recording_hold* const hold = listed(object);
+    if (hold == nullptr || !hold->locked) {
+        return nullptr;
+    }
+    hold->hands++;
+    return hold;
+}
+
+/* Takes one hand off @p hold. Whether it was the last one, after which it is nobody's to share. */
+bool
+let_go(dsd_app_recording_hold* hold) {
+    const std::lock_guard<std::mutex> guard(g_holds_mutex);
+    hold->hands--;
+    hold->locked = hold->locked && hold->hands != 0;
+    return hold->hands == 0;
+}
+
 /* Lists @p hold, unless there is one for its folder. */
 bool
 enter(dsd_app_recording_hold* hold) {
     const std::lock_guard<std::mutex> guard(g_holds_mutex);
-    for (const dsd_app_recording_hold* other = g_holds; other != nullptr; other = other->next) {
-        if (dsd_file_object_same(&other->object, &hold->object) == 1) {
-            return false;
-        }
+    if (listed(hold->object) != nullptr) {
+        return false;
     }
     hold->next = g_holds;
     g_holds = hold;
@@ -81,6 +122,9 @@ enter(dsd_app_recording_hold* hold) {
 struct GiveBack {
     void
     operator()(dsd_app_recording_hold* hold) const {
+        if (!let_go(hold)) {
+            return;
+        }
         dsd_file_lock_release(hold->lock);
         {
             const std::lock_guard<std::mutex> guard(g_holds_mutex);
@@ -135,9 +179,12 @@ passed_over(int error, const std::string& where) {
     return out;
 }
 
-/* Which folder is at @p path, no link to one: 0, or the errno. */
+/* Which folder is at @p path, no link to one: 0, or the errno. A path that is longer than a hold's is told first. */
 int
 folder_at(const std::string& path, dsd_file_object_t* out) {
+    if (path.size() >= DSD_APP_RECORDING_PATH_MAX) {
+        return ENAMETOOLONG;
+    }
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
     if (dsd_path_type_nofollow(path.c_str(), &type) != 1) {
         return errno;
@@ -148,8 +195,8 @@ folder_at(const std::string& path, dsd_file_object_t* out) {
     return dsd_path_object(path.c_str(), out) == 0 ? 0 : errno;
 }
 
-/* Whether @p path still leads to the folder @p object: somebody can move a folder and put another one in its place. 0 when
-   it does, ENOENT when it does not, another errno when that cannot be told. */
+/* Whether @p path still leads to the folder @p object: somebody can move a folder and put another one in its place. 0
+   when it does, ENOENT when it does not, another errno when that cannot be told. */
 int
 leads_to(const std::string& path, const dsd_file_object_t& object) {
     dsd_file_object_t now = {};
@@ -208,7 +255,8 @@ explore() {
     return kExplore;
 }
 
-/* @p bytes as text. False when they are no UTF-8 or begin with a mark that is dropped: others can give the same text. */
+/* @p bytes as text. False when they are no UTF-8 or begin with a mark that is dropped: others can give the same text.
+   */
 bool
 decoded(const std::string& bytes, Text* out) {
     *out = dsd_session::from_c_text(bytes);
@@ -311,10 +359,8 @@ write_marker(const dsd_app_recording_hold& hold, const Owner& owner, Put put, Ou
 /* Holds @p folder, which has to be @p expected unless that is NULL. Without a hold in @p out the answer says why. */
 Outcome
 take(const std::string& folder, const dsd_file_object_t* expected, std::uint64_t deadline_ns, Hold* out) {
-    if (folder.size() >= DSD_APP_RECORDING_PATH_MAX) {
-        return failed(ENAMETOOLONG, folder);
-    }
-    Hold hold(new dsd_app_recording_hold{folder, {}, nullptr, nullptr});
+    Hold hold(new dsd_app_recording_hold);
+    hold->path = folder;
     const int looked = folder_at(folder, &hold->object);
     if (looked != 0) {
         const bool gone = looked == ENOENT || looked == ENOTDIR || looked == ELOOP;
@@ -339,14 +385,38 @@ take(const std::string& folder, const dsd_file_object_t* expected, std::uint64_t
     if (status != DSD_FILE_LOCK_OK && status != DSD_FILE_LOCK_UNSUPPORTED) {
         return failed(error, path, DSD_APP_RECORDING_LOCK_BROKEN);
     }
-    *out = std::move(hold);
     const bool locked = status == DSD_FILE_LOCK_OK;
+    note_lock(hold.get(), locked && expected == nullptr); /* a new folder is not to be shared before it is finished */
+    *out = std::move(hold);
     return {locked ? DSD_APP_RECORDING_LOCKED : DSD_APP_RECORDING_UNLOCKED, locked ? 0 : error, folder, false};
 }
 
-/* A folder that is made for one start, and taken back at every way out before keep(), as far as it is certain that it is
-   that folder and that nobody else has it. Else it stays, and is nobody's: its number is passed over from then on. It
-   allocates nothing once the folder is there. */
+/* A hand on @p folder: on the hold that this program has already, else on one of its own. A session can take or give
+   back the folder in the middle of this, so what is busy is asked for once more. */
+Outcome
+share(const std::string& folder, Hold* out) {
+    Outcome outcome;
+    for (int tries = 0; tries < 2; ++tries) {
+        dsd_file_object_t object = {};
+        const int looked = folder_at(folder, &object);
+        if (looked != 0) {
+            return failed(looked, folder);
+        }
+        out->reset(shared(object));
+        if (*out) {
+            return {DSD_APP_RECORDING_LOCKED, 0, folder, false};
+        }
+        outcome = tries == 0 ? take(folder, nullptr, 0, out) : outcome;
+        if (outcome.answer != DSD_APP_RECORDING_BUSY) {
+            return outcome;
+        }
+    }
+    return outcome;
+}
+
+/* A folder that is made for one start, and taken back at every way out before keep(), as far as it is certain that it
+   is that folder and that nobody else has it. Else it stays, and is nobody's: its number is passed over from then on.
+   It allocates nothing once the folder is there. */
 class NewFolder {
   public:
     NewFolder(const std::string& folder, Hold* hold) : m_folder(folder), m_lock(lock_path(folder)), m_hold(hold) {}
@@ -393,8 +463,8 @@ class NewFolder {
                || (status == DSD_FILE_LOCK_FAILED && (errno == EIO || errno == ENOLCK));
     }
 
-    /* Windows removes no file that is open, so there the lock file goes right after it is given back, and stays if somebody
-       was faster. */
+    /* Windows removes no file that is open, so there the lock file goes right after it is given back, and stays if
+       somebody was faster. */
     void
     take_back() {
         dsd_file_lock* mine = nullptr;
@@ -540,6 +610,7 @@ make_folder(const std::string& root, const Owner& owner, Hold* hold) {
         }
         if (out.answer <= DSD_APP_RECORDING_UNLOCKED) {
             made.keep();
+            note_lock(hold->get(), out.answer == DSD_APP_RECORDING_LOCKED);
         }
         return out;
     }
@@ -562,20 +633,11 @@ search(const std::string& root, const Owner& owner, Hold* hold) {
     return find_folder(root, listing, owner, &out, hold) ? out : make_folder(root, owner, hold);
 }
 
-/* @p path without separators at its end, but for a root's own. */
-std::string
-without_end(const char* path) {
-    std::string out(path);
-    while (out.size() > 1 && std::strchr(kSeparators, out.back()) != nullptr) {
-        out.pop_back();
-    }
-    return out;
-}
-
-/* Does @p work, which gives an answer and maybe a hold, for a caller in C. */
+/* Does @p work, which gives an answer and maybe a hold, for a caller in C, who hears why there is none from the log if
+   @p logs is set. */
 template <typename Work>
 dsd_app_recording_answer
-answer_to(const Work& work, dsd_app_recording_hold** hold) {
+answer_to(const Work& work, dsd_app_recording_hold** hold, bool logs = true) {
     Outcome out = {DSD_APP_RECORDING_FAILED, ENOMEM, std::string(), false};
     {
         Hold got;
@@ -588,7 +650,7 @@ answer_to(const Work& work, dsd_app_recording_hold** hold) {
             *hold = got.release();
         }
     }
-    if (out.answer > DSD_APP_RECORDING_BUSY) {
+    if (logs && out.answer > DSD_APP_RECORDING_BUSY) {
         LOG_ERROR("Recording folder: %s cannot be used: %s\n", out.where.c_str(),
                   out.answer == DSD_APP_RECORDING_LINK ? "a link is in its place" : std::strerror(out.error));
     }
@@ -650,6 +712,24 @@ dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold)
             return dsd_library::take(dsd_library::without_end(folder), nullptr, 0, got);
         },
         hold);
+    if (answer == DSD_APP_RECORDING_UNLOCKED) {
+        dsd_app_recording_hold_release(hold);
+    }
+    return answer;
+}
+
+dsd_app_recording_answer
+dsd_app_recording_folder_share(const char* folder, dsd_app_recording_hold** hold) {
+    if (hold != nullptr) {
+        *hold = nullptr;
+    }
+    if (hold == nullptr || folder == nullptr || folder[0] == '\0') {
+        errno = EINVAL;
+        return DSD_APP_RECORDING_FAILED;
+    }
+    const dsd_app_recording_answer answer = dsd_library::answer_to(
+        [folder](dsd_library::Hold* got) { return dsd_library::share(dsd_library::without_end(folder), got); }, hold,
+        false);
     if (answer == DSD_APP_RECORDING_UNLOCKED) {
         dsd_app_recording_hold_release(hold);
     }

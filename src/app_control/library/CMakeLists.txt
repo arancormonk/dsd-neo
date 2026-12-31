@@ -1,5 +1,5 @@
-# The saved systems, scan lists, decryption profiles, settings and recording folders that the programs share, without Qt
-# and without the engine.
+# The saved systems, scan lists, decryption profiles, settings and recording folders that the programs share, without
+# Qt.
 add_library(dsd-neo_library STATIC)
 
 target_sources(
@@ -14,6 +14,7 @@ target_sources(
         library_references.cpp
         record_compare.cpp
         recording_folder.cpp
+        recording_tidy.cpp
         stored_json.cpp
         stored_profile.cpp
         stored_scan_list.cpp
@@ -26,7 +27,8 @@ target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(
     dsd-neo_library
     PUBLIC dsd-neo_session_plan
-    PRIVATE dsd-neo_core dsd-neo_platform dsd-neo_warnings
+    # dsd-neo_app_control has the rule of the recordings' storage limit. It never links this library back.
+    PRIVATE dsd-neo_app_control dsd-neo_core dsd-neo_platform dsd-neo_warnings
 )
 
 # A stored number that is infinite or too small to tell from zero is none: IEEE semantics even when the global fast-math

@@ -1708,6 +1708,18 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/recording_limit.h
   CXX
 )
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_recording_tidy
+  HEADERS_PUBLIC_APP_CONTROL_RECORDING_TIDY
+  dsd-neo/app_control/recording_tidy.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_recording_tidy_cxx
+  HEADERS_PUBLIC_APP_CONTROL_RECORDING_TIDY_CXX
+  dsd-neo/app_control/recording_tidy.h
+  CXX
+)
 # Issue #672: the config file reads and writes a frontend asks for.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_config_files
@@ -5488,6 +5500,9 @@ foreach(
         many
         attempts
         threads
+        shared
+        shared_new
+        shared_threads
         other_program
         given_back
         killed
@@ -5510,6 +5525,94 @@ foreach(
     )
     set_tests_properties(
         APP_CONTROL_RECORDING_FOLDER_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# The storage limit of the call recordings without the window, in one program and between two real ones. Compiles what
+# it goes through with the locks, the opening and the removal of files, the uploads and the clocks going through the test.
+add_executable(
+    dsd-neo_test_app_control_recording_tidy
+    ui/test_app_control_recording_tidy.cpp
+    ui/recording_folder_host.c
+    ui/recording_tidy_host.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_folder.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_tidy.cpp
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_recording_tidy
+    PRIVATE
+        dsd_dir_list_all=test_list_all
+        dsd_file_lock_take=test_lock_take
+        dsd_fopen_existing_regular_file=test_open
+        dsd_mkdir=test_mkdir
+        dsd_path_file_mark=test_path_mark
+        dsd_path_object=test_path_object
+        dsd_path_type_nofollow=test_path_type
+        dsd_rdio_upload_holds=test_upload_holds
+        dsd_realtime_mono_ns=test_mono_ns
+        dsd_remove_file=test_remove
+)
+target_include_directories(
+    dsd-neo_test_app_control_recording_tidy
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/library
+)
+target_link_libraries(
+    dsd-neo_test_app_control_recording_tidy
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_core
+        dsd-neo_runtime
+        dsd-neo_platform
+        dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        counted
+        copied
+        order
+        kept
+        kept_unseen
+        not_told
+        asked_again
+        uploads
+        unreadable
+        no_device
+        growing
+        huge_line
+        changed
+        folder_replaced
+        held_shortly
+        stale
+        refused
+        other_tidies
+        other_records
+        only_asked_for
+        session_ends
+        taken_meanwhile
+        published_meanwhile
+        killed
+        at_once
+        library_busy
+        no_locks
+        stop
+        links
+        root_gone
+        names
+        arguments
+        many
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME APP_CONTROL_RECORDING_TIDY_${_case_upper}
+        COMMAND dsd-neo_test_app_control_recording_tidy ${_case}
+    )
+    set_tests_properties(
+        APP_CONTROL_RECORDING_TIDY_${_case_upper}
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()
@@ -33929,6 +34032,55 @@ if(DSD_ENABLE_QT_UI)
     set_tests_properties(
         UI_QT_RECORDING_FOLDER
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    # The storage limit of programs without Qt (recording_tidy.h) against the window's recording store.
+    add_executable(
+        dsd-neo_test_ui_qt_recording_tidy
+        ui/test_ui_qt_recording_tidy.cpp
+        ui/recording_tidy_host.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_tidy.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_journal.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/recording_store.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_recording_tidy
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_recording_tidy
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Core
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_recording_tidy
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_HOOKS
+            dsd_realtime_mono_ns=test_mono_ns
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_recording_tidy
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(
+        NAME UI_QT_RECORDING_TIDY
+        COMMAND dsd-neo_test_ui_qt_recording_tidy
+    )
+    set_tests_properties(
+        UI_QT_RECORDING_TIDY
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300
     )
 
     # Issue #800: the map's tile cache (RFC 9111 private-cache rules, the disk LRU and the decoded-image bound) and its
