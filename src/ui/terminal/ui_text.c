@@ -10,6 +10,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/unicode.h>
 #include <stdint.h>
+#include <string.h>
 #include <wchar.h>
 
 /* The cut marker: U+2026 HORIZONTAL ELLIPSIS, or three periods. Arrays, so the choice can be read off the pointer
@@ -238,4 +239,35 @@ ui_text_fit(int unicode, const char* text, size_t len, int budget, const char** 
     }
     *marker = ui_text_marker(unicode);
     return cut;
+}
+
+size_t
+ui_text_row_take(int unicode, const char* text, int width) {
+    const size_t len = strlen(text);
+    const size_t fits = ui_text_cut(unicode, text, len, width);
+    if (fits == len || text[fits] == ' ') {
+        return fits;
+    }
+    size_t cut = fits;
+    while (cut > 0U && text[cut - 1U] != ' ') {
+        cut--;
+    }
+    return cut > 0U ? cut : fits;
+}
+
+int
+ui_text_rows(int unicode, const char* text, int width) {
+    int rows = 1;
+    const char* rest = text;
+    size_t take = ui_text_row_take(unicode, rest, width);
+    while (take > 0U && rest[take] != '\0') {
+        rest += take;
+        rest += strspn(rest, " ");
+        if (*rest == '\0') {
+            break;
+        }
+        rows++;
+        take = ui_text_row_take(unicode, rest, width);
+    }
+    return rows;
 }

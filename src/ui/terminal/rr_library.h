@@ -140,6 +140,25 @@ int rr_library_system_in_use(const RrLibrarySystem* s, const char* chan_in_use, 
  */
 void rr_library_display_name(const RrLibrarySystem* s, char* out, size_t out_sz);
 
+/*
+ * The parts of a row that the browser of files shared between programs is made of too (rr_shared_library.h).
+ */
+
+/** @brief The file name of @p path: what follows its last separator, which is '/' alone where '\\' can be in a name. */
+const char* rr_library_leaf(const char* path);
+
+/** @brief Which half of a system the generated file @p csv_path is, and its @p stem. @return -1 when it is none. */
+int rr_library_half_of(const char* csv_path, const dsd_rr_provenance* prov, int* is_chan, char* stem, size_t stem_sz);
+
+/** @brief Begin the row of @p stem with what the record of one of its files says; it has no half yet. */
+void rr_library_start_row(RrLibrarySystem* sys, const char* stem, const dsd_rr_provenance* prov);
+
+/** @brief Give @p sys the file @p csv_path as its channel map or talkgroup list, and what @p prov adds to it. */
+void rr_library_take_half(RrLibrarySystem* sys, const char* csv_path, const dsd_rr_provenance* prov, int is_chan);
+
+/** @brief The order of rr_library_sort(): below, above or 0. */
+int rr_library_order(const RrLibrarySystem* a, const RrLibrarySystem* b);
+
 /** @brief Column widths one render of the browser shares. */
 typedef struct {
     int name; /**< System-name column. */
@@ -163,6 +182,9 @@ typedef struct {
  * @param out        Receives the widths. Never NULL.
  */
 void rr_library_layout(const RrLibrary* lib, int avail_cols, RrLibraryLayout* out);
+
+/** @brief rr_library_layout() for rows whose longest name and site label have so many bytes; 0: none names a site. */
+void rr_library_layout_for(int longest_name, int longest_site, int avail_cols, RrLibraryLayout* out);
 
 /**
  * @brief Format one stored import as an aligned browser row.

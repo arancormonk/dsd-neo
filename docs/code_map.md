@@ -5551,8 +5551,9 @@ suite runs under this compiler.
       what names the file) and the band plan export. An append and a plain read take the mutex alone.
     - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
       asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_in_use()` asks
-      all leases, this program's own included, for one who holds that lock, and `dsd_managed_place_of()` says where a path
-      leads. `dsd_managed_share()` removes the half-written stores of a stopped program when no other one runs.
+      all leases, this program's own included (`dsd_managed_refused_by_own()` tells it from another program of that
+      name), for one who holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()`
+      removes the half-written stores of a stopped program when no other one runs.
     - A change of the imports has its temporary files in a folder of its own, `imports/.staging/<slot>-<random>/`
       (`dsd_managed_staging_dir()`), and nothing temporary lies anywhere else: imports can have any name, so a file is
       never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot, no other
@@ -10708,14 +10709,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     named to the user. That file is made ready (`keep.new`) before the first move, since the disk can be full later. A
     place behind a folder that became a link counts as one that nobody can tell. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out; a
     new one needs a row.
+  - What a commit put in is known by the marks of the staged files (`dsd_app_import_installed()`), which a rename keeps:
+    a look after the lock is given back could find somebody else's.
   - Whether something is still the file it was is told by its object, size and time (`dsd_file_mark_t`), never by
     reading it.
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is
     undone), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE[_CXX]`.
   `include/dsd-neo/app_control/import_list.h` and `src/app_control/import_list.c` list the imports of the programs that
-  share their files. **Nothing calls it yet.** An import is found by its record (`<dsd-neo/runtime/import_record.h>`),
-  in `imports` and in the real folders of `imports/bundles`, under the shared lock (without one where the file system has
-  none) and never on the thread that decodes.
+  share their files. The terminal's browser and picker call it when the files are shared. An import is found by its
+  record (`<dsd-neo/runtime/import_record.h>`), in `imports` and in the real folders of `imports/bundles`, under the
+  shared lock (without one where the file system has none) and never on the thread that decodes.
   - Four outcomes (`dsd_app_import_state`). The record is told by its own open, the file by one look: only ENOENT or
     ENOTDIR says that one is not there. A record without a known kind, one that cannot be opened, one beside a link, a
     folder or something that cannot be looked at, and one in a bundle that it does not name are UNREADABLE: shown, never
@@ -10734,6 +10737,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     read again before its import goes, since it can name a bundle; and an import that cannot be read takes a bundle along
     only when it lies in it.
   - Tests: `APP_CONTROL_IMPORT_LIST_*` (two real programs), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST[_CXX]`.
+  `include/dsd-neo/app_control/import_hold.h` and `src/app_control/import_hold.c` give the running session the files
+  that somebody picked: on its lease first, then compared with the marks they were seen with, and held until the command
+  that names them has its own hold. Not the same is CHANGED, and nothing may be sent. A look before the hold proves nothing.
+  Tests: `UI_SHARED_IMPORTS_USE_LATE_CHANGE`, `UI_SHARED_IMPORTS_PICKER_*`,
+  `HEADERS_PUBLIC_APP_CONTROL_IMPORT_HOLD[_CXX]`.
   `include/dsd-neo/app_control/import_naming.h` and `src/app_control/import_naming.c` find free names in `imports`: not
   a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out before.
   **Nothing calls it yet.** Numbers go to 9999, for a RadioReference pair one for both halves. A name is made fit for
@@ -11198,13 +11206,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `add()` of several records goes in with one save, each held to what one is. Its `Check` is asked whenever the
       change is worked out, on the rows it is worked out on, so it holds when they go in.
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
-      records and bundles. **Nothing calls it yet.** Order: all is worked out on the rows and the new stores are
-      written; the lock; each import, each list that was read and the leases are looked at, and the imports are added
-      to one change (`import_change.h`); the systems are put in place, then the scan lists;
-      `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for one import at a
-      time. Stopped or failed anywhere, no record names a file that is gone, and doing it again with what is there
-      then finishes it. The list of all imports is read before the lock, since `dsd_app_import_list_read()` takes it
-      itself: only for whose a bundle is, which no program changes.
+      records and bundles. The terminal calls it through `library_imports.cpp` when the files are shared. Order: all is
+      worked out on the rows and the new stores are written; the lock; each import, each list that was read and the
+      leases are looked at, and the imports are added to one change (`import_change.h`); the systems are put in place,
+      then the scan lists; `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for
+      one import at a time. Stopped or failed anywhere, no record names a file that is gone, and doing it again with
+      what is there then finishes it. The list of all imports is read before the lock, since
+      `dsd_app_import_list_read()` takes it itself: only for whose a bundle is, which no program changes.
     - Who names a file (`library_namings.cpp`): the fields (`files_of()`), and what a channel map or a target list in
       `imports` or `library` that a field names has in it, as `dsd_app_scan_csv_inspect()` reads it. A list elsewhere
       is not read; one that cannot be understood may name anything; one that is not there is noted, and one that came
@@ -11215,10 +11223,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
       ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
       A to Z. What nobody can place counts as naming the file.
-    - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` is compared. Anything else is `InUse`
-      with all who name the files. A profile, who names a file through a list, and who names an import that cannot be
-      read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only when its
-      record has a system id, or when there is no record any more: nobody knows then.
+    - A `FileUser` has the name of the very record that names the file, noted where the reference is found: a profile
+      can have no id, and two can have one (`APP_CONTROL_LIBRARY_REMOVED_NAMES`).
+    - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` but its name is compared. Anything else
+      is `InUse` with all who name the files. A profile, who names a file through a list, and who names an import that
+      cannot be read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only
+      when its record has a system id, or when there is no record any more: nobody knows then.
     - The checks of a removal hold against every program that takes the lock. What a hand does to links, folders,
       records or files in its moments is not excluded: a link that is turned, a second hard link of a record, a link
       to a folder inside a bundle, two records that name one bundle in two spellings. An agreement belongs to the
@@ -11231,6 +11241,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal: at most
       256, and none whose bundle is there, since who names a file in that would have to be asked. It takes the lock
       itself and needs no store.
+    - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
+      removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
+      with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
+      for this file and all that goes with it. Whose session uses a file comes from the removal's own refusal
+      (`dsd_managed_refused_by_own()`). What was not certainly undone is UNFINISHED, and so is a removal that worked and
+      left a file or a record at its place. The mark of the library that
+      named them is kept with the answer, and an agreement does not hold for another one. What was too busy is tried
+      once more before the user hears of it. It decides nothing else. A library that is not there is `NOT_READ`
+      too: who makes the folder does so before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`,
+      `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.
@@ -23196,6 +23216,38 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `rr_panel_tick()` looks for the result each frame and shows its sentence, says once after 3 s that the request is
     pending, and takes no second one meanwhile; it never deletes anything itself. Both are tested
     headless against a scratch directory (`UI_RR_LIBRARY`, `UI_CSV_PICKER`)
+  - The same with files that are shared between programs (`dsd_managed_current_mode() == DSD_MANAGED_SHARED`; everybody
+    else keeps the above, `NO_LOCKS` too): `rr_panel_open_library()` and `ui_csv_import_picker_open()` hand over to
+    `rr_shared_browse.c` (`rr_browse.h` has what both browsers use) and `csv_shared_picker.c`, over the model and the
+    sentences in `rr_shared_library.{h,c}`.
+    - They list what `dsd_app_import_list_read()` gives, without a limit: whichever program imported it, and what cannot
+      be read as "cannot be read". A list that cannot be read is an error with its sentence, never an empty list; the
+      picker shows it above its path row. Two files are one row when they end in " group.csv" and " chan.csv", have the
+      rest of the name in common and one system id. Rows that are the same as they are drawn, in the list or as a title,
+      get their place in the list, "#3 ", and their files' path below `imports` as far as there is room; the picker's do
+      too (`rr_shared_number_same()`, one sort). The browser shows files from RadioReference and all that cannot be read,
+      the picker those of its kind under the name in their record.
+    - Whatever looks at a file, waits for a lock or puts a file on the session's lease (also sending a command that
+      names one) is a job (`ui_job.{h,c}`): one at a time on its own thread, handed back by `ui_job_tick()` from
+      `ui_menu_tick()`. What the decoder said since the job's command went stays on the status line (`ui_job_sends()`,
+      `ui_job_was_answered()`). While one runs the menu takes no key, so the answer meets the screen it was asked on. A
+      job owns its data and reads no option, state or widget; the terminal's end waits for it and drops its answer.
+    - What was listed is what is meant: a used system and a picked file go through `dsd_app_import_hold()`. A picked
+      file, or a typed path, stays held until the caller's command has it, so the callback on the UI thread waits for
+      nobody, and a job of its own lets go of it after that; a refusal is said there and the callback gets none.
+    - A status sentence is made for two rows of the narrowest menu, which wraps by bytes: names are cut to bytes
+      (`rr_shared_short()`), and a refusal of more than 40 goes to the log (`ui_refusal_said()`). A wrapped title takes
+      no Enter until it was drawn whole beside an answer, after a resize again.
+    - Deleting: `dsd_app_library_removal_ask()`, the question with as many names as its rows take
+      (`rr_shared_question()`, `ui_chooser_wrap_title()`), `dsd_app_library_removal_go()`, whose answer can be the
+      question again. The decoder's thread has no part in it: the lease says what a session uses or has used, and
+      `DSD_APP_CMD_IMPORT_DELETE` stays for files that are not shared.
+    - There is no "Refresh from RadioReference" here yet: the one of `rr_wizard_core.c` would drop what only a record of
+      the desktop window has.
+    - Tests: `UI_SHARED_IMPORTS_*` (real choosers, library, leases and command queue, a second real program),
+      `UI_CHOOSER_NAVIGATION` (the wrapped question on a real screen, also a low one), `UI_MENU_CALLBACKS` (a refused
+      import). `tests/test_support/shared_imports_stub.c` stands
+      in for both in the tests of the others.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.

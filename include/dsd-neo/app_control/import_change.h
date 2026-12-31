@@ -132,6 +132,14 @@ dsd_app_import_outcome dsd_app_import_commit(dsd_app_import_change* change, dsd_
  * hard links. */
 dsd_app_import_outcome dsd_app_import_commit_locked(dsd_app_import_change* change, dsd_app_import_left* left);
 
+/**
+ * @brief What @p change put in at @p path, once its commit is DONE: the marks of the very file and record that were
+ * staged, which a rename keeps. So they stay true when somebody else has been there since.
+ * @param seen Receives them, without a bundle; zero-filled otherwise.
+ * @return 0; -1 when nothing was put in there.
+ */
+int dsd_app_import_installed(const dsd_app_import_change* change, const char* path, dsd_app_import_seen* seen);
+
 /** @brief End @p change (NULL is nothing) and remove what of it was not put in. */
 void dsd_app_import_change_free(dsd_app_import_change* change);
 

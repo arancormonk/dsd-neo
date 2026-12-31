@@ -30,6 +30,7 @@ struct Loaded;
 struct Naming {
     Store store = Store::Systems;
     Text uid;
+    std::string name; /**< FileUser::name */
     Text key;
     /** The list that has it; empty for the field itself. */
     std::string through;

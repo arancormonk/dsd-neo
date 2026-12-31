@@ -69,6 +69,7 @@ struct dsd_app_import_change {
     size_t count;
     size_t capacity;
     int broken;          /* an import could not be added, or a commit has failed or moved: it does nothing any more */
+    int done;            /* a commit has worked: what was staged is in place */
     int keeps;           /* the folder stays: something in it may be all there is of it */
     const char* trouble; /* the path at which the commit failed, and why: said once nothing is held any more */
     int error;
@@ -1077,6 +1078,7 @@ change_commit(dsd_app_import_change* change, int locked, dsd_app_import_left* le
         return DSD_APP_IMPORT_CHANGE_NOT_NOW;
     }
     const dsd_app_import_outcome outcome = change_try(change, locked, left);
+    change->done = outcome == DSD_APP_IMPORT_CHANGE_DONE;
     if (outcome == DSD_APP_IMPORT_CHANGE_FAILED) {
         change->broken = 1;
         LOG_ERROR("Imports: a change failed at %s: %s\n", change->trouble != NULL ? change->trouble : "its start",
@@ -1086,6 +1088,24 @@ change_commit(dsd_app_import_change* change, int locked, dsd_app_import_left* le
         change_discard(change);
     }
     return outcome;
+}
+
+int
+dsd_app_import_installed(const dsd_app_import_change* change, const char* path, dsd_app_import_seen* seen) {
+    char fitted[CHANGE_PATH_MAX];
+    DSD_MEMSET(seen, 0, sizeof *seen);
+    if (!change->done || !path_fits(path, 0, 0, fitted)) {
+        return -1;
+    }
+    for (size_t i = 0; i < change->count; i++) {
+        const import_entry* entry = &change->entries[i];
+        if (!entry->takes && strcmp(entry->path[PLACE_FILE], fitted) == 0) {
+            seen->file = entry->at[PLACE_FILE].staged;
+            seen->record = entry->at[PLACE_RECORD].staged;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 dsd_app_import_outcome

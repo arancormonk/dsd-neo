@@ -171,6 +171,7 @@ int removed_bundles();
 int removed_unreadable();
 int removed_changed();
 int removed_in_use();
+int removed_names();
 int removed_damaged();
 int removed_modes();
 int removed_left();

@@ -280,6 +280,14 @@ void ui_chooser_start_owned(const char* title, const char* const* items, int cou
 void* ui_chooser_take_context(void);
 
 /**
+ * @brief Let the title of the chooser that was just started take up to @p max_rows rows instead of being cut to one.
+ *
+ * For a question that names what it is about: all of it has to be read. Until all of it was drawn beside one of the
+ * answers, after a resize again, no answer is taken but Esc. Nothing when the start was answered at once.
+ */
+void ui_chooser_wrap_title(int max_rows);
+
+/**
  * @brief Close the chooser overlay.
  *
  * No callback runs; an owned chooser's context is disposed.
@@ -328,6 +336,8 @@ typedef struct {
 } UiPromptViewTestSnapshot;
 
 void ui_chooser_test_set_page_rows(int page_rows);
+/** @brief Test hook, for a test without a screen: all of the title was drawn. */
+void ui_chooser_test_drawn(void);
 /** @brief Test hook: the next chooser start cancels at once, as an empty list does (a failed hand-off). */
 void ui_chooser_test_fail_next_start(void);
 /** @brief Test hook: the next prompt open fails its buffer allocation (cancel delivered synchronously). */
@@ -336,6 +346,8 @@ UiChooserTestSnapshot ui_chooser_test_snapshot(void);
 /** @brief Test hook: the open chooser's item @p index as it was started with, or NULL when none is open or it is out
  *         of range. */
 const char* ui_chooser_test_item(int index);
+/** @brief Test hook: the open chooser's title, or NULL. */
+const char* ui_chooser_test_title(void);
 void ui_help_test_set_metrics(int line_count, int page_rows, int scroll);
 UiHelpTestSnapshot ui_help_test_snapshot(void);
 int ui_help_wrap_line_for_test(const char* text, int width, int index, char* out, size_t out_size);

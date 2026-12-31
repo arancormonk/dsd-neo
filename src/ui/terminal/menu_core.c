@@ -39,6 +39,7 @@
 #include "menu_prompts.h"
 #include "rr_panel.h"
 #include "scan_list_modal.h"
+#include "ui_job.h"
 #include "ui_keys.h"
 #include "ui_text.h"
 
@@ -201,14 +202,14 @@ ui_overlay_close_all(void) {
 }
 
 /* A prompt-only overlay has nothing under its modal: once no prompt, help, chooser, RadioReference panel or Scan lists
-   modal is open, it closes rather than leaving an empty frame on screen. */
+   modal is open and no job runs, it closes rather than leaving an empty frame on screen. */
 static void
 ui_menu_close_if_modal_done(void) {
     if (!g_modal_only || !g_overlay_open) {
         return;
     }
-    if (ui_prompt_active() || ui_help_active() || ui_chooser_active() || rr_panel_active()
-        || scan_list_modal_active()) {
+    if (ui_prompt_active() || ui_help_active() || ui_chooser_active() || rr_panel_active() || scan_list_modal_active()
+        || ui_job_active()) {
         return;
     }
     ui_overlay_close_all();
@@ -242,6 +243,9 @@ ui_menu_pop_emptied_frames(const UiCtx* ctx) {
 
 static int
 ui_menu_modal_handle_key(int ch) {
+    if (ui_job_active() && ch != KEY_RESIZE) {
+        return 1; /* what it comes to is about what is on the screen now */
+    }
     if (ui_prompt_active()) {
         return ui_prompt_handle_key(ch);
     }
@@ -495,6 +499,7 @@ ui_menu_follow_decoder_toast(const dsd_state* state) {
     (void)ui_text_sanitize(ui_text_unicode_output(), g_toast_seen.text, strlen(g_toast_seen.text), shown, sizeof shown);
     ui_statusf("%s", shown);
     ui_status_expire_by(state->ui_msg_expire);
+    ui_job_decoder_spoke();
 }
 
 void
@@ -557,6 +562,7 @@ enum {
 
 void
 ui_overlays_shutdown(void) {
+    ui_job_shutdown();
     ui_help_close();
     for (int pass = 0; pass < UI_OVERLAY_SHUTDOWN_PASSES && (ui_prompt_active() || ui_chooser_active()); pass++) {
         ui_prompt_close_all();
@@ -621,6 +627,7 @@ ui_menu_tick(const dsd_opts* opts, const dsd_state* state) {
     }
     /* First: what the ticks below say, the answer to a deletion for one, is about what the user is doing here. */
     ui_menu_follow_decoder_toast(state);
+    ui_job_tick();
     rr_panel_tick(opts, state);
     scan_list_modal_tick(opts, state);
     /* The RR panel's tick can end it, and the Scan lists modal's closes it with the session it was opened on: a

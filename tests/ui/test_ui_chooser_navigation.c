@@ -446,6 +446,86 @@ test_render_ascii(void) {
     assert(ui_chooser_max_item_width_for_test(cjk, 1) == 2); /* two '?' */
 }
 
+/* A question is read whole: its title takes the rows it needs, the answers follow below, and only what the rows it may
+   have do not hold is cut. */
+static void
+render_question(int rows, const char* title, int title_rows) {
+    static const char* const answers[] = {"No", "Yes"};
+    assert(resizeterm(rows, 30) == OK);
+    ui_chooser_start(title, answers, 2, ignore_done, NULL);
+    ui_chooser_wrap_title(title_rows);
+    ui_chooser_render();
+    assert(ui_chooser_active() == 1 && g_last_win != NULL);
+}
+
+static void
+test_render_question(void) {
+    render_question(16, "Delete Metro from disk? Used by: Kitchen, Car and 12 more.", 4);
+    assert(getmaxy(g_last_win) == 9);
+    expect_row(1, "Delete Metro from disk?");
+    expect_row(2, "Used by: Kitchen, Car");
+    expect_row(3, "and 12 more.");
+    expect_row(4, "");
+    expect_row(5, "No");
+    expect_row(6, "Yes");
+    assert(ui_chooser_test_snapshot().page_rows == 2);
+    ui_chooser_close();
+    render_question(16, "Delete Metro from disk? Used by: Kitchen, Car and 12 more.", 2);
+    expect_row(2, "Used by: Kitchen, Car...");
+    expect_row(4, "No");
+    ui_chooser_close();
+    /* A word longer than a row is cut into rows; one row is as before; the next chooser has one again. */
+    render_question(16, "abcdefghijklmnopqrstuvwxyz0123 45", 4);
+    expect_row(1, "abcdefghijklmnopqrstuvwx");
+    expect_row(2, "yz0123 45");
+    ui_chooser_close();
+    render_question(16, "Short", 4);
+    expect_row(1, "Short");
+    expect_row(3, "No");
+    ui_chooser_close();
+    /* A low screen: one answer is always to be seen, and none is taken while the question is not whole beside it. */
+    static const char question[] = "Delete Metro from disk? Used by: Kitchen, Car and 12 more.";
+    for (int rows = 8; rows <= 12; rows++) {
+        render_question(rows, question, 4);
+        const int high = getmaxy(g_last_win);
+        const int whole = high >= 8; /* the frame, three rows of it, the free one, an answer and the footer */
+        const int answer_row = whole ? 5 : high - 3;
+        expect_row(answer_row, "No");
+        assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_active() == !whole);
+        assert(!ui_chooser_active() || (ui_chooser_handle_key(27) == 1 && !ui_chooser_active()));
+    }
+    /* It fits one row, and only one of the answers has room below: the page range takes nothing of it. */
+    render_question(8, "Delete A? Used by: Bob.", 4);
+    assert(ui_chooser_test_snapshot().page_rows == 1);
+    expect_row(1, "Delete A? Used by: Bob.");
+    assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
+    /* A shorter one leaves room for the range, which says that there is another answer. */
+    render_question(8, "Short", 4);
+    expect_row(1, "Short (1-1/2)");
+    ui_chooser_close();
+    /* No answer before it was drawn, nor after a resize before it was drawn again. */
+    static const char* const answers[] = {"No", "Yes"};
+    ui_chooser_start("Delete A?", answers, 2, ignore_done, NULL);
+    ui_chooser_wrap_title(4);
+    assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_active());
+    ui_chooser_render();
+    assert(ui_chooser_handle_key(KEY_RESIZE) == 1);
+    assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_active());
+    ui_chooser_render();
+    assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
+    /* Room enough, but more rows than it was given: the end is not to be read, so there is no answer to it. */
+    render_question(16, question, 2);
+    assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_handle_key(KEY_RIGHT) == 1 && ui_chooser_active());
+    ui_chooser_close();
+    render_question(16, "Delete A?", 1); /* one row is no more than a chooser has anyway */
+    assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
+    ui_chooser_wrap_title(4); /* none is open */
+    static const char* const items[] = {"one", "two"};
+    render_on(12, "Delete Metro from disk? Used by: Kitchen.", items, 2);
+    expect_row(1, "Delete Metro from dis...");
+    ui_chooser_close();
+}
+
 static int
 use_utf8_locale(void) {
     static const char* const names[] = {"C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"};
@@ -509,6 +589,21 @@ test_render_utf8(void) {
     (void)dsd_test_unsetenv("DSD_FORCE_ASCII");
 }
 
+/* Rows are filled by cells: fourteen characters of two cells take a row of 24 and a second one. */
+static void
+test_render_question_utf8(void) {
+    char title[96];
+    kanji(title, sizeof title, 7);
+    render_question(16, title, 4);
+    char first[256];
+    char second[256];
+    win_row_text(g_last_win, 1, 2, first, sizeof first);
+    win_row_text(g_last_win, 2, 2, second, sizeof second);
+    assert(strlen(first) == 12U * strlen("<U+6F22>"));
+    assert(strcmp(second, "<U+6F22><U+5B57>") == 0);
+    ui_chooser_close();
+}
+
 static void
 test_render(void) {
     (void)dsd_test_unsetenv("DSD_FORCE_ASCII");
@@ -523,12 +618,14 @@ test_render(void) {
     g_real_windows = 1;
 
     if (have_utf8) {
+        test_render_question_utf8();
         test_render_utf8();
     } else {
         DSD_FPRINTF(stderr, "no UTF-8 locale installed; skipping the UTF-8 cases\n");
     }
     (void)setlocale(LC_CTYPE, "C");
     test_render_ascii();
+    test_render_question();
 
     g_real_windows = 0;
     endwin();
