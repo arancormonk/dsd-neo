@@ -410,6 +410,17 @@ dsd_tg_policy_learn_result dsd_tg_policy_learn_exact(dsd_state* state, const dsd
 int dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, const dsd_tg_policy_entry* entry,
                                         const char* metadata);
 
+/**
+ * @brief Whether the group file text @p now is @p before with nothing but learned aliases appended to it.
+ *
+ * @p before has to be the beginning of @p now, whole and byte for byte, and every line after it one that
+ * dsd_tg_policy_append_group_file_row() writes for an alias learned with a scope: an exact ID in mode `D` with nothing
+ * else of its policy changed. An alias learned without a scope looks like a radio the user named, and is none here.
+ *
+ * @return 1 when @p now has such rows and no other change, else 0, also for equal texts and an empty @p before.
+ */
+int dsd_tg_policy_group_text_grew(const char* before, size_t before_len, const char* now, size_t now_len);
+
 int dsd_tg_policy_should_preempt(const dsd_opts* opts, const dsd_state* state,
                                  const dsd_tg_policy_call_route* candidate_route,
                                  const dsd_tg_policy_decision* candidate, double now_mono_s);

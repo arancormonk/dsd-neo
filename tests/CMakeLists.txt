@@ -1992,6 +1992,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library.h
   CXX
 )
+# A backup that is added to it. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_backup_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_BACKUP_CXX
+  dsd-neo/app_control/library_backup.h
+  CXX
+)
 # What of it the terminal needs, in C.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_imports
@@ -5306,6 +5313,33 @@ add_test(
     COMMAND dsd-neo_test_app_control_stored_record
 )
 
+# What of a backup is here already, and what adding it comes to. Through the private headers.
+add_executable(
+    dsd-neo_test_app_control_backup
+    ui/test_app_control_backup_content.cpp
+    ui/test_app_control_backup_plan.cpp
+)
+target_include_directories(
+    dsd-neo_test_app_control_backup
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app_control/library
+        ${PROJECT_SOURCE_DIR}/src/app_control/session
+)
+target_link_libraries(
+    dsd-neo_test_app_control_backup
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_app_control
+        dsd-neo_engine
+        dsd-neo_core
+        dsd-neo_runtime
+        dsd-neo_platform
+        ${LIBS}
+        dsd-neo_test_support
+)
+add_test(NAME APP_CONTROL_BACKUP COMMAND dsd-neo_test_app_control_backup)
+set_tests_properties(APP_CONTROL_BACKUP PROPERTIES TIMEOUT 120)
+
 # The shared library between two real programs. Compiles the library's own files and import_change.c with their test
 # hooks, which stop, fail or delay each step of a save and of a removal, and managed_share.c, with the lock, a folder's
 # rights, reads and the clock taken through the test. What these sync is not synced: that is most of the time of the
@@ -8291,6 +8325,35 @@ if(DSD_ENABLE_QT_UI)
     )
     set_target_properties(dsd-neo_test_ui_qt_backup_apply PROPERTIES AUTOMOC ON)
     add_test(NAME UI_QT_BACKUP_APPLY COMMAND dsd-neo_test_ui_qt_backup_apply)
+
+    # A staged backup read for the shared library, before and after a phone's models have had it. Links the whole UI
+    # library, as above, and looks into the library by its private headers.
+    add_executable(
+        dsd-neo_test_ui_qt_backup_adding
+        ui/test_ui_qt_backup_adding.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_backup_adding
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_backup_adding
+        PRIVATE dsd-neo_ui_qt dsd-neo_library dsd-neo_crypto
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_backup_adding
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples"
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_backup_adding
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(NAME UI_QT_BACKUP_ADDING COMMAND dsd-neo_test_ui_qt_backup_adding)
 
     # A settings file Qt could not read whole is kept before Qt writes over it
     # (issue #828): AppPrefs' and call history's INI files, the scratch copy a
@@ -15043,6 +15106,7 @@ foreach(
     dsd-neo_test_ui_qt_backup_archive
     dsd-neo_test_ui_qt_backup_library
     dsd-neo_test_ui_qt_backup_apply
+    dsd-neo_test_ui_qt_backup_adding
     dsd-neo_test_ui_qt_backup_model
     dsd-neo_test_ui_qt_replay_store
     dsd-neo_test_ui_qt_settings_recovery

@@ -5,6 +5,9 @@ add_library(dsd-neo_library STATIC)
 target_sources(
     dsd-neo_library
     PRIVATE
+        backup_content.cpp
+        backup_plan.cpp
+        backup_reading.cpp
         library.cpp
         library_change.cpp
         library_commit.cpp

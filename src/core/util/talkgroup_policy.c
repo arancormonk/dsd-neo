@@ -2874,6 +2874,12 @@ tg_policy_entry_scoped(const dsd_tg_policy_entry* entry) {
            && entry->scope.valid && strcmp(entry->mode, "D") == 0;
 }
 
+/* Room for a row's line, and for the cells after its modelled columns. */
+enum { TG_POLICY_LINE_MAX = 640, TG_POLICY_EXTRA_MAX = 320 };
+
+/* Room for what an append writes of a name and of its metadata, without what a cell cannot hold. */
+enum { TG_POLICY_CLEAN_NAME_MAX = 128, TG_POLICY_CLEAN_META_MAX = 256 };
+
 static int
 tg_policy_write_group_file_header(FILE* wf, tg_policy_group_file_probe* probe, const char* clean_meta, int scoped) {
     if (!wf || !probe) {
@@ -2923,7 +2929,7 @@ typedef struct {
 
 static void
 tg_policy_row_sink_fold(tg_policy_row_sink* sink, const char* line, size_t len) {
-    char scratch[640];
+    char scratch[TG_POLICY_LINE_MAX];
     const size_t count = sink->hash_count < TG_POLICY_SINK_HASHES ? sink->hash_count : TG_POLICY_SINK_HASHES;
     for (size_t i = 0; i < count && len < sizeof scratch; i++) {
         // The importer's reading splits the line in place.
@@ -2932,27 +2938,50 @@ tg_policy_row_sink_fold(tg_policy_row_sink* sink, const char* line, size_t len) 
     }
 }
 
+/* The line of a row in @p line[@p line_sz]. How long it is; below 0 when it does not fit. */
 static int
-tg_policy_write_group_row(tg_policy_row_sink* sink, const dsd_tg_policy_entry* entry, const char* id_text,
-                          int use_policy, int use_extra, const char* clean_mode, const char* clean_name,
-                          const char* clean_extra) {
-    char line[640];
+tg_policy_group_row_text(char* line, size_t line_sz, const dsd_tg_policy_entry* entry, const char* id_text,
+                         int use_policy, int use_extra, const char* clean_mode, const char* clean_name,
+                         const char* clean_extra) {
     int n;
     if (use_policy) {
-        n = DSD_SNPRINTF(line, sizeof line, "%s,%s,%s,%d,%s,%s,%s,%s,%s\n", id_text, clean_mode, clean_name,
+        n = DSD_SNPRINTF(line, line_sz, "%s,%s,%s,%d,%s,%s,%s,%s,%s\n", id_text, clean_mode, clean_name,
                          entry->priority, tg_policy_bool_true_false(entry->preempt),
                          tg_policy_bool_on_off(entry->audio), tg_policy_bool_on_off(entry->record),
                          tg_policy_bool_on_off(entry->stream), clean_extra);
     } else if (use_extra) {
-        n = DSD_SNPRINTF(line, sizeof line, "%s,%s,%s,%s\n", id_text, clean_mode, clean_name, clean_extra);
+        n = DSD_SNPRINTF(line, line_sz, "%s,%s,%s,%s\n", id_text, clean_mode, clean_name, clean_extra);
     } else {
-        n = DSD_SNPRINTF(line, sizeof line, "%s,%s,%s\n", id_text, clean_mode, clean_name);
+        n = DSD_SNPRINTF(line, line_sz, "%s,%s,%s\n", id_text, clean_mode, clean_name);
     }
-    if (n < 0 || (size_t)n >= sizeof line || fputs(line, sink->wf) < 0) {
+    return n < 0 || (size_t)n >= line_sz ? -1 : n;
+}
+
+static int
+tg_policy_write_group_row(tg_policy_row_sink* sink, const dsd_tg_policy_entry* entry, const char* id_text,
+                          int use_policy, int use_extra, const char* clean_mode, const char* clean_name,
+                          const char* clean_extra) {
+    char line[TG_POLICY_LINE_MAX];
+    const int n = tg_policy_group_row_text(line, sizeof line, entry, id_text, use_policy, use_extra, clean_mode,
+                                           clean_name, clean_extra);
+    if (n < 0 || fputs(line, sink->wf) < 0) {
         return -1;
     }
     tg_policy_row_sink_fold(sink, line, (size_t)n);
     return 0;
+}
+
+/* The cells after the modelled columns of an appended row. */
+static void
+tg_policy_appended_extra(const dsd_tg_policy_entry* entry, const tg_policy_header_info* header, const char* clean_meta,
+                         char* extra, size_t extra_sz) {
+    char scope[DSD_TG_POLICY_SCOPE_TEXT_MAX];
+    const int scoped = tg_policy_entry_scoped(entry) && dsd_tg_policy_scope_format(&entry->scope, scope, sizeof scope);
+    // Alias metadata is not a category: under a header that models a tags column it goes one column further, past an
+    // empty tags field, where the importer does not read it. A scope cell follows the metadata cell (empty or not),
+    // past every column the header models; the importer finds it by its prefix.
+    DSD_SNPRINTF(extra, extra_sz, "%s%s%s%s", (header->tags_modelled && (clean_meta[0] != '\0' || scoped)) ? "," : "",
+                 clean_meta, scoped ? "," : "", scoped ? scope : "");
 }
 
 static int
@@ -2963,18 +2992,96 @@ tg_policy_write_group_file_entry(tg_policy_row_sink* sink, const dsd_tg_policy_e
         return -1;
     }
     char id_text[24];
-    char extra[320];
-    char scope[DSD_TG_POLICY_SCOPE_TEXT_MAX];
+    char extra[TG_POLICY_EXTRA_MAX];
     DSD_SNPRINTF(id_text, sizeof(id_text), "%u", entry->id_start);
-    const int scoped = tg_policy_entry_scoped(entry) && dsd_tg_policy_scope_format(&entry->scope, scope, sizeof scope);
-    // Alias metadata is not a category: under a header that models a tags column it goes one column further, past an
-    // empty tags field, where the importer does not read it. A scope cell follows the metadata cell (empty or not),
-    // past every column the header models; the importer finds it by its prefix.
-    DSD_SNPRINTF(extra, sizeof(extra), "%s%s%s%s",
-                 (probe->header.tags_modelled && (clean_meta[0] != '\0' || scoped)) ? "," : "", clean_meta,
-                 scoped ? "," : "", scoped ? scope : "");
+    tg_policy_appended_extra(entry, &probe->header, clean_meta, extra, sizeof extra);
     return tg_policy_write_group_row(sink, entry, id_text, probe->has_header && probe->header.policy, extra[0] != '\0',
                                      clean_mode, clean_name, extra);
+}
+
+/* The first @p len bytes of @p text, a line with its end, in @p line[TG_POLICY_LINE_MAX] with '\n' at its end. 0 when
+ * they do not fit or hold a NUL. */
+static int
+tg_policy_take_line(const char* text, size_t len, char* line) {
+    if (len == 0U || len >= TG_POLICY_LINE_MAX || memchr(text, '\0', len) != NULL) {
+        return 0;
+    }
+    DSD_MEMCPY(line, text, len);
+    line[len] = '\0';
+    if (len > 1U && line[len - 2U] == '\r') { // a text stream's on Windows
+        line[len - 2U] = '\n';
+        line[len - 1U] = '\0';
+    }
+    return 1;
+}
+
+/* Whether @p line is what dsd_tg_policy_append_group_file_row() writes below @p header for a learned alias with a
+ * scope: read into a row, that gives the very same line again. */
+static int
+tg_policy_is_learned_line(const char* line, const tg_policy_header_info* header) {
+    char copy[TG_POLICY_LINE_MAX];
+    char again[TG_POLICY_LINE_MAX];
+    char extra[TG_POLICY_EXTRA_MAX];
+    char* fields[16];
+    uint32_t id = 0U;
+    dsd_tg_policy_entry entry;
+    DSD_SNPRINTF(copy, sizeof copy, "%s", line);
+    copy[strcspn(copy, "\n")] = '\0';
+    char id_text[24];
+    char clean_name[TG_POLICY_CLEAN_NAME_MAX];
+    char clean_meta[TG_POLICY_CLEAN_META_MAX];
+    dsd_alias_scope earlier;
+    const size_t n = tg_policy_split_csv_preserve_empty(copy, fields, sizeof fields / sizeof fields[0]);
+    if (n < 5U || dsd_parse_uint32_strict(fields[0], 10, UINT32_MAX, &id) != 0 || id == 0U
+        || dsd_tg_policy_make_exact_entry(id, "D", fields[2], DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS, &entry) != 0
+        || dsd_tg_policy_scope_parse(fields[n - 1U], &entry.scope) != 1) {
+        return 0;
+    }
+    tg_policy_csv_sanitize_copy(clean_name, sizeof clean_name, entry.name);
+    tg_policy_csv_sanitize_copy(clean_meta, sizeof clean_meta, fields[n - 2U]);
+    tg_policy_appended_extra(&entry, header, clean_meta, extra, sizeof extra);
+    // The importer takes the first scope cell, also one that is none: the metadata must not look like one.
+    if (dsd_tg_policy_scope_parse(tg_policy_trim_inplace(fields[n - 2U]), &earlier) != 0) {
+        return 0;
+    }
+    DSD_SNPRINTF(id_text, sizeof id_text, "%u", entry.id_start);
+    return tg_policy_group_row_text(again, sizeof again, &entry, id_text, header->policy, 1, entry.mode, clean_name,
+                                    extra)
+               > 0
+           && strcmp(again, line) == 0;
+}
+
+int
+dsd_tg_policy_group_text_grew(const char* before, size_t before_len, const char* now, size_t now_len) {
+    char line[TG_POLICY_LINE_MAX];
+    if (before_len == 0U || now_len <= before_len || memcmp(before, now, before_len) != 0) {
+        return 0;
+    }
+    const char* first_end = (const char*)memchr(before, '\n', before_len);
+    const size_t header_len = first_end ? (size_t)(first_end - before) : before_len;
+    if (header_len >= sizeof line) {
+        return 0;
+    }
+    DSD_SNPRINTF(line, sizeof line, "%.*s", (int)header_len, before);
+    const tg_policy_header_info header = tg_policy_parse_header(line);
+    size_t at = before_len;
+    if (before[before_len - 1U] != '\n') { // the append ended the last line first
+        at += now[at] == '\r' ? 1U : 0U;
+        if (at >= now_len || now[at] != '\n') {
+            return 0;
+        }
+        at++;
+    }
+    const size_t rows_at = at;
+    while (at < now_len) {
+        const char* end = (const char*)memchr(now + at, '\n', now_len - at);
+        const size_t len = end ? (size_t)(end - (now + at)) + 1U : 0U;
+        if (!tg_policy_take_line(now + at, len, line) || !tg_policy_is_learned_line(line, &header)) {
+            return 0;
+        }
+        at += len;
+    }
+    return at > rows_at;
 }
 
 /* The cells after a rewritten row's modelled columns: its tags under a header with a tags column, then a scoped
@@ -3369,7 +3476,7 @@ static int
 tg_policy_append_row(FILE* wf, const tg_policy_append_lists* lists, const char* path, tg_policy_group_file_probe* probe,
                      const dsd_tg_policy_entry* entry, const char* clean_meta) {
     char clean_mode[16];
-    char clean_name[128];
+    char clean_name[TG_POLICY_CLEAN_NAME_MAX];
     tg_policy_csv_sanitize_copy(clean_mode, sizeof(clean_mode), entry->mode);
     tg_policy_csv_sanitize_copy(clean_name, sizeof(clean_name), entry->name);
     if (tg_policy_write_group_file_header(wf, probe, clean_meta, tg_policy_entry_scoped(entry)) != 0) {
@@ -3501,7 +3608,7 @@ tg_policy_append_locked(const char* path, dsd_state* state, const dsd_tg_policy_
 int
 dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, const dsd_tg_policy_entry* entry,
                                     const char* metadata) {
-    char clean_meta[256];
+    char clean_meta[TG_POLICY_CLEAN_META_MAX];
 
     if (!opts || !entry) {
         return 0;

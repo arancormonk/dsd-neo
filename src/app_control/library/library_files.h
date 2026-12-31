@@ -26,12 +26,19 @@ namespace dsd_library {
 /** @brief @p path without separators at its end, but for a root's own. */
 std::string without_end(const char* path);
 
+/** @brief @p path with its links resolved; empty when nothing is there. */
+std::string canonical(const std::string& path);
+
 /** @brief Makes the folder @p path, for this user alone, and those above it that are missing.
  * @return 0, or the errno of what failed. */
 int make_folders(const std::string& path);
 
 /** @brief Whether a rename that failed with @p error is worth another try: somebody has a file open. */
 bool passes(int error);
+
+/** @brief The files in the folder @p folder and in those in it, by their names from there with '/', in order. False,
+ * with errno, when that cannot be told, or when something there is no file and no folder. */
+bool list_files(const std::string& folder, std::vector<std::string>* names);
 
 /** What is at a name, by its size and time. */
 struct FileLook {
@@ -50,19 +57,25 @@ struct FileText {
     enum class State {
         Missing,
         Read,
-        /** It is there, or may be, and cannot be read, or is larger than any store. */
+        /** It is there, or may be, and cannot be read, or is too large. */
         Unreadable
     };
 
     State state = State::Unreadable;
+    /** Why it is not read: an errno, 0 for none. */
+    int error = 0;
     FileLook look;
     Json text;
     /** Tells one content from another; it guards against nobody. */
     std::uint64_t digest = 0;
 };
 
-/** @brief Reads the regular file at @p path, no link, whole; why it cannot be is in the log. */
-FileText read_file(const std::string& path);
+/** No store that can be read is larger (split_rows()). */
+constexpr std::int64_t kMostStoreBytes = std::int64_t{16} * 1024 * 1024;
+
+/** @brief Reads the regular file at @p path, no link, whole; why it cannot be is in the log. One with more than @p most
+ * bytes cannot be. */
+FileText read_file(const std::string& path, std::int64_t most = kMostStoreBytes);
 
 /** @brief read_file() for each of @p paths, in their order. */
 std::vector<FileText> read_files(const std::vector<std::string>& paths);
