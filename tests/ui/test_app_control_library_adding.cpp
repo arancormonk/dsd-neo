@@ -1065,6 +1065,7 @@ adding_refused() {
     plan = library.plan_add(*cut_off);
     CHECK(AddPlan::added(plan.files) == 0 && plan.cut_off_lists == std::vector<std::string>({"My targets.csv"}));
     CHECK(library.plan_add(*backup).cut_off_lists.empty());
+    (void)dsd_remove_tree(staged_folder("crossed").c_str());
 
     /* What is no backup that was checked. */
     const auto damaged = [](const char* part, const char* from, const char* to) {
