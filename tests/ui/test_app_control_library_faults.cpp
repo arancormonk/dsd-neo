@@ -16,6 +16,7 @@
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
+#include <functional>
 #include <new>
 #include <string>
 #include <vector>
@@ -553,6 +554,26 @@ memory() {
     return 0;
 #else
     return library_folder_not_checked("too little memory: operator new cannot be replaced here");
+#endif
+}
+
+bool
+can_be_short_of_memory() {
+    return REPLACES_NEW != 0;
+}
+
+bool
+short_of_memory(long nth, const std::function<void()>& work) {
+#if REPLACES_NEW
+    g_failed = false;
+    g_successful = nth;
+    work();
+    g_successful = -1;
+    return g_failed;
+#else
+    (void)nth;
+    work();
+    return false;
 #endif
 }
 

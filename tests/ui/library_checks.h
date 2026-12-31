@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "library_files.h"
+#include "second_process.h"
 #include "stored_record_checks.h"
 
 namespace library_checks {
@@ -59,6 +60,9 @@ std::string text_at(const std::string& path);
 bool is_there(const std::string& path);
 /** @brief How many files of the library folder have @p part in their name. */
 int files_named(const std::string& part);
+
+/** @brief The path of @p name beside the config folder. */
+std::string in_temporary(const std::string& name);
 
 /** @brief Makes the library with its mark. */
 void make_library();
@@ -121,7 +125,10 @@ class Peer {
     void* m_process;
 };
 
-/** @brief Runs the part @p name of the second process, given @p word, to its end. @return Its exit code. */
+/** @brief Starts the part @p name of the second process, given @p word. */
+dsd_test_process* start_part(const std::string& name, const std::string& word);
+
+/** @brief Runs it to its end. @return Its exit code. */
 int run_part(const std::string& name, const std::string& word);
 
 /** The answer of a part that was stopped on purpose. */
@@ -185,9 +192,41 @@ int removed_failures();
 int removed_uncertain();
 int removed_times();
 int names_handed();
+int start_first();
+int start_config_folder();
+int start_reasons();
+int start_maker_fails();
+int start_others_run();
+int start_stuck();
+int start_no_locks();
+int start_disk_full();
+int start_memory();
+int start_not_ours();
+int start_not_known();
+int start_restless();
+int start_moves();
+int start_busy();
+int start_waits();
+int start_deleted();
+int start_brought_back();
+int start_replaced_removed();
+int start_read_only();
+int start_reader();
+int start_in_c();
+int start_both_at_once();
+int start_stopped();
+int start_stopped_replacing();
+int start_killed();
+/** @brief Whether this program can run out of memory on purpose. */
+bool can_be_short_of_memory();
+/** @brief Runs @p work with all allocations from the one with the number @p nth on failing. @return Whether one did. */
+bool short_of_memory(long nth, const std::function<void()>& work);
 /** The parts of the second process that they need; -1 for none of them. */
 int faults_part(const std::string& name, const std::string& word);
 int removal_part(const std::string& name, const std::string& word);
+int start_part_of(const std::string& name, const std::string& word);
+/** @brief Gives back what a start keeps, and removes what one leaves. */
+void start_clean_up();
 /** @brief Does @p order in the other program (Peer::ask()) if it is one for these cases. */
 bool obey_reference(Library* library, const std::vector<std::string>& order, Status* answer);
 bool obey_removal(Library* library, const std::vector<std::string>& order, Status* answer);

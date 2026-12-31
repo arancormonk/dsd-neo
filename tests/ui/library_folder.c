@@ -47,6 +47,7 @@ int dsd_private_dir_there(const char* path);
 #undef dsd_sleep_ns
 ssize_t dsd_read(int fd, void* buf, size_t count);
 uint64_t dsd_realtime_mono_ns(void);
+void dsd_sleep_ns(uint64_t ns);
 
 static int g_failing_read;
 static uint64_t g_stopped_at; /* 0 while the clock goes */
@@ -55,6 +56,8 @@ static int g_sleeps;
 static int g_private_answer;
 static int g_broken_locks;
 static int g_waits;
+static uint64_t g_longest_wait; /* 0 for any */
+static uint64_t g_takeover_wait;
 static int g_resolved;
 static char g_failing_object[64];
 static char g_absent[64];
@@ -81,6 +84,16 @@ happens(void (**at)(void)) {
 }
 
 void
+library_folder_limit_waits(unsigned ms) {
+    g_longest_wait = UINT64_C(1000000) * ms;
+}
+
+uint64_t
+library_folder_takeover_wait_ns(void) {
+    return g_takeover_wait;
+}
+
+void
 library_folder_before_check(void (*then)(void)) {
     g_before_check = then;
 }
@@ -95,6 +108,75 @@ ends_in(const char* path, const char* end) {
     const size_t len = strlen(path);
     const size_t n = strlen(end);
     return n > 0U && len >= n && strcmp(path + len - n, end) == 0;
+}
+
+static void (*g_before_takeover_wait)(void);
+static uint64_t g_takeover_end;
+static char g_failing_look[64];
+static int g_looks_left;
+static int g_no_moves;
+
+void
+library_folder_before_takeover_wait(void (*then)(void)) {
+    g_before_takeover_wait = then;
+}
+
+int
+library_folder_one_end(void) {
+    return g_takeover_end != 0U && g_takeover_end == g_first_deadline;
+}
+
+void
+library_folder_fail_look(const char* end, int after) {
+    DSD_SNPRINTF(g_failing_look, sizeof g_failing_look, "%s", end);
+    g_looks_left = after;
+}
+
+static char g_answered_look[64];
+static int (*g_answer)(int nth);
+static int g_looks;
+
+void
+library_folder_answer_looks(const char* end, int (*answer)(int nth)) {
+    DSD_SNPRINTF(g_answered_look, sizeof g_answered_look, "%s", end);
+    g_answer = answer;
+    g_looks = 0;
+}
+
+/* What the look at @p path gives: 1 for what is there. */
+static int
+look_gives(const char* path) {
+    int gives = 1;
+    if (g_answer != NULL && ends_in(path, g_answered_look)) {
+        gives = g_answer(++g_looks);
+    } else if (ends_in(path, g_failing_look) && g_looks_left-- <= 0) {
+        g_looks_left = 0;
+        gives = -1;
+    }
+    errno = gives < 0 ? EACCES : errno;
+    return gives;
+}
+
+int
+test_path_exists(const char* path) {
+    const int gives = look_gives(path);
+    return gives == 1 ? dsd_path_exists_nofollow(path) : gives;
+}
+
+int
+test_path_type(const char* path, dsd_path_type* out_type) {
+    const int gives = look_gives(path);
+    return gives == 1 ? dsd_path_type_nofollow(path, out_type) : gives;
+}
+
+void
+library_folder_lie_about_moves(int on) {
+    g_no_moves = on;
+}
+
+int
+test_move_to_free(const char* from, const char* to, dsd_path_type type) {
+    return g_no_moves ? 0 : dsd_move_to_free(from, to, type);
 }
 
 int
@@ -182,10 +264,18 @@ test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock
     }
     if (g_broken_locks != 0) {
         *out = NULL;
-        errno = g_broken_locks == 1 ? ENOTSUP : g_broken_locks == 2 ? EIO : EACCES;
+        static const int k_errors[] = {0, ENOTSUP, EIO, EACCES, ENOSPC};
+        errno = k_errors[g_broken_locks];
         return g_broken_locks == 1 ? DSD_FILE_LOCK_UNSUPPORTED : DSD_FILE_LOCK_FAILED;
     }
-    const dsd_file_lock_status status = dsd_file_lock_take(path, shared, deadline_ns, out);
+    if (deadline_ns != 0U && ends_in(path, "library.takeover.lock")) {
+        g_takeover_wait = deadline_ns - test_mono_ns();
+        g_takeover_end = deadline_ns;
+        happens(&g_before_takeover_wait);
+    }
+    const uint64_t latest = dsd_realtime_mono_ns() + g_longest_wait;
+    const dsd_file_lock_status status =
+        dsd_file_lock_take(path, shared, g_longest_wait != 0U && deadline_ns > latest ? latest : deadline_ns, out);
     if (status == DSD_FILE_LOCK_OK && !shared && ends_in(path, "library.lock")) {
         g_alone = *out;
         g_alone_since = dsd_realtime_mono_ns();
@@ -217,6 +307,10 @@ test_mono_ns(void) {
 
 void
 test_sleep_ns(uint64_t ns) {
+    if (g_stopped_at == 0U) {
+        dsd_sleep_ns(ns);
+        return;
+    }
     g_slept += ns;
     g_sleeps++;
 }

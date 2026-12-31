@@ -24,6 +24,8 @@
  *     <config dir>/library.sessions/07/files its lease: the program's name, the files, an empty name; each ends in
  *                                            NUL, and a file is named below the config folder, with '/'
  *     <config dir>/library.sessions/07/3/    files made for one start of its (dsd_managed_session_dir())
+ *     <config dir>/library.sessions/new      and before, old-1: libraries on their way in or out, which nothing here
+ *                                            touches (<dsd-neo/app_control/library_start.h>)
  *     <config dir>/imports/.staging/07-Ab3dE9/
  *                                            what a change of the imports needs until it is through
  *                                            (dsd_managed_staging_dir()); no import has a name that begins with a dot

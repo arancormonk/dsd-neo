@@ -80,6 +80,22 @@ struct Change {
 /** Works a change out from the rows. Asked again when it turns out that they are not what is stored. */
 using Prepare = std::function<Change(const Loaded&)>;
 
+/** How many hex digits a mark has. */
+constexpr std::size_t kMarkDigits = 32;
+
+/** @brief Whether @p text is a mark: so many of 0-9 and a-f, and nothing else. */
+bool is_mark(const Json& text);
+
+/** @brief Whether @p stored are the records @p rows, by their ids. */
+bool same_ids(const StoredRows& stored, const std::vector<Row>& rows);
+
+/** @brief The name of @p store's file. */
+const char* name_of(Store store);
+
+/** @brief The library in the folder @p dir, wherever that is, as its files have it: a record without an id has none
+ * here. For who made that folder, or keeps others from it: no lock is taken, and nothing is written. */
+Loaded read_folder(const std::string& dir);
+
 /** @brief Reads everything again. @p loaded is replaced unless the answer is Busy; then without rows, if it is not Ok. */
 Status refresh(Loaded* loaded, std::uint64_t deadline_ns);
 

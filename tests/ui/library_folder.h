@@ -19,6 +19,12 @@ extern "C" {
 int test_path_canonical(const char* path, char* out, size_t out_size);
 int test_path_object(const char* path, dsd_file_object_t* out);
 
+/* What library_start.cpp and library_whole.cpp call for dsd_path_exists_nofollow(), dsd_path_type_nofollow() and
+   dsd_move_to_free(). */
+int test_path_exists(const char* path);
+int test_path_type(const char* path, dsd_path_type* out_type);
+int test_move_to_free(const char* from, const char* to, dsd_path_type type);
+
 /** Makes a temporary folder with a config folder in it, or, given one, goes on in that. */
 void library_folder_make(const char* prefix);
 void library_folder_in(const char* temporary);
@@ -44,8 +50,8 @@ void library_folder_await_slots(void);
 /** Says what is left out. @return CTest's code for that. */
 int library_folder_not_checked(const char* what);
 
-/** Has the lock between programs fail as on a file system without locks (1), where this user may not write (3) or
-    otherwise (2). */
+/** Has every lock between programs fail as on a file system without locks (1), where this user may not write (3), on a
+    full disk (4) or otherwise (2); 0 ends that. */
 void library_folder_break_locks(int how);
 /** Has the check of a private folder answer @p rc instead of what is true (dsd_private_dir()); 0 ends that. */
 void library_folder_private_answer(int rc);
@@ -54,6 +60,21 @@ void library_folder_private_answer(int rc);
 void library_folder_before_check(void (*then)(void));
 /** Has @p then happen once, right before the lock between the programs is asked for. */
 void library_folder_before_lock(void (*then)(void));
+/** Has nobody wait longer than @p ms for a lock, whatever is asked: for one that is not given back; 0 ends that. */
+void library_folder_limit_waits(unsigned ms);
+/** How long was to be waited for `library.takeover.lock` the last time that was asked for with a wait. */
+uint64_t library_folder_takeover_wait_ns(void);
+/** Whether that wait was to end when the first one for `library.lock` was (library_folder_forget_waits()). */
+int library_folder_one_end(void);
+/** Has @p then happen once, right before `library.takeover.lock` is asked for with a wait. */
+void library_folder_before_takeover_wait(void (*then)(void));
+/** Has nobody be able to tell what is at a path whose end is @p end, but for the first @p after looks; "" for none. */
+void library_folder_fail_look(const char* end, int after);
+/** Has @p answer say what the @p nth look from now on at a path whose end is @p end gives: 1 what is there, 0 nothing,
+    -1 that nobody can tell; NULL ends it. */
+void library_folder_answer_looks(const char* end, int (*answer)(int nth));
+/** Has a move of a folder do nothing and say that it is done. */
+void library_folder_lie_about_moves(int on);
 /** Has the @p nth read from now on fail, the first being 1; 0 for none. */
 void library_folder_fail_read(int nth);
 /** Has nobody be able to tell which file a path whose end is @p end leads to; "" for none. */
@@ -70,7 +91,7 @@ int library_folder_holds(void);
 void library_folder_forget_waits(void);
 /** Whether there was more than one wait for it since then, and all were to end at one time. */
 int library_folder_waited_once(void);
-/** Stops the clock of the code under test, which then moves by what is slept alone; 0 lets it go on. */
+/** Stops the clock of the code under test, which then moves by what is slept alone, without a wait; 0 lets it go on. */
 void library_folder_stop_clock(int on);
 /** How often was slept on the stopped clock, and how long in all. */
 int library_folder_sleeps(uint64_t* total_ns);
