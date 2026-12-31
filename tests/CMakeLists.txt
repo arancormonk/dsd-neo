@@ -15773,6 +15773,48 @@ add_test(
     COMMAND dsd-neo_test_app_control_crc_policy
 )
 
+# The terminal's RadioReference imports as saved systems, and a start of each beside "Use this system" on a real session.
+add_executable(
+    dsd-neo_test_app_control_terminal_systems
+    ui/test_app_control_terminal_systems.cpp
+    ui/library_folder.c
+)
+# The names that library_folder.c gives to what other tests take through it.
+target_compile_definitions(
+    dsd-neo_test_app_control_terminal_systems
+    PRIVATE
+        dsd_file_lock_take=test_lock_take
+        dsd_file_lock_release=test_lock_release
+        dsd_private_dir=test_private_dir
+        dsd_private_dir_there=test_private_dir_there
+        dsd_read=test_read
+        dsd_realtime_mono_ns=test_mono_ns
+        dsd_sleep_ns=test_sleep_ns
+)
+target_include_directories(
+    dsd-neo_test_app_control_terminal_systems
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app_control
+        ${PROJECT_SOURCE_DIR}/src/app_control/library
+        ${PROJECT_SOURCE_DIR}/src/app_control/session
+)
+target_link_libraries(
+    dsd-neo_test_app_control_terminal_systems
+    PRIVATE
+        dsd-neo_library
+        ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+        ${LIBS}
+        dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_TERMINAL_SYSTEMS
+    COMMAND dsd-neo_test_app_control_terminal_systems
+)
+set_tests_properties(
+    APP_CONTROL_TERMINAL_SYSTEMS
+    PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+)
+
 set(_DSD_BOOTSTRAP_FIXTURE_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/runtime_bootstrap_fixtures"
 )

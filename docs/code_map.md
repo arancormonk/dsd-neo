@@ -11334,6 +11334,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       the session gets it; without them (`not_told`) no session gets it. `dsd_app_library_pair_renew()` is the
       refresh's: each new text is written to a staging folder and has to load with a row before anything is put in.
       Tests: `UI_SHARED_WIZARD_*`, `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS[_CXX]`.
+    - `terminal_systems.cpp` (`terminal_systems.h`) makes a saved system of each RadioReference import of the terminal
+      that says how to receive its system: of a pair (`dsd_app_import_pairs()`) one, with the recipe's frequency, decode
+      flag and trunking (`dsd_rr_recipe_to_plan()`) and, for exactly one site id, the site. The receiver is that of
+      the config.ini at the default path. What stays a file is counted by why (`StaysFile`): an RTL-SDR named by its
+      number, a refused serial, a SoapySDR device, a config with an include that was left out, or a finished record
+      that `saved_row_error()` refuses. Automatic ppm and the
+      RadioReference account come apart, as fields of the settings, and are never logged. It takes the list it is given,
+      writes nothing and takes no lock, and nothing calls it yet. The test runs each system's start and the terminal's
+      "Use this system" on real options and compares every byte of `dsd_opts`: what may differ is named there
+      (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
+      `APP_CONTROL_TERMINAL_SYSTEMS`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

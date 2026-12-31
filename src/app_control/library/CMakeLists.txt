@@ -26,6 +26,7 @@ target_sources(
         stored_scan_list.cpp
         stored_settings.cpp
         stored_system.cpp
+        terminal_systems.cpp
 )
 
 target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)
