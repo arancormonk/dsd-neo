@@ -84,6 +84,7 @@ Item {
             recordings.reset();
             testContext.resetHostPlayback();
             testContext.setHostReading("recordingExportSupported", false);
+            testContext.setHostReading("showInFolderSupported", false);
             testContext.setPrefs("recordCalls", false);
             testContext.resetLocalDay();
         }
@@ -165,6 +166,130 @@ Item {
             item("callRecordingsFolder0").activate();
             var menu = item("callRecordingsFolderMenu");
             verify(menu.actions.every(function (action) { return action.enabled === false; }), "its row's actions wait for it");
+        }
+
+        // On a computer, which exports nothing: the file manager with an entry's folder, by the keyboard alone.
+        function test_show_in_folder_data() {
+            return [
+                {tag: "system", row: "callRecordingsFolder0", path: "/r/u1/newest.wav"},
+                {tag: "scan list", row: "callRecordingsFolder1", path: "/r/u2/newest.wav"},
+                {tag: "unfinished", row: "callRecordingsUnfinished", path: "/r/left/newest.wav"}
+            ];
+        }
+        function test_show_in_folder(data) {
+            testContext.setHostReading("recordingExportSupported", false);
+            testContext.setHostReading("showInFolderSupported", true);
+            fill();
+            recordings.unfinishedCount = 1;
+            screen().say("Export cancelled.", false);
+            var row = item(data.row);
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            var menu = item("callRecordingsFolderMenu");
+            verify(menu.visible);
+            var show = findChild(menu, "folderActionShow");
+            tryVerify(function () { return show !== null && show.visible; });
+            compare(show.text, "Show in folder");
+            compare(show.accessibleName, "Show in folder. Opens the folder of the newest recording.");
+            compare(menu.actions[0].key, "show", "before what deletes");
+            show.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(hostCallsNamed("showInFolder").length, 1);
+            compare(lastHostCall().path, data.path);
+            verify(!menu.visible);
+            compare(item("callRecordingsNotice").text, "", "the last result is not about this");
+            tryVerify(function () { return row.activeFocus; }, 5000, "the keyboard is not back on the row");
+        }
+
+        function test_no_show_in_folder_on_a_phone() {
+            fill();
+            recordings.unfinishedCount = 1;
+            for (var name of ["callRecordingsFolder0", "callRecordingsUnfinished"]) {
+                item(name).activate();
+                var menu = item("callRecordingsFolderMenu");
+                verify(menu.visible && menu.actions.every(function (action) { return action.key !== "show"; }));
+                menu.visible = false;
+            }
+        }
+
+        function test_show_in_folder_that_fails_data() {
+            return [
+                {tag: "told later", asked: 1, text: "The folder could not be opened."},
+                {tag: "none any more", none: true, asked: 0, text: "The folder could not be opened."},
+                {tag: "not read yet", none: true, unread: true, asked: 0, text: "Recordings are still loading. Try again in a moment."},
+                {tag: "storage away", away: true, asked: 0, text: "Storage for call recordings isn't available right now. Saved recordings are kept."}
+            ];
+        }
+        function test_show_in_folder_that_fails(data) {
+            testContext.setHostReading("showInFolderSupported", true);
+            fill();
+            item("callRecordingsFolder0").activate();
+            // What is known changes while the menu is open.
+            recordings.available = data.away !== true;
+            recordings.indexed = data.unread !== true;
+            recordings.setLoading(data.none === true);
+            var said = screen().announcements;
+            menuAction("folderActionShow");
+            compare(hostCallsNamed("showInFolder").length, data.asked);
+            if (data.asked > 0)
+                testContext.failShowInFolder();
+            compare(item("callRecordingsNotice").text, data.text);
+            compare(item("callRecordingsNotice").Accessible.role, Accessible.AlertMessage);
+            compare(screen().announcements, said + 1);
+            compare(screen().announced, data.text);
+        }
+
+        // The screen says already that the storage is away.
+        function test_no_show_in_folder_of_unfinished_while_the_storage_is_away() {
+            testContext.setHostReading("showInFolderSupported", true);
+            fill();
+            recordings.unfinishedCount = 1;
+            for (var there of [false, true]) {
+                recordings.available = there;
+                item("callRecordingsUnfinished").activate();
+                var menu = item("callRecordingsFolderMenu");
+                compare(menu.actions[0].key, "show");
+                compare(menu.actions[0].enabled, there);
+                menu.visible = false;
+            }
+        }
+
+        // The notice is above a list that is scrolled to its end: it comes into view, and the keyboard stays.
+        function test_a_problem_is_brought_into_view() {
+            testContext.setHostReading("showInFolderSupported", true);
+            var many = [];
+            for (var i = 0; i < 30; i++)
+                many.push(Object.assign({}, county, {uid: "m" + i, name: "System " + i}));
+            recordings.folders = many;
+            recordings.recordingCount = 30;
+            var row = item("callRecordingsFolder29");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            var scroll = item("callRecordingsScroll");
+            tryVerify(function () { return scroll.contentHeight > 1.5 * scroll.height; }, 5000, "the list is too short");
+            keyClick(Qt.Key_Return);
+            menuAction("folderActionShow");
+            tryVerify(function () { return row.activeFocus; });
+            scroll.contentY = scroll.contentHeight - scroll.height;
+            verify(scroll.contentY > 200);
+            testContext.failShowInFolder();
+            var notice = item("callRecordingsNotice");
+            tryVerify(function () {
+                var top = notice.mapToItem(scroll, 0, 0).y;
+                return notice.visible && top >= 0 && top + notice.height <= scroll.height;
+            }, 5000, "the problem is out of view");
+            verify(row.activeFocus, "the keyboard left the row");
+        }
+
+        // An answer that comes when the user has left says nothing then or at the next visit.
+        function test_a_failure_after_leaving_is_not_said() {
+            testContext.setHostReading("showInFolderSupported", true);
+            fill();
+            item("callRecordingsFolder0").activate();
+            menuAction("folderActionShow");
+            screen().visible = false;
+            testContext.failShowInFolder();
+            screen().visible = true;
+            compare(item("callRecordingsNotice").text, "");
         }
 
         function test_export_folder() {

@@ -13,6 +13,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QString>
 #include <QStringList>
 #include <QtGlobal>
 #include <atomic>
@@ -24,6 +25,7 @@
 #include "decoder_host.h"
 #include "engine_run.h"
 
+class QDBusMessage;
 class QThread;
 
 namespace dsd_gui {
@@ -93,6 +95,10 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     /** @brief The app is closing: start nothing more. A session that runs is left to stop(). */
     void refuseStarts();
 
+    /** @brief While the programs of the user share their files. */
+    bool showInFolderSupported() const override;
+    void showInFolder(const QString& path) override;
+
     void cancelRecordingTransfer() override;
     void abortDocumentTransfers() override;
 
@@ -106,6 +112,17 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
                                 const RecordingSelectionToken& token, int policy,
                                 const QList<qint64>& fileIds) override;
 
+    /* What the system is asked; a test answers in its place. */
+    virtual bool openFolder(const QString& folder);
+    /* False where nothing can pick @p file out. One that was asked and then did not calls notPickedOut(). */
+    virtual bool pickOutFile(const QString& file, quint64 request);
+    virtual bool startProgram(const QString& program, const QStringList& arguments);
+    void notPickedOut(const QString& path, quint64 request);
+    bool revealOnMac(const QString& path);
+#ifdef DSD_NEO_GUI_DBUS
+    static QDBusMessage pickOutMessage(const QString& file);
+#endif
+
   private:
     /* A change the UI is still to hear of. */
     struct Change {
@@ -113,6 +130,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
         RunStatus run;
     };
 
+    void openFolderOf(const QString& path);
     void readySave();
     void endSave(int result, const QStringList& missing, qint64 size);
     void endSession(bool abandonUploads);
@@ -130,6 +148,8 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     std::vector<Change> m_changes; // in order; the first is being told while m_telling
     bool m_telling = false;
     bool m_closing = false;
+
+    quint64 m_showRequest = 0; // of the last showInFolder()
 
     std::atomic<bool> m_saveStop{false}; // read by the save, which is over before this object goes
     bool m_saveCancelled = false;        // the user asked for that stop

@@ -120,6 +120,7 @@ class DecoderHost : public QObject {
     Q_PROPERTY(bool playbackCanNext READ playbackCanNext NOTIFY playbackChanged)
     Q_PROPERTY(QString playbackHoldPath READ playbackHoldPath NOTIFY playbackChanged)
     Q_PROPERTY(bool recordingExportSupported READ recordingExportSupported CONSTANT)
+    Q_PROPERTY(bool showInFolderSupported READ showInFolderSupported CONSTANT)
     Q_PROPERTY(bool recordingTransferActive READ recordingTransferActive NOTIFY recordingTransferChanged)
     Q_PROPERTY(qint64 recordingTransferBytes READ recordingTransferBytes NOTIFY recordingTransferChanged)
     Q_PROPERTY(qint64 recordingTransferTotalBytes READ recordingTransferTotalBytes NOTIFY recordingTransferChanged)
@@ -813,6 +814,24 @@ class DecoderHost : public QObject {
      * @return Whether the save began; recordingTransferFinished() follows either way.
      */
     Q_INVOKABLE bool saveRecording(const QVariantMap& selection, const QString& reference);
+
+    /** @brief Whether the window offers showInFolder(): on a computer, which has a file manager and exports nothing. */
+    virtual bool
+    showInFolderSupported() const {
+        return false;
+    }
+
+    /**
+     * @brief Have the system's file manager come up with the folder of the file @p path, and with the file picked out
+     * where the system can do that. showInFolderFailed() follows, at once or later, when the folder is not there or the
+     * system says that nothing was started. A program that starts and then shows nothing is not noticed.
+     *
+     * The file is looked at on the calling thread, as for a play: storage that does not answer holds the window up.
+     */
+    Q_INVOKABLE virtual void
+    showInFolder(const QString& path) {
+        (void)path;
+    }
 
     /** @brief Stop the running export or save; it finishes as TransferCancelled. Hosts that run one override it. */
     Q_INVOKABLE virtual void
@@ -1680,6 +1699,8 @@ class DecoderHost : public QObject {
     void playbackChanged();
     void playbackPositionChanged();
     void recordingTransferChanged();
+    /** @brief The folder of the last showInFolder() could not be opened. */
+    void showInFolderFailed();
     /** @brief The export or save of @p selection ended (a RecordingTransferResult); @p missing files were gone. */
     void recordingTransferFinished(int selection, int result, int missing);
     /** @brief The save of I/Q capture @p selection ended (a RecordingTransferResult), issue #940. */

@@ -15,6 +15,7 @@ target_sources(
     PRIVATE
         console_capture.cpp
         decoder_host_desktop.cpp
+        decoder_host_folders.cpp
         engine_run.cpp
         launch_word.cpp
         notice_folder.cpp
@@ -31,6 +32,15 @@ target_include_directories(
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
+# To have the file manager pick a recording out (decoder_host_folders.cpp); a Qt without the module opens the folder. Qt's own
+# plugins load it already, so no package gets a new library.
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 ${DSD_QT_UI_MINIMUM} QUIET OPTIONAL_COMPONENTS DBus)
+    if(TARGET Qt6::DBus)
+        target_link_libraries(dsd-neo_gui PUBLIC Qt6::DBus)
+        target_compile_definitions(dsd-neo_gui PUBLIC DSD_NEO_GUI_DBUS)
+    endif()
+endif()
 target_link_libraries(
     dsd-neo_gui
     PUBLIC dsd-neo_ui_qt Qt6::Network

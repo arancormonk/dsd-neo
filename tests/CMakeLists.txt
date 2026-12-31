@@ -37747,6 +37747,19 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_executable(
+        dsd-neo_test_gui_show_in_folder
+        gui/test_gui_show_in_folder.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_gui_show_in_folder
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_show_in_folder
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_SHOW_IN_FOLDER COMMAND dsd-neo_test_gui_show_in_folder)
     # Who has a session's recording folder, at each way out of a start and until the session's thread has ended.
     add_executable(
         dsd-neo_test_gui_recording_hold

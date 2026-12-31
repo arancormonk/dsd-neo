@@ -4007,6 +4007,24 @@ RecordingStore::folders() const {
     return m_summary.folders;
 }
 
+QString
+RecordingStore::newestRecordingPath(const QString& uid, bool unfinished) const {
+    const ReaderLock lock(*this);
+    const Entry* newest = nullptr;
+    for (const Entry& entry : m_entries) {
+        const bool newer = newest == nullptr || entry.start > newest->start
+                           || (entry.start == newest->start && entry.order > newest->order);
+        if (!newer || entry.unreadable || entry.unfinished != unfinished) {
+            continue;
+        }
+        const auto folder = m_folders.constFind(entry.folder);
+        if ((unfinished || (folder != m_folders.cend() && folder->uid == uid)) && entryAvailableLocked(entry)) {
+            newest = &entry;
+        }
+    }
+    return newest != nullptr ? newest->path : QString();
+}
+
 qint64
 RecordingStore::freeBytes() const {
     return m_summary.freeBytes;
