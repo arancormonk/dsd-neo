@@ -11393,14 +11393,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         of the kind of its field (`record_by_field()`), as a file without a record is here. `rrRecipe` of an index row
         is an object with `protocol` (`dsd_rr_protocol_token()`), `tuneHz`, `trunking`, `scanList`, `simulcast`, `esk`,
         `systemName` and `siteLabel`. A file whose sites or `rrKind` the phone would not refresh is the user's own. A
-        channel map or a target list that names another import of the backup by a relative path (`names_in()`) makes the
-        whole backup `NamesLost`: it can only take the place of everything. One that is damaged, or names what is not in
-        the backup, comes in as it is, and is the user's own.
+        channel map or a target list that is damaged, or names what is not in the backup, another import of it by a
+        relative path, or a file of it by one with `..` (`names_in()`), comes in as it is, and is the user's own. Of the
+        last two kinds the user is told (`AddPlan::cut_off_lists`), also when an equal one here is used for a record
+        that comes in: it may not find that file any more. The file that a scan list with entries has in
+        `targetsCsvPath` comes in too.
       - Each file that comes in and is not RadioReference's gets a bundle of its own with a new id, with companions or
-        without: no name in a list here leads there, and none in it to a file here. A companion is known by its path
-        from the folder of its import, never by the id of the bundle, so no text is rewritten. RadioReference's files go
-        right into `imports`, where the terminal looks for them, one half of a pair under a name of which the other is
-        free too.
+        without: no name in a list here leads there, and none in it to a file here, unless it is cut off. A
+        companion is known by its path from the folder of its import, never by the id of the bundle, so no text is
+        rewritten. RadioReference's files go right into `imports`, where the terminal looks for them, one half of a pair
+        under a name of which the other is free too.
       - `library_adding.cpp` is one `commit()` after a `load()`, which saves the ids that records here lack: what is
         here is read and compared, the files are named and staged and the stores written, and what can be synced is
         (`dsd_app_import_prepare()`); with the lock, each import that was found to be the backup's is looked at again

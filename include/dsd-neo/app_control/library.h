@@ -72,10 +72,6 @@ enum class Status {
     ProfileMismatch,
     /** There are kMostPins pins. */
     Full,
-    /** A channel map or a target list of the backup names a file of another import that is in the backup by its place
-        there, and would name nothing here, or something else: the backup cannot be added, only put in the place of
-        everything. Not said of a list that is damaged or names what is not in the backup: that comes in as it is. */
-    NamesLost,
     /** The program did not call dsd_managed_share(). */
     NotShared,
     /** There is no library folder. */

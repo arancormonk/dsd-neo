@@ -276,6 +276,11 @@ Planner::find_imports() {
                    [](const ImportSource& source) {
                        return source.from == ImportSource::From::Backup ? Fate::Added : Fate::Here;
                    });
+    for (std::size_t i = 0; i < m_out.imports.size(); ++i) {
+        if (m_backup.imports[i].cut_off && m_out.imports[i].from != ImportSource::From::Nowhere) {
+            m_out.told.cut_off_lists.push_back(m_backup.imports[i].name);
+        }
+    }
 }
 
 /* Puts the ids that records have here into the references of a record. */
@@ -312,11 +317,6 @@ class Translator {
 
 Adding
 work_out(const Holding& backup, const Holding& here) {
-    if (backup.names_lost) {
-        Adding out;
-        out.told.status = Status::NamesLost;
-        return out;
-    }
     return Planner(backup, here).run();
 }
 

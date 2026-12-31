@@ -1045,17 +1045,24 @@ adding_refused() {
     CHECK(library.plan_add(*backup).status == Status::CannotRead);
     CHECK(library.add_all(*backup, plan).status == Status::CannotRead);
 
-    /* A list names a file of another bundle: nothing of it comes in. */
+    /* A list that names a file of another bundle comes in as it is, with that file as the import that it is, and the
+       user is told its name. */
     put_stores("", "", "");
     empty_library();
     Parts crossed = whole_backup();
     change(&crossed["files/imports/bundles/b1/targets.csv"], "r1/0.csv", "../b2/r2/0.csv");
-    const std::shared_ptr<const Backup> lost = stage(crossed);
-    plan = library.plan_add(*lost);
-    CHECK(plan.status == Status::NamesLost && plan.is_empty());
-    plan = AddPlan();
-    plan.mark = kMark;
-    CHECK(library.add_all(*lost, plan).status == Status::NamesLost && count_imports() == 0);
+    const std::shared_ptr<const Backup> cut_off = stage(crossed, "crossed");
+    plan = library.plan_add(*cut_off);
+    CHECK(plan.status == Status::Ok && plan.cut_off_lists == std::vector<std::string>({"My targets.csv"}));
+    CHECK(library.add_all(*cut_off, plan).plan.cut_off_lists == plan.cut_off_lists && count_imports() == kImports);
+    CHECK(text_at(called("My targets.csv")) == crossed["files/imports/bundles/b1/targets.csv"]);
+    plan = library.plan_add(*cut_off);
+    CHECK(plan.is_empty() && plan.cut_off_lists.empty()); /* told once */
+    /* The one that is here is used for a scan list that comes in: that may not find the file either. */
+    CHECK(library.remove(Store::ScanLists, Row(*library.find(Store::ScanLists, u"l"))).status == Status::Ok);
+    plan = library.plan_add(*cut_off);
+    CHECK(AddPlan::added(plan.files) == 0 && plan.cut_off_lists == std::vector<std::string>({"My targets.csv"}));
+    CHECK(library.plan_add(*backup).cut_off_lists.empty());
 
     /* What is no backup that was checked. */
     const auto damaged = [](const char* part, const char* from, const char* to) {
@@ -1071,6 +1078,14 @@ adding_refused() {
     CHECK(damaged("stores/imported_files.json", "'type':'keysDec'", "'type':'newer'"));
     const std::shared_ptr<const Backup> empty = stage({{"stores/scan_lists.json", "[]"}});
     CHECK(empty != nullptr);
+    /* What only a field names that does not count now, for its list has entries, is not left behind without a word. */
+    put_stores("", "", "");
+    empty_library();
+    Parts unused = whole_backup();
+    unused["files/imports/unused.csv"] = kTargets;
+    change(&unused["stores/scan_lists.json"], "'name':'m',", "'name':'m','targetsCsvPath':'/r/imports/unused.csv',");
+    CHECK(add_now(&library, *stage(unused)).status == Status::Ok && count_imports() == kImports + 1);
+    CHECK(text_at(called("unused.csv")) == kTargets);
     /* A file of RadioReference's with a bundle, or a channel map with too many sites, is the user's own here. */
     put_stores("", "", "");
     Parts parts = whole_backup();

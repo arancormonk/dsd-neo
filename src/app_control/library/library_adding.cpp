@@ -108,8 +108,8 @@ worked_out(const Library& library, const Loaded& now, const std::shared_ptr<Work
     if (status == Status::Ok) {
         work->adding = work_out(work->backup, work->ours.holding());
         work->adding.told.mark = now.mark;
-        if (work->agreed == nullptr || work->adding.told.status != Status::Ok) {
-            return only(work->adding.told.status);
+        if (work->agreed == nullptr) {
+            return only(Status::Ok);
         }
         if (!same_plan(*work->agreed, work->adding.told)) {
             return only(Status::Clash);

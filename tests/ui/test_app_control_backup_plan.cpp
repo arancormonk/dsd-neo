@@ -341,14 +341,15 @@ read(const std::string& index, const std::vector<std::pair<std::string, std::str
     return out;
 }
 
-/* A list that names a file of its own bundle, or one by its whole path, can be somewhere else, and so can one that is
-   damaged or names nothing in the backup. One that names another import cannot. */
+/* A list that names a file of its own bundle by a way down, or one by its whole path, finds it wherever it is. One that
+   names another import by its place may not, nor one whose way leads up, and the user is told of it; not of one that is
+   damaged or names nothing in the backup. */
 void
 names() {
     const std::string index = "[{'path':'/r/imports/bundles/a/t.csv','name':'t.csv','type':'trunkTargets','bundleRoot':"
                               "'/r/imports/bundles/a'},{'path':'/r/imports/bundles/b/k.csv','name':'k.csv','type':"
                               "'keysHex','bundleRoot':'/r/imports/bundles/b'}]";
-    const auto status = [&index](const std::string& targets_name, const std::string& map_names) {
+    const auto is_cut_off = [&index](const std::string& targets_name, const std::string& map_names) {
         const auto backup = read(
             index,
             {{"bundles/a/t.csv", "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\na,p25-trunk,851012500,"
@@ -358,16 +359,17 @@ names() {
              {"bundles/b/k.csv", "keys"}});
         const Side here;
         const Adding adding = dsd_library::work_out(backup->holding, here.holding);
-        CHECK(adding.told.status == Status::Ok || adding.told.files.empty());
-        return adding.told.status;
+        CHECK(adding.told.status == Status::Ok && AddPlan::added(adding.told.files) == 2);
+        CHECK(adding.told.cut_off_lists.empty() || adding.told.cut_off_lists == std::vector<std::string>({"t.csv"}));
+        return !adding.told.cut_off_lists.empty();
     };
-    CHECK(status("r/0.csv", "1.csv") == Status::Ok && status("r/../r/0.csv", "../r/1.csv") == Status::Ok);
-    CHECK(status("r/0.csv", "/somewhere/keys.csv") == Status::Ok);
-    CHECK(status("r/0.csv", "../../b/k.csv") == Status::NamesLost);
-    CHECK(status("../b/k.csv", "1.csv") == Status::NamesLost);
-    CHECK(status("r/0.csv", "gone.csv") == Status::Ok);
-    CHECK(status("gone.csv", "1.csv") == Status::Ok);
-    CHECK(status("r/0.csv\nno list", "1.csv") == Status::Ok); /* damaged */
+    CHECK(is_cut_off("r/0.csv", "../../b/k.csv") && is_cut_off("../b/k.csv", "1.csv"));
+    CHECK(is_cut_off("../a/r/0.csv", "1.csv") && is_cut_off("r/0.csv", "../../a/r/1.csv"));
+    for (const auto& names : {std::make_pair("r/0.csv", "1.csv"), std::make_pair("./r/0.csv", "1.csv"),
+                              std::make_pair("r/0.csv", "/somewhere/keys.csv"), std::make_pair("r/0.csv", "gone.csv"),
+                              std::make_pair("gone.csv", "1.csv"), std::make_pair("r/0.csv\nno list", "1.csv")}) {
+        CHECK(!is_cut_off(names.first, names.second));
+    }
 }
 
 /* What the phone would not refresh is the user's own. */

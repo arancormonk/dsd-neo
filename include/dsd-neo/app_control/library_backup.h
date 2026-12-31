@@ -73,8 +73,8 @@ enum class Fate : unsigned char {
 
 /** What adding a backup comes to. */
 struct AddPlan {
-    /** Ok, NamesLost when the backup cannot be added at all, or why nobody can tell: Busy, NotShared, Absent, ReadOnly,
-     * CannotRead (a store or the imports), Failed. Unless it is Ok nothing else here says anything. */
+    /** Ok, or why nobody can tell: Busy, NotShared, Absent, ReadOnly, CannotRead (a store or the imports), Failed.
+     * Unless it is Ok nothing else here says anything. */
     Status status = Status::Failed;
     /** The library that was looked at. */
     std::string mark;
@@ -84,6 +84,11 @@ struct AddPlan {
     std::vector<Fate> profiles;
     /** For each imported file: Here or Added. */
     std::vector<Fate> files;
+    /** What the user calls the channel maps and target lists that come in, or are here and used for a record that does,
+     * and name a file of another import by its place, or one of their own by a way that leads up, as
+     * `../other/map.csv`. They are not rewritten, and each has a folder of its own: so they may not find that file any
+     * more, or find one that is here at that place. Importing such a list again with the file puts that right. */
+    std::vector<std::string> cut_off_lists;
 
     static std::size_t
     here(const std::vector<Fate>& fates) {
@@ -112,7 +117,7 @@ struct AddPlan {
 struct AddedAll {
     /**
      * Ok: all of it is in. Clash: nothing was changed, for something else would come in than was agreed to: @c plan.
-     * OtherLibrary, NamesLost, Busy, NotShared, Absent, ReadOnly, CannotRead: nothing was changed.
+     * OtherLibrary, Busy, NotShared, Absent, ReadOnly, CannotRead: nothing was changed.
      *
      * Failed, MaybeSaved: what the counts below say is in, and whole. Imported files that went in before a store could not
      * be replaced stay, as imports like any other, although no record may name them yet. To add again adds the rest,
