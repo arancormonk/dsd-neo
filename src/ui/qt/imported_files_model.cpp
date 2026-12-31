@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <atomic> // IWYU pragma: keep -- the cancels of the commits, destroyed here.
 #include <cerrno>
 #include <cstdio>
 #include <memory>
@@ -20,6 +21,7 @@
 #include <QFileDevice> // IWYU pragma: keep
 #include <QFileInfo>
 #include <QHash>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -48,6 +50,7 @@
 #include "import_service.h"
 #include "json_store.h"
 #include "realtime_clock.h"
+#include "shared_imports.h"
 #include "staged_file.h"
 #include "stored_int.h"
 
@@ -521,6 +524,38 @@ ImportedFilesModel::~ImportedFilesModel() {
     }
 }
 
+QVariantMap
+ImportedFilesModel::stageAlone(const ImportJob& job, const QVariantMap& request) {
+    const QString type = request.value(QStringLiteral("type")).toString();
+    const bool bundle = type == QLatin1String("chan") || type == QLatin1String("trunkTargets");
+    QVariantMap result = bundle
+                             ? stage_bundle(job, request)
+                             : stage_single_file(job, request.value(QStringLiteral("reference")).toString(), QString(),
+                                                 request.value(QStringLiteral("fileName")).toString(), type);
+    const QString name = result.value(QStringLiteral("name")).toString();
+    const QStringList files =
+        result.take(QStringLiteral("bundle")).toMap().value(QStringLiteral("files")).toStringList();
+    if (result.value(QStringLiteral("error")).toString() == QLatin1String("companions") || files.size() > 1) {
+        result = failure(QStringLiteral("shared"));
+        result.insert(QStringLiteral("detail"),
+                      tr("%1 needs other files with it. Importing such files does not work with shared files yet.")
+                          .arg(name.isEmpty() ? tr("This CSV") : name));
+        result.insert(QStringLiteral("name"), name);
+        return result;
+    }
+    if (result.value(QStringLiteral("ok")).toBool()) {
+        QFile staged(result.take(QStringLiteral("staged")).toString());
+        const bool opened = staged.open(QIODevice::ReadOnly);
+        const QByteArray text = staged.readAll();
+        if (!opened || staged.error() != QFileDevice::NoError) {
+            result = failure(QStringLiteral("local"));
+        }
+        result.insert(QStringLiteral("text"), text);
+        result.insert(QStringLiteral("name"), name);
+    }
+    return result;
+}
+
 int
 ImportedFilesModel::rowCount(const QModelIndex& parent) const {
     return parent.isValid() ? 0 : static_cast<int>(m_rows.size());
@@ -539,6 +574,7 @@ ImportedFilesModel::data(const QModelIndex& index, int role) const {
         case ImportedAtRole: return row.importedAt;
         case AcceptedRole: return row.accepted;
         case SkippedRole: return row.skipped;
+        case UnreadableRole: return row.seen && !row.seen->readable();
         default: return provenanceRole(row, role);
     }
 }
@@ -567,6 +603,7 @@ ImportedFilesModel::roleNames() const {
     roles.insert(RrSidRole, QByteArrayLiteral("rrSid"));
     roles.insert(RrKindRole, QByteArrayLiteral("rrKind"));
     roles.insert(RrSiteIdsRole, QByteArrayLiteral("rrSiteIds"));
+    roles.insert(UnreadableRole, QByteArrayLiteral("unreadable"));
     return roles;
 }
 
@@ -654,6 +691,9 @@ ImportedFilesModel::validate(const QString& path, const QString& type, int* acce
 
 QString
 ImportedFilesModel::libraryRoot() {
+    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+        return QDir::fromNativeSeparators(QString::fromUtf8(dsd_managed_config_dir())) + QStringLiteral("/imports");
+    }
     return json_store_path(QStringLiteral("imports"));
 }
 
@@ -673,7 +713,7 @@ bool
 ImportedFilesModel::registerTalkgroupList(const QString& path) {
     const QFileInfo file(path);
     const QDir dir(libraryRoot());
-    if (!file.isFile() || file.isSymLink()
+    if (m_shared || !file.isFile() || file.isSymLink()
         || file.canonicalPath() != QFileInfo(dir.absolutePath()).canonicalFilePath()) {
         return false;
     }
@@ -744,6 +784,9 @@ ImportedFilesModel::appendRows(QList<Row> rows) {
 
 QSet<QString>
 ImportedFilesModel::takenPaths() const {
+    if (m_shared) {
+        return reserved_exports(); // what is there is asked of the folder itself
+    }
     // A row can name a path whose file is gone (a removal whose index save failed, until its retry): a new file there
     // would be that row's too, and the row's removal would delete it.
     QSet<QString> taken = reserved_exports();
@@ -932,7 +975,14 @@ ImportedFilesModel::answerQueued(int id, const QVariantMap& result) {
 
 int
 ImportedFilesModel::beginImport(const QString& reference, const QString& fileName, const QString& type,
-                                const QVariantMap& companions, const QString& replacePath) {
+                                const QVariantMap& companions, const QString& replacePath, const QString& replaceMark) {
+    if (m_shared) {
+        return beginShared({{QStringLiteral("reference"), reference},
+                            {QStringLiteral("fileName"), fileName},
+                            {QStringLiteral("type"), type},
+                            {QStringLiteral("confineCompanions"), m_host && m_host->fileBrowserSupported()}},
+                           replacePath, replaceMark);
+    }
     ImportTarget target;
     const QVariantMap refusal = importRefusal(type, replacePath, &target);
     if (!refusal.isEmpty()) {
@@ -968,6 +1018,12 @@ ImportedFilesModel::beginImport(const QString& reference, const QString& fileNam
 
 void
 ImportedFilesModel::cancelImport(int id) {
+    // Shared files: handed on to the worker, which has not begun or lets nothing stop it any more. That one is
+    // answered.
+    const bool handedOn = m_committing.contains(id);
+    if (handedOn && !m_committing.value(id)->cancel()) {
+        return;
+    }
     const auto it = m_inFlight.constFind(id);
     if (!m_imports || it == m_inFlight.cend()) {
         return;
@@ -980,7 +1036,9 @@ ImportedFilesModel::cancelImport(int id) {
     result.insert(QStringLiteral("type"), it->type);
     const bool before = importing();
     m_inFlight.erase(it);
-    m_dropped.insert(id);
+    if (!handedOn) {
+        m_dropped.insert(id);
+    }
     answerQueued(id, result);
     updateImporting(before);
 }
@@ -1030,6 +1088,10 @@ ImportedFilesModel::answerInspection(int id, const QVariantMap& result) {
 
 void
 ImportedFilesModel::finishImport(qint64 id, const QVariantMap& staged, bool cancelled, const ImportTarget& target) {
+    if (m_shared) {
+        commitShared(id, staged, cancelled, target);
+        return;
+    }
     const bool before = importing();
     m_inFlight.remove(id);
     // Answered at its cancel: the commit only lets the staged files go.
@@ -1375,6 +1437,9 @@ ImportedFilesModel::importGeneratedFile(const QString& sourcePath, const QString
 
 QVariantMap
 ImportedFilesModel::importGeneratedFiles(const QVariantList& files) {
+    if (m_shared) {
+        return radioReferenceRefusal();
+    }
     QSet<QString> taken = takenPaths();
     QList<Row> published;
     QVariantMap failed;
@@ -1479,6 +1544,9 @@ ImportedFilesModel::discardPublished(const QList<Row>& rows) const {
 
 QVariantMap
 ImportedFilesModel::refreshGeneratedFile(int row, const QString& sourcePath) {
+    if (m_shared) {
+        return radioReferenceRefusal();
+    }
     if (row < 0 || row >= m_rows.size()) {
         return failure(QStringLiteral("path"));
     }
@@ -1506,6 +1574,9 @@ ImportedFilesModel::refreshSnapshot(int row) const {
 
 QVariantMap
 ImportedFilesModel::refreshGeneratedFile(const QVariantMap& snapshot, const QString& sourcePath) {
+    if (m_shared) {
+        return radioReferenceRefusal();
+    }
     const int row = rowForPath(snapshot.value(QStringLiteral("path")).toString());
     if (row < 0) {
         return failure(QStringLiteral("path"));
@@ -1580,7 +1651,7 @@ ImportedFilesModel::channelProfiles(int row) const {
 
 bool
 ImportedFilesModel::canRemove(int row) const {
-    if (row < 0 || row >= m_rows.size()) {
+    if (m_shared || row < 0 || row >= m_rows.size()) {
         return false;
     }
     return (m_rows[row].type != "trunkTargets" || !decoderBusy()) && !usedBySession(row);
@@ -1623,6 +1694,9 @@ ImportedFilesModel::remove(int row) {
 
 bool
 ImportedFilesModel::takeBackAdopted(const QStringList& paths) {
+    if (m_shared) {
+        return paths.isEmpty();
+    }
     // A file an import has just adopted is named by no saved system or session yet, so the removal guards
     // (canRemove()) do not apply to it. Files go before rows, as in removeRow() (issue #801), and a file that will not
     // go keeps its row. The rows whose files went leave with one index save and one change notice: a failed Add sites
@@ -1744,7 +1818,10 @@ QVariantMap
 ImportedFilesModel::targetPreview(const QString& path) const {
     const int row = rowForPath(path);
     if (row < 0 || m_rows[row].type != "trunkTargets") {
-        return {{"ok", false}, {"rows", QVariantList()}, {"error", "Select an imported target CSV."}};
+        const QString unreadable = unreadableText(path);
+        return {{"ok", false},
+                {"rows", QVariantList()},
+                {"error", unreadable.isEmpty() ? QStringLiteral("Select an imported target CSV.") : unreadable}};
     }
     QVariantList rows;
     char error[512] = {};
@@ -1760,7 +1837,7 @@ ImportedFilesModel::get(int row) const {
     if (row < 0 || row >= m_rows.size()) {
         return QVariantMap();
     }
-    return mapFromRow(m_rows.at(row));
+    return shownMap(m_rows.at(row));
 }
 
 QVariantList
@@ -1768,7 +1845,7 @@ ImportedFilesModel::entriesForType(const QString& type) const {
     QVariantList entries;
     for (const Row& row : m_rows) {
         if (row.type == type) {
-            entries.append(mapFromRow(row));
+            entries.append(shownMap(row));
         }
     }
     return entries;
@@ -1776,6 +1853,9 @@ ImportedFilesModel::entriesForType(const QString& type) const {
 
 int
 ImportedFilesModel::rowForPath(const QString& path) const {
+    if (m_shared) {
+        return sharedRowForPath(path);
+    }
     for (int i = 0; i < m_rows.size(); i++) {
         if (m_rows.at(i).path == path) {
             return i;
@@ -1834,6 +1914,10 @@ ImportedFilesModel::mapFromRow(const Row& row) {
 
 void
 ImportedFilesModel::load() {
+    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+        startShared();
+        return;
+    }
     JsonStoreLoad status = JsonStoreLoad::Unreadable;
     const QJsonArray array = json_store_load_array(QLatin1String(kStoreFileName), &status);
     QList<Row> stored;

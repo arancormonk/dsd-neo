@@ -15,6 +15,8 @@ Item {
     // Reads the newest result app-control holds now (talkgroupExportSequenceNow()), a request's baseline.
     property var controller: uiController
     property var pending: null
+    // Files that the terminal program has too: the request whose exported file waits for its record in Imports.
+    property var describing: null
     property string lastSequence: "0"
     property int timeoutMs: 15000
     property bool retryAvailable: false
@@ -43,6 +45,16 @@ Item {
             completionTimeout.stop();
     }
     Component.onCompleted: lastSequence = flow.newestIn(results, "0")
+    Connections {
+        target: flow.library && flow.library.shared === true ? flow.library : null
+        function onTalkgroupListDescribed(path, ok) {
+            var request = flow.describing;
+            if (request === null || request.path !== path)
+                return;
+            flow.describing = null;
+            flow.registered(request, ok);
+        }
+    }
 
     function newer(a, b) {
         a = String(a);
@@ -78,7 +90,7 @@ Item {
     // @p uid is the standalone saved system the session runs (empty for Explore, a scan list or a hold: Imports only)
     // and @p tuning the tuning the session was started with.
     function save(uid, context, generation, tuning) {
-        if (pending !== null && !retryAvailable)
+        if ((pending !== null && !retryAvailable) || describing !== null)
             return false;
         // A retry replaces the request given up on: its late result matches nothing.
         if (pending !== null) {
@@ -147,13 +159,23 @@ Item {
             return;
         }
         unregisteredPath = "";
-        if (!library.registerTalkgroupList(request.path)) {
+        request.startTuning = result.tuningMoved === false;
+        if (library.shared === true) {
+            describing = request;
+            library.describeTalkgroupList(request.path);
+            return;
+        }
+        registered(request, library.registerTalkgroupList(request.path));
+    }
+    // @p ok: the exported file is in Imports.
+    function registered(request, ok) {
+        if (!ok) {
             end(request);
             unregisteredPath = request.path;
             message = qsTr("Talkgroup list exported, but adding it to Imports failed; system association was not changed");
             return;
         }
-        attach(request, result.tuningMoved === false);
+        attach(request, request.startTuning);
     }
     // @p startTuning: the export ran on the tuning the session started with.
     function attach(request, startTuning) {

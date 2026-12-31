@@ -221,18 +221,16 @@ static void
 wire_target_files(ScanListStarter* starter, ScanListsModel* scanLists, const ImportedFilesModel* files) {
     // Gate r1 F8: a scan's start preflights its lists by UID, as they are stored.
     starter->setListLookup([scanLists](const QString& uid) { return scanLists->getByUid(uid); });
-    starter->setTargetFileLookup([files](const QString& path) {
-        const int row = files->rowForPath(path);
-        return row >= 0 && files->get(row).value("type") == "trunkTargets";
-    });
+    starter->setTargetFileLookup([files](const QString& path) { return files->isTargetList(path); });
+    starter->setTargetFileTrouble([files](const QString& path) { return files->unreadableText(path); });
     // Issue #890: the starter reads each imported target CSV once for its TETRA DMO rows; a replaced or removed file is
     // read again.
     QObject::connect(files, &ImportedFilesModel::entriesChanged, starter,
                      [starter]() { starter->forgetTargetFiles(); });
     // Issue #697: Home and the Scan with other lists sheet count a CSV list's targets as its import accepted them.
     scanLists->setAcceptedRowsLookup([files](const QString& path) {
-        const int row = files->rowForPath(path);
-        return row >= 0 ? files->get(row).value("accepted").toInt() : -1;
+        const int rows = files->countedRows(path);
+        return rows >= 0 ? rows : ScanListsModel::kRowsUnknown;
     });
 }
 
@@ -418,6 +416,9 @@ recover_settings_and_apply_restore(const DecoderHost* host) {
 
 void
 prune_missing_csv_paths(ImportedFilesModel* importedFiles, SavedSystemsModel* systems, ScanListsModel* scanLists) {
+    if (importedFiles->shared()) {
+        return; // another program has the files too: a missing one alone says nothing
+    }
     // The library drops rows whose stored copy vanished behind the app's back;
     // saved systems that still point at one would build a `-G <missing>` argv and
     // fail to start with a parse error naming the input settings, not the file.

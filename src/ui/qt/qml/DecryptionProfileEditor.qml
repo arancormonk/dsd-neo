@@ -5,6 +5,7 @@ import "Util.js" as Util
 ModalSheet {
     id: sheet
     accessibleName: qsTr("Decryption profile")
+    onVisibleChanged: importedFiles.watch(sheet, visible)
     // A form sheet (issue #718): an outside tap keeps it; Cancel, Back and Escape ask first.
     closesOnOutsideTap: false
     property var draft: ({})
@@ -13,6 +14,8 @@ ModalSheet {
     property bool loading: false
     property bool dirty: false
     property string errorText: ""
+    // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
+    property var pickedFiles: ({})
     property int editingKey: -1
     property int editingMap: -1
     property var originalKey: ({})
@@ -41,6 +44,28 @@ ModalSheet {
         errorText = text;
         reveal(errorLabel);
     }
+    // Choose a file of one of @p types for @p field, or one of @p first, which are none. The sheet follows the list
+    // while it is open, and says why when that is not known. @p chosen gets the file, null for one of @p first.
+    function chooseFile(title, field, types, first, chosen) {
+        csvChoices.types = types;
+        csvChoices.first = first;
+        csvChoices.open(title, [], function (index) {
+            var file = csvChoices.files[index - first.length] || null;
+            if (file && !importedFiles.isStill(file.path, file.mark || "")) {
+                showError(importedFiles.changedText);
+                return;
+            }
+            pickedFiles = Util.withPick(pickedFiles, field, file);
+            if (errorText === importedFiles.changedText)
+                errorText = "";
+            chosen(file);
+        });
+        csvChoices.choices = Qt.binding(function () {
+            return csvChoices.first.concat(csvChoices.files.map(function (file) {
+                return file.name;
+            }));
+        });
+    }
     function setField(field, value) {
         if (loading)
             return;
@@ -67,6 +92,7 @@ ModalSheet {
         directMaterial.text = "";
         vendorMaterial.text = "";
         errorText = "";
+        pickedFiles = {};
         dirty = false;
         loading = false;
         visible = true;
@@ -145,7 +171,22 @@ ModalSheet {
         directMaterial.text = material;
         dirty = true;
     }
+    // Those of the picked files that the profile uses as it is now.
+    function usedFiles() {
+        var used = {
+            keys: draft.mode === "automatic" && draft.keySource === "csv",
+            mapping: draft.mode === "automatic" && draft.protocol === "dmr",
+            vendor: draft.mode === "vendor" && draft.vendorType === "vertex"
+        };
+        return Object.keys(used).reduce(function (picked, field) {
+            return used[field] ? picked : Util.withPick(picked, field, null);
+        }, pickedFiles);
+    }
     function save() {
+        if (!importedFiles.arePicked(usedFiles())) {
+            showError(importedFiles.changedText);
+            return;
+        }
         var value = Object.assign({}, draft, {
             keys: keyRows,
             mappings: mapRows
@@ -198,6 +239,17 @@ ModalSheet {
     }
     ChoiceSheet {
         id: csvChoices
+        objectName: "profileFileChoices"
+        property var types: []
+        property var first: []
+        readonly property var files: {
+            void importedFiles.revision;
+            return types.reduce(function (all, type) {
+                return all.concat(importedFiles.entriesForType(type));
+            }, []);
+        }
+        note: importedFiles.listNote
+        noteIsProblem: importedFiles.readError.length > 0
         parent: sheet
     }
 
@@ -297,11 +349,8 @@ ModalSheet {
             visible: sheet.draft.vendorType === "vertex"
             text: sheet.draft.vendorCsvPath ? sheet.draft.vendorCsvPath.split('/').pop() : qsTr("Select Vertex CSV")
             onClicked: {
-                var files = importedFiles.entriesForType("vertexKeys");
-                csvChoices.open(qsTr("Imported Vertex keystreams"), files.map(function (file) {
-                    return file.name;
-                }), function (index) {
-                    sheet.setField("vendorCsvPath", files[index].path);
+                sheet.chooseFile(qsTr("Imported Vertex keystreams"), "vendor", ["vertexKeys"], [], function (file) {
+                    sheet.setField("vendorCsvPath", file.path);
                 });
             }
         }
@@ -322,12 +371,9 @@ ModalSheet {
             visible: sheet.draft.keySource === "csv"
             text: sheet.draft.legacyCsvPath ? sheet.draft.legacyCsvPath.substring(sheet.draft.legacyCsvPath.lastIndexOf('/') + 1) : qsTr("Select imported key CSV")
             onClicked: {
-                var files = importedFiles.entriesForType("keysDec").concat(importedFiles.entriesForType("keysHex"));
-                csvChoices.open(qsTr("Imported key collection"), files.map(function (file) {
-                    return file.name;
-                }), function (index) {
-                    sheet.setField("legacyCsvPath", files[index].path);
-                    sheet.setField("legacyCsvHex", files[index].type === "keysHex");
+                sheet.chooseFile(qsTr("Imported key collection"), "keys", ["keysDec", "keysHex"], [], function (file) {
+                    sheet.setField("legacyCsvPath", file.path);
+                    sheet.setField("legacyCsvHex", file.type === "keysHex");
                 });
             }
         }
@@ -367,12 +413,9 @@ ModalSheet {
             width: parent.width
             text: sheet.draft.mappingCsvPath ? sheet.draft.mappingCsvPath.split('/').pop() : qsTr("Use imported mapping CSV")
             onClicked: {
-                var files = importedFiles.entriesForType("dmrTgKeys");
-                csvChoices.open(qsTr("DMR talkgroup overrides"), [qsTr("Manage overrides here")].concat(files.map(function (file) {
-                    return file.name;
-                })), function (index) {
-                    sheet.setField("mappingCsvPath", index ? files[index - 1].path : "");
-                    if (index)
+                sheet.chooseFile(qsTr("DMR talkgroup overrides"), "mapping", ["dmrTgKeys"], [qsTr("Manage overrides here")], function (file) {
+                    sheet.setField("mappingCsvPath", file ? file.path : "");
+                    if (file)
                         sheet.mapRows = [];
                 });
             }

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <dsd-neo/app_control/import_change.h>
@@ -294,11 +295,25 @@ class Finder {
             at = is_at(*goner, place);
             *out = at == 1 ? &*goner : nullptr;
         }
+        if (at == 1 && place.there == NamedPlace::There::No && has_twin(**out)) {
+            at = -1;
+            *out = nullptr;
+        }
         m_found[&place] = std::make_pair(at >= 0, *out);
         return at >= 0;
     }
 
   private:
+    /* Whether another one is called as @p goner but for the case of letters: which of them is meant, when neither is
+       there, nobody can tell. */
+    bool
+    has_twin(const Goner& goner) const {
+        return std::any_of(m_goners.begin(), m_goners.end(), [&goner](const Goner& other) {
+            return other.entry.seen.file.object.kind == 0 && other.name != goner.name
+                   && dsd_strcasecmp(other.name.c_str(), goner.name.c_str()) == 0;
+        });
+    }
+
     const std::vector<Goner>& m_goners;
     std::map<const NamedPlace*, std::pair<bool, const Goner*>> m_found;
 };
@@ -653,7 +668,7 @@ take_left(const std::vector<Goner>& left, dsd_app_import_change* change) {
 std::vector<Goner>
 find_left(const ImportList& all) {
     std::vector<Goner> out;
-    for (const dsd_app_import_entry* entry = all.gone(); entry != all.end() && out.size() < kMostLeft; ++entry) {
+    for (const dsd_app_import_entry* entry = all.gone(); entry != all.end(); ++entry) {
         const auto is_twin = [entry](const Goner& goner) { return dsd_strcasecmp(goner.entry.path, entry->path) == 0; };
         if (entry->seen.bundle.kind == 0 && std::none_of(out.begin(), out.end(), is_twin)) {
             out.push_back(goner_of(*entry));
@@ -675,37 +690,6 @@ may_remove() {
                                           : Status::ReadOnly;
 }
 
-Status
-remove_left(std::uint64_t deadline_ns) {
-    const Status may = may_remove();
-    ImportList all;
-    const Status read = may == Status::Ok ? all.read() : may;
-    if (read != Status::Ok || all.gone() == all.end()) {
-        return read;
-    }
-    const std::vector<Goner> left = find_left(all);
-    if (left.empty()) {
-        return Status::Ok;
-    }
-    if (dsd_managed_take_slot(deadline_ns) == 0) {
-        LOG_ERROR("Library: no record of an import is removed: this program is %s\n", dsd_managed_refusal());
-        return Status::ReadOnly;
-    }
-    const std::unique_ptr<dsd_app_import_change, decltype(&dsd_app_import_change_free)> change(
-        dsd_app_import_change_new(), dsd_app_import_change_free);
-    if (!change) {
-        return Status::Failed;
-    }
-    dsd_file_lock* taken = nullptr;
-    (void)do_step(FileStep::Lock, left.front().name, []() { return true; });
-    const dsd_managed_status locked = dsd_managed_lock(0, deadline_ns, &taken);
-    const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
-    if (locked != DSD_MANAGED_OK) {
-        return locked == DSD_MANAGED_BUSY ? Status::Busy : Status::Failed;
-    }
-    return take_left(left, change.get()) ? Status::Ok : Status::Failed;
-}
-
 /* What is certain without another look at a removal that was not finished: any store may be another one by now, once
    that was begun with. Asks for no memory. */
 Removed
@@ -719,15 +703,19 @@ left_at_most(Removal* removal) {
     return out;
 }
 
+/* Whether a file or a record is at the place of the import @p path. */
+bool
+is_there(const std::string& path) {
+    return dsd_path_exists_nofollow(path.c_str()) != 0 || dsd_path_exists_nofollow((path + ".rr").c_str()) != 0;
+}
+
 /* Says in @p out, left_at_most(), what is left of @p picked, now that @p now names them. */
 void
 say_what_is_left(const std::vector<dsd_app_import_entry>& picked, const Removed& now, Removed* out) {
     std::vector<std::string> files;
     for (const dsd_app_import_entry& entry : picked) {
         const std::string path = entry.path;
-        const bool is_there =
-            dsd_path_exists_nofollow(path.c_str()) != 0 || dsd_path_exists_nofollow((path + ".rr").c_str()) != 0;
-        if (is_there || std::any_of(now.users.begin(), now.users.end(), [&path](const FileUser& user) {
+        if (is_there(path) || std::any_of(now.users.begin(), now.users.end(), [&path](const FileUser& user) {
                 return user.file == path;
             })) {
             files.push_back(path);
@@ -756,6 +744,59 @@ ask_users(Loaded* loaded, const std::vector<dsd_app_import_entry>& files, std::u
     out.status = asked.status;
     out.mark = loaded->mark;
     return out;
+}
+
+/* Takes those out of @p left that somebody names: their records say whose file it was. */
+Status
+leave_named(Loaded* loaded, std::uint64_t deadline_ns, std::vector<Goner>* left) {
+    std::vector<dsd_app_import_entry> files;
+    std::transform(left->begin(), left->end(), std::back_inserter(files),
+                   [](const Goner& goner) { return goner.entry; });
+    const Removed asked = ask_users(loaded, files, deadline_ns);
+    const auto any = [&asked](const std::string& path) {
+        return std::any_of(asked.users.begin(), asked.users.end(),
+                           [&path](const FileUser& user) { return user.file == path; });
+    };
+    if (asked.status != Status::Ok || any(std::string())) { /* one that nobody can place may be any of them */
+        return asked.status == Status::Ok ? Status::InUse : asked.status;
+    }
+    left->erase(
+        std::remove_if(left->begin(), left->end(), [&any](const Goner& goner) { return any(goner.entry.path); }),
+        left->end());
+    return Status::Ok;
+}
+
+Status
+remove_left(Loaded* loaded, std::uint64_t deadline_ns) {
+    const Status may = may_remove();
+    ImportList all;
+    const Status read = may == Status::Ok ? all.read() : may;
+    if (read != Status::Ok || all.gone() == all.end()) {
+        return read;
+    }
+    std::vector<Goner> left = find_left(all);
+    const Status told = left.empty() ? Status::Ok : leave_named(loaded, deadline_ns, &left);
+    if (told != Status::Ok || left.empty()) {
+        return told;
+    }
+    left.erase(left.begin() + static_cast<std::ptrdiff_t>(std::min(left.size(), kMostLeft)), left.end());
+    if (dsd_managed_take_slot(deadline_ns) == 0) {
+        LOG_ERROR("Library: no record of an import is removed: this program is %s\n", dsd_managed_refusal());
+        return Status::ReadOnly;
+    }
+    const std::unique_ptr<dsd_app_import_change, decltype(&dsd_app_import_change_free)> change(
+        dsd_app_import_change_new(), dsd_app_import_change_free);
+    if (!change) {
+        return Status::Failed;
+    }
+    dsd_file_lock* taken = nullptr;
+    (void)do_step(FileStep::Lock, left.front().name, []() { return true; });
+    const dsd_managed_status locked = dsd_managed_lock(0, deadline_ns, &taken);
+    const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
+    if (locked != DSD_MANAGED_OK) {
+        return locked == DSD_MANAGED_BUSY ? Status::Busy : Status::Failed;
+    }
+    return take_left(left, change.get()) ? Status::Ok : Status::Failed;
 }
 
 } // namespace
@@ -828,17 +869,25 @@ Library::remove_files(const std::string& from, const std::vector<dsd_app_import_
     out.status = status;
     out.mark = std::move(asked);
     if (status == Status::Ok) {
-        (void)remove_left_records();
+        (void)guarded([&]() {
+            for (const dsd_app_import_entry& entry : files) {
+                const std::string path = entry.path;
+                if (is_there(path)) {
+                    out.files.push_back(path);
+                }
+            }
+            return Saved();
+        });
     }
     return out;
 }
 
 Status
-Library::remove_left_records() const {
+Library::remove_left_records() {
     const std::uint64_t until = deadline_in(m_wait_ms);
-    const Saved done = guarded([until]() {
+    const Saved done = guarded([this, until]() {
         Saved out;
-        out.status = remove_left(until);
+        out.status = remove_left(m_loaded.get(), until);
         return out;
     });
     return done.status;

@@ -147,9 +147,8 @@ struct FileUser {
 
 /** What became of Library::remove_files(). */
 struct Removed {
-    /** Ok: all of them are gone, but for a record that could not be removed after its file: one that nobody understands
-        is still listed then, and can be removed again. Busy, FileChanged, InUse, OtherLibrary, CannotRead, ReadOnly,
-        NotShared: nothing was changed. */
+    /** Ok: all of them are gone, but for what @c files names. Busy, FileChanged, InUse, OtherLibrary, CannotRead,
+        ReadOnly, NotShared: nothing was changed. */
     Status status = Status::Failed;
     /** The library that was asked, for remove_files(). */
     std::string mark;
@@ -158,9 +157,12 @@ struct Removed {
         name one now, as the stores were read again after it. When they could not be, all who named one before: then
         load() has to come before anybody is asked again. */
     std::vector<FileUser> users;
-    /** FileChanged: the imports that are not as they were picked. InUse: one that a session uses. Failed, MaybeSaved:
-        those of which something is still there or that somebody still names; all, when the stores could not be read. To
-        remove these again, as they are then, finishes it. None when there was no memory to begin with. */
+    /** Ok: those of which something is still there, as a record can be that could not be removed after its file: one that
+        nobody understands is still listed then, and can be removed again. That is looked for once the lock is given
+        back: a new import that takes the name in that moment is taken for it, and with too little memory it is not
+        said. FileChanged: the imports that are not as they were picked. InUse: one that a session uses. Failed,
+        MaybeSaved: those of which something is still there or that somebody still names; all, when the stores could not
+        be read. To remove these again, as they are then, finishes it. None when there was no memory to begin with. */
     std::vector<std::string> files;
     /** Failed, MaybeSaved: somebody has let go of a file already, or may have, when the stores could not be read. */
     bool let_go = false;
@@ -303,7 +305,6 @@ class Library {
      * in the moments of a removal is not excluded: a link that is turned, a second hard link of a record, a link to a
      * folder inside a bundle, two records that name one bundle in two spellings.
      *
-     * Then the records without a file go (remove_left_records(), with a wait of its own); that this fails is not said.
      * @param from The mark of the library that was asked (Removed::mark), or mark() of a caller who asks nobody. When
      *             it is another one by now the answer is OtherLibrary, and nothing is changed.
      * @param may_lose What the user agreed to (users_of()). Who is in it and names none of the files does no harm.
@@ -314,11 +315,14 @@ class Library {
     /**
      * @brief Takes away the records of imports whose file is gone. To be called once after a program has started.
      *
-     * One whose bundle is still there stays, for somebody can name a file in that; remove_files() takes both. So does
-     * one that a session uses, and what is more than 256. The library is not needed for this.
-     * @return Ok also when there was none, or some had to stay.
+     * One that somebody names stays, for it says whose file that was: let go of it with remove_files(). So does one
+     * whose bundle is still there, since a file in that can be named, one that a session uses, and what is more than
+     * 256. Not seen are a name that is saved after it was asked who names them, and one that a disk takes for the same
+     * although it differs in the case of a letter outside of A to Z.
+     * @return Ok also when there was none, or some had to stay. Else nothing went: Absent or CannotRead when nobody can
+     *         tell who names them, and InUse when somebody names a file and nobody can tell which.
      */
-    Status remove_left_records() const;
+    Status remove_left_records();
 
     /** @brief Hands every file that a saved system, a scan list or a profile names in a field to
      * dsd_app_import_names_add(), before a new import gets a name. Those of the records as they were loaded last.

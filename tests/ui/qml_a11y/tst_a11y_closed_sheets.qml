@@ -1110,7 +1110,10 @@ Item {
             var thirty = [];
             for (var site = 0; site < 30; ++site)
                 thirty.push(site);
-            compare(mixedHops(thirty), eight, "a hop costs the same whatever the number of rows");
+            // On a slow machine a hop can be laid out over two frames, and the sheet then says once more that it moved:
+            // that is less than one event a hop. A cost for each of the 22 rows more would be over 200 in the ten hops.
+            var more = mixedHops(thirty) - eight;
+            verify(Math.abs(more) < 10, "a hop costs the same whatever the number of rows, not " + more + " more");
         }
 
         // Issue #782: a call on one slot after a call on two: the second slot's row goes at the end of the turn, and

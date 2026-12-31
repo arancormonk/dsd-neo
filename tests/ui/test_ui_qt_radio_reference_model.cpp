@@ -40,6 +40,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QVariant>
 #include <QVariantList>
@@ -49,6 +50,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/radioreference.h>
@@ -76,6 +78,9 @@
 #include "rr_saved_password.h"
 #include "teardown_trace_capture.h"
 #include "text_order.h"
+#ifdef Q_OS_WIN
+#include <dsd-neo/platform/file_lock.h>
+#endif
 
 #ifndef DSD_NEO_TEST_RR_FIXTURE_DIR
 #error "DSD_NEO_TEST_RR_FIXTURE_DIR must be defined by the build"
@@ -3452,6 +3457,79 @@ test_destructor_marks_its_teardown_stage(void) {
 
 } // namespace
 
+namespace {
+
+/* A folder that is shared. Windows removes no file that is open: the slot goes first, as when a session ends while the
+ * lock is busy. */
+struct SharedConfig {
+    QTemporaryDir folder;
+
+    SharedConfig() = default;
+
+    ~SharedConfig() {
+#ifdef Q_OS_WIN
+        dsd_file_lock* lock = nullptr;
+        (void)dsd_file_lock_take(folder.filePath("library.lock").toUtf8().constData(), 0, 0U, &lock);
+        dsd_managed_session_begin();
+        dsd_managed_session_end();
+        dsd_file_lock_release(lock);
+#endif
+    }
+
+    SharedConfig(const SharedConfig&) = delete;
+    SharedConfig& operator=(const SharedConfig&) = delete;
+};
+
+} // namespace
+
+/* Files that the terminal program has too: an import and a refresh are refused with a sentence of their own, the
+ * refresh before anything is asked of RadioReference, and nothing is written. In a run of its own, since that lasts. */
+static void
+test_shared_files_take_nothing_from_radioreference() {
+    const SharedConfig shared;
+    const QTemporaryDir& config = shared.folder;
+    expect("a shared folder", config.isValid() && QDir(config.path()).mkpath("imports"));
+    expect("the files are shared",
+           dsd_managed_share(config.path().toUtf8().constData(), "desktop window") == DSD_MANAGED_SHARED);
+    const QString list = config.filePath("imports/site.csv");
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    expect("a file from RadioReference", write(list, "id,mode,name\n1,A,One\n")
+                                             && write(list + ".rr", "kind = group\nsid = 12244\nsite_ids = 42099\n"));
+    Harness h;
+    QEventLoop loop;
+    QObject::connect(&h.library, &dsd_qt::ImportedFilesModel::readStateChanged, &loop, &QEventLoop::quit);
+    QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+    loop.exec();
+    const int row = h.library.rowForPath(QDir(config.path()).canonicalPath() + "/imports/site.csv");
+    expect("it is listed", row >= 0 && h.library.fromRadioReference(row));
+    expect("a refresh is refused", !h.model.refreshRow(row));
+    expect_str("and says why", h.model.errorText(),
+               QStringLiteral("Refreshing from RadioReference does not work with shared files yet."));
+    expect("nothing was asked for it", h.fake.calls == 0 && !h.model.busy());
+
+    h.model.loadSystem(12244);
+    pump(h.model);
+    // One that has no file to bring, which would go on to a saved system.
+    expect("an import without files is refused too",
+           h.model.performImport({{QStringLiteral("ok"), true}}, QStringLiteral("Test System"), -1)
+                   .value(QStringLiteral("error"))
+               == "shared");
+    for (const bool eachSite : {false, true}) {
+        const QVariantMap plan = h.model.buildImportPlan(QVariantList{0, 1}, {{QStringLiteral("eachSite"), eachSite}});
+        const QVariantMap result = h.model.performImport(plan, QStringLiteral("Test System"), -1);
+        expect("an import is refused",
+               !result.value(QStringLiteral("ok")).toBool() && result.value(QStringLiteral("error")) == "shared");
+        expect_str("and says why", result.value(QStringLiteral("detail")).toString(),
+                   QStringLiteral("Importing from RadioReference does not work with shared files yet."));
+    }
+    expect("nothing was written",
+           QDir(config.filePath("imports")).entryList(QDir::Files) == QStringList({"site.csv", "site.csv.rr"})
+               && !QFile::exists(dsd_qt::json_store_path("imported_files.json")));
+}
+
 int
 main(int argc, char** argv) {
     dsd_qt::applyQmlGcPolicy();
@@ -3468,6 +3546,12 @@ main(int argc, char** argv) {
 
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir(dataDir).removeRecursively();
+
+    if (argc == 2 && qstrcmp(argv[1], "--shared") == 0) {
+        test_shared_files_take_nothing_from_radioreference();
+        QDir(dataDir).removeRecursively();
+        return g_failures == 0 ? 0 : 1;
+    }
 
     test_nearby();
     test_credentials_gate();

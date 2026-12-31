@@ -152,6 +152,7 @@
 #include "qml_backup_recorder.h"
 #include "qml_gc_policy.h"
 #include "qml_map_stub.h"
+#include "qml_shared_folder.h"
 #include "qml_spectrum_stub.h"
 #include "realtime_clock.h"
 #include "saved_system_cards.h"
@@ -8642,6 +8643,10 @@ class Setup : public QObject {
             }
             m_accessibility_activated = true;
         }
+        /* The qml_shared cases: the window has its files together with the terminal program from its start on. */
+        if (qEnvironmentVariable("DSD_QML_TEST_SHARED") == QStringLiteral("1")) {
+            m_shared_folder = std::make_unique<QmlSharedFolder>();
+        }
     }
 
     /** @brief Issue #782: undo what applicationAvailable() turned on, once every test file has run. */
@@ -8652,6 +8657,7 @@ class Setup : public QObject {
             QAccessible::setActive(false);
             m_accessibility_activated = false;
         }
+        m_shared_folder.reset();
     }
 
     void
@@ -9369,6 +9375,7 @@ class Setup : public QObject {
                                                                         : ranges.toList();
         });
         ctx->setContextProperty(QStringLiteral("importedFiles"), imported_files);
+        ctx->setContextProperty(QStringLiteral("sharedFolder"), m_shared_folder.get());
         m_imported_files = imported_files;
         m_replay_files = new ReplayFilesFake(engine);
         ctx->setContextProperty(QStringLiteral("replayFiles"), m_replay_files);
@@ -9473,13 +9480,13 @@ class Setup : public QObject {
         // As qt_ui.cpp's wire_target_files(): a scan's start preflights its lists by UID (gate r1 F8).
         starter->setListLookup([scan_lists](const QString& uid) { return scan_lists->getByUid(uid); });
         scan_lists->setAcceptedRowsLookup([imported_files](const QString& path) {
-            const int row = imported_files->rowForPath(path);
-            return row >= 0 ? imported_files->get(row).value(QStringLiteral("accepted")).toInt() : -1;
+            const int rows = imported_files->countedRows(path);
+            return rows >= 0 ? rows : dsd_qt::ScanListsModel::kRowsUnknown;
         });
-        starter->setTargetFileLookup([imported_files](const QString& path) {
-            const int row = imported_files->rowForPath(path);
-            return row >= 0 && imported_files->get(row).value("type") == "trunkTargets";
-        });
+        starter->setTargetFileLookup(
+            [imported_files](const QString& path) { return imported_files->isTargetList(path); });
+        starter->setTargetFileTrouble(
+            [imported_files](const QString& path) { return imported_files->unreadableText(path); });
         // As qt_ui.cpp's wire_library_replace(), an update lets the saved systems naming the file go of their site.
         imported_files->setAfterUserReplace(
             [saved_systems](const QString& path) { return saved_systems->invalidatePathProvenance(path); });
@@ -9572,6 +9579,7 @@ class Setup : public QObject {
 
     /* Issue #782: set when applicationAvailable() turned accessibility on, so teardown turns it off again. */
     bool m_accessibility_activated = false;
+    std::unique_ptr<QmlSharedFolder> m_shared_folder;
     /* Issue #782: the URLs QML opened while captureOpenedUrls() held the handler. */
     QStringList m_opened_urls;
     dsd_qt::AppPrefs* m_app_prefs = nullptr;

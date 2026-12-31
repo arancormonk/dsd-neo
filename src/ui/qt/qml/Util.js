@@ -1071,7 +1071,8 @@ function importMessage(result, context) {
         return result.detail ? formatDetailMessage(result.detail, name) : formatMessage(result.type, name)
     if (error === "stale")
         return qsTr("The imported file changed while the new copy was being made. Nothing was replaced.")
-    if (error === "untold")
+    // "shared": what files that the terminal program has too cannot do.
+    if (error === "untold" || error === "shared")
         return result.detail
     // The row an update was picked for went while the picker was up (issue #829).
     if (error === "changed")
@@ -1378,4 +1379,17 @@ function oneLine(text) {
 // both show it under App default.
 function gainDefaultNote(gainDb) {
     return qsTr("App default · %1").arg(gainDb === 0 ? qsTr("Automatic") : qsTr("%1 dB").arg(gainDb));
+}
+
+// What was picked in a form, for importedFiles.arePicked(): @p picked, {path, mark} by field, with @p file for @p
+// field. Null, or one without a path, is none.
+function withPick(picked, field, file) {
+    var out = Object.assign({}, picked);
+    delete out[field];
+    if (file && file.path)
+        out[field] = {
+            path: file.path,
+            mark: file.mark || ""
+        };
+    return out;
 }

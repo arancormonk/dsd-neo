@@ -54,6 +54,7 @@ target_sources(
         document_import_transport.cpp
         document_save_transport.cpp
         imported_files_model.cpp
+        imported_files_shared.cpp
         import_names.cpp
         import_service.cpp
         input_commit.cpp
@@ -110,6 +111,7 @@ target_sources(
         session_args_bridge.cpp
         session_input_qt.cpp
         settings_recovery.cpp # Issue #828
+        shared_imports.cpp
         store_notices.cpp # Issue #828
         rr_saved_password.cpp
         sign_in_autofill.cpp

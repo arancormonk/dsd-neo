@@ -440,7 +440,7 @@ left_text(dsd_app_library_outcome outcome, const RrSharedRemoval* removal, char*
         (void)DSD_SNPRINTF(out, out_sz, "%s may be damaged. What was there is in imports/.staging/%s.", name,
                            ui_text_path_leaf(removal->left->kept));
     } else if (outcome == DSD_APP_LIBRARY_UNFINISHED) {
-        (void)DSD_SNPRINTF(out, out_sz, "%s is not fully deleted. Open the list and delete it again.", name);
+        (void)DSD_SNPRINTF(out, out_sz, "%s is not fully deleted. Open the list to see what is left.", name);
     } else {
         (void)DSD_SNPRINTF(out, out_sz, "%s could not be deleted. The log says why.", name);
     }

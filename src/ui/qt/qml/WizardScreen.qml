@@ -418,6 +418,7 @@ Item {
         nameField.text = "";
         chanCsvPath = "";
         groupCsvPath = "";
+        pickedFiles = {};
         rememberTalkgroups = true;
         keyCsvPath = "";
         keyCsvHex = false;
@@ -503,6 +504,7 @@ Item {
         nameField.text = "";
         chanCsvPath = "";
         groupCsvPath = "";
+        pickedFiles = {};
         rememberTalkgroups = true;
         keyCsvPath = "";
         keyCsvHex = false;
@@ -567,6 +569,7 @@ Item {
         editOpenedName = sys.name;
         chanCsvPath = sys.chanCsvPath;
         groupCsvPath = sys.groupCsvPath;
+        pickedFiles = {};
         chanCsvGenerated = generatedByRadioReference(chanCsvPath);
         groupCsvGenerated = generatedByRadioReference(groupCsvPath);
         // An older saved system has no answer: it remembers.
@@ -851,6 +854,10 @@ Item {
     function commit() {
         if (!sourceKnown || !hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
+        if (!importedFiles.arePicked(pickedFiles)) {
+            showSaveProblem(importedFiles.changedText);
+            return;
+        }
         var sys = {
             name: nameText.trim(),
             sourceType: sourceType,
@@ -935,8 +942,22 @@ Item {
         }
     }
 
+    // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
+    property var pickedFiles: ({})
+
+    // Takes @p file, a picker's entry or an import's result, for the field @p target. False when it is another one by
+    // now.
+    function takeCsvFile(target, file, hex) {
+        if (!importedFiles.isStill(file.path, file.mark || ""))
+            return false;
+        assignCsvPath(target, file.path, hex);
+        pickedFiles = Util.withPick(pickedFiles, target, file);
+        return true;
+    }
+
     // Assign an imported/picked library path to the field the picker serves.
     function assignCsvPath(target, path, hex) {
+        pickedFiles = Util.withPick(pickedFiles, target, null);
         csvNotice = "";
         csvNoticeIsProblem = false;
         bumpCsvGeneration(target);
@@ -1073,7 +1094,10 @@ Item {
                 wizard.showCsvProblem(Util.importMessage(result, "csv"));
                 return;
             }
-            wizard.assignCsvPath(context.target, result.path, context.keyFormat === "hex");
+            if (!wizard.takeCsvFile(context.target, result, context.keyFormat === "hex")) {
+                wizard.showCsvProblem(importedFiles.changedText);
+                return;
+            }
             if (result.error === "empty")
                 wizard.showCsvProblem(qsTr("%1 has no usable rows — check the file format.").arg(result.name));
         }
@@ -2224,11 +2248,17 @@ Item {
     ModalSheet {
         id: csvSheet
         objectName: "wizardCsvSheet"
+        onVisibleChanged: {
+            problem = "";
+            importedFiles.watch(csvSheet, visible);
+        }
         closesOnOutsideTap: false
         dismissHandler: function () {
             csvSheet.requestCancel();
         }
 
+        // What a file that was pressed is not any more.
+        property string problem: ""
         // The Decimal/Hex choice when the picker opened.
         property bool openedKeyHex: false
 
@@ -2251,16 +2281,19 @@ Item {
         }
 
         readonly property string currentPath: wizard.pickerTarget === "chan" ? wizard.chanCsvPath : wizard.pickerTarget === "group" ? wizard.groupCsvPath : wizard.pickerTarget === "p25Bandplan" ? wizard.p25BandplanCsvPath : wizard.pickerTarget === "src" ? wizard.srcCsvPath : wizard.keyCsvPath
-        readonly property var entries: {
+        // As a text: a change of the library that is none of this kind builds no row anew, and the keyboard keeps its
+        // place.
+        readonly property string entriesText: {
             var n = importedFiles.revision; // dependency: recompute when the library changes, a replaced file's counts too
             if (!visible || wizard.pickerTarget === "source")
-                return [];
-            return wizard.pickerTarget === "keys" ? importedFiles.entriesForType("keysDec").concat(importedFiles.entriesForType("keysHex")) : importedFiles.entriesForType(wizard.pickerTarget);
+                return "[]";
+            return JSON.stringify(wizard.pickerTarget === "keys" ? importedFiles.entriesForType("keysDec").concat(importedFiles.entriesForType("keysHex")) : importedFiles.entriesForType(wizard.pickerTarget));
         }
+        readonly property var entries: JSON.parse(entriesText)
 
         function entrySummary(entry) {
             var noun = wizard.pickerTarget === "chan" ? (entry.accepted === 1 ? qsTr("channel") : qsTr("channels")) : wizard.pickerTarget === "group" ? (entry.accepted === 1 ? qsTr("talkgroup") : qsTr("talkgroups")) : wizard.pickerTarget === "p25Bandplan" ? (entry.accepted === 1 ? qsTr("identifier") : qsTr("identifiers")) : wizard.pickerTarget === "src" ? (entry.accepted === 1 ? qsTr("radio ID") : qsTr("radio IDs")) : (entry.accepted === 1 ? qsTr("key") : qsTr("keys"));
-            var line = entry.accepted + " " + noun;
+            var line = entry.accepted < 0 ? qsTr("Rows not counted") : entry.accepted + " " + noun;
             if (wizard.pickerTarget === "keys")
                 line += " · " + (entry.type === "keysHex" ? qsTr("hex") : qsTr("decimal"));
             return line;
@@ -2268,6 +2301,20 @@ Item {
 
         MicroLabel {
             text: wizard.pickerTarget === "chan" ? qsTr("Channel map") : wizard.pickerTarget === "group" ? qsTr("Talkgroups") : wizard.pickerTarget === "p25Bandplan" ? qsTr("P25 band plan") : wizard.pickerTarget === "src" ? qsTr("Radio IDs") : qsTr("Encryption keys")
+        }
+
+        ReadableText {
+            id: csvReadError
+            objectName: "wizardCsvReadError"
+            width: parent.width
+            readonly property bool problem: csvSheet.problem.length > 0 || importedFiles.readError.length > 0
+            text: csvSheet.problem || importedFiles.listNote
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            color: problem ? Theme.magenta : Theme.textSubdued
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(13)
+            Accessible.role: problem ? Accessible.AlertMessage : Accessible.StaticText
         }
 
         // The library is unbounded, and the sheet is centred with no scrolling of
@@ -2317,7 +2364,11 @@ Item {
                         function choose() {
                             if (!Navigation.allows(csvChoice) || !csvChoice.visible)
                                 return;
-                            wizard.assignCsvPath(wizard.pickerTarget, modelData.path, modelData.type === "keysHex");
+                            if (!wizard.takeCsvFile(wizard.pickerTarget, modelData, modelData.type === "keysHex")) {
+                                csvSheet.problem = importedFiles.changedText;
+                                wizard.announceProblem(csvReadError, csvSheet.problem);
+                                return;
+                            }
                             csvSheet.visible = false;
                         }
                         required property var modelData

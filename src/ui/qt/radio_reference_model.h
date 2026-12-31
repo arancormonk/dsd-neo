@@ -609,6 +609,8 @@ class RadioReferenceModel : public QObject {
 
     void setStatus(const QString& status);
     void setError(int kind, const QString& text);
+    /** performImport() once it is known that the library takes generated files. */
+    QVariantMap importPlan(const QVariantMap& plan, const QString& systemName, int savedRow);
     void clearSystem();
     void finishSystemLoad();
 

@@ -5610,7 +5610,8 @@ suite runs under this compiler.
       the session ends. While the other program holds the lock, which it does for moments, the retry every second can
       restart a reconnect's back-off that is longer than that. Tests: `ENGINE_MANAGED_TALKGROUPS_*`.
     - Tests: `CORE_MANAGED_SHARE_*`, `ENGINE_MANAGED_SESSION_*` (two real processes, a whole session; `..._EVERY_FILE`
-      compares the lease with what Linux saw opened), `UI_QT_IMPORTED_FILES_SHARED`, and `_UNSHARED` of each for the
+      compares the lease with what Linux saw opened), `UI_QT_SHARED_IMPORTS`, `UI_QT_IMPORTED_FILES_BROKEN_LOCK` (a
+      lock that fails: the window keeps its index and changes nothing that is there), and `_UNSHARED` of each for the
       behaviour without sharing.
   - Limits: an outside save that lands between the check and the replace (milliseconds) is lost; an outside edit of
     only unmodelled columns or malformed rows is not seen (a rewrite drops those anyway); each refused save reads the
@@ -10689,7 +10690,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `UI_RR_LIBRARY`, `UI_CSV_PICKER`, `UI_RR_PANEL_KEYS`, `UI_RR_WIZARD`, `HEADERS_PUBLIC_APP_CONTROL_IMPORT_FILES[_CXX]`.
   `include/dsd-neo/app_control/import_change.h` and `src/app_control/import_change.c` put in, replace and take away any
   number of imports with their records and bundles, all or none, for programs that share their files. The library and,
-  through it, the terminal call it; `import_files.h` stays the way for everybody else.
+  through it, the terminal call it, and the window (`shared_imports.cpp`, see UI); `import_files.h` stays the way for
+  everybody else.
   - Places: an import anywhere in `imports`; a bundle at `imports/bundles/<id>` when it is new, or at
     `imports/bundles/<id>/<rev>`, and nowhere else. All paths are made anew from the name below the config folder, and
     each folder on the way is looked at when an import is added and right before its moves: a link there is refused. No
@@ -10721,9 +10723,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is
     undone), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE[_CXX]`.
   `include/dsd-neo/app_control/import_list.h` and `src/app_control/import_list.c` list the imports of the programs that
-  share their files. The terminal's browser and picker call it when the files are shared. An import is found by its
-  record (`<dsd-neo/runtime/import_record.h>`), in `imports` and in the real folders of `imports/bundles`, under the
-  shared lock (without one where the file system has none) and never on the thread that decodes.
+  share their files. The terminal's browser and picker call it when the files are shared, and the window's list is made
+  of it (`shared_imports.cpp`). An import is found by its record (`<dsd-neo/runtime/import_record.h>`), in `imports` and
+  in the real folders of `imports/bundles`, under the shared lock (without one where the file system has none) and never
+  on the thread that decodes.
   - Four outcomes (`dsd_app_import_state`). The record is told by its own open, the file by one look: only ENOENT or
     ENOTDIR says that one is not there. A record without a known kind, one that cannot be opened, one beside a link, a
     folder or something that cannot be looked at, and one in a bundle that it does not name are UNREADABLE: shown, never
@@ -10749,7 +10752,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `HEADERS_PUBLIC_APP_CONTROL_IMPORT_HOLD[_CXX]`.
   `include/dsd-neo/app_control/import_naming.h` and `src/app_control/import_naming.c` find free names in `imports`: not
   a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out
-  before. The terminal's imports call it through `library_pairs.cpp` when the files are shared. Numbers go to 9999, for
+  before. The window calls it, and the terminal's imports through `library_pairs.cpp`, when the files are shared. Numbers go to 9999, for
   a RadioReference pair one for both halves. A name is made fit for every system on each of them (`name_clean()`, at
   most 237 bytes, cut between two letters). Whether two names are one is asked of the file system for what lies in
   `imports`. The names without a file (a saved system's, those given out, `bundles`) are in memory: one is taken when it
@@ -11231,7 +11234,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       the shared lock, so never in the middle of another program's change.
     - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
       ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
-      A to Z. What nobody can place counts as naming the file.
+      A to Z: of two that are gone and differ in that alone nobody can tell which is meant (`has_twin()`). What nobody
+      can place counts as naming the file.
     - A `FileUser` has the name of the very record that names the file, noted where the reference is found: a profile
       can have no id, and two can have one (`APP_CONTROL_LIBRARY_REMOVED_NAMES`).
     - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` but its name is compared. Anything else
@@ -11247,19 +11251,23 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       that goes is told by the files in it, read once, so a link into it or another case of its path names it too.
     - After `Failed` and `MaybeSaved` the stores are read again, and the answer has who names the files now and which
       are left: with exactly these it is finished. When they cannot be read it has all who named one before.
-    - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal: at most
-      256, and none whose bundle is there, since who names a file in that would have to be asked. It takes the lock
-      itself and needs no store.
+    - What a removal could not take although it worked, a record beside a file that went, is in `Removed::files`: both
+      programs say then that it is not finished. It takes the records of its own files alone.
+    - `remove_left_records()` takes away the records of imports whose file is gone, at most 256 of those that nobody
+      names (`leave_named()`, with what `users_of()` asks): such a record says whether a site ends with its file.
+      Nothing goes when that cannot be told, for a library that is absent or not whole or a path that nobody can place.
+      One whose bundle is there stays, since a file in that can be named. Who names them is asked before the lock is
+      taken alone: a reference that is saved in between is not seen, a choice made here.
     - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
       removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
       with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
       for this file and all that goes with it. Whose session uses a file comes from the removal's own refusal
       (`dsd_managed_refused_by_own()`). What was not certainly undone is UNFINISHED, and so is a removal that worked and
-      left a file or a record at its place. The mark of the library that
-      named them is kept with the answer, and an agreement does not hold for another one. What was too busy is tried
-      once more before the user hears of it. It decides nothing else. A library that is not there is `NOT_READ`
-      too: who makes the folder does so before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`,
-      `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
+      left a file or a record at its place. A record that can be read and has no file is in no list: the terminal's
+      "Open the list to see what is left" then shows nothing more. The mark of the library that named them is kept with
+      the answer, and an agreement does not hold for another one. What was too busy is tried once more before the user
+      hears of it. It decides nothing else. A library that is not there is `NOT_READ` too: who makes the folder does so
+      before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`, `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
     - `library_pairs.cpp` (`library_pairs.h`, C) puts the terminal's "<stem> group.csv" and "<stem> chan.csv" in place
       with one change. An import replaces only a pair of the terminal's own form of name (`<system> - <site>`, a short
       dash, which the window never writes) whose two records name the same complete site ids, under the name as it was
@@ -28260,6 +28268,66 @@ Qt Quick frontend (`src/ui/qt`):
   pins for each test file, and `testContext.resetPins()` clears them between cases. Tests: `UI_QT_PERSISTENCE`
   (`test_one_system_pin_per_card()`, `test_merged_cards_keep_one_pin()`, `test_one_system_pin_capacity_and_unpin()`,
   `test_one_system_pin_through_splits()`, `test_system_pin_spans_receivers()`).
+- Imported files that the terminal program has too (`ImportedFilesModel::shared()`: `dsd_managed_current_mode()` was
+  `DSD_MANAGED_SHARED` when the model was made; no program shares yet, and Android never will). The records beside the
+  files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,
+  and `libraryRoot()` is that folder. Everything else, a lock that fails included, stays with the index. The two ways
+  part in load, commit and remove: `imported_files_shared.cpp` is the model's side, `shared_imports.{h,cpp}`
+  (`SharedImports`) the worker's.
+  - Threads: `SharedImports` has one worker thread of its own, not the import worker, which a document's provider can
+    hold for ever. All that asks for the lock between the programs or reads more than one file runs there, one after the
+    other, so a read that is asked for after a change sees it; each wait there ends (a quarter of a second to a second).
+    The Qt thread only takes what was read. Two small looks at one file stay on it: `isTargetList()` and
+    `unreadableText()`, which a scan's start asks right before it opens the file itself.
+  - The list: `dsd_app_import_list_read()`. `takeListing()` matches rows by path (`mergeRows()`, both sides in the
+    list's order) and tells only what is another file or record, so a view keeps its place and a
+    `QPersistentModelIndex` its file. A row whose record cannot be read has no type (`unreadable`), so no picker has it,
+    and `ScanListStarter` says that apart (`setTargetFileTrouble()`). What is gone is not listed. An error, a busy lock
+    included, changes no row: `readError` has its sentence, another one after a change that worked, since the rows are
+    old then and "nothing was changed" would be wrong (`takeListingAfter()`). `listed` is false until the list was read
+    once and `listNote` says so, so nobody takes "not known" for "none" (`ImportsScreen.qml`, the pickers).
+  - Counts: the record's, else the worker's (`count_file()`), kept for a file and its type. -1 when nobody knows: the
+    file cannot be read, or was replaced between the listing and the count. That is asked again with each tick; a file
+    that is none of its type has no usable row and at least one that is not. `countedRows()` is -1 too for one whose
+    record cannot be read and before the first listing, and `ScanListsModel::entryCount()` hands it on (`kRowsUnknown`):
+    Home and Scan with other lists show no number then.
+  - When: at the start, when the window comes to the front, after each change, and once a second while somebody looks
+    (`watch(viewer, on)`: the Imports screen, the wizard's picker, the scan list and the decryption profile editor). A
+    tick reads only the folders' times, unless one of them is so new that another change can have had the same
+    (`Folders::settled`). A file that is written in place changes no folder's time: the next whole read sees it, and a
+    change over it is refused before that.
+  - `mark` (in `get()`, `entriesForType()` and an import's result) names a file and a record as they were at one look
+    (`shared_import_mark()`: which files they are, their sizes and times). Whoever wants something done to a file hands
+    it back: `rowSeen()` finds the row that has it, and `isStill()` asks the disk. An import's own mark is of what was
+    put in (`dsd_app_import_installed()`), never of what is found at the path later. The change then carries the marks
+    of the file and the record that were read (`SharedImport::entry`), which are compared again under the lock.
+  - Forms (`WizardScreen.qml`, `ScanListScreen.qml`, `DecryptionProfileEditor.qml`): a file is taken, from a picker or
+    an import's result, only while it is the one that is shown (`takeCsvFile()`, `takePicked()`, `chooseFile()`).
+    `pickedFiles` keeps its path and mark for each field (`Util.withPick()`), and Save asks `arePicked()` once more, for
+    what the draft still uses. A path that came with what is edited is in none and is saved as it was. A file that is
+    replaced while Save writes is not seen: the save gets paths.
+  - The preview of a target list is of one version of the file (`targetsVersion`): another mark, a count that is known
+    again, the first listing and the way back to a CSV's targets have `readTargets()` read all of it anew, and end what
+    a check of the version before said (`validationOfTargets`). The bandwidth advice is of the rows that are shown, and
+    a check reads them again first. Before the first listing nothing is said of the file, and no number when it cannot
+    be read (`targetsRead`).
+  - One file put in or replaced: the import worker copies and checks it (`stageAlone()`), `SharedImports::put()` makes
+    one change of it. Names are `import_naming.h`'s, with the names that the library's records have; a store that cannot
+    be read refuses the import, a damaged one gives what could be read. A number that the file got is shown too. The
+    record of a user's own file has `encryption_policy` 3 (as `partial_enc_as_de = 1`), which is what the index takes a
+    row without an answer for. A new import goes over a record that was left without its file. A target list is replaced
+    with the lock held and only while no session of this program uses it either, since a scan reads it as it goes. What
+    could not be put back is said first, whatever ended the change.
+  - An import is answered once: at its cancel, which holds until the change begins (`ImportTurn`), else with what came
+    of it. It is out of `m_inFlight` before anybody hears of the new list.
+  - `describeTalkgroupList()` writes the record beside a list that the decoder exported, if that is still there with the
+    claim and the mutex; `TalkgroupSaveFlow.qml` waits for `talkgroupListDescribed()`.
+  - Not yet, and refused with a sentence (`error` "shared"): a CSV that needs companion files, an update of an import
+    that has some, importing and refreshing from RadioReference, Add sites. An import from there is refused where it
+    begins (`RadioReferenceModel::performImport()`): a plan without files would go on to a saved system.
+  - Tests: `UI_QT_SHARED_IMPORTS` (a second real process is the terminal program: `shared_imports_checks.h`),
+    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_QT_RADIO_REFERENCE_SHARED`,
+    `tst_talkgroup_save_flow.qml`.
 - Removing a library file (issue #801) runs in this order: `ImportsScreen.qml`'s Remove file clears the path from saved
   systems (`SavedSystemsModel::clearCsvPath`, told the file's origin by `ImportedFilesModel::fromRadioReference()`;
   the startup cleanup passes the pruned user files the same way, and an export it finds only through a reference left by

@@ -11,6 +11,7 @@ UiPanel {
     id: card
 
     property string listName: ""
+    // -1 when nobody knows how many there are.
     property int entryCount: 0
     property bool isDraft: false
     // Issue #901 (D7): Compact view.
@@ -66,7 +67,7 @@ UiPanel {
             elide: card.compact ? Text.ElideRight : Text.ElideNone
             // Each count a whole string, as HistoryScreen's: no QTranslator is
             // installed, so a %n plural would read "1 entries".
-            text: card.isDraft ? qsTr("Not ready · draft") : card.entryCount === 1 ? qsTr("1 entry") : qsTr("%1 entries").arg(card.entryCount)
+            text: card.isDraft ? qsTr("Not ready · draft") : card.entryCount < 0 ? qsTr("Entries not counted") : card.entryCount === 1 ? qsTr("1 entry") : qsTr("%1 entries").arg(card.entryCount)
             color: Theme.textSubdued
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(12)

@@ -10,6 +10,9 @@ ModalSheet {
     // The choice in force, shown and read as checked; -1 (the default) for a
     // sheet whose choices are plain actions.
     property int currentIndex: -1
+    // What there is to say of the choices themselves, such as that they are not known now.
+    property string note: ""
+    property bool noteIsProblem: false
     function open(title, values, action, current) {
         accessibleName = title;
         choices = values;
@@ -35,6 +38,17 @@ ModalSheet {
         color: Theme.textPrimary
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(20)
+    }
+    ReadableText {
+        objectName: "choiceSheetNote"
+        width: parent.width
+        visible: text.length > 0
+        text: sheet.note
+        wrapMode: Text.Wrap
+        color: sheet.noteIsProblem ? Theme.magenta : Theme.textSubdued
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(13)
+        Accessible.role: sheet.noteIsProblem ? Accessible.AlertMessage : Accessible.StaticText
     }
     Repeater {
         model: sheet.choices
