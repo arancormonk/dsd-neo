@@ -2475,6 +2475,101 @@ test_path_reused_by_a_later_publish(void) {
            QFileInfo::exists(path) && s.store.recordingCount() == 1);
 }
 
+/* A folder copied by hand has the other's journal, but not its files: a line that names a missing file takes no recording
+ * of another folder from the list, whichever folder is read first. One whose file is gone leaves it with a line of its own
+ * folder, also when that gave it another name. */
+void
+test_copied_journal_keeps_the_recordings(void) {
+    const Roots roots;
+    const QString id = QStringLiteral("00000000000000AA-%1");
+    const QString name = QStringLiteral("call%1.wav");
+    QStringList folders;
+    {
+        Store s(roots.list());
+        for (int i = 0; i < 2; i++) {
+            const QString uid = i == 0 ? kUidA : kUidC;
+            folders.append(s.store.beginSession(QStringLiteral("saved"), uid, QStringLiteral("County")));
+            s.store.endSession();
+        }
+        s.pass();
+        QByteArray lines;
+        for (int i = 0; i < 8; i++) {
+            // Half of the files are in either folder, so no order in which the two are read has them all last.
+            make_file(folders.at(i % 2) + QLatin1Char('/') + name.arg(i), 1000);
+            lines += publish_line(id.arg(i), name.arg(i), 1754700000 + i, i + 1);
+        }
+        for (const QString& folder : std::as_const(folders)) {
+            append(journal_of(folder), lines);
+            s.pass();
+        }
+        expect("copied journal: read line by line, every file is listed", s.store.recordingCount() == 8);
+    }
+    Store s(roots.list());
+    expect("copied journal: read whole, every file is listed",
+           s.store.recordingCount() == 8 && s.store.usedBytes() == 8000);
+
+    expect("copied journal: a file goes", QFile::remove(folders.at(1) + QLatin1Char('/') + name.arg(1)));
+    append(journal_of(folders.at(1)), publish_line(id.arg(1), name.arg(1), 1754700001, 2));
+    s.pass();
+    expect("copied journal: a recording whose file is gone leaves the list",
+           s.store.recordingCount() == 7 && !s.store.hasRecordingForFragments({fragment(2)}));
+
+    // Named anew by its own journal, and then removed.
+    const QString file = folders.at(0) + QLatin1Char('/') + name.arg(0);
+    expect("copied journal: a file is renamed", QFile::rename(file, folders.at(0) + QStringLiteral("/new.wav")));
+    expect("copied journal: and removed", QFile::remove(folders.at(0) + QStringLiteral("/new.wav")));
+    append(journal_of(folders.at(0)), publish_line(id.arg(0), QStringLiteral("new.wav"), 1754700000, 1));
+    s.pass();
+    expect("copied journal: neither name is listed", s.store.recordingCount() == 6
+                                                         && !s.store.hasRecordingForFragments({fragment(1)})
+                                                         && !s.store.isIndexedPath(file));
+}
+
+/* A journal that is being read again when the app closes is not rewritten from the part that was read. */
+void
+test_stop_during_a_read_again_keeps_the_journal(void) {
+    constexpr int kLines = 300;
+    const Roots roots;
+    QByteArray lines;
+    QString folder;
+    {
+        auto s = std::make_unique<Store>(roots.list());
+        RecordingStore* const store = &s->store; // the hook outlives the hand-over of `s`
+        folder = s->store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s->store.endSession();
+        s->pass(); // or the end of the session would have the journal below rewritten
+        for (int i = 0; i < kLines; i++) {
+            const QString file = QStringLiteral("%1.wav").arg(i);
+            make_file(folder + QLatin1Char('/') + file, 10);
+            lines += publish_line(QStringLiteral("00000000000000AA-%1").arg(i), file, 1754700000 + i, i);
+        }
+        append(journal_of(folder), QByteArray(lines.size() + 1, 'x') + '\n');
+        s->pass();
+        std::mutex mutex;
+        std::condition_variable reading;
+        bool sliced = false;
+        s->store.setSliceHookForTest([&](const QString&) {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                sliced = true;
+            }
+            reading.notify_all();
+            store->waitForPassCountForTest(std::numeric_limits<quint64>::max()); // until the store is told to stop
+        });
+        expect("stop: the journal is replaced", write_private(journal_of(folder), lines, "wb"));
+        s->store.setLimitMb(0); // asks for a pass
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            expect_or_stop("stop: the journal is read again",
+                           reading.wait_for(lock, std::chrono::seconds(60), [&] { return sliced; }));
+        }
+        s.reset();
+    }
+    expect("stop: the journal is as it was", read_all(journal_of(folder)) == lines);
+    Store s(roots.list());
+    expect("stop: every recording is listed", s.store.recordingCount() == kLines);
+}
+
 /* Issue #708: the limit's look at the files it counts keeps the storage-loss rule. A file missing because its storage
  * went as the pass ran is away, not deleted: it stays indexed and its storage reads as away. Laid out so nothing else
  * notices the storage going first: the external folder holds no journal for a tail to miss, only an unfinished
@@ -7547,6 +7642,8 @@ main(int argc, char** argv) {
     test_recheck_recordings();
     test_limit_counts_only_files_still_there();
     test_path_reused_by_a_later_publish();
+    test_copied_journal_keeps_the_recordings();
+    test_stop_during_a_read_again_keeps_the_journal();
     test_limit_count_keeps_storage_that_went();
     test_delete_failures_are_reported();
     test_stop_during_the_first_read();

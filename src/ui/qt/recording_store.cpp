@@ -1502,8 +1502,10 @@ RecordingStore::applyPublishLocked(const Folder& folder, const RecordingJournalR
     const QString path = QDir::cleanPath(folder.path + QLatin1Char('/') + record.file);
     if (!stat.regular && !stat.unreadable) {
         m_unopenable.remove(path);
-        // Missing on disk with its root available (deleted, or not a plain file any more): not in the index.
-        if (m_entries.contains(id)) {
+        // Missing on disk with its root available (deleted, or not a plain file any more): not in the index. That says
+        // nothing about a recording in another folder, whose journal this one is a copy of.
+        const auto known = m_entries.constFind(id);
+        if (known != m_entries.cend() && known->folder == folder.path) {
             removeEntryLocked(id, pass);
         }
         return;
@@ -2548,6 +2550,10 @@ RecordingStore::compactFolder(const QString& path) {
     qint64 offset = 0;
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
+        // As the store stops, the index may hold only the part of a journal that was read again until then.
+        if (stopping()) {
+            return false;
+        }
         // A session that starts now waits in beginSession() until this compaction is over.
         if (m_allActive || m_active.contains(path) || m_unproven.contains(path) || !compactableLocked(path)) {
             return false;
