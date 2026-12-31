@@ -16,7 +16,6 @@
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/utf16.h>
-#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
 #include <iterator>
@@ -172,21 +171,11 @@ name_them(dsd_app_library_removal* removal, std::vector<FileUser> users, const s
     removal->named_by = removal->library.mark();
 }
 
-/* Whether a file or a record is still where one of @p entries was: a record that nobody understands can stay after its
-   file has gone, and is listed again. */
-bool
-is_left(const std::vector<dsd_app_import_entry>& entries) {
-    return std::any_of(entries.begin(), entries.end(), [](const dsd_app_import_entry& entry) {
-        const std::string path = entry.path;
-        return dsd_path_exists_nofollow(path.c_str()) != 0 || dsd_path_exists_nofollow((path + ".rr").c_str()) != 0;
-    });
-}
-
 dsd_app_library_outcome
 outcome_of(dsd_app_library_removal* removal, Removed answer, const std::vector<FileUser>& before) {
     removal->left = answer.left;
     switch (answer.status) {
-        case Status::Ok: return is_left(removal->entries) ? DSD_APP_LIBRARY_UNFINISHED : DSD_APP_LIBRARY_REMOVED;
+        case Status::Ok: return answer.files.empty() ? DSD_APP_LIBRARY_REMOVED : DSD_APP_LIBRARY_UNFINISHED;
         case Status::InUse:
             if (answer.users.empty()) { /* a session does, and the refusal of the removal itself says whose */
                 removal->refusal = dsd_managed_refusal();

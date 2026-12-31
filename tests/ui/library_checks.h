@@ -175,6 +175,8 @@ int removed_names();
 int removed_damaged();
 int removed_modes();
 int removed_left();
+int removed_left_named();
+int removed_left_twins();
 int removed_left_bundles();
 int removed_left_many();
 int removed_races();

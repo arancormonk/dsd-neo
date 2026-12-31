@@ -1124,27 +1124,21 @@ removed_left() {
     share();
     Library library(kPatientMs);
     const auto put_left = [](const std::string& name) { put_text(here(name) + ".rr", kSiteRecord); };
-    put_stores(system_naming({{u"groupCsvPath", "gone.csv"}}, kSite), "", "");
+    put_stores("", "", "");
     CHECK(library.remove_left_records() == Status::Ok && staged() == 0);
-    /* At every removal, though not at one that is refused, and with the function for a program's start. */
+    /* A removal takes the records of its own files alone. */
     put_left("gone.csv");
     put_left("other.csv");
     put_import("a.csv", "one", kSiteRecord);
     Entries picked = entries({"a.csv"});
     put_text(here("a.csv"), "two");
     CHECK(library.remove_files(kMark, picked, {}).status == Status::FileChanged && is_there(here("gone.csv") + ".rr"));
-    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
-    CHECK(is_gone("gone.csv") && is_gone("other.csv") && staged() == 0);
-    put_left("gone.csv");
+    const Removed alone = library.remove_files(kMark, entries({"a.csv"}), {});
+    CHECK(alone.status == Status::Ok && alone.files.empty() && is_gone("a.csv"));
+    CHECK(is_there(here("gone.csv") + ".rr") && is_there(here("other.csv") + ".rr") && staged() == 0);
     put_import("b.csv", "one", kSiteRecord);
-    CHECK(library.remove_left_records() == Status::Ok && is_gone("gone.csv") && is_whole("b.csv"));
-    /* Who names the file is not changed by it. */
-    CHECK(is_stored(Store::Systems, kSystem, system_naming({{u"groupCsvPath", "gone.csv"}}, kSite)));
-    /* What is damaged in the library does not keep it: it names no bundle. */
-    put_left("gone.csv");
-    put_text(store_file(Store::Systems), "[1]");
-    CHECK(library.remove_left_records() == Status::Ok && is_gone("gone.csv"));
-    put_stores("", "", "");
+    CHECK(library.remove_left_records() == Status::Ok && is_gone("gone.csv") && is_gone("other.csv"));
+    CHECK(is_whole("b.csv") && staged() == 0);
     /* Two that differ in the case of a letter, where they are two. */
     put_left("gone.csv");
     put_left("GONE.csv");
@@ -1165,6 +1159,79 @@ removed_left() {
         },
         [&]() { put_import("gone.csv", "new", kSiteRecord); });
     CHECK(is_whole("gone.csv") && staged() == 0);
+    return 0;
+}
+
+/* Who names a file that is gone needs its record: it says whether a site ends with the file. */
+int
+removed_left_named() {
+    make_library();
+    share();
+    Library library(kPatientMs);
+    const auto is_left = [](const char* name) { return is_there(here(name) + ".rr"); };
+    const auto put_left = [&](const std::string& systems, const std::string& lists, const std::string& profiles) {
+        put_text(here("gone.csv") + ".rr", kSiteRecord);
+        put_text(here("other.csv") + ".rr", kSiteRecord);
+        put_stores(systems, lists, profiles);
+    };
+    Fields holder = fields(profile("p", "p25"));
+    holder[u"mappingCsvPath"] = dsd_library::text_json(path_text(here("gone.csv")));
+    const std::string system = system_naming({{u"groupCsvPath", "gone.csv"}}, kSite);
+    const std::string profiles[] = {"", object(holder)};
+    for (const std::string& held : profiles) {
+        put_left(held.empty() ? system : "", "", held);
+        CHECK(library.remove_left_records() == Status::Ok && is_left("gone.csv") && is_gone("other.csv"));
+        put_import("a.csv", "one", kSiteRecord);
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Ok && is_left("gone.csv"));
+    }
+    /* Through a list that is there. */
+    put_import("targets.csv", std::string(kTargets) + "a,p25-trunk,450000000,gone.csv,250,2000,x\n", kTargetsRecord);
+    put_left("", list_naming({{u"targetsCsvPath", "targets.csv"}}), "");
+    CHECK(library.remove_left_records() == Status::Ok && is_left("gone.csv") && is_gone("other.csv"));
+    /* Nobody can tell which file is named. */
+    put_left(system_naming({{u"groupCsvPath", "/" + std::string(5000, 'a')}}), "", "");
+    CHECK(library.remove_left_records() == Status::InUse && is_left("gone.csv") && is_left("other.csv"));
+    /* Nor who names what, in a store that is damaged or in a library that is not there. */
+    put_left("", "", "");
+    put_text(store_file(Store::ScanLists), "[1]");
+    CHECK(library.remove_left_records() == Status::CannotRead && is_left("gone.csv") && is_left("other.csv"));
+    put_stores("", "", "");
+    CHECK(dsd_remove_file(at(std::string("library") + kSeparator + "mark").c_str()) == 0);
+    CHECK(library.remove_left_records() != Status::Ok && is_left("gone.csv") && is_left("other.csv"));
+    return 0;
+}
+
+/* Two that are gone and differ in the case of a letter: which is meant nobody can tell, on a system where they are one
+   file or on one where they are two. */
+int
+removed_left_twins() {
+    make_library();
+    share();
+    Library library(kPatientMs);
+    put_text(here("A.csv") + ".rr", kSiteRecord);
+    if (is_there(here("a.csv") + ".rr")) {
+        return 0; /* they are one */
+    }
+    put_text(here("a.csv") + ".rr", kOwnRecord);
+    const std::string system = system_naming({{u"groupCsvPath", "a.csv"}}, kSite);
+    put_stores(system, "", "");
+    const Entries both = entries({"A.csv", "a.csv"});
+    const Removed asked = library.users_of(both);
+    CHECK(asked.status == Status::Ok && says(asked.users, {"one groupCsvPath  stays"}));
+    CHECK(library.remove_files(kMark, both, asked.users).status == Status::InUse);
+    CHECK(library.remove_left_records() == Status::Ok && is_stored(Store::Systems, kSystem, system));
+    CHECK(is_there(here("a.csv") + ".rr"));
+    /* Asked for alone it is that one, whose record says that the list was the user's own. */
+    const Entries one = entries({"a.csv"});
+    CHECK(library.remove_files(kMark, one, library.users_of(one).users).status == Status::Ok && is_gone("a.csv"));
+    CHECK(is_stored(Store::Systems, kSystem, system_naming({{u"groupCsvPath", ""}}, kSite)));
+    /* One that is there is not meant by the name of the other, which is gone without a record. */
+    put_import("A.csv", "one", kSiteRecord);
+    put_stores(system, "", "");
+    const Entries mixed = entries({"A.csv", "a.csv"});
+    const Removed told = library.users_of(mixed);
+    CHECK(says(told.users, {"one groupCsvPath a.csv site"}));
+    CHECK(library.remove_files(kMark, mixed, told.users).status == Status::Ok && is_gone("A.csv"));
     return 0;
 }
 
@@ -1222,6 +1289,17 @@ removed_left_many() {
     };
     CHECK(library.remove_left_records() == Status::Ok && left() == kMany - 256);
     CHECK(library.remove_left_records() == Status::Ok && left() == 0);
+    /* Those that somebody names do not count: the last one would be kept by them for ever. */
+    std::string systems;
+    for (int i = 0; i < kMany; ++i) {
+        put_text(path(i), kSiteRecord);
+        systems += (i == 0 ? "" : ",")
+                   + system_naming({{u"groupCsvPath", "left-" + std::to_string(i) + ".csv"}}, "",
+                                   ("s" + std::to_string(i)).c_str());
+    }
+    put_stores(systems, "", "");
+    put_text(here("z.csv") + ".rr", kSiteRecord);
+    CHECK(library.remove_left_records() == Status::Ok && is_gone("z.csv") && left() == kMany);
     return 0;
 }
 
@@ -1320,6 +1398,7 @@ removed_failures() {
     share();
     int refused = 0;
     int let_go = 0;
+    int left_alone = 0;
     for (const StepFate fate : {StepFate::Fail, StepFate::DoneButFails}) {
         int count = 0;
         for (int number = 0; number <= count; ++number) {
@@ -1338,6 +1417,13 @@ removed_failures() {
             CHECK(files_named(".tmp.") == 0 && removed.left.count == 0);
             const Names naming = still_naming();
             if (removed.status == Status::Ok) {
+                /* A record alone can have stayed, and is said to be there; nobody names it, so it goes as one that was
+                   left. */
+                for (const std::string& path : removed.files) {
+                    CHECK(!is_there(path) && is_there(path + ".rr"));
+                    left_alone += 1;
+                }
+                CHECK(library.remove_left_records() == Status::Ok);
                 check_all_gone();
             } else if (removed.status == Status::CannotRead) {
                 CHECK(are_as_put() && naming == said(users) && removed.users.empty() && removed.files.empty());
@@ -1356,7 +1442,7 @@ removed_failures() {
         }
         CHECK(count > 25);
     }
-    CHECK(refused > 10 && let_go > 3);
+    CHECK(refused > 10 && let_go > 3 && left_alone > 0);
     /* What cannot be brought back is named, with the folder that has it, and what is left goes the next time. */
     put_going();
     Library library(kPatientMs);

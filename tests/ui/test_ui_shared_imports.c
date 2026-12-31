@@ -1203,7 +1203,7 @@ case_delete_leaves_record(void) {
     let_it_finish();
     dsd_app_import_change_steps_for_test(NULL);
     assert(import_is_there("Newer.csv") == -1);
-    expect_status("Newer.csv is not fully deleted. Open the list and delete it again.");
+    expect_status("Newer.csv is not fully deleted. Open the list to see what is left.");
     ask_to_delete(0);
     pick(1);
     let_it_finish();
@@ -1305,7 +1305,7 @@ case_sentences(void) {
                    "Nothing was deleted: the files cannot be changed here. See the log.");
     expect_removal(DSD_APP_LIBRARY_FAILED, &removal, "Metro Public... could not be deleted. The log says why.");
     expect_removal(DSD_APP_LIBRARY_UNFINISHED, &removal,
-                   "Metro Public... is not fully deleted. Open the list and delete it again.");
+                   "Metro Public... is not fully deleted. Open the list to see what is left.");
     left.count = 1U;
     DSD_SNPRINTF(left.kept, sizeof left.kept, "%s", "somewhere" SEP "imports" SEP ".staging" SEP "07-Ab3dE9");
     expect_removal(DSD_APP_LIBRARY_FAILED, &removal,

@@ -5409,6 +5409,8 @@ foreach(
         removed_damaged
         removed_modes
         removed_left
+        removed_left_named
+        removed_left_twins
         removed_left_bundles
         removed_left_many
         removed_races

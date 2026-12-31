@@ -11222,7 +11222,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       the shared lock, so never in the middle of another program's change.
     - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
       ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
-      A to Z. What nobody can place counts as naming the file.
+      A to Z: of two that are gone and differ in that alone nobody can tell which is meant (`has_twin()`). What nobody
+      can place counts as naming the file.
     - A `FileUser` has the name of the very record that names the file, noted where the reference is found: a profile
       can have no id, and two can have one (`APP_CONTROL_LIBRARY_REMOVED_NAMES`).
     - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` but its name is compared. Anything else
@@ -11238,19 +11239,23 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       that goes is told by the files in it, read once, so a link into it or another case of its path names it too.
     - After `Failed` and `MaybeSaved` the stores are read again, and the answer has who names the files now and which
       are left: with exactly these it is finished. When they cannot be read it has all who named one before.
-    - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal: at most
-      256, and none whose bundle is there, since who names a file in that would have to be asked. It takes the lock
-      itself and needs no store.
+    - What a removal could not take although it worked, a record beside a file that went, is in `Removed::files`: both
+      programs say then that it is not finished. It takes the records of its own files alone.
+    - `remove_left_records()` takes away the records of imports whose file is gone, at most 256 of those that nobody
+      names (`leave_named()`, with what `users_of()` asks): such a record says whether a site ends with its file.
+      Nothing goes when that cannot be told, for a library that is absent or not whole or a path that nobody can place.
+      One whose bundle is there stays, since a file in that can be named. Who names them is asked before the lock is
+      taken alone: a reference that is saved in between is not seen, a choice made here.
     - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
       removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
       with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
       for this file and all that goes with it. Whose session uses a file comes from the removal's own refusal
       (`dsd_managed_refused_by_own()`). What was not certainly undone is UNFINISHED, and so is a removal that worked and
-      left a file or a record at its place. The mark of the library that
-      named them is kept with the answer, and an agreement does not hold for another one. What was too busy is tried
-      once more before the user hears of it. It decides nothing else. A library that is not there is `NOT_READ`
-      too: who makes the folder does so before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`,
-      `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
+      left a file or a record at its place. A record that can be read and has no file is in no list: the terminal's
+      "Open the list to see what is left" then shows nothing more. The mark of the library that named them is kept with
+      the answer, and an agreement does not hold for another one. What was too busy is tried once more before the user
+      hears of it. It decides nothing else. A library that is not there is `NOT_READ` too: who makes the folder does so
+      before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`, `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
     - `library_pairs.cpp` (`library_pairs.h`, C) puts the terminal's "<stem> group.csv" and "<stem> chan.csv" in place
       with one change. An import replaces only a pair of the terminal's own form of name (`<system> - <site>`, a short
       dash, which the window never writes) whose two records name the same complete site ids, under the name as it was
