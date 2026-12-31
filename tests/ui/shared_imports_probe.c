@@ -30,8 +30,8 @@ shared_imports_unlink(const char* name) {
 }
 
 int
-shared_imports_set_home(const char* folder) {
-    return dsd_test_setenv("HOME", folder, 1) == 0 && dsd_test_setenv("USERPROFILE", folder, 1) == 0 ? 0 : -1;
+shared_imports_name_folder(const char* folder) {
+    return dsd_test_setenv("DSD_TEST_FOLDER", folder, 1) == 0 ? 0 : -1;
 }
 
 int

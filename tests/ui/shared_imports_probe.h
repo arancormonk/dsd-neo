@@ -18,8 +18,9 @@ int shared_imports_has_locks(const char* folder);
 int shared_imports_link(const char* target, const char* name);
 /** Removes the link @p name, never what it leads to. */
 void shared_imports_unlink(const char* name);
-/** Has "~" stand for @p folder. @return 0, or -1. */
-int shared_imports_set_home(const char* folder);
+/** Has $DSD_TEST_FOLDER in a stored path stand for @p folder, which can hold a "$" itself: it is expanded once. Not "~":
+ * on macOS Qt's test mode finds its folders by the user's own home. 0 when it worked. */
+int shared_imports_name_folder(const char* folder);
 /** Says what is left out. @return CTest's code for that. */
 int shared_imports_not_checked(const char* what);
 

@@ -110,7 +110,7 @@ other_uses(const std::vector<std::string>& words) {
     }
     dsd_managed_session_begin();
     const bool used = std::all_of(words.begin() + 1, words.end(), [](const std::string& name) {
-        return dsd_managed_use(("~/config/imports/" + name).c_str()) == 1;
+        return dsd_managed_use(("$DSD_TEST_FOLDER/config/imports/" + name).c_str()) == 1;
     });
     return dsd_managed_session_narrow() == 0 && used;
 }
@@ -257,7 +257,7 @@ import_path(const QString& name) {
 
 QString
 named_path(const QString& name) {
-    return QStringLiteral("~/config/imports/") + name; // run_tests() has "~" stand for the temporary folder
+    return QStringLiteral("$DSD_TEST_FOLDER/config/imports/") + name; // shared_imports_name_folder()
 }
 
 QMap<QString, QByteArray>
@@ -568,7 +568,7 @@ run_tests(int argc, char** argv) {
     g_temp = std::make_unique<QTemporaryDir>();
     const QByteArray temp = g_temp->path().toUtf8();
     if (!g_temp->isValid() || !QDir().mkpath(temp_path(QStringLiteral("config")))
-        || shared_imports_set_home(QFileInfo(g_temp->path()).canonicalFilePath().toUtf8().constData()) != 0) {
+        || shared_imports_name_folder(QFileInfo(g_temp->path()).canonicalFilePath().toUtf8().constData()) != 0) {
         return 1;
     }
     if (shared_imports_has_locks(temp.constData()) == 0) {
