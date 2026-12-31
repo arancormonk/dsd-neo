@@ -3254,7 +3254,7 @@ rr_refresh_record(RrWizardCore* w, const char* csv_path, const dsd_app_import_id
 
 /*
  * Why a stored file's provenance cannot drive a refresh, or NULL when it can. The kind filter is the one
- * rr_library_classify() applies, restated because rr_wizard_core_begin_refresh() is a public entry point the browser
+ * dsd_app_import_half_of() applies, restated because rr_wizard_core_begin_refresh() is a public entry point the browser
  * is not the only way to reach: rr_refresh_complete() treats every kind that is not "chan" as the group half, so an
  * empty, truncated or future third kind would have the user's stored file overwritten with a regenerated talkgroup
  * list. A channel map that records a site RadioReference gave no id cannot be rebuilt whole.

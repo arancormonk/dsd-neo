@@ -86,6 +86,14 @@ dsd_app_imports_answer dsd_app_import_list_read(dsd_app_import_list* out);
 /** @brief Free what @p list holds, and empty it. */
 void dsd_app_import_list_free(dsd_app_import_list* list);
 
+/**
+ * @brief Find the RadioReference pairs among @p entries: a talkgroup list and a channel map by the rule of
+ * dsd_app_import_half_of(), both VALID, in one folder as their paths are spelled, and with one system id.
+ * @param other Receives for each of the @p count entries the place of the other file of its pair, or its own place when
+ *              it is in none.
+ */
+void dsd_app_import_pairs(const dsd_app_import_entry* entries, size_t count, size_t* other);
+
 /** What a file is to become, with its record. Nothing of it is kept. */
 typedef struct {
     const char* text; /**< the file's bytes, written as they are */

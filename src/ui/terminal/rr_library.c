@@ -74,62 +74,6 @@ rr_library_leaf(const char* path) {
     return (slash != NULL) ? slash + 1 : path;
 }
 
-/**
- * @brief The grouping key: @p csv_path's leaf minus its " group.csv" /
- *        " chan.csv" half suffix.
- *
- * @param csv_path Absolute path of a generated CSV.
- * @param is_chan  Which half it is, from the sidecar's kind.
- * @param out      Receives the stem; always NUL-terminated on return.
- * @param out_sz   Destination size in bytes, passed explicitly.
- * @return 0 on success, -1 when the leaf does not carry the expected suffix or
- *         the stem does not fit (a truncated stem would merge two rows).
- */
-static int
-rr_library_stem(const char* csv_path, int is_chan, char* out, size_t out_sz) {
-    const char* leaf = rr_library_leaf(csv_path);
-    const char* suffix = is_chan ? " chan.csv" : " group.csv";
-    const size_t leaf_len = strlen(leaf);
-    const size_t suffix_len = strlen(suffix);
-    if (leaf_len <= suffix_len || strcmp(leaf + (leaf_len - suffix_len), suffix) != 0) {
-        return -1;
-    }
-    const size_t stem_len = leaf_len - suffix_len;
-    if (stem_len >= out_sz) {
-        return -1;
-    }
-    (void)DSD_SNPRINTF(out, out_sz, "%.*s", (int)stem_len, leaf);
-    return 0;
-}
-
-/**
- * @brief Whether this sidecar names a half the browser can act on.
- *
- * @param prov        Parsed provenance.
- * @param out_is_chan [out] 1 for the channel-map half, 0 for the group half.
- * @return 0 when actionable, -1 otherwise.
- */
-static int
-rr_library_classify(const dsd_rr_provenance* prov, int* out_is_chan) {
-    /* sid is both the grouping key and what rr_wizard_core_begin_refresh()
-       requires to be > 0. Without this, every sidecar missing a sid folds into
-       one bogus row that no action can complete. */
-    if (prov->sid <= 0) {
-        return -1;
-    }
-    const int is_chan = (strcmp(prov->kind, "chan") == 0);
-    if (!is_chan && strcmp(prov->kind, "group") != 0) {
-        return -1; /* only the two halves an import writes are actionable */
-    }
-    *out_is_chan = is_chan;
-    return 0;
-}
-
-int
-rr_library_half_of(const char* csv_path, const dsd_rr_provenance* prov, int* is_chan, char* stem, size_t stem_sz) {
-    return rr_library_classify(prov, is_chan) == 0 && rr_library_stem(csv_path, *is_chan, stem, stem_sz) == 0 ? 0 : -1;
-}
-
 void
 rr_library_start_row(RrLibrarySystem* sys, const char* stem, const dsd_rr_provenance* prov) {
     DSD_MEMSET(sys, 0, sizeof(*sys));
@@ -208,12 +152,9 @@ static int
 rr_library_fold(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov,
                 const dsd_app_import_marks* marks) {
     int is_chan = 0;
-    if (rr_library_classify(prov, &is_chan) != 0) {
-        return -1;
-    }
-    char stem[RR_LIBRARY_STEM_MAX];
-    if (rr_library_stem(csv_path, is_chan, stem, sizeof(stem)) != 0) {
-        return -1;
+    char stem[DSD_APP_IMPORT_STEM_MAX];
+    if (dsd_app_import_half_of(csv_path, prov, &is_chan, stem, sizeof stem) != 0) {
+        return -1; /* nothing the browser can use, refresh or show as a system */
     }
     RrLibrarySystem* sys = rr_library_intern(lib, stem, prov);
     if (sys == NULL) {

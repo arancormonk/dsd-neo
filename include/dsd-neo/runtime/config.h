@@ -862,6 +862,14 @@ typedef struct dsdneoUserConfig {
     int analog_tone_filter;
     dsd_tone_set analog_tone_set;
     int analog_tone_list_refused;
+
+    /* How many includes the loader left out, of any file it read, also of one that it left out itself: one that is not
+       there or does not open, has another version, is nested too deep, has a path that is too long or cannot be
+       resolved, or stands on a line that is too long or has a NUL byte, whatever that line names. What they would have
+       set is missing here, which a caller that has to know the whole config asks for. On any other line an include of
+       the file that names it, or of one that led there, does not count: that file is read anyway. It is told by its
+       path, so that one spelled in another way can count. */
+    int includes_left_out;
 } dsdneoUserConfig;
 
 /**

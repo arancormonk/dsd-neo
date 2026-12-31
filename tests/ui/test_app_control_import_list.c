@@ -779,6 +779,106 @@ case_doubles(void) {
     return 0;
 }
 
+/* ---- the cases: pairs ---- */
+
+/* Which file goes with which. Each is alone unless another line says that it is the other half of it. */
+static int
+case_pairs(void) {
+    static const struct {
+        const char* name;
+        const char* record;
+        const char* other; /* NULL: alone */
+    } k_files[] = {
+        {"Metro - East chan.csv", "kind = chan\nsid = 7\n", "Metro - East group.csv"},
+        {"Metro - East group.csv", "kind = group\nsid = 7\n", "Metro - East chan.csv"},
+        /* one system, another site: the names between two halves are no hindrance */
+        {"Metro - East group (2).csv", "kind = group\nsid = 7\n", NULL},
+        {"Metro - West chan.csv", "kind = chan\nsid = 7\n", NULL},
+        /* one name, but not one system */
+        {"Odd chan.csv", "kind = chan\nsid = 9\n", NULL},
+        {"Odd group.csv", "kind = group\nsid = 8\n", NULL},
+        /* a record that says another half than the name */
+        {"Two chan.csv", "kind = group\nsid = 7\n", NULL},
+        {"Two group.csv", "kind = group\nsid = 7\n", NULL},
+        /* the user's own, and what cannot be read */
+        {"Own chan.csv", "kind = chan\nsid = 0\n", NULL},
+        {"Own group.csv", "kind = group\nsid = 0\n", NULL},
+        {"Bad chan.csv", "kind = chan\nsid = 7\n", NULL},
+        {"Bad group.csv", "kind = hologram\nsid = 7\n", NULL},
+        /* nothing before the ending */
+        {" chan.csv", "kind = chan\nsid = 7\n", NULL},
+        {" group.csv", "kind = group\nsid = 7\n", NULL},
+        {"\xC3\x96st chan.csv", "kind = chan\nsid = 7\n", "\xC3\x96st group.csv"},
+        {"\xC3\x96st group.csv", "kind = group\nsid = 7\n", "\xC3\x96st chan.csv"},
+    };
+
+    enum { FILES = sizeof k_files / sizeof k_files[0] };
+
+    share();
+    for (size_t i = 0; i < FILES; i++) {
+        char name[128];
+        DSD_SNPRINTF(name, sizeof name, "imports/%s", k_files[i].name);
+        put_import(name, "1\n", k_files[i].record);
+    }
+    dsd_app_import_list list = listed();
+    size_t other[FILES];
+    assert(list.count == FILES);
+    dsd_app_import_pairs(list.entries, list.count, other);
+    for (size_t i = 0; i < FILES; i++) {
+        char name[128];
+        DSD_SNPRINTF(name, sizeof name, "imports/%s", k_files[i].name);
+        const dsd_app_import_entry* entry = entry_of(&list, name);
+        assert(entry != NULL);
+        const size_t at = other[entry - list.entries];
+        DSD_SNPRINTF(name, sizeof name, "imports/%s", k_files[i].other != NULL ? k_files[i].other : k_files[i].name);
+        assert(at < list.count && &list.entries[at] == entry_of(&list, name));
+    }
+    dsd_app_import_list_free(&list);
+    return 0;
+}
+
+/* A stem as long as there is room for makes a pair, and a longer one is no half: a part of it could be another's. */
+static int
+case_pairs_long(void) {
+    dsd_app_import_entry entries[2];
+    size_t other[2] = {9, 9};
+    char stem[DSD_APP_IMPORT_STEM_MAX + 1];
+    DSD_MEMSET(entries, 0, sizeof entries);
+    for (size_t len = DSD_APP_IMPORT_STEM_MAX - 1; len <= DSD_APP_IMPORT_STEM_MAX; len++) {
+        DSD_MEMSET(stem, 'x', len);
+        stem[len] = '\0';
+        for (size_t i = 0; i < 2U; i++) {
+            const char* kind = i == 0U ? "chan" : "group";
+            entries[i].state = DSD_APP_IMPORT_VALID;
+            entries[i].record.rr.sid = 7;
+            DSD_SNPRINTF(entries[i].record.rr.kind, sizeof entries[i].record.rr.kind, "%s", kind);
+            DSD_SNPRINTF(entries[i].path, sizeof entries[i].path, "%s %s.csv", stem, kind);
+        }
+        dsd_app_import_pairs(entries, 2U, other);
+        const int pair = len < DSD_APP_IMPORT_STEM_MAX;
+        assert(other[0] == (pair ? 1U : 0U) && other[1] == (pair ? 0U : 1U));
+        /* One that cannot be used is no half, though its record was read. */
+        for (size_t i = 0; pair && i < 2U; i++) {
+            entries[i].state = DSD_APP_IMPORT_UNREADABLE;
+            dsd_app_import_pairs(entries, 2U, other);
+            assert(other[0] == 0U && other[1] == 1U);
+            entries[i].state = DSD_APP_IMPORT_VALID;
+        }
+    }
+    /* Two folders hold no pair. */
+    static const char* const k_apart[][2] = {
+        {"a/M chan.csv", "b/M group.csv"}, {"a/M chan.csv", "a/b/M group.csv"}, {"M chan.csv", "a/M group.csv"}};
+    for (size_t k = 0; k < sizeof k_apart / sizeof k_apart[0]; k++) {
+        for (size_t i = 0; i < 2U; i++) {
+            DSD_SNPRINTF(entries[i].path, sizeof entries[i].path, "%s", k_apart[k][i]);
+        }
+        dsd_app_import_pairs(entries, 2U, other);
+        assert(other[0] == 0U && other[1] == 1U);
+    }
+    dsd_app_import_pairs(NULL, 0U, other);
+    return 0;
+}
+
 /* ---- the cases: what comes between two looks ---- */
 
 /* An import that comes right after its record was looked for is not taken for what was seen. */
@@ -1182,6 +1282,8 @@ static const named_case k_cases[] = {
     {"bundles", case_bundles},
     {"gone", case_gone},
     {"doubles", case_doubles},
+    {"pairs", case_pairs},
+    {"pairs_long", case_pairs_long},
     {"newcomer", case_newcomer},
     {"read_again", case_read_again},
     {"elsewhere", case_elsewhere},
