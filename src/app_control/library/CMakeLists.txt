@@ -10,8 +10,10 @@ target_sources(
         library_commit.cpp
         library_files.cpp
         library_merge.cpp
+        library_namings.cpp
         library_operations.cpp
         library_references.cpp
+        library_removal.cpp
         record_compare.cpp
         recording_folder.cpp
         recording_tidy.cpp
@@ -27,7 +29,8 @@ target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(
     dsd-neo_library
     PUBLIC dsd-neo_session_plan
-    # dsd-neo_app_control has the rule of the recordings' storage limit. It never links this library back.
+    # dsd-neo_app_control has the change of the imports, what a channel map or a target list names, as the engine's reader
+    # says, and the rule of the recordings' storage limit. It never links this library back.
     PRIVATE dsd-neo_app_control dsd-neo_core dsd-neo_platform dsd-neo_warnings
 )
 

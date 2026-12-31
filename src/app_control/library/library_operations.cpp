@@ -8,20 +8,15 @@
 #include <dsd-neo/app_control/library.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <cstdint>
-#include <cstring>
 #include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
-#include <dsd-neo/core/managed_share.h>
-#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,7 +24,6 @@
 #include "../session/text_rules.h"
 #include "library_change.h"
 #include "library_commit.h"
-#include "library_files.h"
 #include "library_merge.h"
 #include "library_references.h"
 #include "stored_json.h"
@@ -149,130 +143,10 @@ attached(const Loaded& now, const Row& started, const PickedFile& list) {
     }
     Fields fields = present->fields;
     fields[u"groupCsvPath"] = text_json(list.path);
-    const auto condition = files_as_picked(Store::Systems, present->fields, fields, {list});
+    const auto condition = files_as_picked(Store::Systems, present->fields, fields,
+                                           std::make_shared<Picks>(std::vector<PickedFile>(1, list)));
     Change out = write_record(now, Store::Systems, *present, std::move(fields));
     out.condition = condition;
-    return out;
-}
-
-/* ---- Removing a file ---- */
-
-/* Ends the site of @p system, as when its file goes. A place that is no site's stays with it otherwise. */
-void
-end_site(Fields* system) {
-    const std::pair<const char16_t*, Json> ended[] = {
-        {u"rrSid", whole_json(0)},         {u"rrSiteId", whole_json(0)},      {u"avoidSite", flag_json(false)},
-        {u"siteName", text_json(Text())},  {u"siteLat", whole_json(0)},       {u"siteLon", whole_json(0)},
-        {u"hasSitePos", flag_json(false)}, {u"place", object_json(Fields())}, {u"rrSiteFreqsHz", list_json({})}};
-    for (const auto& field : ended) {
-        if (system->count(field.first) != 0) {
-            (*system)[field.first] = field.second;
-        }
-    }
-}
-
-/* Takes the file that @p names spell out of the record @p fields. @return Whether it was in it. */
-bool
-let_go(Store store, const std::set<Text>& names, bool describes_site, Fields* fields) {
-    bool named = false;
-    bool ends_site = false;
-    for (const NamedFile& field : files_of(store, *fields)) {
-        if (names.count(field.path) == 0) {
-            continue;
-        }
-        named = true;
-        ends_site = ends_site || describes_site || field.key != u"groupCsvPath";
-        (*fields)[field.key] = text_json(Text());
-        if (field.key == u"targetsCsvPath") {
-            (*fields)[u"isDraft"] = flag_json(true);
-        }
-    }
-    if (store == Store::Systems && ends_site) {
-        end_site(fields);
-    }
-    return named;
-}
-
-/* Removes @p path; true once nothing is there. */
-bool
-remove_path(const std::string& path) {
-    const bool gone = do_step(FileStep::Remove, path, [&path]() {
-        return dsd_remove_file(path.c_str()) == 0 || dsd_path_exists_nofollow(path.c_str()) == 0;
-    });
-    if (!gone) {
-        LOG_ERROR("Library: %s could not be removed: %s\n", path.c_str(), std::strerror(errno));
-    }
-    return gone;
-}
-
-/* Whether what is at @p path is the file, or the nothing, that @p picked says. */
-bool
-is_still(const std::string& path, const PickedFile& picked) {
-    const FileLook now = look_at(path);
-    return picked.mark.identity.kind != 0
-               ? now.there == FileLook::There::Yes && dsd_file_mark_same(&now.mark, &picked.mark) == 1
-               : now.there == FileLook::There::No;
-}
-
-/* How the systems and scan lists spell the file at @p path, in @p names. False when a profile names it, or when it cannot be
-   told of a record whether it does. */
-bool
-spellings_of(const Loaded& now, const std::string& path, std::set<Text>* names) {
-    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
-        for (const Row& row : now.at(store).stored.rows) {
-            for (const NamedFile& file : files_of(store, row.fields)) {
-                const int named = names->count(file.path) != 0 ? 1 : names_file(file.path, path);
-                if (named < 0 || (named == 1 && store == Store::Profiles)) {
-                    return false;
-                }
-                if (named == 1) {
-                    names->insert(file.path);
-                }
-            }
-        }
-    }
-    return true;
-}
-
-Change
-file_removed(const Loaded& now, const PickedFile& picked, const std::string& path, bool describes_site) {
-    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
-        if (now.at(store).stored.state != StoredRows::State::Whole) {
-            return only(Status::CannotRead); /* who knows what it names */
-        }
-    }
-    std::set<Text> names;
-    if (!spellings_of(now, path, &names)) {
-        return only(Status::InUse);
-    }
-    Change out = only(Status::Ok);
-    for (const Store store : {Store::Systems, Store::ScanLists}) {
-        std::vector<Row> rows = now.at(store).stored.rows;
-        bool named = false;
-        for (Row& row : rows) {
-            Fields fields = row.fields;
-            if (let_go(store, names, describes_site, &fields)) {
-                named = true;
-                settle(store, row.fields, fields, &fields);
-                row.fields = fields;
-            }
-        }
-        if (named) {
-            out.writes.push_back({store, std::move(rows)});
-        }
-    }
-    out.condition = [picked, path](Saved* saved) {
-        const char* const paths[] = {path.c_str()};
-        if (!is_still(path, picked)) {
-            saved->status = Status::FileChanged;
-        } else if (dsd_managed_in_use(paths, 1) != 0) {
-            saved->status = Status::InUse;
-        }
-        return saved->status == Status::Ok;
-    };
-    /* The sidecar only after its file: it is what says where that came from. */
-    const std::string sidecar = path + ".rr";
-    out.finish = [path, sidecar]() { return remove_path(path) && remove_path(sidecar); };
     return out;
 }
 
@@ -374,24 +248,6 @@ Library::attach_list(const Row& started, const PickedFile& list) {
         }
         return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark,
                       [&](const Loaded& now) { return attached(now, row, list); });
-    });
-}
-
-Saved
-Library::remove_file(const PickedFile& file, bool describes_site) {
-    return guarded([&]() {
-        const std::string path = dsd_session::c_text(file.path);
-        if (dsd_managed_is_shared() == 0) {
-            Saved out;
-            out.status = Status::NotShared;
-            return out;
-        }
-        if (dsd_managed_place_of(path.c_str(), 0) != DSD_MANAGED_IMPORT) {
-            LOG_ERROR("Library: what is no imported file is not removed\n");
-            return Saved();
-        }
-        return commit(m_loaded.get(), deadline_in(m_wait_ms), nullptr,
-                      [&](const Loaded& now) { return file_removed(now, file, path, describes_site); });
     });
 }
 

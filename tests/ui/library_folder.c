@@ -16,29 +16,31 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/types.h>
 
 #include "file_system_probe.h"
 #include "managed_folder.h"
 #include "managed_lock_seam.h"
+#include "test_env.h"
 #include "test_support.h"
 
 #undef dsd_file_lock_take
+#undef dsd_file_lock_release
 dsd_file_lock_status dsd_file_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out);
+void dsd_file_lock_release(dsd_file_lock* lock);
+void test_lock_release(dsd_file_lock* lock);
 
 /* What managed_share.c calls for dsd_private_dir() in this test (tests/CMakeLists.txt). */
 #undef dsd_private_dir
 int dsd_private_dir(const char* path);
 
-#undef dsd_path_same_file
 #undef dsd_read
 #undef dsd_realtime_mono_ns
 #undef dsd_sleep_ns
-int dsd_path_same_file(const char* a, const char* b, int* same);
 ssize_t dsd_read(int fd, void* buf, size_t count);
 uint64_t dsd_realtime_mono_ns(void);
 
-static int g_same_file_fails;
 static int g_failing_read;
 static uint64_t g_stopped_at; /* 0 while the clock goes */
 static uint64_t g_slept;
@@ -46,30 +48,116 @@ static int g_sleeps;
 static int g_private_answer;
 static int g_broken_locks;
 static int g_waits;
+static int g_resolved;
+static char g_failing_object[64];
+static char g_absent[64];
+static void (*g_then)(void);
+static int g_holds;
+static uint64_t g_first_deadline;
+static int g_other_deadlines;
+static int g_deadlines;
+static const dsd_file_lock* g_alone; /* the lock between the programs, not shared */
+static uint64_t g_alone_since;
+static uint64_t g_held_ns;
+
+static int
+ends_in(const char* path, const char* end) {
+    const size_t len = strlen(path);
+    const size_t n = strlen(end);
+    return n > 0U && len >= n && strcmp(path + len - n, end) == 0;
+}
+
+int
+test_path_object(const char* path, dsd_file_object_t* out) {
+    if (ends_in(path, g_failing_object)) {
+        DSD_MEMSET(out, 0, sizeof *out);
+        errno = EACCES;
+        return -1;
+    }
+    const int rc = dsd_path_object(path, out);
+    if (rc != 0 && ends_in(path, g_absent)) {
+        void (*const then)(void) = g_then;
+        const int error = errno;
+        library_folder_after_absence("", NULL);
+        then();
+        errno = error;
+    }
+    return rc;
+}
+
+void
+library_folder_after_absence(const char* end, void (*then)(void)) {
+    DSD_SNPRINTF(g_absent, sizeof g_absent, "%s", end);
+    g_then = then;
+}
+
+int
+test_path_canonical(const char* path, char* out, size_t out_size) {
+    g_resolved++;
+    return dsd_path_canonical(path, out, out_size);
+}
+
+int
+library_folder_resolved(void) {
+    return g_resolved;
+}
+
+void
+library_folder_fail_object(const char* end) {
+    DSD_SNPRINTF(g_failing_object, sizeof g_failing_object, "%s", end);
+}
+
+void
+test_lock_release(dsd_file_lock* lock) {
+    if (lock != NULL && lock == g_alone) {
+        g_held_ns = dsd_realtime_mono_ns() - g_alone_since;
+        g_holds++;
+        g_alone = NULL;
+    }
+    dsd_file_lock_release(lock);
+}
+
+uint64_t
+library_folder_held_ns(void) {
+    return g_held_ns;
+}
+
+int
+library_folder_holds(void) {
+    return g_holds;
+}
+
+void
+library_folder_forget_waits(void) {
+    g_first_deadline = 0U;
+    g_other_deadlines = 0;
+    g_deadlines = 0;
+}
+
+int
+library_folder_waited_once(void) {
+    return g_deadlines > 1 && g_other_deadlines == 0;
+}
 
 dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
     g_waits += deadline_ns != 0U ? 1 : 0;
+    if (deadline_ns != 0U && ends_in(path, "library.lock")) {
+        g_first_deadline = g_first_deadline != 0U ? g_first_deadline : deadline_ns;
+        g_other_deadlines += deadline_ns != g_first_deadline ? 1 : 0;
+        g_deadlines++;
+    }
     if (g_broken_locks != 0) {
         *out = NULL;
         errno = g_broken_locks == 1 ? ENOTSUP : EACCES;
         return g_broken_locks == 1 ? DSD_FILE_LOCK_UNSUPPORTED : DSD_FILE_LOCK_FAILED;
     }
-    return dsd_file_lock_take(path, shared, deadline_ns, out);
-}
-
-int
-test_path_same_file(const char* a, const char* b, int* same) {
-    if (g_same_file_fails) {
-        errno = EACCES;
-        return -1;
+    const dsd_file_lock_status status = dsd_file_lock_take(path, shared, deadline_ns, out);
+    if (status == DSD_FILE_LOCK_OK && !shared && ends_in(path, "library.lock")) {
+        g_alone = *out;
+        g_alone_since = dsd_realtime_mono_ns();
     }
-    return dsd_path_same_file(a, b, same);
-}
-
-void
-library_folder_fail_same_file(int on) {
-    g_same_file_fails = on;
+    return status;
 }
 
 ssize_t
@@ -128,14 +216,22 @@ library_folder_private_answer(int rc) {
     g_private_answer = rc;
 }
 
+/* "~" is the temporary folder: a path in it can be written so that nothing in its name is expanded. */
+static void
+set_home(void) {
+    assert(dsd_test_setenv("HOME", g_marks, 1) == 0 && dsd_test_setenv("USERPROFILE", g_marks, 1) == 0);
+}
+
 void
 library_folder_make(const char* prefix) {
     managed_folder_make(prefix);
+    set_home();
 }
 
 void
 library_folder_in(const char* temporary) {
     managed_folder_in(temporary);
+    set_home();
 }
 
 void

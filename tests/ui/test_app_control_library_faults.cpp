@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
+#include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
@@ -390,6 +391,48 @@ check_change_memory(Library* library, const char* before, std::size_t count, con
         });
 }
 
+/* An import goes whole or stays whole, and the answer says whether somebody has let go of it. */
+void
+check_removal_memory(Library* library) {
+    const std::string path = import_file("a.csv");
+    const std::string from = kMark; /* made while there is memory */
+    const std::string second = import_file("b.csv");
+    std::vector<dsd_app_import_entry> files(2);
+    std::vector<dsd_library::FileUser> users;
+    dsd_library::Removed removed;
+    with_each_failure(
+        [&] {
+            put_text(path, "one");
+            put_text(path + ".rr", kOwnRecord);
+            put_text(second, "one");
+            put_text(second + ".rr", kOwnRecord);
+            put_stores(object(naming(u"groupCsvPath", path)).insert(1, std::string(R"("uid":")") + kSystem + "\","), "",
+                       "");
+            (void)dsd_app_import_read(path.c_str(), &files[0]);
+            (void)dsd_app_import_read(second.c_str(), &files[1]);
+            users = library->users_of(files).users;
+            CHECK(users.size() == 1);
+        },
+        [&] { removed = library->remove_files(from, files, users); },
+        [&](bool failed) {
+            const bool done = removed.status == Status::Ok;
+            const bool named = stored_value(Store::Systems, kSystem, "groupCsvPath") != "\"\"";
+            CHECK(failed || done);
+            CHECK(done == !is_there(path) && done == !is_there(path + ".rr"));
+            CHECK(done == !is_there(second) && done == !is_there(second + ".rr"));
+            CHECK(!done || !named);
+            if (removed.status == Status::Failed && !removed.files.empty()) {
+                /* No memory comes back here, so once the stores were begun with nobody can tell. */
+                CHECK(removed.files.size() == 2 && removed.files[0] == path && removed.files[1] == second);
+                CHECK(removed.users.size() == 1);
+                CHECK(removed.let_go || named);
+            } else {
+                CHECK(!removed.let_go && (done || named));
+            }
+            CHECK(files_named(".tmp.") == 0);
+        });
+}
+
 void
 check_memory() {
     make_library();
@@ -403,6 +446,7 @@ check_memory() {
     check_change_memory(&library, kDamaged, 2, [&](const Row&) { return library.add(Store::Systems, added); });
     check_change_memory(&library, kDamaged, 0,
                         [&](const Row& opened) { return library.remove(Store::Systems, opened); });
+    check_removal_memory(&library);
 }
 #endif
 

@@ -5,10 +5,11 @@
 
 /** @file
  * @brief APP_CONTROL_LIBRARY_* for what goes over more than one record: decryption profiles and what names them, files
- * and what names them, pins, and what was started and heard last. Each race in both orders, against a second program. */
+ * and what names them, several records in one save, pins, and what was started and heard last. Each race in both
+ * orders, against a second program. */
 
 #include <cerrno>
-#include <cstdlib>
+#include <cstddef>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
@@ -16,8 +17,6 @@
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
-#include <dsd-neo/runtime/log.h>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,15 +30,12 @@
 
 namespace library_checks {
 
-namespace {
-
 using dsd_library::PickedFile;
 using dsd_library::StoredPin;
 using dsd_session::MessageId;
 
-/* A profile that a start can use. */
 std::string
-profile(const std::string& uid, const std::string& protocol, const std::string& mode = "automatic") {
+profile(const std::string& uid, const std::string& protocol, const std::string& mode) {
     return R"({"compiled":{"decryptionLegacy":false,"decryptionProfileRef":"r1","decryptionProtocol":")" + protocol
            + R"(","decryptionSelectionMode":")" + mode + R"("},"label":"l","mode":")" + mode + R"(","protocol":")"
            + protocol + R"(","runtimeRef":"r1","uid":")" + uid + R"("})";
@@ -50,17 +46,43 @@ system_with(const std::string& more) {
     return std::string(R"({"uid":")") + kSystem + "\"" + (more.empty() ? "" : "," + more) + "}";
 }
 
-/* A scan list with the one entry @p entry. */
-std::string
-list_with(const std::string& entry) {
-    return R"({"uid":"list","entries":[)" + entry + "]}";
-}
-
 void
 put_stores(const std::string& systems, const std::string& lists, const std::string& profiles) {
     put_text(store_file(Store::Systems), "[" + systems + "]");
     put_text(store_file(Store::ScanLists), "[" + lists + "]");
     put_text(store_file(Store::Profiles), "[" + profiles + "]");
+}
+
+std::string
+import_file(const std::string& name) {
+    return at("imports" + std::string(1, kSeparator) + name);
+}
+
+Text
+path_text(const std::string& path) {
+    const std::string home = library_folder_marks();
+    const bool expands = home.find_first_of("$~") != std::string::npos && path.compare(0, home.size(), home) == 0;
+    return dsd_session::from_c_text(expands ? "~" + path.substr(home.size()) : path);
+}
+
+PickedFile
+pick(const std::string& path) {
+    return dsd_library::pick_file(path_text(path));
+}
+
+Fields
+naming(const char16_t* key, const std::string& path) {
+    Fields out;
+    out[key] = dsd_library::text_json(path_text(path));
+    return out;
+}
+
+namespace {
+
+/* A scan list with the one entry @p entry. */
+std::string
+list_with(const std::string& entry) {
+    return R"({"uid":"list","entries":[)" + entry + "]}";
 }
 
 Saved
@@ -255,30 +277,6 @@ check_profile_races(const Peer& peer, Library* library) {
 
 /* ---- Files ---- */
 
-std::string
-import_file(const std::string& name) {
-    return at("imports") + "/" + name;
-}
-
-/* A path of this machine, which can have any character in it. */
-Text
-path_text(const std::string& path) {
-    return dsd_session::from_c_text(path);
-}
-
-PickedFile
-pick(const std::string& path) {
-    return dsd_library::pick_file(path_text(path));
-}
-
-/* The edit that names @p path in the field @p key. */
-Fields
-naming(const char16_t* key, const std::string& path) {
-    Fields out;
-    out[key] = dsd_library::text_json(path_text(path));
-    return out;
-}
-
 /* Whether @p saved says that the files of @p keys are others now. */
 bool
 says_changed(const Saved& saved, const std::vector<std::string>& keys) {
@@ -291,6 +289,7 @@ check_files_of_a_system(const Peer& peer, Library* library) {
     const auto fresh = [&]() {
         put_stores(system_with(""), list_with(""), profile("p", "p25"));
         put_text(path, "one");
+        put_text(path + ".rr", kOwnRecord);
         CHECK(library->load() == Status::Ok);
         return library->rows(Store::Systems)[0];
     };
@@ -335,7 +334,7 @@ check_files_of_a_system(const Peer& peer, Library* library) {
     const PickedFile picked = pick(path);
     CHECK(says_changed(
         change_while([&]() { return library->save(Store::Systems, opened, naming(u"groupCsvPath", path), {picked}); },
-                     [&]() { CHECK(peer.ask("remove-file", Store::Systems, path, "{}") == Status::Ok); }),
+                     [&]() { CHECK(peer.ask("remove-files", Store::Systems, "list.csv", "") == Status::Ok); }),
         {"groupCsvPath"}));
 }
 
@@ -374,120 +373,6 @@ check_files_of_the_others(Library* library) {
     CHECK(library->save(Store::Profiles, library->rows(Store::Profiles)[0], compiled, {pick(made)}).status
           == Status::Ok);
     CHECK(dsd_remove_file(made.c_str()) == 0);
-}
-
-/* ---- A file goes ---- */
-
-/* A site and a scan list that name @p path, the site also without its site name to be told from. */
-void
-put_naming(const std::string& path) {
-    const std::string text = narrow(Text()) + object(naming(u"v", path)).substr(5);
-    const std::string value = text.substr(0, text.size() - 1);
-    put_stores(
-        system_with(R"("chanCsvPath":"/c","groupCsvPath":)" + value + R"(,"rrSid":1,"rrSiteId":2,"siteName":"a")"),
-        R"({"uid":"list","srcCsvPath":)" + value + R"(,"targetSource":"csv","targetsCsvPath":)" + value + "}",
-        profile("p", "p25"));
-    put_text(path, "one");
-    put_text(path + ".rr", "from");
-}
-
-/* Whether a record names a file that is not there: the one thing that must never be. */
-bool
-names_what_is_gone(const std::string& path) {
-    const std::string value = object(naming(u"v", path)).substr(5);
-    const std::string all = text_at(store_file(Store::Systems)) + text_at(store_file(Store::ScanLists));
-    return !is_there(path) && all.find(value.substr(0, value.size() - 1)) != std::string::npos;
-}
-
-void
-check_removed(const std::string& path) {
-    CHECK(!is_there(path) && !is_there(path + ".rr"));
-    CHECK(stored_value(Store::Systems, kSystem, "groupCsvPath") == "\"\"");
-    CHECK(stored_value(Store::Systems, kSystem, "chanCsvPath") == "\"/c\"");
-    CHECK(stored_value(Store::ScanLists, "list", "targetsCsvPath") == "\"\"");
-    CHECK(stored_value(Store::ScanLists, "list", "srcCsvPath") == "\"\"");
-    CHECK(stored_value(Store::ScanLists, "list", "isDraft") == "true");
-}
-
-void
-check_kept(const std::string& path) {
-    CHECK(is_there(path) && is_there(path + ".rr"));
-    CHECK(stored_value(Store::Systems, kSystem, "groupCsvPath") != "\"\"");
-    CHECK(stored_value(Store::ScanLists, "list", "targetsCsvPath") != "\"\"");
-}
-
-void
-check_file_in_use(const Peer& peer, Library* library, const std::string& path) {
-    const PickedFile picked = pick(path);
-    CHECK(library->load() == Status::Ok);
-    CHECK(
-        library->save(Store::Profiles, *library->find(Store::Profiles, u"p"), naming(u"mappingCsvPath", path), {picked})
-            .status
-        == Status::Ok);
-    CHECK(library->remove_file(picked, true).status == Status::InUse);
-    CHECK(library->save(Store::Profiles, *library->find(Store::Profiles, u"p"), naming(u"mappingCsvPath", "")).status
-          == Status::Ok);
-    /* In the arguments a vendor profile adds to a start, and there alone. */
-    const std::string whole = text_at(store_file(Store::Profiles));
-    Fields form = dsd_library::members_of(library->find(Store::Profiles, u"p")->fields.at(u"compiled"));
-    const auto option = dsd_library::text_json(u"--dmr-vertex-ks-csv");
-    const auto file = dsd_library::text_json(path_text(path));
-    const auto joined = dsd_library::text_json(u"--dmr-vertex-ks-csv=" + path_text(path));
-    const auto elsewhere = dsd_library::text_json(u"/elsewhere.csv");
-    /* The decoder takes the last of several, and one that is written in one with the option. */
-    for (const auto& arguments : std::vector<std::vector<dsd_library::Json>>{
-             {option, file}, {option, elsewhere, option, file}, {option, elsewhere, joined}}) {
-        form[u"decryptionVendorArgs"] = dsd_library::list_json(arguments);
-        Fields compiled;
-        compiled[u"compiled"] = dsd_library::object_json(form);
-        CHECK(library->save(Store::Profiles, *library->find(Store::Profiles, u"p"), compiled, {picked}).status
-              == Status::Ok);
-        CHECK(library->remove_file(picked, true).status == Status::InUse);
-        put_text(store_file(Store::Profiles), whole);
-        CHECK(library->load() == Status::Ok);
-    }
-    /* Whether two paths are one file cannot be told. */
-    const std::string lists = text_at(store_file(Store::ScanLists));
-    put_text(store_file(Store::ScanLists), "[{\"srcCsvPath\":\"/\",\"uid\":\"list\"}]");
-    library_folder_fail_same_file(1);
-    CHECK(library->remove_file(picked, true).status == Status::InUse);
-    library_folder_fail_same_file(0);
-    put_text(store_file(Store::ScanLists), lists);
-    /* The other program's session, and one that has not said yet what it uses. */
-    (void)peer.ask("use", Store::Systems, path, "");
-    CHECK(library->remove_file(picked, true).status == Status::InUse);
-    CHECK(std::string(dsd_managed_refusal()) == "in use by the desktop window");
-    (void)peer.ask("end-session", Store::Systems, "", "");
-    (void)peer.ask("begin-session", Store::Systems, "", "");
-    CHECK(library->remove_file(picked, true).status == Status::InUse);
-    (void)peer.ask("end-session", Store::Systems, "", "");
-    /* This program's own. */
-    dsd_managed_session_begin();
-    CHECK(dsd_managed_use(path.c_str()) == 1 && dsd_managed_session_narrow() == 0);
-    CHECK(library->remove_file(picked, true).status == Status::InUse);
-    CHECK(std::string(dsd_managed_refusal()) == "in use by the terminal program");
-    dsd_managed_session_end();
-    check_kept(path);
-}
-
-/* ---- The part that is stopped ---- */
-
-constexpr const char* kGoing = "going.csv";
-
-int
-remove_until(const std::string& word) {
-    const int last = std::stoi(word);
-    share();
-    Library library(kPatientMs);
-    CHECK(library.load() == Status::Ok);
-    const Steps steps([last](FileStep /*step*/, int number) {
-        if (number == last) {
-            std::_Exit(kStopped);
-        }
-        return StepFate::Go;
-    });
-    CHECK(library.remove_file(pick(import_file(kGoing)), true).status == Status::Ok);
-    return 0;
 }
 
 } // namespace
@@ -641,130 +526,118 @@ attached_list() {
     return 0;
 }
 
+/* ---- Several records with one save ---- */
+
+static std::vector<Row>
+two(const Row& first, const Row& second) {
+    std::vector<Row> out(1, first);
+    out.push_back(second);
+    return out;
+}
+
 int
-removed_file() {
-    const std::string path = import_file("list.csv");
+added_together() {
     make_library();
     const Peer peer;
     share();
     Library library(kPatientMs);
-    put_naming(path);
-    check_file_in_use(peer, &library, path);
-
-    /* The systems lose the site that came with it, or only their list. */
-    CHECK(library.remove_file(pick(path), false).status == Status::Ok);
-    check_removed(path);
-    CHECK(stored_value(Store::Systems, kSystem, "rrSid") == "1");
-    put_naming(path);
-    CHECK(library.remove_file(pick(path), true).status == Status::Ok);
-    check_removed(path);
-    CHECK(stored_value(Store::Systems, kSystem, "rrSid") == "0");
-    CHECK(stored_value(Store::Systems, kSystem, "siteName") == "\"\"");
-    CHECK(library.find(Store::Systems, wide(kSystem))->fields == fields(on_disk(Store::Systems, kSystem)));
-    /* What a list that runs from its entries once ran from is nothing to it: it is no draft then. */
-    const std::string idle = object(naming(u"targetsCsvPath", path)).insert(1, R"("srcCsvPath":"/s","uid":"list",)");
+    const std::string path = import_file("a.csv");
+    std::vector<Text> uids;
+    const auto drafts = [&path](const std::string& second) {
+        return two(record(kMark, "", object(naming(u"groupCsvPath", path))), record(kMark, "", second));
+    };
+    const auto picked = [&path]() { return std::vector<PickedFile>(1, pick(path)); };
+    const auto stored = [&]() { return library.rows(Store::Systems).size(); };
+    put_stores(system_with(""), "", profile("p", "p25"));
     put_text(path, "one");
-    put_text(store_file(Store::ScanLists), "[" + idle + "]");
-    CHECK(library.remove_file(pick(path), true).status == Status::Ok);
-    CHECK(stored_value(Store::ScanLists, "list", "isDraft").empty() && !is_there(path));
-    /* A channel map always came with one. */
-    put_stores(
-        system_with(object(naming(u"chanCsvPath", path)).substr(1, object(naming(u"chanCsvPath", path)).size() - 2)
-                    + R"(,"rrSid":1,"rrSiteId":2)"),
-        "", "");
-    put_text(path, "one");
-    CHECK(library.remove_file(pick(path), false).status == Status::Ok);
-    CHECK(stored_value(Store::Systems, kSystem, "rrSid") == "0");
-
-    /* Another file since it was chosen, and none, where one was. */
-    put_naming(path);
-    PickedFile picked = pick(path);
-    put_text(path, "imported again");
-    CHECK(library.remove_file(picked, true).status == Status::FileChanged);
-    check_kept(path);
-    CHECK(change_while([&]() { return library.remove_file(pick(path), true); }, [&]() { put_text(path, "and again"); })
-              .status
-          == Status::FileChanged);
-    check_kept(path);
-    CHECK(dsd_remove_file(path.c_str()) == 0);
-    CHECK(library.remove_file(picked, true).status == Status::FileChanged);
-    /* That it is gone already is no reason to go on naming it. */
-    CHECK(library.remove_file(pick(path), true).status == Status::Ok);
-    check_removed(path);
-
-    /* A store with a hole in it may name it there. */
-    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
-        put_naming(path);
-        put_text(store_file(store), "[1]");
-        CHECK(library.remove_file(pick(path), true).status == Status::CannotRead);
-        CHECK(is_there(path));
+    int saves = 0;
+    {
+        const Steps steps([&saves](FileStep step, int /*number*/) {
+            saves += step == FileStep::Done ? 1 : 0;
+            return StepFate::Go;
+        });
+        CHECK(library.add(Store::Systems, drafts(R"({"name":"two"})"), picked(), nullptr, &uids).status == Status::Ok);
     }
-    /* Nothing but an imported file. */
-    put_naming(path);
-    for (const std::string& other : {store_file(Store::Systems), at("library.lock"), at("imports"), at("imports/sub"),
-                                     at("nowhere.csv"), std::string()}) {
-        CHECK(library.remove_file(pick(other), true).status != Status::Ok);
+    CHECK(saves == 1 && stored() == 3 && uids.size() == 2 && uids[0] != uids[1]);
+    CHECK(library.rows(Store::Systems)[1].uid == uids[0] && library.rows(Store::Systems)[2].uid == uids[1]);
+    CHECK(stored_value(Store::Systems, narrow(uids[1]), "name") == "\"two\"");
+    /* One that is refused keeps the others out, whichever it is. */
+    const auto refused = [&](const std::vector<Row>& rows, const std::vector<PickedFile>& files, std::size_t which) {
+        const std::string before = text_at(store_file(Store::Systems));
+        const Saved saved = library.add(Store::Systems, rows, files, nullptr, &uids);
+        CHECK(text_at(store_file(Store::Systems)) == before && uids.size() == rows.size());
+        CHECK(saved.uid == uids[which]);
+        return saved.status;
+    };
+    CHECK(refused(drafts(R"({"decryptionProfileUid":"none"})"), picked(), 1) == Status::ProfileMissing);
+    CHECK(refused(drafts(R"({"decryptionProfileUid":"p","decodeFlag":"-fs"})"), picked(), 1)
+          == Status::ProfileMismatch);
+    CHECK(refused(drafts("{}"), {}, 0) == Status::FileChanged);
+    std::vector<Row> same = drafts("{}");
+    same[1].uid = wide(kSystem);
+    CHECK(refused(same, picked(), 1) == Status::Clash);
+    same = two(record(kMark, kSecond, "{}"), record(kMark, kSecond, "{}"));
+    CHECK(refused(same, {}, 1) == Status::Clash);
+    same = two(record(kMark, "", "{}"), record(kOtherMark, "", "{}"));
+    CHECK(library.add(Store::Systems, same, {}, nullptr, nullptr).status == Status::OtherLibrary);
+    CHECK(library.add(Store::Settings, same, {}, nullptr, nullptr).status == Status::Failed);
+    CHECK(library.add(Store::Systems, std::vector<Row>(), {}, nullptr, nullptr).status == Status::Ok);
+    /* A file that all of them name is looked at once with the lock. */
+    int resolved = 0;
+    {
+        const Steps steps([&resolved](FileStep step, int /*number*/) {
+            resolved = step == FileStep::Locked ? library_folder_resolved() : resolved;
+            return StepFate::Go;
+        });
+        const std::string names_it = object(naming(u"groupCsvPath", path));
+        CHECK(library.add(Store::Systems, drafts(names_it), picked(), nullptr, nullptr).status == Status::Ok);
     }
-    CHECK(is_there(store_file(Store::Systems)) && is_there(at("imports/sub")));
-    std::string said;
-    dsd_neo_log_set_tap(
-        [](dsd_neo_log_level_t, const char* text, void* ctx) { *static_cast<std::string*>(ctx) += text; }, &said);
-    CHECK(library.remove_file(pick(at("nowhere.csv")), true).status == Status::Failed);
-    dsd_neo_log_set_tap([](dsd_neo_log_level_t, const char*, void*) {}, nullptr);
-    CHECK(!said.empty() && said.find("nowhere") == std::string::npos);
-
-    /* Named by the other program at the same time: it is let go of there too. The other order is in FILES. */
-    put_stores(system_with(""), "", "");
-    CHECK(change_while([&]() { return library.remove_file(pick(path), true); },
-                       [&]() {
-                           CHECK(peer.ask("name-file", Store::Systems, kSystem, object(naming(u"groupCsvPath", path)))
-                                 == Status::Ok);
-                       })
-              .status
-          == Status::Ok);
-    CHECK(!is_there(path) && stored_value(Store::Systems, kSystem, "groupCsvPath") == "\"\"");
-    return 0;
-}
-
-/* Stopped or failing at any step, no record names a file that is gone, and doing it again finishes it. */
-int
-removed_file_stops() {
-    const std::string path = import_file(kGoing);
-    make_library();
-    int number = 0;
-    int stopped = 0;
-    do {
-        put_naming(path);
-        stopped = run_part("remove-until", std::to_string(number++));
-        CHECK(stopped == 0 || stopped == kStopped);
-        CHECK(!names_what_is_gone(path));
-        CHECK(is_there(path + ".rr") || !is_there(path));
-        CHECK(run_part("remove-until", "-1") == 0);
-        check_removed(path);
-    } while (stopped != 0);
-    CHECK(number > 15);
-
-    share();
-    int count = 0;
-    for (number = 0; number <= count; ++number) {
-        put_naming(path);
-        Library library(kPatientMs);
-        CHECK(library.load() == Status::Ok);
-        Saved saved;
-        {
-            const Steps steps([number](FileStep step, int at) {
-                errno = EIO;
-                return at != number ? StepFate::Go : step == FileStep::Close ? StepFate::DoneButFails : StepFate::Fail;
-            });
-            saved = library.remove_file(pick(path), true);
-            count = Steps::count();
-        }
-        CHECK(!names_what_is_gone(path));
-        CHECK((saved.status == Status::Ok) == (!is_there(path) && !is_there(path + ".rr")));
-        CHECK(files_named(".tmp.") == 0);
-        CHECK(library.remove_file(pick(path), true).status == Status::Ok);
-        check_removed(path);
+    CHECK(library_folder_resolved() == resolved + 1);
+    /* Another file since it was picked, which the second one alone names. */
+    const std::string other = import_file("b.csv");
+    put_text(other, "one");
+    std::vector<PickedFile> files = picked();
+    files.push_back(pick(other));
+    put_text(other, "other");
+    const Saved second =
+        library.add(Store::Systems, drafts(object(naming(u"srcCsvPath", other))), files, nullptr, &uids);
+    CHECK(second.uid == uids[1] && says_changed(second, std::vector<std::string>(1, "srcCsvPath")));
+    CHECK(on_disk(Store::Systems, narrow(uids[0])).empty() && on_disk(Store::Systems, narrow(uids[1])).empty());
+    /* The entries of two new lists with the same ids. */
+    const std::vector<Row> lists =
+        two(record(kMark, "l1", R"({"entries":[{"uid":"e"}]})"), record(kMark, "l2", R"({"entries":[{"uid":"e"}]})"));
+    CHECK(library.add(Store::ScanLists, lists, {}, nullptr, nullptr).status == Status::Ok);
+    std::vector<std::string> ids;
+    for (const char* const list : {"l1", "l2"}) {
+        const std::vector<dsd_library::StoredScanEntry> entries =
+            dsd_library::read_scan_list(library.find(Store::ScanLists, wide(list))->fields).entries;
+        CHECK(entries.size() == 1 && fields(on_disk(Store::ScanLists, list)).count(u"entries") == 1);
+        ids.push_back(narrow(entries[0].uid));
+        CHECK(stored_value(Store::ScanLists, list, "entries").find("\"" + ids.back() + "\"") != std::string::npos);
     }
+    CHECK(ids[0] == "e" && !ids[1].empty() && ids[1] != "e");
+    /* What the caller has to have so is asked at every try, on what is stored then. */
+    int asked = 0;
+    const Library::Check check = [&asked](const Library& now) {
+        asked += 1;
+        const Row* const lead = now.find(Store::Systems, wide(kSystem));
+        return lead != nullptr && lead->fields.count(u"name") == 0;
+    };
+    const std::size_t before = stored();
+    CHECK(library.add(Store::Systems, drafts("{}"), picked(), check, nullptr).status == Status::Ok && asked == 1);
+    const Saved saved =
+        change_while([&]() { return library.add(Store::Systems, drafts("{}"), picked(), check, nullptr); },
+                     [&]() { CHECK(peer.save(Store::Systems, kSystem, R"({"name":"other"})") == Status::Ok); });
+    CHECK(saved.status == Status::Clash && saved.clashes.empty() && asked > 2 && stored() == before + 2);
+    /* Nothing of them is left when the save fails. */
+    {
+        const Steps steps([](FileStep step, int /*number*/) {
+            errno = EIO;
+            return step == FileStep::Replace ? StepFate::Fail : StepFate::Go;
+        });
+        CHECK(library.add(Store::Systems, drafts("{}"), picked(), nullptr, nullptr).status == Status::Failed);
+    }
+    CHECK(library.load() == Status::Ok && stored() == before + 2);
     return 0;
 }
 
@@ -873,11 +746,6 @@ heard_and_started() {
     return 0;
 }
 
-int
-references_part(const std::string& name, const std::string& word) {
-    return name == "remove-until" ? remove_until(word) : -1;
-}
-
 /* ---- The other program ---- */
 
 bool
@@ -888,8 +756,6 @@ obey_reference(Library* library, const std::vector<std::string>& order, Status* 
         CHECK(what != "use" || (dsd_managed_use(order[2].c_str()) == 1 && dsd_managed_session_narrow() == 0));
     } else if (what == "end-session") {
         dsd_managed_session_end();
-    } else if (what == "remove-file") {
-        *answer = library->remove_file(pick(order[2]), true).status;
     } else if (what == "name-file") {
         CHECK(library->load() == Status::Ok);
         const Fields draft = fields(order[3]);
