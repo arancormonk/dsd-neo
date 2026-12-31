@@ -1746,6 +1746,54 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/import_change.h
   CXX
 )
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_list
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST
+  dsd-neo/app_control/import_list.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_list_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST_CXX
+  dsd-neo/app_control/import_list.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_naming
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING
+  dsd-neo/app_control/import_naming.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_naming_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING_CXX
+  dsd-neo/app_control/import_naming.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_name
+  HEADERS_PUBLIC_RUNTIME_IMPORT_NAME
+  dsd-neo/runtime/import_name.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_name_cxx
+  HEADERS_PUBLIC_RUNTIME_IMPORT_NAME_CXX
+  dsd-neo/runtime/import_name.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_record
+  HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD
+  dsd-neo/runtime/import_record.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_import_record_cxx
+  HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD_CXX
+  dsd-neo/runtime/import_record.h
+  CXX
+)
 # Issue #671: which scan the session has, running or paused.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_scan_state_view
@@ -5462,6 +5510,86 @@ foreach(
     )
     set_tests_properties(
         APP_CONTROL_RECORDING_FOLDER_${_case_upper}
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+endforeach()
+
+# All imports with their records, and free names for new ones, beside another real program. import_list.c is compiled
+# with the looks at files and folders taken through the test, managed_share.c with the lock between the programs. One case per process, as above.
+add_executable(
+    dsd-neo_test_app_control_import_list
+    ui/test_app_control_import_list.c
+    ui/test_app_control_import_list_names.c
+    test_support/second_process.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_naming.c
+    ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_import_list
+    PRIVATE
+        dsd_file_lock_take=test_lock_take
+        dsd_dir_list_all=test_dir_list_all
+        dsd_path_file_mark=test_path_file_mark
+        dsd_fopen_existing_regular_file=test_fopen_existing_regular_file
+)
+# Only this asks through the test where a path leads.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/import_list.c
+    PROPERTIES
+        COMPILE_DEFINITIONS dsd_managed_import_name=test_managed_import_name
+)
+target_link_libraries(
+    dsd-neo_test_app_control_import_list
+    PRIVATE dsd-neo_core dsd-neo_runtime dsd-neo_platform dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        outcomes
+        untold
+        empty
+        cannot_list
+        strange_name
+        found
+        links
+        literal
+        bundles
+        gone
+        doubles
+        newcomer
+        read_again
+        elsewhere
+        place_untold
+        locked
+        decoding
+        unshared
+        unknown_folder
+        no_locks
+        replaced_beside
+        put
+        put_bundle
+        take_away
+        times
+        names_free
+        names_pairs
+        names_left_records
+        names_limits
+        names_cleaned
+        names_letters
+        names_all_taken
+        names_refused
+        names_opened
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME APP_CONTROL_IMPORT_LIST_${_case_upper}
+        COMMAND dsd-neo_test_app_control_import_list ${_case}
+    )
+    set_tests_properties(
+        APP_CONTROL_IMPORT_LIST_${_case_upper}
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()
@@ -14243,6 +14371,43 @@ target_link_libraries(
     PRIVATE dsd-neo_runtime dsd-neo_test_support
 )
 add_test(NAME RUNTIME_RR_PROVENANCE COMMAND dsd-neo_test_runtime_rr_provenance)
+
+# The record beside an imported file, against the writer and the reader that programs have today. One case per process.
+add_executable(
+    dsd-neo_test_runtime_import_record
+    runtime/test_runtime_import_record.c
+    runtime/rr_provenance_before.c
+)
+target_link_libraries(
+    dsd-neo_test_runtime_import_record
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
+foreach(
+    _case
+    IN
+    ITEMS
+        same_bytes
+        round_trip
+        policies
+        sites
+        long_texts
+        not_understood
+        unknown_keys
+        long_lines
+        rows
+        not_written
+        line_ends
+)
+    string(TOUPPER "${_case}" _case_upper)
+    add_test(
+        NAME RUNTIME_IMPORT_RECORD_${_case_upper}
+        COMMAND dsd-neo_test_runtime_import_record ${_case}
+    )
+    set_tests_properties(
+        RUNTIME_IMPORT_RECORD_${_case_upper}
+        PROPERTIES TIMEOUT 300
+    )
+endforeach()
 
 add_executable(dsd-neo_test_runtime_scan_mode runtime/test_runtime_scan_mode.c)
 target_link_libraries(
