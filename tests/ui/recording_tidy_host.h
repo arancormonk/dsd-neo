@@ -32,6 +32,9 @@ void tidy_host_fail_remove(const char* end, int error);
 /** What is at paths that end in @p end cannot be told, with @p error; NULL: all can. In the same way what a name is of,
  * a file by its size and time, and the names in a folder, of which some were given by then. */
 void tidy_host_fail_object(const char* end, int error);
+/** What is at paths that end in @p end is told by another kind of number, which does not compare with the usual one;
+ * NULL: all by the usual one. */
+void tidy_host_other_kind(const char* end);
 void tidy_host_fail_type(const char* end, int error);
 void tidy_host_fail_mark(const char* end, int error);
 void tidy_host_fail_list(const char* end, int error);

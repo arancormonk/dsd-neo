@@ -119,8 +119,8 @@ dsd_app_import_outcome dsd_app_import_take_away(dsd_app_import_change* change, c
 /**
  * @brief Do all of it, or nothing.
  *
- * A record that cannot be removed after its file is gone is no failure: it names nothing, and goes with the next
- * change.
+ * A record that cannot be removed after its file is gone is no failure: it is no import any more, and stays
+ * until who removes imports finds it (<dsd-neo/app_control/import_list.h>).
  * @param left Optional. After a failure, how many files, records and folders are not certain to be as they were, the
  *             first of them in @c path, and in @c kept the change's folder, which stays then. @c untold: one of them
  *             could not be looked at. Zero-filled otherwise. Somebody else's file that came in between counts too.

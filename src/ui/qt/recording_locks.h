@@ -12,7 +12,7 @@
  * The folders and their locks are those of <dsd-neo/app_control/recording_folder.h>. A thread of its own asks for a
  * session's folder and gives it back, so that a disk that does not answer holds up neither the interface nor a session.
  * The store's worker looks at folders. One turn orders the two: a look of this program never makes a start of its take
- * another folder, and a session's folder is not given back under a look that found it to be ours.
+ * another folder. A look at the folder of a session of this program holds it beside that session.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_RECORDING_LOCKS_H_
@@ -81,8 +81,9 @@ class RecordingLocks {
     std::thread m_thread;
 };
 
-/** @brief One folder looked at: held here for as long as this lasts, unless somebody has it. On the store's worker,
- * which holds no mutex then, and not for long: another program's start that meets it takes the owner's next folder. */
+/** @brief One folder looked at: held here for as long as this lasts, unless another program has it. On the store's
+ * worker, which holds no mutex then, and not for long: another program's start that meets it takes the owner's next
+ * folder. */
 class RecordingLook {
   public:
     RecordingLook(const RecordingLocks& locks, const QString& folder);

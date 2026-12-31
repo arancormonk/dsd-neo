@@ -50,6 +50,7 @@ typedef struct {
 static failing g_open;
 static failing g_remove;
 static failing g_object;
+static failing g_kind;
 static failing g_type;
 static failing g_mark;
 static failing g_list;
@@ -145,6 +146,11 @@ tidy_host_fail_object(const char* end, int error) {
 }
 
 void
+tidy_host_other_kind(const char* end) {
+    set_failing(&g_kind, end, 0);
+}
+
+void
 tidy_host_fail_type(const char* end, int error) {
     set_failing(&g_type, end, error);
 }
@@ -186,7 +192,14 @@ test_remove(const char* path) {
 
 int
 test_path_object(const char* path, dsd_file_object_t* out) {
-    return fails(&g_object, path) ? -1 : dsd_path_object(path, out);
+    if (fails(&g_object, path)) {
+        return -1;
+    }
+    const int rc = dsd_path_object(path, out);
+    if (rc == 0 && fails(&g_kind, path)) {
+        out->kind = out->kind == 1 ? 2 : 1;
+    }
+    return rc;
 }
 
 int

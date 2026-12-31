@@ -13,8 +13,8 @@
  *
  *     <data folder>/Call recordings/tidy.lock        empty; held by the program that applies the limit now
  *
- * The window holds that lock as long as it is open and applies the limit by its own index. Any other program takes it
- * for one pass (dsd_app_recording_tidy()): it counts the recordings, asks the shared rule which go
+ * The window is to hold that lock as long as it is open, and applies the limit by its own index. Any other program
+ * takes it for one pass (dsd_app_recording_tidy()): it counts the recordings, asks the shared rule which go
  * (<dsd-neo/app_control/recording_limit.h>), and looks at each once more before it removes it.
  *
  * What counts is what the window counts: in each folder of the root that has an owner in its folder.json, the files its
@@ -22,19 +22,25 @@
  * Everything else is left alone: the journal and its lines, a file beside a recording, a folder that has become empty,
  * a link and what it leads to.
  *
+ * This is right only while every program that records there takes both locks, this one and that of the folder it
+ * records into (<dsd-neo/app_control/recording_folder.h>). A window from before that takes neither: beside it, a pass
+ * would remove the recording it is just writing.
+ *
  * What stays, whatever the limit says:
  * - all recordings in a folder that another program holds, however old they are: they can still wait for their upload.
- *   That program tidies it, or anybody once it is free. A removal is made only while the folder's lock is held here, or
- *   by a session of this program;
+ *   That program tidies it, or anybody once it is free. A removal is made only while the pass has the folder's lock,
+ *   its own or together with a session of this program. If somebody removes a lock file by hand while a program holds
+ *   it, another one can get in all the same;
  * - a file that a saved system plays, in the shared library (<dsd-neo/core/managed_share.h>), or this program's
  *   session;
  * - a file this program still writes or uploads.
  *
- * It removes nothing at all while it cannot tell: when a folder, its folder.json, its journal, a file that one names or
- * the saved systems cannot be read, when a file that is played cannot be looked at for another reason than that it is
- * not there, or when the program did not call dsd_managed_share(). A system that is saved, or a start that opens a
- * recording, in the very moment between the last question and the removal finds the file gone, as it would a moment
- * later, and has to say so.
+ * It removes nothing at all while it cannot tell: when a folder or its lock, a folder.json, a journal or the saved
+ * systems cannot be read, or what the file system says of a recording (whether the recording itself could be read is
+ * not asked), when a file that is played cannot be looked at for another reason than that it is not there, or when the
+ * program did not call dsd_managed_share(). A line of a journal over 16 MiB names nothing. A system that is saved, or a
+ * start that opens a recording, in the very moment between the last question and the removal finds the file gone, as it
+ * would a moment later, and has to say so.
  */
 
 #include <dsd-neo/platform/file_lock.h>
@@ -76,7 +82,7 @@ typedef enum {
 typedef void (*dsd_app_tidy_path_fn)(void* to, const char* path);
 
 /** @brief One pass. The functions are called on the thread of the pass, which holds `tidy.lock` and maybe one recording
- *  folder then, and no mutex: they must not ask for either. */
+ *  folder then, and no mutex: they must not ask for either. They must not throw. */
 typedef struct {
     const char* root; /**< dsd_app_recording_root(), spelled as for dsd_app_recording_folder() */
     int64_t limit;    /**< in bytes; 0 or less is none */
@@ -96,8 +102,9 @@ typedef struct {
  * It waits for no other program longer than a quarter of a second, for the saved systems. A network folder that does
  * not answer can hold it up in any look at a file, where it does not see @c stop either.
  *
- * While it looks at the unfinished recordings of a folder, and while it removes some, not much longer than 50 ms at a
- * time, it holds that folder: a start that meets it takes the owner's next one.
+ * It holds a folder while it lists and looks at the unfinished recordings there, which can take long on a slow disk,
+ * and for removals right after each other in it, not much longer than 50 ms at a time. A start that meets it takes the
+ * owner's next folder.
  *
  * @param removed Receives how many recordings were removed, whatever the answer. May be NULL.
  */

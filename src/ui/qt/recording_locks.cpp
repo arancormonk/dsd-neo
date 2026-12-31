@@ -204,17 +204,16 @@ RecordingLook::RecordingLook(const RecordingLocks& locks, const QString& folder)
         case DSD_APP_RECORDING_LOCKED: m_use = RecordingUse::Held; break;
         case DSD_APP_RECORDING_UNLOCKED: m_use = RecordingUse::Unknown; break;
         case DSD_APP_RECORDING_BUSY: {
-            bool unlocked = false;
-            {
-                const std::lock_guard<std::mutex> lock(state.mutex);
-                unlocked = state.unlocked.contains(folder);
-            }
-            // It stays ours while this lasts: a session's folder is given back in a turn.
-            const bool ours = !unlocked && dsd_app_recording_folder_held_here(path.constData()) != 0;
-            m_use = unlocked ? RecordingUse::Unknown : ours ? RecordingUse::Ours : RecordingUse::Theirs;
+            const std::lock_guard<std::mutex> lock(state.mutex);
+            m_use = state.unlocked.contains(folder) ? RecordingUse::Unknown : RecordingUse::Theirs;
             break;
         }
         default: break; // the lock failed, or the folder cannot be looked at: as if somebody else had it
+    }
+    // One of our own sessions can have it: it is held beside that then, and stays held if the session ends meanwhile.
+    if (m_use == RecordingUse::Theirs
+        && dsd_app_recording_folder_share(path.constData(), &m_hold) == DSD_APP_RECORDING_LOCKED) {
+        m_use = RecordingUse::Ours;
     }
 }
 

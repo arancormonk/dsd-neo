@@ -8272,6 +8272,19 @@ suite runs under this compiler.
     nothing is left it returns 0 with no text. Every caller passes the system's protocol;
     the terminal wizard's group cache copies the writer's warnings into the plan even when there is no text, and
     a refresh (terminal and Qt) that would leave a talkgroup list empty keeps the stored file and says why.
+    `include/dsd-neo/runtime/import_record.h` (`dsd_import_record`, in `radioreference/rr_provenance.c` with the
+    sidecar below) is the record of an import of any kind: the keys of that sidecar plus `encryption_policy`, `name`,
+    `rows`, `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key, and whose
+    list of site ids was not left out, has the text of the sidecar, byte for byte (which has CR LF on Windows, where
+    this always has LF; both readers take both),
+    and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. **Nothing calls the new reader
+    and writer yet.** A kind or a list of site ids that is too long reads as none, never cut; a line that does not fit
+    is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
+    about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*` (against a copy of the former writer and
+    reader, `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`,
+    `HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD[_CXX]`.
+    `include/dsd-neo/runtime/import_name.h` has the rules for names that the record, `import_change.c` and
+    `import_naming.c` share: a bundle's `<id>`, the endings no import can have, and the names of devices.
     The frontend-agnostic import policy — system classification, the import-plan builder, tune-frequency
     selection, Hz-to-MHz text, the baked-key rule and the output filename stem — lives in
     `radioreference/rr_import.c` behind `include/dsd-neo/runtime/radioreference_import.h` and compiles with
@@ -10674,7 +10687,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `imports/bundles/<id>/<rev>`, and nowhere else. All paths are made anew from the name below the config folder, and
     each folder on the way is looked at when an import is added and right before its moves: a link there is refused. No
     two entries of a change may be in one another's place. A record names the `<id>`; one that replaces another has to
-    keep it, which is not checked here.
+    keep it, which `dsd_app_import_put_record()` (below) checks, not this.
   - Order: `dsd_app_import_put()` writes and syncs in the change's folder; the commit makes a second name (a copy on
     Windows and where there are no hard links) of what is replaced, takes the lock between the programs, compares
     everything, the bundle too, with what the caller saw, and then goes import by import with the mutex: a look at all
@@ -10698,6 +10711,37 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     reading it.
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is
     undone), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE[_CXX]`.
+  `include/dsd-neo/app_control/import_list.h` and `src/app_control/import_list.c` list the imports of the programs that
+  share their files. **Nothing calls it yet.** An import is found by its record (`<dsd-neo/runtime/import_record.h>`),
+  in `imports` and in the real folders of `imports/bundles`, under the shared lock (without one where the file system has
+  none) and never on the thread that decodes.
+  - Four outcomes (`dsd_app_import_state`). The record is told by its own open, the file by one look: only ENOENT or
+    ENOTDIR says that one is not there. A record without a known kind, one that cannot be opened, one beside a link, a
+    folder or something that cannot be looked at, and one in a bundle that it does not name are UNREADABLE: shown, never
+    replaced, and removed only when the user asks.
+  - A folder that cannot be listed, also half way through, fails the whole list; nobody may clear or save anything then.
+    A list is empty only when the folders were walked and nothing was in them, or when `imports` is certainly not there
+    and the config folder is.
+  - Nothing is changed by listing. An import whose file is gone (FILE_GONE, so its record was understood) comes after
+    the others. It is the library's removal that takes its record away, since that holds the lock and knows who names a
+    file and which bundle belongs to whom. Until then a new import can go over it with a record of its own, unless it
+    names a bundle. A file that somebody puts there by hand meanwhile cannot be told from an edit of the old one, and is
+    taken for it.
+  - `dsd_app_import_put_record()` and `dsd_app_import_take_away_entry()` are the change's two functions with a record in
+    place of a text. They hold what the change leaves to its caller: a replacement keeps the `<id>` of its bundle, a
+    bundle goes with its import, and an import is put only where the list finds it. A record that was not understood is
+    read again before its import goes, since it can name a bundle; and an import that cannot be read takes a bundle along
+    only when it lies in it.
+  - Tests: `APP_CONTROL_IMPORT_LIST_*` (two real programs), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST[_CXX]`.
+  `include/dsd-neo/app_control/import_naming.h` and `src/app_control/import_naming.c` find free names in `imports`: not
+  a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out before.
+  **Nothing calls it yet.** Numbers go to 9999, for a RadioReference pair one for both halves. A name is made fit for
+  every system on each of them (`name_clean()`, at most 237 bytes, cut between two letters). Whether two names are one is
+  asked of the file system for what lies in `imports`. The names without a file (a saved system's, those given out,
+  `bundles`) are in memory: one is taken when it differs in the case of A to Z alone, and, for a saved system's, when both
+  have letters outside of ASCII and the same digits (`can_be_one()`), which a number changes.
+  Nothing is reserved: a change that is refused as TAKEN reads the names again. Tests: `APP_CONTROL_IMPORT_LIST_NAMES_*`,
+  `HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING[_CXX]`.
 
   `include/dsd-neo/app_control/crc_policy_view.h` and `src/app_control/crc_policy_view.c` report Relaxed CRC (`-F`) as
   one setting: `dsd_app_crc_policy_view()` gives the configured value (`dsd_scan_mode_configured_relaxed_crc()`: the
@@ -11100,8 +11144,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     in full, the rest by checksums that `DSD_NEO_TEST_PRINT_ANSWERS=1` prints the answers of.
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
   terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
-  `<config dir>/library`. Without Qt and the engine. Of all this the window uses `use_profile()`; it still reads and
-  writes its files itself.
+  `<config dir>/library`. Without Qt. The target links `dsd-neo_app_control`, for the rule of the recordings' storage
+  limit, and is never linked by it. Of all this the window uses `use_profile()`; it still reads and writes its files
+  itself.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
@@ -11238,6 +11283,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 
   - `dsd_app_recording_folder_hold()` holds one folder that is there with one try: for whoever looks at its unfinished
     recordings, rewrites its journal, or waits for it to become free. Without locks it gives no hold.
+    `dsd_app_recording_folder_share()` is the same beside a session of this program: one more hand on its hold, counted
+    under the mutex of the list, and the lock goes back with the last hand. It gives none while a start only asks for
+    the lock or is still making the folder, and writes nothing to the log.
   - What a killed program leaves: with `folder.json` a folder that the next start takes; without, for the moment between
     making the folder and `folder.json`, an empty folder that is nobody's and whose number is skipped.
   - To the store of a window that shares nothing, of this version and older ones, `recordings.lock` is a file no journal
@@ -11252,34 +11300,39 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `folder.json` both ways with the window's store, and the lock file in a folder it lists, compacts and empties),
     `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
 - The storage limit without the window: `include/dsd-neo/app_control/recording_tidy.h` (C),
-  `src/app_control/recording_tidy.cpp`. One pass over the recording folders for the terminal, on a thread of its own.
-  Nothing calls it yet. The window takes its lock once the programs share their files.
+  `src/app_control/library/recording_tidy.cpp` in `dsd-neo_library`. One pass over the recording folders for the
+  terminal, on a thread of its own. Nothing calls it yet. The window takes its lock once the programs share their files.
   - `tidy.lock` in the recordings folder has one program at a time apply the limit: `dsd_app_recording_tidy_lock()`
     takes it with one try for as long as the caller wants (the window), `dsd_app_recording_tidy()` for its one pass.
     Where there are no locks nobody but the window applies the limit.
   - A count reads every folder with an owner anew: `folder.json`, the journal line by line, and one look at each file
     it names that never follows a link. What is counted is what `RecordingStore` counts, with the same rules for a
     line, a name, the last line of an id or a file, and an unfinished file's name; `UI_QT_RECORDING_TIDY` runs both
-    over the same made-up folders. A journal names a recording only with ".wav" at its end, so
-    never `folder.json`, itself or the lock file, and never an unfinished one, which is known by its own name; of a
-    folder that was copied with its journal the last one by name counts, of the files that are there (the window reads
-    the folders in that order too, but one whose journal grows later counts from then on). Different on purpose: a file
-    behind a link inside a folder does not count at all, and nothing goes from a folder of another program, where the
-    window goes by the hour and the upload.
-  - It removes only from a folder that this program has for certain: its `recordings.lock` is taken for the removal
-    (for several in a row at most about 50 ms), or a session of this program has it
-    (`dsd_app_recording_folder_held_here()`, which says no while a start only asks for the lock and for a hold without
-    one). In every other folder all recordings stay, whatever their age, and unfinished files do not count: whoever
-    holds it tidies it, or anybody once it is free.
-  - Any doubt holds the pass back (`DSD_APP_TIDY_HELD_BACK`): a name in the root or in a folder, a file or a journal
-    that cannot be looked at, and a file that a system or a session plays which cannot be looked at for another reason
-    than that it is not there. So does what stays for now when there is still more than the limit at the end: another
-    program's folder, an upload, a session's file, one that changed.
+    over the same made-up folders. A journal names a recording only with ".wav" at its end, so never `folder.json`,
+    itself or the lock file, and never an unfinished one, which is known by its own name; of a folder that was copied
+    with its journal the last one by name counts, of the files that are there (the window reads the folders in that
+    order too, but one whose journal grows later counts from then on). Different on purpose: a file behind a link inside
+    a folder does not count at all, and nothing goes from a folder of another program, where the window goes by the hour
+    and the upload.
+    A journal is read as far as it went when it was opened; one that ends before that was not read, and a line over
+    16 MiB is passed over without keeping it.
+  - It removes only from a folder that this program has for certain: `dsd_app_recording_folder_share()` gives it the
+    folder's lock for the removal (for several in a row at most about 50 ms), its own or a hand on the hold of a
+    session, which then frees the folder only once the pass is through with it. In a folder that is busy otherwise, or
+    has no locks, all recordings stay, whatever their age, and unfinished files do not count: whoever holds it tidies
+    it, or anybody once it is free. A lock file removed by hand while it is held lets two programs in. The folder has
+    to be the one that was there before its `folder.json` was read, after the count and at each removal: another one
+    can have files of the same names.
+  - Any doubt holds the pass back (`DSD_APP_TIDY_HELD_BACK`): a name in the root or in a folder, a folder or its lock,
+    a file or a journal that cannot be looked at, and a file that a system or a session plays which cannot be looked
+    at for another reason than that it is not there. So does what stays for now when there is still more than the
+    limit at the end: another program's folder, an upload, a session's file, one that changed or that does not compare
+    with a played one.
   - Before each removal it asks again: the saved systems (read again when a file of the library changed), whether the
-    root is the folder it was, the folder's lock, the uploads, what the program's sessions play, and then each folder
-    on the way and the file itself, which has to be the same object with the same size and time. When one of these is
-    not as it was counted, or the count is older than two seconds (or than it took to make), everything is counted
-    again, at most 32 times a pass.
+    root is the folder it was, the folder's lock, the uploads (asked for all candidates before the first removal,
+    too), what the program's sessions play, and then each folder on the way and the file itself, which has to be the
+    same object with the same size and time. When one of these is not as it was counted, or the count is older than
+    two seconds (or than it took to make), everything is counted again, at most 32 times a pass.
   - Two recordings of one second in folders whose names have accents can go in another order than in the window on
     macOS, which gives such a name in two forms.
   - It keeps no index between two passes. A journal without the window is rewritten by nobody, so each pass reads the

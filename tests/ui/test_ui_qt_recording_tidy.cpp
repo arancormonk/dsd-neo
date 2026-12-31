@@ -226,9 +226,12 @@ window_pass(const QString& root, int limit_mb, const QStringList& played) {
         *paths = played;
         return true;
     });
-    store.setLimitMb(limit_mb);
     store.start();
     store.waitForPassForTest();
+    /* Another pass that is asked for would end the one that applies the limit. */
+    const quint64 before = store.passCountForTest();
+    store.setLimitMb(limit_mb);
+    store.waitForPassCountForTest(before + 1U);
     QCoreApplication::processEvents();
     return store.removedByLimit();
 }

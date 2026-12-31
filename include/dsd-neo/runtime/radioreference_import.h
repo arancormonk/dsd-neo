@@ -407,7 +407,9 @@ int dsd_rr_provenance_stage(const char* csv_path, const dsd_rr_provenance* p, ch
  * @brief Read "<csv_path>.rr".
  *
  * Unknown keys, blank lines and '#' comments are ignored so the format can grow.
- * A known key with an unparseable value is an error. @p out is left untouched
+ * A known key with an unparseable value is an error. A name that is too long is cut
+ * between two letters; a kind or a list of site ids that is too long reads as
+ * none, for a part of it would pass for another one. @p out is left untouched
  * unless the whole file parsed.
  *
  * @param csv_path Path of the generated CSV the sidecar belongs to.

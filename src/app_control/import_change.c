@@ -21,6 +21,7 @@
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/import_name.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <errno.h>
@@ -146,30 +147,17 @@ bundles_folder(char* out) {
                  CHANGE_SEPS[0]);
 }
 
-/* Whether @p name is "imports/bundles/<id>", a bundle, or "imports/bundles/<id>/<rev>", a revision of one. Both in
-   characters that no file system takes for others, but for the case of letters. */
+/* Whether @p name is "imports/bundles/<id>", a bundle, or "imports/bundles/<id>/<rev>", a revision of one. */
 static int
 is_bundle_name(const char* name) {
-    static const char k_of[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
     const size_t len = sizeof CHANGE_BUNDLES - 1U;
-    const char* id = name + len;
-    if (strncmp(name, CHANGE_BUNDLES, len) != 0 || *id == '\0' || *id == '.') {
+    const size_t id = strncmp(name, CHANGE_BUNDLES, len) == 0 ? dsd_import_id_length(name + len) : 0U;
+    if (id == 0U) {
         return 0;
     }
-    const char* rev = id + strspn(id, k_of);
-    return *rev == '\0' || (*rev == '/' && rev[1] != '\0' && rev[1] != '.' && rev[1U + strspn(rev + 1, k_of)] == '\0');
-}
-
-/* Whether a part of @p name ends in "." or a blank, which Windows leaves out: it would be the name of another file. Or
-   all of it as a record's does, in any case: the file system may not tell it from one. */
-static int
-has_bad_end(const char* name) {
-    for (const char* p = name + 1; *p != '\0'; p++) {
-        if ((p[0] == '.' || p[0] == ' ') && (p[1] == '/' || p[1] == '\0')) {
-            return 1;
-        }
-    }
-    return dsd_strncasecmp(name + strlen(name) - 3U, ".rr", 3U) == 0;
+    const char* end = name + len + id;
+    const size_t rev = *end == '/' ? dsd_import_id_length(end + 1) : 0U;
+    return *end == '\0' || (rev > 0U && end[1U + rev] == '\0');
 }
 
 /* Whether only real folders are between the imports, which may be a link themselves, and @p path, in the config folder:
@@ -195,7 +183,7 @@ way_is_real(const char* path) {
 /* Why nothing can be, or, @p put, be put, at @p path, whose name below the config folder is @p name; NULL: it can. */
 static const char*
 path_trouble(const char* path, const char* name, int put) {
-    if ((put && strstr(name, "/.") != NULL) || has_bad_end(name)) {
+    if ((put && strstr(name, "/.") != NULL) || dsd_import_name_has_bad_end(name)) {
         return "is a name that no import can have";
     }
     if (strlen(path) + sizeof ".rr" > DSD_APP_IMPORT_PATH_MAX) {

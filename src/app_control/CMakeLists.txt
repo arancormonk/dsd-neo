@@ -38,6 +38,8 @@ target_sources(
         iq_capture_check.c # Issue #940
         import_change.c
         import_files.c
+        import_list.c
+        import_naming.c
         menu_services.c
         next_start_check.c
         notification_status.c
@@ -52,7 +54,6 @@ target_sources(
         receive_note.c
         receive_view.c
         recording_limit.cpp
-        recording_tidy.cpp
         recording_view.c
         scan_avoid_view.c
         scan_entry_toast.c
@@ -104,7 +105,6 @@ target_link_libraries(
         dsd-neo_io_control
         dsd-neo_io_iq
         dsd-neo_io_radio
-        dsd-neo_library
         dsd-neo_proto_dmr
         dsd-neo_proto_nxdn
         dsd-neo_proto_p25
