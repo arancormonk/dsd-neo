@@ -11241,7 +11241,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     recordings, rewrites its journal, or waits for it to become free. Without locks it gives no hold.
     `dsd_app_recording_folder_share()` is the same beside a session of this program: one more hand on its hold, counted
     under the mutex of the list, and the lock goes back with the last hand. It gives none while a start only asks for
-    the lock, and writes nothing to the log.
+    the lock or is still making the folder, and writes nothing to the log.
   - What a killed program leaves: with `folder.json` a folder that the next start takes; without, for the moment between
     making the folder and `folder.json`, an empty folder that is nobody's and whose number is skipped.
   - To the store of the window, of this version and older ones, `recordings.lock` is a file no journal names: not

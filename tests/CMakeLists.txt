@@ -5453,6 +5453,7 @@ foreach(
         attempts
         threads
         shared
+        shared_new
         shared_threads
         other_program
         given_back

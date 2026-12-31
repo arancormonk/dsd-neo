@@ -42,7 +42,7 @@ struct dsd_app_recording_hold {
     /* Both are read and written with the mutex of the list held. How many have the hold: the lock is given back when
        the last one lets go. */
     unsigned hands = 1;
-    /* The lock is had, and not only asked for. */
+    /* The lock is had, and not only asked for, and the folder is finished if it is a new one. */
     bool locked = false;
 };
 
@@ -79,7 +79,7 @@ listed(const dsd_file_object_t& object) {
     return hold;
 }
 
-/* Notes whether @p hold has its lock. */
+/* Notes whether @p hold has its lock and can be shared. */
 void
 note_lock(dsd_app_recording_hold* hold, bool locked) {
     const std::lock_guard<std::mutex> guard(g_holds_mutex);
@@ -179,9 +179,12 @@ passed_over(int error, const std::string& where) {
     return out;
 }
 
-/* Which folder is at @p path, no link to one: 0, or the errno. */
+/* Which folder is at @p path, no link to one: 0, or the errno. A path that is longer than a hold's is told first. */
 int
 folder_at(const std::string& path, dsd_file_object_t* out) {
+    if (path.size() >= DSD_APP_RECORDING_PATH_MAX) {
+        return ENAMETOOLONG;
+    }
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
     if (dsd_path_type_nofollow(path.c_str(), &type) != 1) {
         return errno;
@@ -356,9 +359,6 @@ write_marker(const dsd_app_recording_hold& hold, const Owner& owner, Put put, Ou
 /* Holds @p folder, which has to be @p expected unless that is NULL. Without a hold in @p out the answer says why. */
 Outcome
 take(const std::string& folder, const dsd_file_object_t* expected, std::uint64_t deadline_ns, Hold* out) {
-    if (folder.size() >= DSD_APP_RECORDING_PATH_MAX) {
-        return failed(ENAMETOOLONG, folder);
-    }
     Hold hold(new dsd_app_recording_hold);
     hold->path = folder;
     const int looked = folder_at(folder, &hold->object);
@@ -386,7 +386,7 @@ take(const std::string& folder, const dsd_file_object_t* expected, std::uint64_t
         return failed(error, path, DSD_APP_RECORDING_LOCK_BROKEN);
     }
     const bool locked = status == DSD_FILE_LOCK_OK;
-    note_lock(hold.get(), locked);
+    note_lock(hold.get(), locked && expected == nullptr); /* a new folder is not to be shared before it is finished */
     *out = std::move(hold);
     return {locked ? DSD_APP_RECORDING_LOCKED : DSD_APP_RECORDING_UNLOCKED, locked ? 0 : error, folder, false};
 }
@@ -610,6 +610,7 @@ make_folder(const std::string& root, const Owner& owner, Hold* hold) {
         }
         if (out.answer <= DSD_APP_RECORDING_UNLOCKED) {
             made.keep();
+            note_lock(hold->get(), out.answer == DSD_APP_RECORDING_LOCKED);
         }
         return out;
     }

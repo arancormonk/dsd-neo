@@ -487,6 +487,48 @@ case_shared() {
     return 0;
 }
 
+/* A new folder can be shared once it is finished, and not before: the start may still have to take it back. */
+int
+case_shared_new() {
+    static Answer answer;
+    static bool fails;
+    for (const bool last_step_fails : {true, false}) {
+        fails = last_step_fails;
+        answer = DSD_APP_RECORDING_FAILED;
+        dsd_library::step_hook_for_test([](FileStep step, const char* /*path*/) {
+            if (step != FileStep::Replace) {
+                return StepFate::Go;
+            }
+            dsd_app_recording_hold* hold = nullptr;
+            answer = share(kFirst, &hold);
+            dsd_app_recording_hold_release(&hold);
+            errno = ENOSPC;
+            return fails ? StepFate::Fail : StepFate::Go;
+        });
+        const Start start;
+        dsd_library::step_hook_for_test(nullptr);
+        CHECK(answer == DSD_APP_RECORDING_BUSY && is_there(at(kFirst)) != fails);
+        CHECK(start.answer == (fails ? DSD_APP_RECORDING_DISK_FULL : DSD_APP_RECORDING_LOCKED));
+    }
+    const Start start;
+    dsd_app_recording_hold* hold = nullptr;
+    CHECK(share(start.folder, &hold) == DSD_APP_RECORDING_LOCKED); /* the first one is given back by now */
+    CHECK(std::string(dsd_app_recording_hold_path(hold)) == at(start.folder));
+    dsd_app_recording_hold_release(&hold);
+    host_remove(at("Site A (0a0b0c0d) 2").c_str());
+    const Start made;
+    CHECK(made.folder == "Site A (0a0b0c0d) 2" && share(made.folder, &hold) == DSD_APP_RECORDING_LOCKED);
+    dsd_app_recording_hold_release(&hold);
+    /* A path that is too long is that before anything else, also when it leads to a folder that is held. */
+    std::string longer = root();
+    while (longer.size() < DSD_APP_RECORDING_PATH_MAX) {
+        longer += "/.";
+    }
+    CHECK(dsd_app_recording_folder_share((longer + "/" + kFirst).c_str(), &hold) == DSD_APP_RECORDING_FAILED);
+    CHECK(errno == ENAMETOOLONG && hold == nullptr);
+    return 0;
+}
+
 /* Threads that take and give back a hand while sessions come and go: nobody else has it while one is on it. */
 int
 case_shared_threads() {
@@ -995,7 +1037,8 @@ case_links() {
     CHECK(folders() == Names({"none"}) && !is_there(elsewhere + "/recordings.lock"));
     host_remove(at(kFirst).c_str());
 #if !DSD_PLATFORM_WIN_NATIVE
-    /* It became one after it was listed. Windows moves no folder with an open file in it, which its folder.json is then. */
+    /* It became one after it was listed. Windows moves no folder with an open file in it, which its folder.json is
+       then. */
     make(kFirst, marker("Site A"));
     make("Site A (0a0b0c0d) 2", marker("Site A"));
     static std::string to;
@@ -1087,6 +1130,7 @@ const Named kCases[] = {
     {"attempts", case_attempts},
     {"threads", case_threads},
     {"shared", case_shared},
+    {"shared_new", case_shared_new},
     {"shared_threads", case_shared_threads},
     {"other_program", case_other_program},
     {"given_back", case_given_back},
