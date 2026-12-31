@@ -57,7 +57,8 @@
 
 #define P25_RECIPE "protocol = p25\ntune_hz = 851012500\ntrunking = 1\nscan_list = 0\nsimulcast = 0\nesk = 0\n"
 
-static const char* const k_actions[] = {"Use this system", "Delete imported files", NULL};
+static const char* const k_actions[] = {"Use this system", "Refresh from RadioReference", "Delete imported files",
+                                        NULL};
 static const char* const k_free_answers[] = {"Cancel", "Delete permanently", NULL};
 static const char* const k_named_answers[] = {"Cancel", "Delete and clear it there", NULL};
 

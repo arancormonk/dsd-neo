@@ -34,6 +34,7 @@
  * include" note that stood here while the header only declared the lifecycle
  * no longer applies. */
 #include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
@@ -57,6 +58,7 @@ typedef enum {
     RR_STEP_LOADING_SYSTEM,
     RR_STEP_SYSTEM,
     RR_STEP_REFRESHING,
+    RR_STEP_SAVING, /**< shared files are put in place on a job (ui_job.h): not to be cancelled */
     RR_STEP_ERROR
 } RrWizardStep;
 
@@ -81,6 +83,7 @@ typedef struct {
     void (*open_chooser)(void* user, const char* title, const char* const* items, int count);
     void (*panel_changed)(void* user);
     void (*status)(void* user, const char* text); /* NEVER credentials */
+    /* With files that are shared between programs these two are called on a job's thread. */
     int (*apply)(void* user, const dsd_app_rr_apply_payload* payload);
     int (*post_import_path)(void* user, int cmd_id, const char* path);
     int (*account_changed)(void* user, const dsd_app_rr_account_payload* account);
@@ -195,7 +198,9 @@ size_t rr_wizard_core_selected_count(const RrWizardCore* w);
 /** @brief Radio-select for a trunked system, multi-select for a conventional one. Rebuilds the plan. */
 void rr_wizard_core_toggle_site(RrWizardCore* w, size_t index);
 
-/** @brief which: 0 partial-enc (0/1), 1 simulcast (-1/0/1), 2 esk (-1/0/1). Rebuilds the plan. */
+/** @brief which: 0 partial-enc (0/1), or the three answers about encrypted talkgroups with files that are shared
+ * (dsd_rr_import_options::encrypted_tg_policy, LEGACY for everybody else),
+ * 1 simulcast (-1/0/1), 2 esk (-1/0/1). Rebuilds the plan. */
 void rr_wizard_core_cycle_option(RrWizardCore* w, int which);
 
 /** @brief Current option answers. Never NULL for a live core. */
@@ -264,6 +269,10 @@ int rr_wizard_core_session_blocked(const RrWizardCore* w);
  * itself. One that cannot stay in use keeps its name to itself: the import takes
  * another, or the browser would load both together.
  *
+ * With files that are shared between programs (DSD_MANAGED_SHARED) all of that is one job (rr_shared_wizard.h), 0 says
+ * that it began (RR_STEP_SAVING), and what came of it follows as said here. There only a pair whose two records name
+ * these very sites is replaced, and no name is taken that the library has.
+ *
  * @return 0 when every file landed AND the apply was accepted, -1 otherwise.
  *         On -1 the core is at RR_STEP_ERROR and rr_wizard_core_error_text()
  *         explains why - except when nothing is selected yet or the session
@@ -325,6 +334,19 @@ const char* rr_wizard_core_last_chan_path(const RrWizardCore* w);
  *         -1 otherwise.
  */
 int rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_app_import_identity* seen);
+
+/**
+ * @brief Refresh the files of one row of the shared imports from one fetch (radioreference_refresh.h).
+ *
+ * All that RadioReference still has something for go in together, or none does when one is not what the user saw. One
+ * that cannot be made again stays, and the sentence says why.
+ * @param there The files with their records and marks as they were listed; copied.
+ * @param count 1 or 2, all of one system.
+ * @param name  What to call them; copied.
+ * @return As rr_wizard_core_begin_refresh().
+ */
+int rr_wizard_core_begin_shared_refresh(RrWizardCore* w, const dsd_app_import_entry* there, size_t count,
+                                        const char* name);
 
 /**
  * @brief Why this session refuses an RR apply of @p plan, if it does.

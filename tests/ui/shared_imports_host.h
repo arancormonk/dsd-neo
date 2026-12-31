@@ -16,6 +16,7 @@
 #include <assert.h>
 #include <curses.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_imports.h>
 #include <dsd-neo/core/managed_share.h>
@@ -338,6 +339,34 @@ rr_record(const char* kind, int sid, const char* system, const char* site, const
 static inline int
 is_there(const char* path) {
     return dsd_path_exists_nofollow(path) == 1;
+}
+
+/* ---- What a pair reads and looks up (tests/CMakeLists.txt) ---- */
+
+static int g_installed_untold;   /* the look-up of what was put in fails */
+static const char* g_copy_fails; /* the end of the path that cannot be opened for its copy */
+static int g_copy_gone;          /* and is not there then, for once */
+
+int test_import_installed(const dsd_app_import_change* change, const char* path, dsd_app_import_seen* seen);
+FILE* test_open_for_copy(const char* path, const char* mode);
+
+int
+test_import_installed(const dsd_app_import_change* change, const char* path, dsd_app_import_seen* seen) {
+    return g_installed_untold ? -1 : dsd_app_import_installed(change, path, seen);
+}
+
+FILE*
+test_open_for_copy(const char* path, const char* mode) {
+    if (g_copy_fails != NULL) {
+        const size_t len = strlen(path);
+        const size_t end = strlen(g_copy_fails);
+        if (end <= len && strcmp(path + len - end, g_copy_fails) == 0) {
+            errno = g_copy_gone ? ENOENT : EACCES;
+            g_copy_fails = g_copy_gone ? NULL : g_copy_fails;
+            return NULL;
+        }
+    }
+    return dsd_fopen_existing_regular_file(path, mode);
 }
 
 /* ---- The lock, taken from it ---- */

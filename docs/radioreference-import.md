@@ -643,8 +643,9 @@ map is the list itself. A stored half that cannot be kept stays under its name, 
 that the browser does not load the two together. When RadioReference has neither half, nothing stored changes and the
 session gets no file.
 
-A channel map that records more sites than a refresh
-can match (341) is refused a refresh rather than rebuilt from part of them.
+A sidecar has room for 2,047 characters of site IDs, which is 341 IDs of five digits. An import whose IDs do not fit is
+refused. A channel map that records more than 341 sites, which shorter IDs leave room for, is refused a refresh rather
+than rebuilt from part of them; a talkgroup list that does is refreshed.
 
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
 out of the name. Anything else already holding a candidate name — another system, or a file of your own
@@ -924,7 +925,8 @@ browser reports that no imports were found there.
   number: the site list is free to be reordered, and a system can number several sites the same. In the
   app (Qt and Android), a talkgroup list is rebuilt from the system and its recorded listening policy
   alone, since talkgroups are the system's: it still refreshes after every site it was first imported
-  with has gone from RadioReference. The terminal UI still needs one of those sites listed.
+  with has gone from RadioReference. The terminal UI still needs one of those sites listed, among the first
+  341 the sidecar records, and refuses a list whose sidecar records none.
 - A site ID that RadioReference now lists for more than one site cannot say which of them a file was built
   from. A channel-map refresh is then refused before anything is replaced or reloaded: "RadioReference now lists
   more than one site with this file's id, so it was not refreshed." A talkgroup list still refreshes and reloads;

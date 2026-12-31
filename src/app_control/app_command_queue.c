@@ -104,6 +104,7 @@
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/rigctl_passband.h>
@@ -3908,8 +3909,18 @@ ui_cmd_handle_import_channel_map(dsd_opts* opts, dsd_state* state, const struct 
     return result;
 }
 
-/* The channel map's file again, only when the session's map is @p path: a frontend that replaced that file posts it
-   whether or not the session still uses it, and the decision is taken here, against the live path. */
+/* Whether @p live, a file of the session, is the file @p path that a frontend replaced. Where programs share their files
+   that is asked of the file system, since each writes the path in its own way. Else the frontend has the path from the
+   session, and only the same text is the same file. */
+static int
+reload_is_of(const char* live, const char* path) {
+    return dsd_managed_current_mode() == DSD_MANAGED_SHARED ? dsd_path_user_names_file(live, path)
+                                                            : strcmp(live, path) == 0;
+}
+
+/* The channel map's file again, only when the session's map is @p path (reload_is_of()): a frontend that
+   replaced that file posts it whether or not the session still uses it, and the decision is taken here, against the
+   live path. */
 static int
 ui_cmd_handle_import_channel_map_reload(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     char path[sizeof(((dsd_opts*)0)->chan_in_file)];
@@ -3920,10 +3931,11 @@ ui_cmd_handle_import_channel_map_reload(dsd_opts* opts, dsd_state* state, const 
         ui_set_toast(state, 3, "Invalid channel map path");
         return UI_CMD_APPLY_INVALID_PAYLOAD;
     }
-    if (strcmp(path, opts->chan_in_file) != 0) {
+    if (!reload_is_of(opts->chan_in_file, path)) {
         LOG_INFO("NOTICE: Channel map %s not reloaded: the session does not use it.\n", path);
         return UI_CMD_APPLY_COMPLETED;
     }
+    DSD_MEMCPY(path, opts->chan_in_file, sizeof path); /* as the session has it, which is what a save writes */
     return channel_map_import_apply(opts, state, path, 1);
 }
 
@@ -4027,9 +4039,9 @@ ui_cmd_handle_import_group_list(dsd_opts* opts, dsd_state* state, const struct d
  * The group list's file again (DSD_APP_CMD_IMPORT_GROUP_LIST_RELOAD). It runs while a -Y row's or trunk-scan target's
  * own list is set aside (apply_cmd_scoped()), so opts->group_in_file is the configured global file, never the row's:
  * the path is resolved here, on the decoder thread, never taken from a frontend's snapshot. With an expected path in
- * the payload it reloads only when that is the configured file; another file, or none, is a no-op logged, so a
- * frontend can post the file it replaced without knowing what the session uses. The import service decides the rest,
- * refusals and their feedback included.
+ * the payload it reloads only when that is the configured file (reload_is_of()); another file, or none, is a
+ * no-op logged, so a frontend can post the file it replaced without knowing what the session uses. The import service
+ * decides the rest, refusals and their feedback included.
  */
 static int
 ui_cmd_handle_import_group_list_reload(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
@@ -4041,7 +4053,7 @@ ui_cmd_handle_import_group_list_reload(dsd_opts* opts, dsd_state* state, const s
         ui_set_toast(state, 3, "Invalid group list path");
         return UI_CMD_APPLY_INVALID_PAYLOAD;
     }
-    if (expected[0] && strcmp(expected, opts->group_in_file) != 0) {
+    if (expected[0] && !reload_is_of(opts->group_in_file, expected)) {
         LOG_INFO("NOTICE: Group list %s not reloaded: the session does not use it.\n", expected);
         return UI_CMD_APPLY_COMPLETED;
     }

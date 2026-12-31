@@ -186,3 +186,27 @@ rr_panel_plan_note(const dsd_rr_import_plan* plan, const char** lines, size_t ma
     }
     return n;
 }
+
+/* An option that follows the record unless the user says otherwise. */
+static const char*
+rr_panel_tri_word(int option, int resolved) {
+    if (option < 0) {
+        return resolved ? "auto(ON)" : "auto(OFF)";
+    }
+    return option ? "ON" : "OFF";
+}
+
+int
+rr_panel_shared_options_line(const dsd_rr_import_options* options, const dsd_rr_import_plan* plan, char* out,
+                             size_t out_sz) {
+    if (options == NULL || options->encrypted_tg_policy == DSD_RR_TG_POLICY_LEGACY) {
+        return 0;
+    }
+    const char* answer = options->encrypted_tg_policy == DSD_RR_TG_KEEP_ENABLED   ? "keep"
+                         : options->encrypted_tg_policy == DSD_RR_TG_EXCLUDE_FULL ? "block full"
+                                                                                  : "block full+partial";
+    (void)DSD_SNPRINTF(out, out_sz, "p Encrypted: %s   s simulcast=%s   e ESK=%s", answer,
+                       rr_panel_tri_word(options->simulcast, plan != NULL && plan->simulcast),
+                       rr_panel_tri_word(options->esk, plan != NULL && plan->esk));
+    return 1;
+}

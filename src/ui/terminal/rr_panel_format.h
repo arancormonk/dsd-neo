@@ -64,4 +64,12 @@ int rr_panel_plan_line(const dsd_rr_import_plan* plan, char* out, size_t out_sz)
  */
 size_t rr_panel_plan_note(const dsd_rr_import_plan* plan, const char** lines, size_t max_lines);
 
+/**
+ * @brief The option line with the three answers about encrypted talkgroups, "p Encrypted: block full   s ...", for
+ * files that are shared between programs. It fits what the panel has on a screen of 80 columns.
+ * @return 1; 0 when @p options has no such answer (DSD_RR_TG_POLICY_LEGACY), and the line of before is to be drawn.
+ */
+int rr_panel_shared_options_line(const dsd_rr_import_options* options, const dsd_rr_import_plan* plan, char* out,
+                                 size_t out_sz);
+
 #endif /* DSD_NEO_SRC_UI_TERMINAL_RR_PANEL_FORMAT_H_ */

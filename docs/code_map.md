@@ -8293,19 +8293,19 @@ suite runs under this compiler.
     or without curl and expat, so the no-expat configuration still builds it. `radioreference/rr_provenance.c`
     reads and writes the plain-text `<file>.rr` sidecars that make a generated CSV refreshable. Both
     frontends consume that header, so the Qt model and the terminal wizard cannot drift apart.
-    The one refresh rule (`radioreference/rr_refresh.c`, `include/dsd-neo/runtime/radioreference_refresh.h`; nothing
-    calls it yet, the two frontends still have rules of their own): `dsd_rr_refresh_build()` takes a fetched system and
-    any number of records, as they were read before the fetch, and answers each in its place: a new text and record, or
-    why the file stays, with its record and listening policy unchanged. A talkgroup list needs no site; a channel map
-    looks up every recorded site id, leaves out and counts what is gone, and stays when all are gone, one is listed
-    twice, or the ids are incomplete. All three listening policies are carried through; a record's one bit alone reads
-    as 2 or 3, and one outside 1 to 3 keeps a talkgroup list as it is. `dsd_rr_refresh_record_refusal()` is the part to
-    ask before anything is fetched. The rule opens no file: whether a file or a record changed meanwhile, and whether a
-    new text loads, is the caller's to check. A caller that makes a record from something other than a `.rr` file also
-    refuses first a row whose kind and type differ, and a site list with a NUL in it, as the window does today
-    (`refreshProvenanceRefusal()`, `site_ids_complete()` in `radio_reference_model.cpp`): a record cannot show either.
-    The answers (`DSD_RR_REFRESH_*`), the sentence the frontends have for each today, and where it is
-    (`rr_wizard_core.c`, `radio_reference_model.cpp`):
+    The one refresh rule (`radioreference/rr_refresh.c`, `include/dsd-neo/runtime/radioreference_refresh.h`; the
+    terminal calls it when the files are shared, and both frontends have rules of their own otherwise):
+    `dsd_rr_refresh_build()` takes a fetched system and any number of records, as they were read before the fetch, and
+    answers each in its place: a new text and record, or why the file stays, with its record and listening policy
+    unchanged. A talkgroup list needs no site; a channel map looks up every recorded site id, leaves out and counts what
+    is gone, and stays when all are gone, one is listed twice, or the ids are incomplete. All three listening policies
+    are carried through; a record's one bit alone reads as 2 or 3, and one outside 1 to 3 keeps a talkgroup list as it
+    is. `dsd_rr_refresh_record_refusal()` is the part to ask before anything is fetched. The rule opens no file: whether
+    a file or a record changed meanwhile, and whether a new text loads, is the caller's to check. A caller that makes a
+    record from something other than a `.rr` file also refuses first a row whose kind and type differ, and a site list
+    with a NUL in it, as the window does today (`refreshProvenanceRefusal()`, `site_ids_complete()` in
+    `radio_reference_model.cpp`): a record cannot show either. The answers (`DSD_RR_REFRESH_*`), the sentence the
+    frontends have for each today, and where it is (`rr_wizard_core.c`, `radio_reference_model.cpp`):
     - `NO_ORIGIN`: "This file does not record which system it came from. Import it again to refresh it."
       (`k_msg_no_provenance`, `refreshProvenanceRefusal()`).
     - `IDS_INCOMPLETE`: "This channel map includes a site RadioReference gives no id, so it cannot be refreshed."
@@ -10683,8 +10683,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   which is terminal lifecycle, not menu code. Tests: `APP_CONTROL_IMPORT_FILES` (a real scratch directory),
   `UI_RR_LIBRARY`, `UI_CSV_PICKER`, `UI_RR_PANEL_KEYS`, `UI_RR_WIZARD`, `HEADERS_PUBLIC_APP_CONTROL_IMPORT_FILES[_CXX]`.
   `include/dsd-neo/app_control/import_change.h` and `src/app_control/import_change.c` put in, replace and take away any
-  number of imports with their records and bundles, all or none, for programs that share their files. **Nothing calls it
-  yet**; `import_files.h` stays the way for everybody else.
+  number of imports with their records and bundles, all or none, for programs that share their files. The library and,
+  through it, the terminal call it; `import_files.h` stays the way for everybody else.
   - Places: an import anywhere in `imports`; a bundle at `imports/bundles/<id>` when it is new, or at
     `imports/bundles/<id>/<rev>`, and nowhere else. All paths are made anew from the name below the config folder, and
     each folder on the way is looked at when an import is added and right before its moves: a link there is refused. No
@@ -10743,14 +10743,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   Tests: `UI_SHARED_IMPORTS_USE_LATE_CHANGE`, `UI_SHARED_IMPORTS_PICKER_*`,
   `HEADERS_PUBLIC_APP_CONTROL_IMPORT_HOLD[_CXX]`.
   `include/dsd-neo/app_control/import_naming.h` and `src/app_control/import_naming.c` find free names in `imports`: not
-  a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out before.
-  **Nothing calls it yet.** Numbers go to 9999, for a RadioReference pair one for both halves. A name is made fit for
-  every system on each of them (`name_clean()`, at most 237 bytes, cut between two letters). Whether two names are one is
-  asked of the file system for what lies in `imports`. The names without a file (a saved system's, those given out,
-  `bundles`) are in memory: one is taken when it differs in the case of A to Z alone, and, for a saved system's, when both
-  have letters outside of ASCII and the same digits (`can_be_one()`), which a number changes.
-  Nothing is reserved: a change that is refused as TAKEN reads the names again. Tests: `APP_CONTROL_IMPORT_LIST_NAMES_*`,
-  `HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING[_CXX]`.
+  a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out
+  before. The terminal's imports call it through `library_pairs.cpp` when the files are shared. Numbers go to 9999, for
+  a RadioReference pair one for both halves. A name is made fit for every system on each of them (`name_clean()`, at
+  most 237 bytes, cut between two letters). Whether two names are one is asked of the file system for what lies in
+  `imports`. The names without a file (a saved system's, those given out, `bundles`) are in memory: one is taken when it
+  differs in the case of A to Z alone, and, for a saved system's, when both have letters outside of ASCII and the same
+  digits (`can_be_one()`), which a number changes. Nothing is reserved: a change that is refused as TAKEN reads the
+  names again. Tests: `APP_CONTROL_IMPORT_LIST_NAMES_*`, `HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING[_CXX]`.
 
   `include/dsd-neo/app_control/crc_policy_view.h` and `src/app_control/crc_policy_view.c` report Relaxed CRC (`-F`) as
   one setting: `dsd_app_crc_policy_view()` gives the configured value (`dsd_scan_mode_configured_relaxed_crc()`: the
@@ -11262,7 +11262,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       eight times at most. The result has the marks of what was put in (`dsd_app_import_installed()`), for a hold before
       the session gets it; without them (`not_told`) no session gets it. `dsd_app_library_pair_renew()` is the
       refresh's: each new text is written to a staging folder and has to load with a row before anything is put in.
-      Tests: `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS[_CXX]`.
+      Tests: `UI_SHARED_WIZARD_*`, `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS[_CXX]`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.
@@ -23254,12 +23254,22 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
       (`rr_shared_question()`, `ui_chooser_wrap_title()`), `dsd_app_library_removal_go()`, whose answer can be the
       question again. The decoder's thread has no part in it: the lease says what a session uses or has used, and
       `DSD_APP_CMD_IMPORT_DELETE` stays for files that are not shared.
-    - There is no "Refresh from RadioReference" here yet: the one of `rr_wizard_core.c` would drop what only a record of
-      the desktop window has.
+    - Importing (`rr_shared_wizard.{h,c}`, `RR_STEP_SAVING`): the wizard gives a job the plan's texts, records and
+      payload, and the job calls `dsd_app_library_pair_install()`, holds what that put in (`dsd_app_import_hold()`) and
+      sends the apply: what somebody else has put there since is not applied. What the session says of a half that would
+      stay is asked before the job starts, since only the UI thread reads the published options.
+    - Refreshing: `rr_wizard_core_begin_shared_refresh()` takes the entries of the list, records and marks as the user
+      saw them, fetches once for both files, and has `dsd_rr_refresh_build()` decide for each. What got a text goes in
+      with one change; a file that stays is named with the reason, and both are when neither got one. All ruled out by
+      their records: nothing is fetched. The decoder reloads a new file that the session has under any spelling of its
+      path (`reload_is_of()`; with files that are not shared only under the very same one, as ever).
+    - `dsd_rr_import_options::encrypted_tg_policy` is one of the three answers there and LEGACY for everybody else,
+      which is also how the panel tells which option line to draw. The cache of the built list goes by both fields.
     - Tests: `UI_SHARED_IMPORTS_*` (real choosers, library, leases and command queue, a second real program),
+      `UI_SHARED_WIZARD_*` (the same with the real wizard over the recorded answers of RadioReference),
       `UI_CHOOSER_NAVIGATION` (the wrapped question on a real screen, also a low one), `UI_MENU_CALLBACKS` (a refused
-      import). `tests/test_support/shared_imports_stub.c` stands
-      in for both in the tests of the others.
+      import). `tests/test_support/shared_imports_stub.c` stands in for both in the tests of the others,
+      `shared_wizard_stub.c` for the wizard's jobs in `UI_RR_WIZARD`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.
