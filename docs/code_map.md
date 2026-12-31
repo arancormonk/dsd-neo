@@ -11238,6 +11238,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 
   - `dsd_app_recording_folder_hold()` holds one folder that is there with one try: for whoever looks at its unfinished
     recordings, rewrites its journal, or waits for it to become free. Without locks it gives no hold.
+    `dsd_app_recording_folder_share()` is the same beside a session of this program: one more hand on its hold, counted
+    under the mutex of the list, and the lock goes back with the last hand. It gives none while a start only asks for
+    the lock, and writes nothing to the log.
   - What a killed program leaves: with `folder.json` a folder that the next start takes; without, for the moment between
     making the folder and `folder.json`, an empty folder that is nobody's and whose number is skipped.
   - To the store of the window, of this version and older ones, `recordings.lock` is a file no journal names: not
@@ -11264,20 +11267,21 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     never `folder.json`, itself or the lock file, and never an unfinished one, which is known by its own name; a file
     behind a link inside a folder does not count at all; and of a folder that was copied with its journal the last one
     by name counts (the window keeps one of them, whichever it read last).
-  - It removes only from a folder that this program has for certain: its `recordings.lock` is taken for the removal
-    (for several in a row at most about 50 ms), or a session of this program has it
-    (`dsd_app_recording_folder_held_here()`, which says no while a start only asks for the lock and for a hold without
-    one). In every other folder all recordings stay, whatever their age, and unfinished files do not count: whoever
-    holds it tidies it, or anybody once it is free.
-  - Any doubt holds the pass back (`DSD_APP_TIDY_HELD_BACK`): a name in the root or in a folder, a file or a journal
-    that cannot be looked at, and a file that a system or a session plays which cannot be looked at for another reason
-    than that it is not there. So does what stays for now when there is still more than the limit at the end: another
-    program's folder, an upload, a session's file, one that changed.
+  - It removes only from a folder that this program has for certain: `dsd_app_recording_folder_share()` gives it the
+    folder's lock for the removal (for several in a row at most about 50 ms), its own or a hand on the hold of a
+    session, which then frees the folder only once the pass is through with it. In a folder that is busy otherwise, or
+    has no locks, all recordings stay, whatever their age, and unfinished files do not count: whoever holds it tidies
+    it, or anybody once it is free. A lock file removed by hand while it is held lets two programs in.
+  - Any doubt holds the pass back (`DSD_APP_TIDY_HELD_BACK`): a name in the root or in a folder, a folder or its lock,
+    a file or a journal that cannot be looked at, and a file that a system or a session plays which cannot be looked
+    at for another reason than that it is not there. So does what stays for now when there is still more than the
+    limit at the end: another program's folder, an upload, a session's file, one that changed or that does not compare
+    with a played one.
   - Before each removal it asks again: the saved systems (read again when a file of the library changed), whether the
-    root is the folder it was, the folder's lock, the uploads, what the program's sessions play, and then each folder
-    on the way and the file itself, which has to be the same object with the same size and time. When one of these is
-    not as it was counted, or the count is older than two seconds (or than it took to make), everything is counted
-    again, at most 32 times a pass.
+    root is the folder it was, the folder's lock, the uploads (asked for all candidates before the first removal,
+    too), what the program's sessions play, and then each folder on the way and the file itself, which has to be the
+    same object with the same size and time. When one of these is not as it was counted, or the count is older than
+    two seconds (or than it took to make), everything is counted again, at most 32 times a pass.
   - Two recordings of one second in folders whose names have accents can go in another order than in the window on
     macOS, which gives such a name in two forms.
   - It keeps no index between two passes. A journal without the window is rewritten by nobody, so each pass reads the

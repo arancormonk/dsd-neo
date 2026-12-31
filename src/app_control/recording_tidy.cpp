@@ -287,36 +287,32 @@ take_text(void* to, const char* text) {
     }
 }
 
-/* A folder looked at, or a recording in it removed, while no other program has it: held here for that, unless a session
-   of this program has its lock. */
+/* A folder held while it is looked at, or a recording in it removed, beside a session of this program that has it. */
 class Look {
   public:
-    explicit Look(const std::string& folder) {
-        const dsd_app_recording_answer answer = dsd_app_recording_folder_hold(folder.c_str(), &m_hold);
-        m_ours = answer == DSD_APP_RECORDING_LOCKED
-                 || (answer == DSD_APP_RECORDING_BUSY && dsd_app_recording_folder_held_here(folder.c_str()) != 0);
-    }
+    explicit Look(const std::string& folder)
+        : m_answer(dsd_app_recording_folder_share(folder.c_str(), &m_hold)), m_error(errno) {}
 
     ~Look() { dsd_app_recording_hold_release(&m_hold); }
 
     Look(const Look&) = delete;
     Look& operator=(const Look&) = delete;
 
-    /* False: somebody else has it, or may have. */
-    bool
-    ours() const {
-        return m_ours;
-    }
-
-    /* It is held here, for as long as this is there. */
     bool
     held() const {
         return m_hold != nullptr;
     }
 
+    /* 0 when it is held, when somebody else has it, or when there are no locks in it; else why nobody can tell. */
+    int
+    doubt() const {
+        return m_answer > DSD_APP_RECORDING_BUSY ? m_error : 0;
+    }
+
   private:
     dsd_app_recording_hold* m_hold = nullptr;
-    bool m_ours = false;
+    dsd_app_recording_answer m_answer;
+    int m_error;
 };
 
 /* ---- What was counted ---- */
@@ -352,11 +348,18 @@ struct Count {
     }
 };
 
-bool
+/* Whether the file of @p mark is one of @p objects: 1, 0, or -1 when it does not compare with one. */
+int
 is_among(const std::vector<dsd_file_object_t>& objects, const dsd_file_mark_t& mark) {
-    return std::any_of(objects.begin(), objects.end(), [&mark](const dsd_file_object_t& object) {
-        return dsd_file_object_same(&object, &mark.object) == 1;
-    });
+    int among = 0;
+    for (const dsd_file_object_t& object : objects) {
+        const int same = dsd_file_object_same(&object, &mark.object);
+        if (same == 1) {
+            return 1;
+        }
+        among = same < 0 ? -1 : among;
+    }
+    return among;
 }
 
 /* ---- The pass ---- */
@@ -557,8 +560,12 @@ class Pass {
             return step;
         }
         const Look look(folder);
-        if (look.ours()) {
+        if (look.held()) {
             return count_unfinished(folder, count);
+        }
+        if (look.doubt() != 0) {
+            errno = look.doubt();
+            return cannot_read(folder);
         }
         /* Whoever has it tidies it, or anybody once it is free. */
         for (std::size_t i = first; i < count->recordings.size(); ++i) {
@@ -720,6 +727,19 @@ class Pass {
         return Step::Through;
     }
 
+    void
+    mark_one(const Recording& recording, const std::string& name, const std::vector<dsd_file_object_t>& systems,
+             const std::vector<dsd_file_object_t>& sessions, dsd_app_limit_recording* out) {
+        const int by_system = is_among(systems, recording.mark);
+        const bool for_now =
+            recording.stays || by_system < 0 || is_among(sessions, recording.mark) != 0 || m_left.count(name) != 0;
+        const bool stays = by_system != 0 || for_now;
+        const bool held = !stays && dsd_rdio_upload_holds(path_of(name).c_str()) != 0;
+        out->stays = stays ? 1U : 0U;
+        out->held = held ? 1U : 0U;
+        m_passes = m_passes || (for_now && by_system != 1) || held;
+    }
+
     /* Marks in @p list what stays: for good, or, as is noted then, for now. */
     Step
     mark_kept(const Count& count, std::vector<dsd_app_limit_recording>* list) {
@@ -737,12 +757,10 @@ class Pass {
         forget_said(&g_said_played);
         m_passes = false;
         for (dsd_app_limit_recording& each : *list) {
-            const Recording& recording = count.recordings[each.id];
-            const bool for_good = is_among(systems, recording.mark);
-            const bool for_now =
-                recording.stays || is_among(sessions, recording.mark) || m_left.count(count.name(recording)) != 0;
-            each.stays = for_good || for_now ? 1U : 0U;
-            m_passes = m_passes || (for_now && !for_good);
+            if (stop_among_files()) {
+                return Step::Stopped;
+            }
+            mark_one(count.recordings[each.id], count.name(count.recordings[each.id]), systems, sessions, &each);
         }
         return Step::Through;
     }
@@ -775,7 +793,7 @@ class Pass {
         holding->look.reset(new Look(path_of(count.folders[recording.folder])));
         holding->folder = recording.folder;
         holding->since = now;
-        return holding->look->ours();
+        return holding->look->held();
     }
 
     Step
