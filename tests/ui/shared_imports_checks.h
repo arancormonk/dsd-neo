@@ -140,6 +140,7 @@ QVariantMap row_of(const dsd_qt::ImportedFilesModel& model, const QString& name)
 void check_list();
 void check_changes();
 void check_actions();
+void check_radioreference();
 
 } // namespace shared_imports_checks
 

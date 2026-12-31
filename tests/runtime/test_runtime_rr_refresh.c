@@ -263,6 +263,18 @@ test_group_needs_no_site(void) {
         dsd_rr_refresh_results_free(&result, 1U);
     }
 
+    /* A list for all sites is called by none of them, and stays so. One site alone names it, as in an old record. */
+    static const char* const k_unnamed[][2] = {{"901,902", ""}, {"902", "South"}};
+    for (size_t i = 0; i < COUNT_OF(k_unnamed); i++) {
+        dsd_rr_refresh_result result;
+        record_init(&record, "group", k_unnamed[i][0], 0);
+        record.site_label[0] = '\0';
+        refresh_one(&m, &record, DSD_RR_TG_POLICY_LEGACY, &result);
+        expect_num("a list without a label", (long long)result.outcome, (long long)DSD_RR_REFRESH_DONE);
+        expect_str("a list without a label", result.record.site_label, k_unnamed[i][1]);
+        dsd_rr_refresh_results_free(&result, 1U);
+    }
+
     /* Another site has its id now: the list still comes, and the label names neither of them. */
     dsd_rr_refresh_result shared;
     m.sites[2].site_db_id = 902;

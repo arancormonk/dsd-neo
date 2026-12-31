@@ -9295,6 +9295,7 @@ class Setup : public QObject {
         rr[QStringLiteral("buildHasAppKey")] = false;
         rr[QStringLiteral("credentialsReady")] = false;
         rr[QStringLiteral("busy")] = false;
+        rr[QStringLiteral("savingRefresh")] = false;
         rr[QStringLiteral("statusText")] = QString();
         rr[QStringLiteral("errorText")] = QString();
         rr[QStringLiteral("errorKind")] = 0;

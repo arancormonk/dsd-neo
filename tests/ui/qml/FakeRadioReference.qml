@@ -18,6 +18,7 @@ QtObject {
     property bool buildHasAppKey: true
     property bool credentialsReady: false
     property bool busy: false
+    property bool savingRefresh: false
     property string statusText: ""
     property string errorText: ""
     property int errorKind: 0

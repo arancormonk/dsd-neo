@@ -66,6 +66,7 @@ target_sources(
         metrics_model.cpp
         qt_ui.cpp
         radio_reference_model.cpp
+        radio_reference_shared.cpp
         rr_place_service.cpp
         recording_journal.cpp
         recording_locks.cpp

@@ -109,7 +109,8 @@ dsd_rr_refresh_outcome dsd_rr_refresh_record_refusal(const dsd_rr_provenance* re
  *   out and counted (sites_gone).
  * - A new record keeps its kind, system, sites (also those that are gone: they can come back) and how the system is
  *   started. It takes the system's name unless that is empty, the time, and a label for its sites when each of them is
- *   recorded, at least one is listed, and none shares its id. Its one bit follows the policy.
+ *   recorded, at least one is listed, and none shares its id; but a talkgroup list for more than one site that has no
+ *   label gets none, for it belongs to all of them. Its one bit follows the policy.
  *
  * @param system  Fetched system.
  * @param files   Files, any number of either kind.
