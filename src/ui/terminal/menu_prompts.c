@@ -1967,7 +1967,7 @@ void
 ui_chooser_wrap_title(int max_rows) {
     if (g_chooser.active) {
         g_chooser.title_rows = max_rows;
-        g_chooser.cramped = 1; /* until it was drawn */
+        g_chooser.cramped = max_rows > 1; /* until it was drawn */
     }
 }
 

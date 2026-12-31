@@ -96,6 +96,7 @@ target_link_libraries(
         dsd-neo_core
         dsd-neo_runtime
         dsd-neo_app_control
+        dsd-neo_library
         dsd-neo_feature_radio
         dsd-neo_feature_rtlsdr
 )

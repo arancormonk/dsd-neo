@@ -5550,8 +5550,9 @@ suite runs under this compiler.
       what names the file) and the band plan export. An append and a plain read take the mutex alone.
     - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
       asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_in_use()` asks
-      all leases, this program's own included, for one who holds that lock, and `dsd_managed_place_of()` says where a path
-      leads. `dsd_managed_share()` removes the half-written stores of a stopped program when no other one runs.
+      all leases, this program's own included (`dsd_managed_refused_by_own()` tells it from another program of that
+      name), for one who holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()`
+      removes the half-written stores of a stopped program when no other one runs.
     - A change of the imports has its temporary files in a folder of its own, `imports/.staging/<slot>-<random>/`
       (`dsd_managed_staging_dir()`), and nothing temporary lies anywhere else: imports can have any name, so a file is
       never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot, no other
@@ -11204,13 +11205,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `add()` of several records goes in with one save, each held to what one is. Its `Check` is asked whenever the
       change is worked out, on the rows it is worked out on, so it holds when they go in.
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
-      records and bundles. **Nothing calls it yet.** Order: all is worked out on the rows and the new stores are
-      written; the lock; each import, each list that was read and the leases are looked at, and the imports are added
-      to one change (`import_change.h`); the systems are put in place, then the scan lists;
-      `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for one import at a
-      time. Stopped or failed anywhere, no record names a file that is gone, and doing it again with what is there
-      then finishes it. The list of all imports is read before the lock, since `dsd_app_import_list_read()` takes it
-      itself: only for whose a bundle is, which no program changes.
+      records and bundles. The terminal calls it through `library_imports.cpp` when the files are shared. Order: all is
+      worked out on the rows and the new stores are written; the lock; each import, each list that was read and the
+      leases are looked at, and the imports are added to one change (`import_change.h`); the systems are put in place,
+      then the scan lists; `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for
+      one import at a time. Stopped or failed anywhere, no record names a file that is gone, and doing it again with
+      what is there then finishes it. The list of all imports is read before the lock, since
+      `dsd_app_import_list_read()` takes it itself: only for whose a bundle is, which no program changes.
     - Who names a file (`library_namings.cpp`): the fields (`files_of()`), and what a channel map or a target list in
       `imports` or `library` that a field names has in it, as `dsd_app_scan_csv_inspect()` reads it. A list elsewhere
       is not read; one that cannot be understood may name anything; one that is not there is noted, and one that came
@@ -11241,11 +11242,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       itself and needs no store.
     - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
       removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
-      with its name, those who do not let go first, and whether it is this program's session that uses a file or
-      another's (a claim asks for the others alone). The mark of the library that
+      with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
+      for this file and all that goes with it. Whose session uses a file comes from the removal's own refusal
+      (`dsd_managed_refused_by_own()`). What was not certainly undone is UNFINISHED, and so is a removal that worked and
+      left a file or a record at its place. The mark of the library that
       named them is kept with the answer, and an agreement does not hold for another one. What was too busy is tried
       once more before the user hears of it. It decides nothing else. A library that is not there is `NOT_READ`
-      too: who makes the folder does so before the first removal. Tests:
+      too: who makes the folder does so before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`,
       `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
@@ -23231,8 +23234,12 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     - A status sentence is made for two rows of the narrowest menu, which wraps by bytes: names are cut to bytes
       (`rr_shared_short()`), and a refusal of more than 40 goes to the log (`ui_refusal_said()`). A wrapped title takes
       no Enter until it was drawn whole beside an answer, after a resize again.
-    - Deleting and "Refresh from RadioReference" are not here yet: those of `rr_panel.c` and `rr_wizard_core.c` ask
-      nobody who names a file, and drop what only a record of the desktop window has.
+    - Deleting: `dsd_app_library_removal_ask()`, the question with as many names as its rows take
+      (`rr_shared_question()`, `ui_chooser_wrap_title()`), `dsd_app_library_removal_go()`, whose answer can be the
+      question again. The decoder's thread has no part in it: the lease says what a session uses or has used, and
+      `DSD_APP_CMD_IMPORT_DELETE` stays for files that are not shared.
+    - There is no "Refresh from RadioReference" here yet: the one of `rr_wizard_core.c` would drop what only a record of
+      the desktop window has.
     - Tests: `UI_SHARED_IMPORTS_*` (real choosers, library, leases and command queue, a second real program),
       `UI_CHOOSER_NAVIGATION` (the wrapped question on a real screen, also a low one), `UI_MENU_CALLBACKS` (a refused
       import). `tests/test_support/shared_imports_stub.c` stands

@@ -10,6 +10,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/ui/ui_prims.h>
 #include <stddef.h>
@@ -22,8 +23,7 @@
 #include "ui_job.h"
 #include "ui_refusal.h"
 
-/* Bytes of a name in a sentence, and in a row that has its path after it; the most of a row; the columns that a
-   chooser needs besides its rows. */
+/* Bytes of a name in a sentence; the most of a row; the columns that a chooser needs besides its rows. */
 enum { NAME_BYTES = 28, ROW_BYTES = 120, CHOOSER_CHROME = 6, TITLE_ROWS = 4 };
 
 typedef struct {
@@ -194,8 +194,10 @@ chooser_done(void* user, int sel) {
     }
     if ((size_t)sel < shown->count && shown->rows[sel]->state != DSD_APP_IMPORT_VALID) {
         char name[NAME_BYTES + 4];
-        ui_statusf("%s cannot be read.",
-                   rr_shared_short(dsd_app_import_shown_name(shown->rows[sel]), NAME_BYTES, name, sizeof name));
+        /* A build without RadioReference has no such browser in its menu. */
+        ui_statusf("%s cannot be read.%s",
+                   rr_shared_short(dsd_app_import_shown_name(shown->rows[sel]), NAME_BYTES, name, sizeof name),
+                   dsd_rr_available() ? " Look at it in Imported Systems." : "");
         picker_answer(shown, NULL);
         return;
     }

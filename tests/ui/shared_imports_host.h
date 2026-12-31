@@ -10,12 +10,14 @@
  * What the tests of the terminal's imports with shared files have in common (UI_SHARED_IMPORTS_*, UI_SHARED_WIZARD_*):
  * the program of managed_host.h with the terminal's panel, browser, picker, choosers, prompts and jobs, which are the
  * real ones, on a screen that shows nothing. The status line is kept, and a chooser's title and rows are read from it.
+ * The library's stores are written as another program would.
  */
 
 #include <assert.h>
 #include <curses.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_imports.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
@@ -377,6 +379,113 @@ holder_takes_lock(void) {
     assert(dsd_test_mark_await(g_marks, "held") == 0);
 }
 
+/* Whether the import @p name is there with its record (1), not at all (0), or anything else (-1). */
+static inline int
+import_is_there(const char* name) {
+    char side[DSD_TEST_PATH_MAX + 4];
+    DSD_SNPRINTF(side, sizeof side, "%s.rr", import_path(name));
+    const int file = is_there(import_path(name));
+    return file == is_there(side) ? file : -1;
+}
+
+/* Add @p text to @p out as the inside of a JSON text. */
+static inline void
+json_add(char* out, size_t size, const char* text) {
+    size_t n = strlen(out);
+    for (const char* c = text; *c != '\0'; c++) {
+        assert(n + 8U < size);
+        if ((unsigned char)*c < 0x20U) {
+            n += (size_t)DSD_SNPRINTF(out + n, size - n, "\\u%04x", (unsigned)(unsigned char)*c);
+            continue;
+        }
+        if (*c == '\\' || *c == '"') {
+            out[n++] = '\\';
+        }
+        out[n++] = *c;
+    }
+    out[n] = '\0';
+}
+
+/* One record of a store: its id, its name, and a field that names the file @p path. */
+static inline void
+record_add(char* out, size_t size, const char* uid, const char* name, const char* key, const char* path) {
+    const size_t n = strlen(out);
+    /* A decryption profile, which is told by its file here, has its name in a field of its own. */
+    const char* name_key = strcmp(key, "legacyCsvPath") == 0 ? "label" : "name";
+    DSD_SNPRINTF(out + n, size - n, "%s{\"uid\":\"%s\",\"%s\":\"", n > 1U ? "," : "", uid, name_key);
+    json_add(out, size, name);
+    DSD_SNPRINTF(out + strlen(out), size - strlen(out), "\",\"%s\":\"", key);
+    json_add(out, size, path);
+    DSD_SNPRINTF(out + strlen(out), size - strlen(out), "\"}");
+}
+
+/* The systems @p names, up to NULL, each naming the file @p path in the field @p key, as the store's text. */
+static inline const char*
+systems_naming(const char* const* names, const char* key, const char* path) {
+    static char text[65536];
+    char uid[64];
+    DSD_SNPRINTF(text, sizeof text, "[");
+    for (int i = 0; names[i] != NULL; i++) {
+        DSD_SNPRINTF(uid, sizeof uid, "0a0b0c0d-0000-4000-8000-%012d", i + 1);
+        record_add(text, sizeof text, uid, names[i], key, path);
+    }
+    DSD_SNPRINTF(text + strlen(text), sizeof text - strlen(text), "]");
+    return text;
+}
+
+/* One more member for the last record of @p text, which ends in "}]": a field that names the file @p path. */
+static inline void
+last_names_too(char* text, size_t size, const char* key, const char* path) {
+    text[strlen(text) - 2U] = '\0';
+    DSD_SNPRINTF(text + strlen(text), size - strlen(text), ",\"%s\":\"", key);
+    json_add(text, size, path);
+    DSD_SNPRINTF(text + strlen(text), size - strlen(text), "\"}]");
+}
+
+/* What the file @p path has in it; good until the next call. */
+static inline const char*
+text_of_file(const char* path) {
+    static char text[65536];
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    assert(fp != NULL);
+    text[fread(text, 1U, sizeof text - 1U, fp)] = '\0';
+    assert(fclose(fp) == 0);
+    return text;
+}
+
+static inline void
+make_library(void) {
+    put(in_dir("library" SEP "mark"), "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
+}
+
+static inline const char*
+store_path(const char* name) {
+    char at[64];
+    DSD_SNPRINTF(at, sizeof at, "library" SEP "%s", name);
+    return in_dir(at);
+}
+
+/* The other program saves a store: with the lock, as a program that shares does. */
+static inline int
+second_saves(void) {
+    char staged[DSD_TEST_PATH_MAX];
+    dsd_file_lock* lock = NULL;
+    assert(dsd_test_path_join(staged, sizeof staged, g_marks, g_word) == 0);
+    assert(dsd_file_lock_take(in_dir("library.lock"), 0, dsd_realtime_mono_ns() + UINT64_C(60000000000), &lock)
+           == DSD_FILE_LOCK_OK);
+    assert(dsd_replace_file_with_temp(staged, store_path(g_word)) == 0);
+    dsd_file_lock_release(lock);
+    return 0;
+}
+
+static inline void
+other_program_saves(const char* store, const char* text) {
+    char staged[DSD_TEST_PATH_MAX];
+    assert(dsd_test_path_join(staged, sizeof staged, g_marks, store) == 0);
+    put(staged, text);
+    assert(dsd_test_process_wait(start_second("save", store)) == 0);
+}
+
 /* ---- The program ---- */
 
 /* Shares the files as the terminal program, with a session that has begun and takes commands. */
@@ -387,11 +496,13 @@ terminal_begin(void) {
     /* The same marker after a cut in every locale, and on every curses. */
     assert(dsd_test_setenv("DSD_FORCE_ASCII", "1", 1) == 0);
     COLS = 80; /* there is no screen that says it */
+    LINES = 24;
     session_open();
     assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_SHARED);
     assert(dsd_managed_has_slot());
     assert(start_with(options) == DSD_BOOTSTRAP_CONTINUE);
     dsd_app_frontend_runtime_start(g_opts, g_state);
+    dsd_app_library_wait_for_test(DSD_TEST_TURN_LIMIT_MS);
 }
 
 static inline void

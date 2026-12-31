@@ -36437,8 +36437,10 @@ if(DSD_ENABLE_TERMINAL_UI)
         ui/test_ui_shared_imports.c
         test_support/second_process.c
         ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
         ${PROJECT_SOURCE_DIR}/src/app_control/import_hold.c
         $<TARGET_OBJECTS:dsd-neo_test_managed_share_locks>
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_imports.cpp
         ${_shared_imports_ui}
     )
     target_compile_definitions(
@@ -36456,6 +36458,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     target_link_libraries(
         dsd-neo_test_ui_shared_imports
         PRIVATE
+            dsd-neo_library
             dsd-neo_app_control
             dsd-neo_engine
             ${_DSD_RUNTIME_CLI_PARSE_LIBS}
@@ -36482,6 +36485,20 @@ if(DSD_ENABLE_TERMINAL_UI)
             picker_late_change
             picker_refused
             no_locks
+            delete
+            delete_named
+            delete_asks_again
+            delete_in_session
+            delete_held
+            delete_unreadable
+            delete_changed
+            delete_other_library
+            delete_busy_once
+            delete_not_now
+            delete_unfinished
+            delete_leaves_record
+            sentences
+            questions
             keys_wait
             end_with_job
             unshared

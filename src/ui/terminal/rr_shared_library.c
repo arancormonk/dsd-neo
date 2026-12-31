@@ -9,6 +9,7 @@
 
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_imports.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/string_utils.h>
@@ -21,8 +22,12 @@
 #include "rr_library.h"
 #include "ui_text.h"
 
-/* Bytes of a name in a title or a question, and of the path after it: a file's name has 255 at most. */
-enum { NAME_BYTES = 72, PATH_BYTES = 80, PATH_LEAST = 12 };
+/* Bytes of a name in a title or a question, and of the path after it; the fewest that a path is cut to; of a user's
+   name in a question; and of a name in a sentence, which has to fit the two status rows of a narrow menu with one name,
+   with two, and with more to say. */
+enum { NAME_BYTES = 72, PATH_BYTES = 80, PATH_LEAST = 12, USER_BYTES = 48 };
+
+enum { SAID_BYTES = 28, SHORT_BYTES = 16, SESSION_BYTES = 14 };
 
 /* ---- Names ---- */
 
@@ -71,8 +76,9 @@ rr_shared_middle(const char* text, size_t bytes, char* out, size_t out_sz) {
 const char*
 rr_shared_numbered(size_t number, const char* path, size_t bytes, char* out, size_t out_sz) {
     const size_t len = (size_t)DSD_SNPRINTF(out, out_sz, "#%zu ", number);
-    if (len + PATH_LEAST <= bytes && len < out_sz) {
-        (void)rr_shared_middle(path, bytes - len, out + len, out_sz - len);
+    const size_t left = bytes > len ? bytes - len : 0U;
+    if (len < out_sz && (left >= PATH_LEAST || strlen(path) <= left)) {
+        (void)rr_shared_middle(path, left, out + len, out_sz - len);
     }
     return out;
 }
@@ -229,7 +235,7 @@ rr_shared_library_free(RrSharedLibrary* lib) {
 }
 
 size_t
-rr_shared_row_files(const RrSharedRow* row, const dsd_app_import_entry* files[2]) {
+rr_shared_row_files(const RrSharedRow* row, const dsd_app_import_entry* files[RR_SHARED_ROW_FILES]) {
     size_t count = 0;
     if (row->unreadable != NULL) {
         files[count++] = row->unreadable;
@@ -340,6 +346,141 @@ rr_shared_library_show(RrSharedLibrary* lib, int avail_cols, char (*texts)[RR_SH
     }
     free(numbers);
     return rc;
+}
+
+static const char*
+user_name(const dsd_app_library_user* user) {
+    return user->name[0] != '\0' ? user->name : "(no name)";
+}
+
+/* The question with the first @p named of @p users in it. */
+static void
+question_naming(const char* name, const dsd_app_library_user* users, size_t count, size_t named, char* out) {
+    char cut[USER_BYTES + 4];
+    size_t sites = 0; /* how many lose that too */
+    size_t len = (size_t)DSD_SNPRINTF(out, RR_SHARED_QUESTION_MAX, "Delete %s from disk?", name);
+    for (size_t i = 0; i < named && len < RR_SHARED_QUESTION_MAX; i++) {
+        (void)DSD_SNPRINTF(out + len, RR_SHARED_QUESTION_MAX - len, "%s%s", i > 0U ? ", " : " Used by: ",
+                           rr_shared_short(user_name(&users[i]), USER_BYTES, cut, sizeof cut));
+        len = strlen(out);
+    }
+    for (size_t i = 0; i < count; i++) {
+        sites += users[i].ends_site ? 1U : 0U;
+    }
+    if (count > named) {
+        (void)DSD_SNPRINTF(out + len, RR_SHARED_QUESTION_MAX - len, " and %zu more", count - named);
+        len = strlen(out);
+    }
+    if (count > 0U) {
+        (void)DSD_SNPRINTF(out + len, RR_SHARED_QUESTION_MAX - len, ".");
+        len = strlen(out);
+    }
+    if (sites > 0U && count == 1U) {
+        (void)DSD_SNPRINTF(out + len, RR_SHARED_QUESTION_MAX - len, " Its RadioReference site goes too.");
+    } else if (sites == 1U) {
+        (void)DSD_SNPRINTF(out + len, RR_SHARED_QUESTION_MAX - len, " One of them also loses its RadioReference site.");
+    } else if (sites > 1U) {
+        (void)DSD_SNPRINTF(out + len, RR_SHARED_QUESTION_MAX - len, " %zu of them also lose their RadioReference site.",
+                           sites);
+    }
+}
+
+/* Whether the question @p text is whole, in @p rows rows of @p width cells. */
+static int
+question_fits(const char* text, int width, int rows) {
+    return strlen(text) + 1U < RR_SHARED_QUESTION_MAX && ui_text_rows(ui_text_unicode_output(), text, width) <= rows;
+}
+
+void
+rr_shared_question(const char* name, const dsd_app_library_user* users, size_t count, int width, int rows, char* out) {
+    char longer[RR_SHARED_QUESTION_MAX];
+    question_naming(name, users, count, count, out); /* the last name can be shorter than "and 1 more" */
+    if (count <= 1U || question_fits(out, width, rows)) {
+        return;
+    }
+    question_naming(name, users, count, 1U, out);
+    for (size_t named = 2; named < count; named++) {
+        question_naming(name, users, count, named, longer);
+        if (!question_fits(longer, width, rows)) {
+            break;
+        }
+        (void)DSD_SNPRINTF(out, RR_SHARED_QUESTION_MAX, "%s", longer);
+    }
+}
+
+void
+rr_shared_hold_text(const dsd_app_library_user* user, char* out, size_t out_sz) {
+    char name[SHORT_BYTES + 4];
+    char through[SHORT_BYTES + 4];
+    (void)rr_shared_short(user_name(user), SHORT_BYTES, name, sizeof name);
+    (void)rr_shared_short(user->through, SHORT_BYTES, through, sizeof through);
+    switch (user->hold) {
+        case DSD_APP_LIBRARY_HOLDS_PROFILE:
+            (void)DSD_SNPRINTF(out, out_sz, "Not deleted: decryption profile %s uses it. Change that first.", name);
+            break;
+        case DSD_APP_LIBRARY_HOLDS_THROUGH:
+            (void)DSD_SNPRINTF(out, out_sz, "Not deleted: %s names it in %s. Change that first.", name, through);
+            break;
+        case DSD_APP_LIBRARY_HOLDS_UNPLACED:
+            (void)DSD_SNPRINTF(out, out_sz, "Not deleted: what %s names is not clear. Look there first.",
+                               user->through[0] != '\0' ? through : name);
+            break;
+        default:
+            (void)DSD_SNPRINTF(out, out_sz, "Not deleted: %s uses it. Choose another file there first.", name);
+            break;
+    }
+}
+
+/* What is left of a removal that failed. */
+static void
+left_text(dsd_app_library_outcome outcome, const RrSharedRemoval* removal, char* out, size_t out_sz) {
+    char name[SHORT_BYTES + 4];
+    (void)rr_shared_short(removal->name, SHORT_BYTES, name, sizeof name);
+    if (removal->left->count > 0U) {
+        (void)DSD_SNPRINTF(out, out_sz, "%s may be damaged. What was there is in imports/.staging/%s.", name,
+                           ui_text_path_leaf(removal->left->kept));
+    } else if (outcome == DSD_APP_LIBRARY_UNFINISHED) {
+        (void)DSD_SNPRINTF(out, out_sz, "%s is not fully deleted. Open the list and delete it again.", name);
+    } else {
+        (void)DSD_SNPRINTF(out, out_sz, "%s could not be deleted. The log says why.", name);
+    }
+}
+
+void
+rr_shared_removal_text(dsd_app_library_outcome outcome, const RrSharedRemoval* removal, char* out, size_t out_sz) {
+    char name[SAID_BYTES + 4];
+    char shorter[SESSION_BYTES + 4];
+    (void)rr_shared_short(removal->name, SAID_BYTES, name, sizeof name);
+    (void)rr_shared_short(removal->name, SESSION_BYTES, shorter, sizeof shorter);
+    switch (outcome) {
+        case DSD_APP_LIBRARY_REMOVED:
+            (void)DSD_SNPRINTF(out, out_sz, "Deleted %s (%zu file%s).", name, removal->files,
+                               removal->files == 1U ? "" : "s");
+            break;
+        case DSD_APP_LIBRARY_USED_HERE: /* what it has used stays on its lease until it ends */
+            (void)DSD_SNPRINTF(out, out_sz, "This session has used %s. Delete it after the session has ended.",
+                               shorter);
+            break;
+        case DSD_APP_LIBRARY_USED_ELSEWHERE:
+            (void)DSD_SNPRINTF(out, out_sz, "Not deleted: %s.", removal->refusal);
+            break;
+        case DSD_APP_LIBRARY_CHANGED:
+            (void)DSD_SNPRINTF(out, out_sz, "%s changed meanwhile. Open the list again.", name);
+            break;
+        case DSD_APP_LIBRARY_REPLACED:
+            (void)DSD_SNPRINTF(out, out_sz, "The saved systems were replaced meanwhile. Open the list again.");
+            break;
+        case DSD_APP_LIBRARY_BUSY:
+            (void)DSD_SNPRINTF(out, out_sz, "Another program is changing the files. Nothing was deleted; try again.");
+            break;
+        case DSD_APP_LIBRARY_NOT_READ:
+            (void)DSD_SNPRINTF(out, out_sz, "It could not be told who uses the files, so nothing was deleted.");
+            break;
+        case DSD_APP_LIBRARY_READ_ONLY:
+            (void)DSD_SNPRINTF(out, out_sz, "Nothing was deleted: the files cannot be changed here. See the log.");
+            break;
+        default: left_text(outcome, removal, out, out_sz); break;
+    }
 }
 
 const char*

@@ -282,8 +282,8 @@ void* ui_chooser_take_context(void);
 /**
  * @brief Let the title of the chooser that was just started take up to @p max_rows rows instead of being cut to one.
  *
- * For a question that names what it is about: all of it has to be read. Until all of it was drawn beside
- * one of the answers, also after a resize, no answer is taken but Esc; there can be no room, or too few @p max_rows. Nothing when the start was answered at once.
+ * For a question that names what it is about: all of it has to be read. Until all of it was drawn beside one of the
+ * answers, after a resize again, no answer is taken but Esc. Nothing when the start was answered at once.
  */
 void ui_chooser_wrap_title(int max_rows);
 

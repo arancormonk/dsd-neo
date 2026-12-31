@@ -517,6 +517,8 @@ test_render_question(void) {
     render_question(16, question, 2);
     assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_handle_key(KEY_RIGHT) == 1 && ui_chooser_active());
     ui_chooser_close();
+    render_question(16, "Delete A?", 1); /* one row is no more than a chooser has anyway */
+    assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
     ui_chooser_wrap_title(4); /* none is open */
     static const char* const items[] = {"one", "two"};
     render_on(12, "Delete Metro from disk? Used by: Kitchen.", items, 2);
