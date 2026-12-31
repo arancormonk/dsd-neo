@@ -22,8 +22,9 @@
  * that is accepted, and whoever has it then gives it back with dsd_app_recording_hold_release(): the start when it is
  * refused, given up or superseded, or when its session gets no thread; the session when its engine is through with
  * everything it writes there, the uploads of its last calls included. Two holds never are for one folder, whichever
- * program or thread has them, so giving one back frees nobody else's. A program that is killed gives back all of its
- * holds.
+ * program or thread has them, so giving one back frees nobody else's. Only who asks for it
+ * (dsd_app_recording_folder_share()) gets a hand on a hold that is there. A program that is killed gives back all of
+ * its holds.
  *
  * Without locks (DSD_APP_RECORDING_UNLOCKED) this holds within one program only, which keeps a list of its holds. A
  * second program is given the same folder and writes into the same journal, as it was before there was a lock. Nobody
@@ -70,9 +71,9 @@ int dsd_app_recording_root(char* out, size_t out_size);
  *
  * The first of the owner's folders, in order of name, that nobody holds; each is tried once. Else a new one: the first
  * number whose name is free. Only a name that is taken leads to the next number, and only a folder that is held, or not
- * there any more, to the owner's next: every other failure ends the search. A new folder is removed again then when it is
- * certain that nobody else has it; else it stays, belongs to nobody, and its number is passed over. A root that was made
- * stays, and so does the lock file in a folder that was there.
+ * there any more, to the owner's next: every other failure ends the search. A new folder is removed again then when it
+ * is certain that nobody else has it; else it stays, belongs to nobody, and its number is passed over. A root that was
+ * made stays, and so does the lock file in a folder that was there.
  *
  * A folder counts as the owner's by the uid in its folder.json alone. One whose folder.json is missing, damaged, cannot
  * be read or names somebody else is nobody's: it is left as it is, and its name is taken. A folder whose own name is no
@@ -104,7 +105,21 @@ dsd_app_recording_answer dsd_app_recording_folder(const char* root, const char* 
  */
 dsd_app_recording_answer dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold);
 
-/** @brief The folder, below the root as it was given; as long as the hold. */
+/**
+ * @brief dsd_app_recording_folder_hold() for one who does not mind a session of this program there: when this program
+ * has the folder with its lock taken, one more hand on that hold.
+ *
+ * Every hand is given back with dsd_app_recording_hold_release(), in any order, and the lock goes with the last one. So
+ * a session that ends meanwhile frees the folder only once this hand is off it too. Not for long, as above.
+ *
+ * @return DSD_APP_RECORDING_LOCKED with a hold. DSD_APP_RECORDING_BUSY: another program has the folder, or a start of
+ *         this one only asks for it, is still making it, or has it without a lock. DSD_APP_RECORDING_UNLOCKED as above.
+ *         Else nobody can tell, and errno says why; the log does not.
+ */
+dsd_app_recording_answer dsd_app_recording_folder_share(const char* folder, dsd_app_recording_hold** hold);
+
+/** @brief The folder, below the root as it was given; as long as somebody has the hold. Of a hold that is shared it is
+ *  the path its first holder gave, whatever the folder is called since. */
 const char* dsd_app_recording_hold_path(const dsd_app_recording_hold* hold);
 
 /** @brief Give the folder of @p *hold back, if there is one, and set it to NULL. From any thread. */

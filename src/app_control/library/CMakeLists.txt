@@ -1,7 +1,5 @@
 # The saved systems, scan lists, decryption profiles, settings and recording folders that the programs share, without
-# Qt. Only library_removal.cpp and library_namings.cpp need dsd-neo_app_control, for the change of the imports and for
-# what a channel map or a target list names, which the engine's reader says: a program that uses neither links without
-# them.
+# Qt.
 add_library(dsd-neo_library STATIC)
 
 target_sources(
@@ -18,6 +16,7 @@ target_sources(
         library_removal.cpp
         record_compare.cpp
         recording_folder.cpp
+        recording_tidy.cpp
         stored_json.cpp
         stored_profile.cpp
         stored_scan_list.cpp
@@ -30,6 +29,8 @@ target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(
     dsd-neo_library
     PUBLIC dsd-neo_session_plan
+    # dsd-neo_app_control has the change of the imports, what a channel map or a target list names, as the engine's reader
+    # says, and the rule of the recordings' storage limit. It never links this library back.
     PRIVATE dsd-neo_app_control dsd-neo_core dsd-neo_platform dsd-neo_warnings
 )
 

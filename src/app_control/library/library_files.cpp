@@ -105,6 +105,20 @@ step_fate(FileStep step, const char* path) {
 }
 #endif
 
+std::string
+without_end(const char* path) {
+#ifdef _WIN32
+    constexpr const char* kSeparators = "/\\";
+#else
+    constexpr const char* kSeparators = "/";
+#endif
+    std::string out(path);
+    while (out.size() > 1 && std::strchr(kSeparators, out.back()) != nullptr) {
+        out.pop_back();
+    }
+    return out;
+}
+
 FileLook
 look_at(const std::string& path) {
     FileLook out;
