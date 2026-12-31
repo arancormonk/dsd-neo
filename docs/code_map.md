@@ -25026,7 +25026,9 @@ Qt Quick frontend (`src/ui/qt`):
     inside the folder; a `search` only as `<session>:<hit>`, each 1 to 20 digits with no leading zero, non-zero and at
     most `UINT64_MAX`, else the recording is kept with none). A journal shorter than the cursor was replaced and is read
     again; a folder whose folder.json is gone leaves the index. The index keeps {id -> path, start, duration, fragment,
-    detection, folder, flags, size}: a `publish` of a file that is not a regular file on disk is not indexed (deleted),
+    detection, folder, flags, size}: a `publish` of a file that is not a regular file on disk is not indexed (deleted;
+    a recording of another folder stays while its own file is there: a folder copied by hand has the other's journal
+    without its files, `test_copied_journal_keeps_the_recordings`),
     a `link` gives a pending recording its fragment (`call_history_fragment_key()` of the record's instance, slot and
     row), an `unlink` leaves it unattributed. One path has one owner, the newest publish in journal order: a journal not
     yet compacted can still name a recording deleted since whose final name a later one reused (an I/Q replay's 16-bit
