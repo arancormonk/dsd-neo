@@ -636,6 +636,97 @@ test_legacy_migration_continues_past_refused_csv(dsd_qt::DecryptionProfilesModel
     check(systems.remove(refusedRow) && profiles.migrateLegacySystems());
 }
 
+/* A profile that has a system's id is not the system's own when it holds other keys: the system keeps decoding with the
+   key it had, in a profile of its own, and the other profile stays as it is. */
+static void
+test_legacy_migration_beside_another_profile(dsd_qt::DecryptionProfilesModel& profiles,
+                                             dsd_qt::SavedSystemsModel& systems) {
+    const auto add = [&systems](const char* name, const char* key) {
+        check(systems.add({{"name", name},
+                           {"sourceType", "rtltcp"},
+                           {"host", "127.0.0.1"},
+                           {"port", 1234},
+                           {"freqMhz", "851.5"},
+                           {"decodeFlag", "-fs"},
+                           {"encKeyType", "basic"},
+                           {"encKeyValue", key},
+                           {"encForceKey", 0}}));
+        return systems.get(systems.count() - 1).value("uid").toString();
+    };
+    const auto keyOf = [&profiles](const QString& profile) {
+        QString error;
+        const auto live = profiles.configuration(profile, &error);
+        check(error.isEmpty());
+        return live.value("encKeyValue").toString();
+    };
+    const auto profileOf = [&systems](const QString& uid) {
+        return systems.getByUid(uid).value("decryptionProfileUid").toString();
+    };
+
+    const auto saves = [&profiles](const QVariantMap& draft) {
+        check(profiles.saveProfile(draft).value("ok").toBool());
+    };
+    /* What the move makes of a system with @p key, and what differs from that in @p change. */
+    const auto made = [](const QString& uid, const char* key, const QVariantMap& change = {}) {
+        QVariantMap draft{{"uid", uid},         {"label", "Other"},   {"protocol", "dmr"},
+                          {"legacy", true},     {"mode", "direct"},   {"directType", "basic"},
+                          {"directValue", key}, {"keySource", "csv"}, {"legacyCsvPath", ""},
+                          {"force", -1}};
+        for (auto it = change.cbegin(); it != change.cend(); ++it) {
+            draft.insert(it.key(), it.value());
+        }
+        return draft;
+    };
+
+    /* It differs in one thing each time, the key alone first. */
+    const QList<QVariantMap> others{{{"directValue", "99"}},
+                                    {{"legacy", false}},
+                                    {{"force", 1}},
+                                    {{"protocol", "mixed"}},
+                                    {{"mode", "none"}},
+                                    {{"keySource", "managed"}},
+                                    {{"mappings", QVariantList{QVariantMap{{"talkgroup", 101}, {"keyId", 7}}}}}};
+    for (const QVariantMap& other : others) {
+        const QString uid = add("Own key", "17");
+        saves(made(uid, "17", other));
+        const QVariantMap before = profiles.get(uid);
+        const int count = profiles.count();
+        check(profiles.migrateLegacySystems() && profiles.count() == count + 1);
+        check(profileOf(uid) == uid + "-2" && keyOf(uid + "-2") == "17" && systems.keyValueForUid(uid).isEmpty());
+        check(profiles.get(uid) == before);
+        check(profiles.migrateLegacySystems() && profiles.count() == count + 1);
+    }
+
+    /* The window ended after the profile was saved and before the system was: the next start takes that profile, with
+       the system's id or with the one beside a stranger. Another system's is not taken, though it holds the same. */
+    const QString stopped = add("Stopped", "21");
+    const QString beside = add("Stopped beside another", "21");
+    const QString third = add("Third", "21");
+    saves(made(stopped, "21"));
+    saves(made(beside, "99"));
+    saves(made(beside + "-2", "21"));
+    saves(made(third, "99"));
+    saves(made(third + "-2", "98"));
+    const int count = profiles.count();
+    check(profiles.migrateLegacySystems() && profiles.count() == count + 1);
+    check(profileOf(stopped) == stopped && profileOf(beside) == beside + "-2" && profileOf(third) == third + "-3");
+    check(keyOf(third + "-3") == "21" && keyOf(third + "-2") == "98" && keyOf(third) == "99");
+
+    /* Its key file went before that start, so no start could use the profile: the system keeps what it has. */
+    const QTemporaryDir dir;
+    const QString csv = dir.filePath("keys.csv");
+    QFile file(csv);
+    check(file.open(QIODevice::WriteOnly) && file.write("keyid_dec,key_dec\n1,17\n") > 0);
+    file.close();
+    const QString gone = add("File gone", "");
+    const int row = systems.count() - 1;
+    check(systems.update(row, {{"encKeyType", ""}, {"keyCsvPath", csv}}));
+    saves(made(gone, "", {{"mode", "automatic"}, {"directType", ""}, {"legacyCsvPath", csv}}));
+    check(QFile::remove(csv));
+    check(!profiles.migrateLegacySystems() && profileOf(gone).isEmpty());
+    check(systems.getByUid(gone).value("keyCsvPath").toString() == csv && systems.remove(row));
+}
+
 /* Issue #1037: restored definitions attached to one key CSV judge it once per format in one load, whatever it holds;
    each save judges it afresh. */
 static void
@@ -1608,6 +1699,7 @@ main(int argc, char** argv) {
     const int migratedCount = profiles.count();
     check(profiles.migrateLegacySystems() && profiles.count() == migratedCount);
     test_unprofiled_legacy_migration(profiles, systems, secret);
+    test_legacy_migration_beside_another_profile(profiles, systems);
     {
         // Closed before the next save: Windows does not replace a file that is open.
         QFile store(dsd_qt::json_store_path("saved_systems.json"));

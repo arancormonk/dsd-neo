@@ -83,6 +83,7 @@ class DecryptionProfilesModel : public QAbstractListModel, public DecryptionProf
     /** @p admissions, when given, is the batch's: an attached key CSV it has judged is not read again. */
     bool compile(QVariantMap& row, QString* error, QStringList* staged, KeyFileAdmissions* admissions = nullptr) const;
     QVariantMap saveDraft(const QVariantMap& draft, KeyFileAdmissions* admissions);
+    QString migratedProfile(const QString& uid, const QVariantMap& draft, bool* made) const;
     void compileLoadedRows();
     QList<QVariantMap> m_rows;
     SavedSystemsModel* m_systems = nullptr;
