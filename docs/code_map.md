@@ -10707,6 +10707,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     named to the user. That file is made ready (`keep.new`) before the first move, since the disk can be full later. A
     place behind a folder that became a link counts as one that nobody can tell. The table `k_outcomes` in `tests/ui/test_app_control_import_change_faults.c` has every way out; a
     new one needs a row.
+  - What a commit put in is known by the marks of the staged files (`dsd_app_import_installed()`), which a rename keeps:
+    a look after the lock is given back could find somebody else's.
   - Whether something is still the file it was is told by its object, size and time (`dsd_file_mark_t`), never by
     reading it.
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is

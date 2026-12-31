@@ -580,6 +580,68 @@ case_all_kinds(void) {
     return 0;
 }
 
+static int
+is_seen(const dsd_app_import_seen* a, const dsd_app_import_seen* b) {
+    return dsd_file_mark_same(&a->file, &b->file) == 1 && dsd_file_mark_same(&a->record, &b->record) == 1;
+}
+
+/* Another file with @p text in the place of the one at @p path: the old one is there until then, so they are two. */
+static void
+put_other(const char* path, const char* text) {
+    const char* staged = here("put-other");
+    put(staged, text);
+    assert(dsd_replace_file_with_temp(staged, path) == 0);
+}
+
+/* What a change put in is known by the marks of its own files, whatever somebody else has put there since. */
+static int
+case_installed(void) {
+    const char* fresh = here("imports/new one.csv");
+    const char* over = here("imports/over.csv");
+    const char* gone = here("imports/gone.csv");
+    share();
+    for (int copies = 0; copies < 2; copies++) {
+        dsd_app_import_seen seen;
+        dsd_app_import_change_copies_for_test(copies);
+        put_import(over, "old\n", RECORD_OLD);
+        put_import(gone, "old\n", RECORD_OLD);
+        const dsd_app_import_seen none = nothing_seen();
+        const dsd_app_import_seen seen_over = seen_at(over);
+        const dsd_app_import_seen seen_gone = seen_at(gone);
+        dsd_app_import_change* change = begun();
+        assert(put_in(change, fresh, &none, "new\n", RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+        assert(put_in(change, over, &seen_over, "newer\n", RECORD_NEW, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+        assert(dsd_app_import_take_away(change, gone, &seen_gone, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+        assert(dsd_app_import_installed(change, over, &seen) == -1 && !seen.file.object.kind); /* not yet */
+        assert(dsd_app_import_commit(change, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+        const dsd_app_import_seen now = seen_at(over);
+        put_other(over, "newer\n"); /* the same bytes, in files of their own */
+        char side[DSD_TEST_PATH_MAX];
+        DSD_SNPRINTF(side, sizeof side, "%s.rr", over);
+        put_other(side, RECORD_NEW);
+        const dsd_app_import_seen later = seen_at(over);
+        assert(dsd_app_import_installed(change, over, &seen) == 0);
+        assert(is_seen(&seen, &now) && !is_seen(&seen, &later));
+        const dsd_app_import_seen now_fresh = seen_at(fresh);
+        assert(dsd_app_import_installed(change, fresh, &seen) == 0 && is_seen(&seen, &now_fresh));
+        assert(dsd_app_import_installed(change, gone, &seen) == -1 && !seen.file.object.kind);
+        assert(dsd_app_import_installed(change, here("imports/other.csv"), &seen) == -1);
+        dsd_app_import_change_free(change);
+
+        /* Of a change that was refused nothing is in place. */
+        change = begun();
+        assert(put_in(change, fresh, &now_fresh, "x\n", RECORD_OWN, NULL) == DSD_APP_IMPORT_CHANGE_DONE);
+        put_import(fresh, "theirs\n", RECORD_OWN);
+        assert(dsd_app_import_commit(change, NULL) == DSD_APP_IMPORT_CHANGE_CHANGED);
+        assert(dsd_app_import_installed(change, fresh, &seen) == -1);
+        dsd_app_import_change_free(change);
+        clear_import(fresh);
+        clear_import(over);
+    }
+    dsd_app_import_change_copies_for_test(0);
+    return 0;
+}
+
 /* Try to put a file at @p path in, in a change of its own. */
 static dsd_app_import_outcome
 try_put(const char* path, const char* record, const char* bundle) {
@@ -1298,6 +1360,7 @@ static const named_case k_cases[] = {
     {"no_locks", case_no_locks},
     {"broken_locks", case_broken_locks},
     {"all_kinds", case_all_kinds},
+    {"installed", case_installed},
     {"names", case_names},
     {"changed", case_changed},
     {"taken", case_taken},

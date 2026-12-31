@@ -5429,6 +5429,7 @@ foreach(
         no_locks
         broken_locks
         all_kinds
+        installed
         names
         changed
         taken
