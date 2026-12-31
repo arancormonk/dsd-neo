@@ -2525,6 +2525,49 @@ test_copied_journal_keeps_the_recordings(void) {
                                                          && !s.store.isIndexedPath(file));
 }
 
+/* A journal that is being read again when the app closes is not rewritten from the part that was read. */
+void
+test_stop_during_a_read_again_keeps_the_journal(void) {
+    constexpr int kLines = 300;
+    const Roots roots;
+    QByteArray lines;
+    QString folder;
+    {
+        auto s = std::make_unique<Store>(roots.list());
+        folder = s->store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s->store.endSession();
+        for (int i = 0; i < kLines; i++) {
+            const QString file = QStringLiteral("%1.wav").arg(i);
+            make_file(folder + QLatin1Char('/') + file, 10);
+            lines += publish_line(QStringLiteral("00000000000000AA-%1").arg(i), file, 1754700000 + i, i);
+        }
+        append(journal_of(folder), QByteArray(lines.size() + 1, 'x') + '\n');
+        s->pass();
+        std::mutex mutex;
+        std::condition_variable reading;
+        bool sliced = false;
+        s->store.setSliceHookForTest([&](const QString&) {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                sliced = true;
+            }
+            reading.notify_all();
+            s->store.waitForPassCountForTest(std::numeric_limits<quint64>::max()); // until the store is told to stop
+        });
+        expect("stop: the journal is replaced", write_private(journal_of(folder), lines, "wb"));
+        s->store.setLimitMb(0); // asks for a pass
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            expect_or_stop("stop: the journal is read again",
+                           reading.wait_for(lock, std::chrono::seconds(60), [&] { return sliced; }));
+        }
+        s.reset();
+    }
+    expect("stop: the journal is as it was", read_all(journal_of(folder)) == lines);
+    Store s(roots.list());
+    expect("stop: every recording is listed", s.store.recordingCount() == kLines);
+}
+
 /* Issue #708: the limit's look at the files it counts keeps the storage-loss rule. A file missing because its storage
  * went as the pass ran is away, not deleted: it stays indexed and its storage reads as away. Laid out so nothing else
  * notices the storage going first: the external folder holds no journal for a tail to miss, only an unfinished
@@ -7598,6 +7641,7 @@ main(int argc, char** argv) {
     test_limit_counts_only_files_still_there();
     test_path_reused_by_a_later_publish();
     test_copied_journal_keeps_the_recordings();
+    test_stop_during_a_read_again_keeps_the_journal();
     test_limit_count_keeps_storage_that_went();
     test_delete_failures_are_reported();
     test_stop_during_the_first_read();
