@@ -11239,6 +11239,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `remove_left_records()` takes away the records of imports whose file is gone, also after each removal: at most
       256, and none whose bundle is there, since who names a file in that would have to be asked. It takes the lock
       itself and needs no store.
+    - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
+      removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
+      with its name, those who do not let go first, and whether it is this program's session that uses a file or
+      another's (a claim asks for the others alone). The mark of the library that
+      named them is kept with the answer, and an agreement does not hold for another one. What was too busy is tried
+      once more before the user hears of it. It decides nothing else. A library that is not there is `NOT_READ`
+      too: who makes the folder does so before the first removal. Tests:
+      `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

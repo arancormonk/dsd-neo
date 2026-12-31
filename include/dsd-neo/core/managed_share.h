@@ -156,6 +156,10 @@ dsd_managed_place dsd_managed_import_name(const char* path, char* name, size_t s
  * it did not. */
 const char* dsd_managed_refusal(void);
 
+/** @brief After dsd_managed_in_use(), also as a step of a change: whether that refusal is about this program's own
+ * session. The name in it does not tell, since two of one program can run. */
+int dsd_managed_refused_by_own(void);
+
 /**
  * @brief Put the staged file @p tmp at @p path if what is there is the file @p expected (zero-filled: nothing).
  * @param expected Receives the new file when it went in.

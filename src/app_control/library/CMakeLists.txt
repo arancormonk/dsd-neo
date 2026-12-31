@@ -9,6 +9,7 @@ target_sources(
         library_change.cpp
         library_commit.cpp
         library_files.cpp
+        library_imports.cpp
         library_merge.cpp
         library_namings.cpp
         library_operations.cpp

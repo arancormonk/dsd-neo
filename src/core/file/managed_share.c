@@ -113,6 +113,13 @@ static size_t s_choice_count;
 
 static MANAGED_THREAD_LOCAL unsigned t_session;
 static MANAGED_THREAD_LOCAL char t_refusal[192];
+static MANAGED_THREAD_LOCAL int t_refused_by_own; /* it is this program's own session that uses the file */
+
+static void
+managed_refusal_forget(void) {
+    t_refusal[0] = '\0';
+    t_refused_by_own = 0;
+}
 
 int
 dsd_managed_is_shared(void) {
@@ -132,6 +139,11 @@ dsd_managed_config_dir(void) {
 const char*
 dsd_managed_refusal(void) {
     return t_refusal;
+}
+
+int
+dsd_managed_refused_by_own(void) {
+    return t_refused_by_own;
 }
 
 static dsd_managed_status
@@ -529,7 +541,7 @@ dsd_managed_is_decoding(void) {
 
 int
 dsd_managed_has_slot(void) {
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if (s_mode == DSD_MANAGED_UNSHARED) {
         return 0;
     }
@@ -565,7 +577,7 @@ managed_lock(dsd_file_lock** lock) {
 dsd_managed_status
 dsd_managed_lock(int shared, uint64_t deadline_ns, dsd_file_lock** lock) {
     *lock = NULL;
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if (s_mode == DSD_MANAGED_UNSHARED) {
         DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not shared by this program");
         return DSD_MANAGED_REFUSED;
@@ -640,7 +652,7 @@ managed_forbidden(const managed_target* targets, size_t count) {
 dsd_managed_status
 dsd_managed_claim(const char* const* paths, size_t count, dsd_file_lock** claim) {
     *claim = NULL;
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if (s_mode == DSD_MANAGED_UNSHARED) {
         return DSD_MANAGED_OK;
     }
@@ -748,7 +760,7 @@ managed_lease_text(size_t* size) {
 
 int
 dsd_managed_in_use(const char* const* paths, size_t count) {
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if (s_mode == DSD_MANAGED_UNSHARED) {
         return 0;
     }
@@ -765,7 +777,8 @@ dsd_managed_in_use(const char* const* paths, size_t count) {
         dsd_mutex_lock(&s_mu);
         char* own = managed_lease_text(&size);
         dsd_mutex_unlock(&s_mu);
-        used = managed_lease_text_names(own, size, targets, managed) || managed_used_by_others(targets, managed);
+        t_refused_by_own = managed_lease_text_names(own, size, targets, managed);
+        used = t_refused_by_own || managed_used_by_others(targets, managed);
     }
     free(targets);
     return used;
@@ -990,7 +1003,7 @@ dsd_managed_use(const char* path) {
     if (!managed_target_of(path, AS_OPENED, &target)) {
         return 0;
     }
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if (managed_unusable(&target, 1U) == 0
         && managed_hold(&target, 1U, (managed_holder){.reserve = 0, .turn = managed_turn()}) == 0) {
         return 1;
@@ -1065,7 +1078,7 @@ managed_command_free(dsd_managed_command* command) {
 int
 dsd_managed_reserve(const char* const* paths, size_t count, const char* export_path, dsd_managed_command** out) {
     *out = NULL;
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if ((s_mode != DSD_MANAGED_SHARED && s_mode != DSD_MANAGED_BROKEN) || (count == 0U && export_path == NULL)) {
         return 0;
     }
@@ -1105,7 +1118,7 @@ dsd_managed_hold_written(const char* path, dsd_managed_command** held) {
         || !managed_target_of(path, AS_WRITTEN, &target)) {
         return 0;
     }
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
     if (managed_unusable(&target, 1U)) {
         return -1;
     }
@@ -1278,7 +1291,7 @@ managed_staging_clean(void) {
             walk.removed = 0U;
         } while (dsd_dir_list_all(dir, managed_staging_remove, &walk) == 0 && walk.removed > 0U);
     }
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
 }
 
 /* Remove the generated files of slot @p number that nobody else uses, with the lock between the programs held. What
@@ -1303,7 +1316,7 @@ managed_dirs_clean(int number) {
         }
         (void)dsd_rmdir(dir);
     }
-    t_refusal[0] = '\0';
+    managed_refusal_forget();
 }
 
 int

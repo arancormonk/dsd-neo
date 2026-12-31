@@ -1992,6 +1992,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library.h
   CXX
 )
+# What of it the terminal needs, in C.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_imports
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS
+  dsd-neo/app_control/library_imports.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_imports_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS_CXX
+  dsd-neo/app_control/library_imports.h
+  CXX
+)
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX

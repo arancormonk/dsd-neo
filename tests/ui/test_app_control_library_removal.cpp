@@ -1023,19 +1023,20 @@ removed_in_use() {
     put_import("a.csv", kMap, kBundleRecord);
     put_import("b.csv", "one", kSiteRecord);
     put_stores(system_naming({{u"groupCsvPath", "b.csv"}}), "", "");
-    const auto used = [&](const std::string& by) {
+    const auto used = [&](const std::string& by, int own) {
         const std::string before = everything();
         const Removed removed = remove_agreed(&library, {"b.csv", "a.csv"});
         CHECK(removed.status == Status::InUse && removed.users.empty() && is_about(removed, "a.csv"));
         CHECK(std::string(dsd_managed_refusal()).find(by) == 0 && everything() == before && staged() == 0);
+        CHECK(dsd_managed_refused_by_own() == own);
     };
     for (const char* const name : {"a.csv", "bundles/b1/keys.csv"}) {
         (void)peer.ask("use", Store::Systems, expanding(here(name)), "");
-        used("in use by the desktop window");
+        used("in use by the desktop window", 0);
         (void)peer.ask("end-session", Store::Systems, "", "");
         dsd_managed_session_begin();
         CHECK(dsd_managed_use(expanding(here(name)).c_str()) == 1 && dsd_managed_session_narrow() == 0);
-        used("in use by the terminal program");
+        used("in use by the terminal program", 1);
         dsd_managed_session_end();
     }
     /* Who names a file is said before a session is asked. */
