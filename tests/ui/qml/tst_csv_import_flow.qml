@@ -422,6 +422,24 @@ Item {
                 compare(item("csvCompanionLabel_0").text, data.label);
             verify(!item("csvCompleteBundle").enabled, "nothing chosen yet");
         }
+        // A picked map asked for keys, and another one without any is picked in its place.
+        function test_another_map_takes_the_questions_along() {
+            var targets = testContext.writeFixtureCsv("flow-tour.csv", "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\none,p25-trunk,851012500,unavailable/map.csv,600,1200,x\n");
+            flow.begin(targets, "Tour.csv", "trunkTargets");
+            tryVerify(function () { return flow.requiredFiles.length === 1; }, 5000, "the map is asked for");
+            item("csvChooseFile_0").clicked();
+            answer(testContext.fileUrl(source), "with.csv");
+            item("csvCompleteBundle").clicked();
+            tryVerify(function () { return flow.requiredFiles.length === 2; }, 5000, "the keys are asked for");
+            verify(item("csvCompanionLabel_1").visible && !item("csvCompleteBundle").enabled);
+            item("csvChooseFile_0").clicked();
+            answer(testContext.fileUrl(standaloneMap()), "without.csv");
+            verify(!item("csvCompanionLabel_1").visible, "the keys of the other map are asked for");
+            compare(item("csvCompanionIntro").text, "Tour.csv needs 1 more file. Choose it below; DSD-neo keeps its own copy.");
+            item("csvCompleteBundle").clicked();
+            tryCompare(completion, "count", 1);
+            verify(completion.signalArguments[0][0].ok);
+        }
         function test_wrong_kind_pick_preserves_other_selections_data() {
             return companionRolesData();
         }

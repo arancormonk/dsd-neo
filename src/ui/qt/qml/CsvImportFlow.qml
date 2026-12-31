@@ -31,12 +31,23 @@ Item {
     // What each companion's "Selected:" line names: a picked file's own name
     // (a content reference ends in a provider id), or the library file's.
     property var companionNames: ({})
+    // Shared files: which file each library choice was when it was shown (its
+    // candidate's mark).
+    property var companionMarks: ({})
     // Bumped by every choice for a slot, so a pick that comes back after a
     // newer choice for the same slot is dropped (issue #829).
     property var companionGenerations: ({})
     property var requiredFiles: []
     property var requiredLabels: ({})
     property var requiredDetails: ({})
+    // The choices that those questions came of. One that a chosen map asked
+    // for goes when another map takes its place.
+    property var askedWith: ({})
+    function stillAsked(key) {
+        var by = (requiredDetails[key] || {}).neededBy;
+        return !by || Object.values(askedWith).indexOf(by) < 0 || Object.values(companions).indexOf(by) >= 0;
+    }
+    readonly property int askedCount: requiredFiles.filter(stillAsked).length
     property string choosing: ""
     // The chosen slot's generation when its picker was asked.
     property int choosingGeneration: 0
@@ -92,6 +103,7 @@ Item {
         replacing = flow.context.replacing === true || replacePath.length > 0;
         companions = ({});
         companionNames = ({});
+        companionMarks = ({});
         companionGenerations = ({});
         requiredFiles = [];
         requiredLabels = ({});
@@ -134,6 +146,7 @@ Item {
         choosing = "";
         companions = ({});
         companionNames = ({});
+        companionMarks = ({});
         companionGenerations = ({});
         requiredFiles = [];
         requiredLabels = ({});
@@ -173,19 +186,22 @@ Item {
         return companionGenerations[key] || 0;
     }
     // Every write to a slot: the choice, its name and a new generation.
-    function setCompanion(key, path, name) {
+    function setCompanion(key, path, name, mark) {
         var next = Object.assign({}, companions);
         next[key] = path;
         companions = next;
         var names = Object.assign({}, companionNames);
         names[key] = name || "";
         companionNames = names;
+        var marks = Object.assign({}, companionMarks);
+        marks[key] = mark || "";
+        companionMarks = marks;
         var generations = Object.assign({}, companionGenerations);
         generations[key] = generationOf(key) + 1;
         companionGenerations = generations;
     }
-    function selectCompanion(key, path, name) {
-        setCompanion(key, path, name);
+    function selectCompanion(key, path, name, mark) {
+        setCompanion(key, path, name, mark);
         companionNotice = "";
         choiceMade = true;
     }
@@ -232,12 +248,12 @@ Item {
         else
             cancel();
     }
-    function candidateName(detail, path) {
+    function candidateOf(detail, path) {
         for (var candidate of detail.candidates || []) {
             if (candidate.path === path)
-                return candidate.name;
+                return candidate;
         }
-        return "";
+        return {};
     }
     function showRequirements(result) {
         var details = result.requiredDetails || ({});
@@ -248,8 +264,10 @@ Item {
             if (names.indexOf(key) >= 0)
                 continue;
             names.push(key);
-            if (companions[key] === undefined && details[key] && details[key].preselected)
-                setCompanion(key, details[key].preselected, candidateName(details[key], details[key].preselected));
+            if (companions[key] === undefined && details[key] && details[key].preselected) {
+                var match = candidateOf(details[key], details[key].preselected);
+                setCompanion(key, details[key].preselected, match.name, match.mark);
+            }
         }
         requiredFiles = names;
         requiredLabels = result.requiredLabels || ({});
@@ -271,7 +289,8 @@ Item {
             complete({ok: false, error: "changed", detail: qsTr("That file changed while you were picking. Try again."), name: displayName, type: type});
             return;
         }
-        request = importedFiles.beginImport(reference, fileName, type, companions, replacePath, replaceMark);
+        askedWith = companions;
+        request = importedFiles.beginImport(reference, fileName, type, companions, replacePath, replaceMark, companionMarks);
         sheet.visible = true;
     }
     // The import's answer. One that needs companions keeps the flow on the
@@ -373,7 +392,7 @@ Item {
             visible: flow.choosingCompanions
             // A shared file can come with no name (Open with, #831): it is
             // "this CSV" then, as the incoming sheet calls it "This file".
-            text: flow.displayName ? (flow.requiredFiles.length === 1 ? qsTr("%1 needs 1 more file. Choose it below; DSD-neo keeps its own copy.").arg(flow.displayName) : Util.fill(qsTr("%1 needs %2 more files. Choose each one below; DSD-neo keeps its own copy."), [flow.displayName, flow.requiredFiles.length])) : flow.requiredFiles.length === 1 ? qsTr("This CSV needs 1 more file. Choose it below; DSD-neo keeps its own copy.") : qsTr("This CSV needs %1 more files. Choose each one below; DSD-neo keeps its own copy.").arg(flow.requiredFiles.length)
+            text: flow.displayName ? (flow.askedCount === 1 ? qsTr("%1 needs 1 more file. Choose it below; DSD-neo keeps its own copy.").arg(flow.displayName) : Util.fill(qsTr("%1 needs %2 more files. Choose each one below; DSD-neo keeps its own copy."), [flow.displayName, flow.askedCount])) : flow.askedCount === 1 ? qsTr("This CSV needs 1 more file. Choose it below; DSD-neo keeps its own copy.") : qsTr("This CSV needs %1 more files. Choose each one below; DSD-neo keeps its own copy.").arg(flow.askedCount)
             wrapMode: Text.Wrap
             color: Theme.textPrimary
             font.family: Theme.sans
@@ -383,7 +402,7 @@ Item {
             objectName: "csvCompanionMissingHint"
             width: parent.width
             visible: flow.choosingCompanions
-            text: !flow.displayName ? (flow.requiredFiles.length === 1 ? qsTr("Not on this device yet? Cancel, copy it here, then import this CSV again.") : qsTr("Not on this device yet? Cancel, copy them here, then import this CSV again.")) : (flow.requiredFiles.length === 1 ? qsTr("Not on this device yet? Cancel, copy it here, then import %1 again.") : qsTr("Not on this device yet? Cancel, copy them here, then import %1 again.")).arg(flow.displayName)
+            text: !flow.displayName ? (flow.askedCount === 1 ? qsTr("Not on this device yet? Cancel, copy it here, then import this CSV again.") : qsTr("Not on this device yet? Cancel, copy them here, then import this CSV again.")) : (flow.askedCount === 1 ? qsTr("Not on this device yet? Cancel, copy it here, then import %1 again.") : qsTr("Not on this device yet? Cancel, copy them here, then import %1 again.")).arg(flow.displayName)
             wrapMode: Text.Wrap
             color: Theme.textSecondary
             font.family: Theme.sans
@@ -410,6 +429,7 @@ Item {
                 required property int index
                 readonly property var detail: flow.requiredDetails[modelData] || ({})
                 readonly property string kind: detail.kind || ""
+                visible: flow.stillAsked(modelData)
                 width: parent.width
                 spacing: 8
                 ReadableText {
@@ -437,14 +457,14 @@ Item {
                         readonly property bool chosen: flow.companions[slot.modelData] === modelData.path
                         objectName: "csvLibraryChoice_" + slot.index + "_" + index
                         width: parent.width
-                        accessibleName: Util.fill(modelData.accepted === 1 ? qsTr("Use imported %1 (%2, %3 row)") : qsTr("Use imported %1 (%2, %3 rows)"), [modelData.name, modelData.kind, modelData.accepted])
+                        accessibleName: modelData.accepted < 0 ? Util.fill(qsTr("Use imported %1 (%2)"), [modelData.name, modelData.kind]) : Util.fill(modelData.accepted === 1 ? qsTr("Use imported %1 (%2, %3 row)") : qsTr("Use imported %1 (%2, %3 rows)"), [modelData.name, modelData.kind, modelData.accepted])
                         text: (chosen ? "● " : "○ ") + accessibleName
                         Accessible.role: Accessible.RadioButton
                         Accessible.checkable: true
                         Accessible.checked: chosen
                         // A change would not reach the copy running now.
                         enabled: !flow.copying
-                        onClicked: flow.selectCompanion(slot.modelData, modelData.path, modelData.name)
+                        onClicked: flow.selectCompanion(slot.modelData, modelData.path, modelData.name, modelData.mark)
                     }
                 }
                 OutlineButton {
@@ -470,7 +490,7 @@ Item {
             visible: flow.choosingCompanions
             text: flow.copying ? qsTr("Importing…") : qsTr("Import complete bundle")
             enabled: !flow.copying && flow.requiredFiles.every(function (path) {
-                return !!flow.companions[path];
+                return !!flow.companions[path] || !flow.stillAsked(path);
             })
             onClicked: flow.attempt()
         }

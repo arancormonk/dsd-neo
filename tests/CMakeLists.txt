@@ -8170,7 +8170,9 @@ if(DSD_ENABLE_QT_UI)
         ui/shared_imports_radioreference.cpp
         ui/test_ui_qt_shared_imports.cpp
         ui/test_ui_qt_shared_imports_actions.cpp
+        ui/test_ui_qt_shared_imports_bundles.cpp
         ui/test_ui_qt_shared_imports_radioreference.cpp
+        ui/test_ui_qt_shared_imports_together.cpp
         test_support/second_process.c
         # With its hooks, by which a test holds a change right before a file moves.
         ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
@@ -37077,6 +37079,25 @@ if(DSD_ENABLE_TERMINAL_UI)
     endforeach()
     # This one ends at once, or never.
     set_tests_properties(UI_SHARED_IMPORTS_NARROW PROPERTIES TIMEOUT 60)
+    # The wizard and the browser beside the real window on one folder.
+    if(
+        TARGET dsd-neo_test_ui_shared_wizard
+        AND TARGET dsd-neo_test_ui_qt_shared_imports
+        AND Python3_Interpreter_FOUND
+    )
+        add_test(
+            NAME UI_SHARED_TOGETHER
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/ui/both_programs_check.py
+                $<TARGET_FILE:dsd-neo_test_ui_qt_shared_imports>
+                $<TARGET_FILE:dsd-neo_test_ui_shared_wizard>
+        )
+        set_tests_properties(
+            UI_SHARED_TOGETHER
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        )
+    endif()
 endif()
 
 add_executable(

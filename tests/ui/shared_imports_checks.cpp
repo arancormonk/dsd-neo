@@ -57,12 +57,14 @@ namespace {
 
 /* The temporary folder with the config folder in it, before there is an application. */
 std::unique_ptr<QTemporaryDir> g_temp;
+/* The path of that, or of the one that was made for both. */
+QString g_folder;
 dsd_test_process* g_other = nullptr;
 int g_asked = 0;
 
 QString
 temp_path(const QString& name) {
-    return g_temp->filePath(name);
+    return g_folder + QLatin1Char('/') + name;
 }
 
 /* ---- What the other program does ---- */
@@ -208,11 +210,6 @@ run_other(const char* temp) {
     return 6; /* the test is gone */
 }
 
-int
-run_process(int argc, char** argv) {
-    return argc == 3 && std::string(argv[1]) == "--other" ? run_other(QByteArray::fromHex(argv[2]).constData()) : 2;
-}
-
 void
 ask(const std::vector<std::string>& words) {
     const std::string number = std::to_string(++g_asked);
@@ -221,7 +218,7 @@ ask(const std::vector<std::string>& words) {
         text.append(word.data(), static_cast<qsizetype>(word.size())).append('\0');
     }
     if (!put_file(temp_path(QString::fromStdString("words-" + number)), text)
-        || dsd_test_mark_set(g_temp->path().toUtf8().constData(), ("ask-" + number).c_str()) != 0) {
+        || dsd_test_mark_set(g_folder.toUtf8().constData(), ("ask-" + number).c_str()) != 0) {
         qFatal("the other program cannot be asked");
     }
 }
@@ -236,11 +233,35 @@ expect(const char* what, bool ok) {
     }
 }
 
+QString
+temp_folder() {
+    return g_folder;
+}
+
+QVariantMap
+remove_import(dsd_qt::ImportedFilesModel& model, const QVariantMap& row) {
+    using Model = dsd_qt::ImportedFilesModel;
+    QVariantMap answer;
+    const QMetaObject::Connection told = QObject::connect(
+        &model, &Model::removalAnswered, &model, [&answer](int /*id*/, const QVariantMap& said) { answer = said; });
+    (void)model.askRemoval(row.value(QStringLiteral("path")).toString(), row.value(QStringLiteral("mark")).toString());
+    expect("who names it is known", wait_for(model, [&answer]() { return !answer.isEmpty(); })
+                                        && answer.value(QStringLiteral("state")) == QStringLiteral("ask")
+                                        && answer.value(QStringLiteral("systems")).toList().isEmpty());
+    const int question = answer.value(QStringLiteral("id")).toInt();
+    answer.clear();
+    (void)model.confirmRemoval(question);
+    expect("a removal is answered", wait_for(model, [&answer]() { return !answer.isEmpty(); }));
+    QObject::disconnect(told);
+    settle(model);
+    return answer;
+}
+
 bool
 other(const std::vector<std::string>& words) {
     ask(words);
     const std::string number = std::to_string(g_asked);
-    const QByteArray temp = g_temp->path().toUtf8();
+    const QByteArray temp = g_folder.toUtf8();
     if (dsd_test_mark_await(temp.constData(), ("told-" + number).c_str()) != 0) {
         qFatal("the other program does not answer");
     }
@@ -577,9 +598,59 @@ leave_folder() {
 #endif
 }
 
+void
+be_a_window() {
+    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
+    QCoreApplication::setApplicationName(QStringLiteral("shared-imports-%1").arg(QCoreApplication::applicationPid()));
+    dsd_test_qt_isolate_paths();
+    // AppPrefs has a scope of its own, which the paths alone do not move.
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp_path(QStringLiteral("settings")));
+}
+
+void
+share_files() {
+    expect("the files are shared",
+           dsd_managed_share(temp_path(QStringLiteral("config")).toUtf8().constData(), "desktop window")
+               == DSD_MANAGED_SHARED);
+}
+
+int
+result() {
+    if (g_failures != 0) {
+        DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
+        return 1;
+    }
+    DSD_FPRINTF(stderr, "OK\n");
+    return 0;
+}
+
+/* The window in the folder @p made, which both_programs_check.py has made for it and the terminal. */
+int
+run_together(int argc, char** argv, const QByteArray& made) {
+    g_folder = QDir::fromNativeSeparators(QString::fromUtf8(made));
+    if (shared_imports_has_locks(made.constData()) == 0) {
+        return shared_imports_not_checked("two programs: this file system has no locks");
+    }
+    const QCoreApplication app(argc, argv);
+    be_a_window();
+    share_files();
+    check_together();
+    leave_folder();
+    return result();
+}
+
+int
+run_process(int argc, char** argv) {
+    const std::string part = argc == 3 ? argv[1] : "";
+    return part == "--other"      ? run_other(QByteArray::fromHex(argv[2]).constData())
+           : part == "--together" ? run_together(argc, argv, QByteArray::fromHex(argv[2]))
+                                  : 2;
+}
+
 int
 run_tests(int argc, char** argv) {
     g_temp = std::make_unique<QTemporaryDir>();
+    g_folder = g_temp->path();
     const QByteArray temp = g_temp->path().toUtf8();
     if (!g_temp->isValid() || !QDir().mkpath(temp_path(QStringLiteral("config")))
         || shared_imports_name_folder(QFileInfo(g_temp->path()).canonicalFilePath().toUtf8().constData()) != 0) {
@@ -598,21 +669,16 @@ run_tests(int argc, char** argv) {
         return 1;
     }
     const QCoreApplication app(argc, argv);
-    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
-    QCoreApplication::setApplicationName(QStringLiteral("shared-imports-%1").arg(QCoreApplication::applicationPid()));
-    dsd_test_qt_isolate_paths();
-    // AppPrefs has a scope of its own, which the paths alone do not move.
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp_path(QStringLiteral("settings")));
+    be_a_window();
     make_own_files();
     const QMap<QString, QByteArray> own = data_texts();
     // It has the lock while it begins, which can take longer than the window waits for it.
     expect("the other program has begun", other({"let"}));
-    expect("the files are shared",
-           dsd_managed_share(temp_path(QStringLiteral("config")).toUtf8().constData(), "desktop window")
-               == DSD_MANAGED_SHARED);
+    share_files();
     check_list();
     check_changes();
     check_actions();
+    check_bundles();
 #ifdef USE_EXPAT // or nobody can read the recorded answers
     check_radioreference();
 #endif
@@ -622,12 +688,7 @@ run_tests(int argc, char** argv) {
     expect("the other program ended well", dsd_test_process_wait(g_other) == 0);
     leave_folder();
     expect("the folder is removed", g_temp->remove());
-    if (g_failures != 0) {
-        DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
-        return 1;
-    }
-    DSD_FPRINTF(stderr, "OK\n");
-    return 0;
+    return result();
 }
 
 } // namespace

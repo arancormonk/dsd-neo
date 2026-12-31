@@ -266,13 +266,16 @@ class ImportedFilesModel : public QAbstractListModel {
      *
      * Shared files: @p replaceMark is the row's "mark" as the user saw it (get()), and only that very file with that
      * very record is replaced; any other one, or no mark, is "changed". The commit runs beside the Qt thread, and a
-     * cancel holds until it begins: one that came too late has no answer of its own, the import's follows. A CSV that
-     * needs companions is refused ("shared", with detail), and so is an update of an import that has some. An import
+     * cancel holds until it begins: one that came too late has no answer of its own, the import's follows. Companions
+     * go in with the file, in a new revision of its bundle; earlier ones stay until the import is removed.
+     * @p companionMarks has the "mark" of each one that was
+     * chosen among the imports, by the key it has in @p companions: another one by now is "changed" as well. An import
      * that could not be undone is "untold", its detail naming where the old file is.
      */
     Q_INVOKABLE int beginImport(const QString& reference, const QString& fileName, const QString& type,
                                 const QVariantMap& companions, const QString& replacePath,
-                                const QString& replaceMark = QString());
+                                const QString& replaceMark = QString(),
+                                const QVariantMap& companionMarks = QVariantMap());
     /**
      * @brief Cancel import @p id. One whose commit has not run is answered "cancelled" at once (queued), without
      * waiting for its copy to stop: a provider that ignores the cancel cannot hold the caller. The copy is still told
@@ -712,8 +715,12 @@ class ImportedFilesModel : public QAbstractListModel {
     /** The row at @p path that is still what @p mark was given for; -1 when there is none. */
     int rowSeen(const QString& path, const QString& mark) const;
     int sharedRowForPath(const QString& path) const;
-    /** Copies and checks a file that is to stand alone; its bytes are "text" then. On the import worker. */
-    static QVariantMap stageAlone(const ImportJob& job, const QVariantMap& request);
+    /** Copies and checks a file with those it names. Its bytes are "text" then, and with "companions" (each a map with
+     * "name" and "bytes") there are its "bundle", its "revision" in that and the "file" it is there. On the import
+     * worker. */
+    static QVariantMap stageShared(const ImportJob& job, const QVariantMap& request);
+    /** Whether the imports that @p request has for the companions @p chosen are the ones that were shown. */
+    static bool companionsStay(const QVariantMap& request, const QStringList& chosen);
     int beginShared(const QVariantMap& request, const QString& replacePath, const QString& replaceMark);
     QVariantMap sharedRefusal(const QString& type, const QString& replacePath, const QString& replaceMark,
                               ImportTarget* target) const;

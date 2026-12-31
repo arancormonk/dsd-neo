@@ -356,10 +356,6 @@ ImportedFilesModel::sharedRefusal(const QString& type, const QString& replacePat
         result = refusal(QStringLiteral("changed"), SharedImports::changedText());
     } else if (row >= 0 && m_rows[row].type != type) {
         result = refusal(QStringLiteral("path"), tr("Cannot replace this imported file."));
-    } else if (row >= 0 && !m_rows[row].bundleRoot.isEmpty()) {
-        result = refusal(QStringLiteral("shared"),
-                         tr("%1 has other files with it. Updating such files does not work with shared files yet.")
-                             .arg(m_rows[row].name));
     } else if (row >= 0) {
         result = userReplaceRefusal(row);
     }
@@ -388,14 +384,19 @@ ImportedFilesModel::beginShared(const QVariantMap& request, const QString& repla
         return answerLater(refused);
     }
     const bool before = importing();
+    const QString name = request.value(QStringLiteral("fileName")).toString();
+    QVariantMap whole = bundleRequest(request.value(QStringLiteral("reference")).toString(), name, type,
+                                      request.value(QStringLiteral("companions")).toMap(), target);
+    whole.insert(QStringLiteral("companionMarks"), request.value(QStringLiteral("companionMarks")));
+    // A name that every system takes; what the document is called goes into the record.
+    whole.insert(QStringLiteral("newPrimary"), QStringLiteral("map.csv"));
     const qint64 id = m_imports->submit(
-        [request](const ImportJob& job) { return stageAlone(job, request); },
+        [whole](const ImportJob& job) { return stageShared(job, whole); },
         [self = QPointer<ImportedFilesModel>(this), target](qint64 done, const QVariantMap& staged, bool cancelled) {
             if (self) {
                 self->finishImport(done, staged, cancelled, target);
             }
         });
-    const QString name = request.value(QStringLiteral("fileName")).toString();
     m_inFlight.insert(id, InFlight{sanitized_import_name(QString(), name), type});
     updateImporting(before);
     return static_cast<int>(id);
@@ -428,6 +429,14 @@ ImportedFilesModel::commitShared(qint64 id, const QVariantMap& staged, bool canc
     what.there = target.seen;
     what.reserved = QStringList(taken.cbegin(), taken.cend());
     what.turn = std::make_shared<ImportTurn>();
+    what.file = staged.value(QStringLiteral("file")).toString();
+    what.companions.bundle = staged.value(QStringLiteral("bundle")).toString();
+    what.companions.revision = staged.value(QStringLiteral("revision")).toString();
+    for (const QVariant& item : staged.value(QStringLiteral("companions")).toList()) {
+        const QVariantMap file = item.toMap();
+        what.companions.files.append(
+            {file.value(QStringLiteral("name")).toString(), file.value(QStringLiteral("bytes")).toByteArray()});
+    }
     putShared(id, what);
 }
 
