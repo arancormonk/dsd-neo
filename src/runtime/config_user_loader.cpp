@@ -2181,25 +2181,25 @@ struct include_candidate {
 };
 } // namespace
 
-/* Apply the include @p inc_path atomically. A missing or invalid one is skipped without discarding values already
-   composed from earlier includes, and one whose open fails is skipped whole, never applied without what it includes
-   (issue #1043); a read error or a refusal in one fails the whole load (issue #931), returned. Nested includes keep
-   their precedence below the file that names them. */
+/* Apply the include @p inc_path atomically. A missing or invalid one is skipped, and counted
+   (dsdneoUserConfig::includes_left_out), without discarding values already composed from earlier includes, and one
+   whose open fails is skipped whole, never applied without what it includes (issue #1043); a read error or a refusal in
+   one fails the whole load (issue #931), returned. Nested includes keep their precedence below the file that names
+   them. */
 static int
 apply_one_include(const char* inc_path, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                   int include_stack_size) {
     include_candidate held(*cfg);
     dsdneoUserConfig& candidate = held.cfg;
     const int nested_rc = process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size);
-    if (nested_rc != 0) {
-        return user_cfg_load_failed_whole(nested_rc) ? nested_rc : 0;
-    }
-    const int child_rc = user_config_load_no_reset(inc_path, &candidate, 0);
+    const int child_rc = nested_rc == 0 ? user_config_load_no_reset(inc_path, &candidate, 0) : nested_rc;
     if (user_cfg_load_failed_whole(child_rc)) {
         return child_rc;
     }
     if (child_rc == 0) {
         *cfg = candidate;
+    } else {
+        cfg->includes_left_out = candidate.includes_left_out + 1; /* with those it left out before it failed */
     }
     return 0;
 }
@@ -2218,11 +2218,18 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
     char* const line = line_buffer.text;
     int got = 0;
     int line_num = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, NULL)) > 0) {
+    int invalid = 0;
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, &invalid)) > 0) {
         line_num++;
         char inc_path[USER_CONFIG_INCLUDE_PATH_SIZE];
         int parse_rc = user_config_parse_include_directive_line(line, inc_path, sizeof inc_path);
+        if (invalid) { /* ignored whole, a section's header too; the base pass says so */
+            /* What is missing of the line may be its "=" or its path, so that the first word has to do. */
+            cfg->includes_left_out += dsd_strncasecmp(line, "include", 7) == 0;
+            continue;
+        }
         if (include_path_too_long_skipped(parse_rc, include_stack, include_stack_size, line_num, sizeof inc_path)) {
+            cfg->includes_left_out++;
             continue;
         }
         if (parse_rc < 0) {
@@ -2236,6 +2243,7 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         if (user_config_resolve_include_path(including_path, inc_path, resolved_inc_path, sizeof resolved_inc_path)
             != 0) {
             include_unresolved_skipped(include_stack, include_stack_size, line_num);
+            cfg->includes_left_out++;
             continue;
         }
         DSD_SNPRINTF(inc_path, sizeof inc_path, "%s", resolved_inc_path);
@@ -2244,6 +2252,7 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
             continue; /* skip circular include */
         }
         if (depth >= DSD_USER_CONFIG_MAX_INCLUDE_DEPTH) {
+            cfg->includes_left_out++;
             continue;
         }
         const int include_rc = apply_one_include(inc_path, cfg, depth, include_stack, include_stack_size);

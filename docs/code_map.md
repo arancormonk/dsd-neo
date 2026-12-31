@@ -7086,6 +7086,9 @@ suite runs under this compiler.
       input by its own rule). A refused `airspy_serial` (`airspy_invalid`, or a
       session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`); the refusal goes
       with the serial in a merge (`merge_airspy()`, `airspy_serial_is_set`), so a patch naming a valid serial clears it.
+      An include that is skipped is counted (`dsdneoUserConfig::includes_left_out`, `CONFIG_PROFILE`), for a caller that
+      must not take a part of the config for all of it; the load goes on as if it was not named. A circular one is not
+      counted, since its file is read anyway; one on a line that is too long or has a NUL byte is, whatever it names.
       The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device
       names, `rtltcp_host`, the `soapy_*` text keys, `tcp_host`, `udp_addr`, the DMR port lists, the RadioReference
       account) whole: a longer value, or a too-long line naming one, refuses the config

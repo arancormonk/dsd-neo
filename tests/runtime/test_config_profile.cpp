@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 #include <sys/types.h>
 #if DSD_PLATFORM_WIN_NATIVE
 #include <direct.h>
@@ -59,6 +60,17 @@ write_config_file(const char* path, const char* contents) {
         return 1;
     }
     return fclose(fp) == 0 ? 0 : 1;
+}
+
+/* The same with NUL bytes in it. */
+static int
+write_config_bytes(const char* path, const std::string& contents) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (!fp) {
+        return 1;
+    }
+    const bool written = fwrite(contents.data(), 1, contents.size(), fp) == contents.size();
+    return fclose(fp) == 0 && written ? 0 : 1;
 }
 
 static void
@@ -1067,11 +1079,13 @@ test_include_depth_boundary(void) {
         }
     }
 
-    int write_failed = write_config_file(paths[0], "include = \"level1.ini\"\n[mode]\ndecode = dmr\n")
-                       || write_config_file(paths[1], "include = \"level2.ini\"\n")
-                       || write_config_file(paths[2], "include = \"level3.ini\"\n")
-                       || write_config_file(paths[3], "[input]\nsource = \"rtl\"\n")
-                       || write_config_file(paths[4], "[input]\nsource = \"pulse\"\n");
+    const char* contents[] = {"include = \"level1.ini\"\n[mode]\ndecode = dmr\n", "include = \"level2.ini\"\n",
+                              "include = \"level3.ini\"\n", "[input]\nsource = \"rtl\"\n",
+                              "[input]\nsource = \"pulse\"\n"};
+    int write_failed = 0;
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        write_failed |= write_config_file(paths[i], contents[i]);
+    }
     if (write_failed) {
         for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
             (void)remove(paths[i]);
@@ -1092,11 +1106,12 @@ test_include_depth_boundary(void) {
         result = 1;
     } else {
         load_rc = dsd_user_config_load_profile(paths[0], NULL, &cfg);
-        if (load_rc != 0 || cfg.decode_mode != DSDCFG_MODE_DMR || cfg.input_source != DSDCFG_INPUT_UNSET) {
+        if (load_rc != 0 || cfg.decode_mode != DSDCFG_MODE_DMR || cfg.input_source != DSDCFG_INPUT_UNSET
+            || cfg.includes_left_out != 1) {
             DSD_FPRINTF(stderr,
                         "FAIL: over-depth include should be skipped without discarding root settings "
-                        "(rc=%d source=%d mode=%d)\n",
-                        load_rc, (int)cfg.input_source, (int)cfg.decode_mode);
+                        "(rc=%d source=%d mode=%d left out=%d)\n",
+                        load_rc, (int)cfg.input_source, (int)cfg.decode_mode, cfg.includes_left_out);
             result = 1;
         }
     }
@@ -1155,6 +1170,66 @@ test_include_persisted_v1_load_boundary(void) {
         (void)remove(main_path);
         (void)remove(included_path);
     }
+    return result;
+}
+
+/* What the loader leaves out it counts, wherever the include stands, and nothing else (includes_left_out). */
+static int
+test_includes_left_out_are_counted(void) {
+    const std::string long_path(1200, 'x');
+    const std::string long_line(8200, 'x');
+
+    const struct {
+        const char* label;
+        std::string root;
+        std::string child; /* base.ini */
+        int left_out;
+    } cases[] = {
+        {"no include", "[mode]\ndecode = dmr\n", "", 0},
+        {"one that loads", "include = \"base.ini\"\n", "[mode]\ndecode = dmr\n", 0},
+        {"one that is not there", "include = \"none.ini\"\n", "", 1},
+        {"two that are not there", "include = \"none.ini\"\ninclude = \"base.ini\"\ninclude = \"no.ini\"\n", "", 2},
+        {"a folder", "include = \".\"\n", "", 1},
+        {"another version", "include = \"base.ini\"\n", "version = 2\n", 1},
+        {"a path that is too long", "include = \"" + long_path + "\"\n", "", 1},
+        {"a path that is empty", "include = \"$DSD_NEO_TEST_NEVER_SET\"\n", "", 1},
+        {"a line that is too long", "include = \"" + long_line + "\"\n", "", 1},
+        {"a comment that makes it too long", "include = \"base.ini\" # " + long_line + "\n", "", 1},
+        {"an equals sign beyond the limit", "include" + std::string(8200, ' ') + "= \"base.ini\"\n", "", 1},
+        {"a NUL byte", std::string("include = \"none\0.ini\"\n", 22), "", 1},
+        {"another line that is too long", "# " + long_line + "\nother = " + long_line + "\n[" + long_line + "\n", "",
+         0},
+        {"in one that is left out itself", "include = \"base.ini\"\n", "include = \"none.ini\"\nversion = 2\n", 2},
+        {"in an include", "include = \"base.ini\"\n", "include = \"none.ini\"\n[mode]\ndecode = dmr\n", 1},
+        {"the file itself", "include = \"root.ini\"\n", "", 0},
+        {"the file that led there", "include = \"base.ini\"\n", "include = \"root.ini\"\n", 0},
+        {"after a section", "[mode]\ninclude = \"none.ini\"\n", "", 0},
+    };
+
+    char dir[DSD_TEST_PATH_MAX];
+    char root[DSD_TEST_PATH_MAX];
+    char child[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_config_left_out")
+        || dsd_test_path_join(root, sizeof root, dir, "root.ini") != 0
+        || dsd_test_path_join(child, sizeof child, dir, "base.ini") != 0) {
+        return 1;
+    }
+    int result = 0;
+    for (const auto& c : cases) {
+        dsdneoUserConfig cfg;
+        DSD_MEMSET(&cfg, 0, sizeof cfg);
+        cfg.includes_left_out = 7; /* of an earlier load */
+        result |= write_config_bytes(root, c.root) | write_config_bytes(child, c.child);
+        const int rc = dsd_user_config_load(root, &cfg);
+        if (rc != 0 || cfg.includes_left_out != c.left_out) {
+            DSD_FPRINTF(stderr, "FAIL: %s: rc=%d, %d includes left out and not %d\n", c.label, rc,
+                        cfg.includes_left_out, c.left_out);
+            result = 1;
+        }
+    }
+    (void)remove(root);
+    (void)remove(child);
+    remove_dir(dir);
     return result;
 }
 
@@ -1237,6 +1312,7 @@ main(void) {
     rc |= test_inline_comments_in_include_and_profile();
     rc |= test_invalid_optional_includes_preserve_root_config();
     rc |= test_include_depth_boundary();
+    rc |= test_includes_left_out_are_counted();
     rc |= test_include_persisted_v1_load_boundary();
     rc |= test_relative_include_resolves_from_config_directory();
 
