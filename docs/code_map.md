@@ -28292,6 +28292,16 @@ Qt Quick frontend (`src/ui/qt`):
     it back: `rowSeen()` finds the row that has it, and `isStill()` asks the disk. An import's own mark is of what was
     put in (`dsd_app_import_installed()`), never of what is found at the path later. The change then carries the marks
     of the file and the record that were read (`SharedImport::entry`), which are compared again under the lock.
+  - Forms (`WizardScreen.qml`, `ScanListScreen.qml`, `DecryptionProfileEditor.qml`): a file is taken, from a picker or
+    an import's result, only while it is the one that is shown (`takeCsvFile()`, `takePicked()`, `chooseFile()`).
+    `pickedFiles` keeps its path and mark for each field (`Util.withPick()`), and Save asks `arePicked()` once more, for
+    what the draft still uses. A path that came with what is edited is in none and is saved as it was. A file that is
+    replaced while Save writes is not seen: the save gets paths.
+  - The preview of a target list is of one version of the file (`targetsVersion`): another mark, a count that is known
+    again, the first listing and the way back to a CSV's targets have `readTargets()` read all of it anew, and end what
+    a check of the version before said (`validationOfTargets`). The bandwidth advice is of the rows that are shown, and
+    a check reads them again first. Before the first listing nothing is said of the file, and no number when it cannot
+    be read (`targetsRead`).
   - One file put in or replaced: the import worker copies and checks it (`stageAlone()`), `SharedImports::put()` makes
     one change of it. Names are `import_naming.h`'s, with the names that the library's records have; a store that cannot
     be read refuses the import, a damaged one gives what could be read. A number that the file got is shown too. The

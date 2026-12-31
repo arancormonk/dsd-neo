@@ -29,6 +29,22 @@ Rectangle {
     property int targetsGeneration: 0
     readonly property bool csvMode: draft.targetSource === "csv"
     property var targetRows: []
+    // Whether targetRows are what the file has. Not when it could not be read, nor while nobody knows the files.
+    property bool targetsRead: false
+    // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
+    property var pickedFiles: ({})
+    // Shared files: which version of the target file the preview is of. Another one while the targets are not a file's,
+    // before the files were listed, and when the file or its record can be read again.
+    readonly property string targetsVersion: {
+        void importedFiles.revision;
+        return importedFiles.shared && csvMode ? [importedFiles.listed, importedFiles.markOf(draft.targetsCsvPath || ""), importedFiles.countedRows(draft.targetsCsvPath || "")].join(" ") : "";
+    }
+    onTargetsVersionChanged: {
+        if (visible && csvMode && draft.targetsCsvPath)
+            readTargets();
+    }
+    // Whether validationText is about the target file as it was read.
+    property bool validationOfTargets: false
     property bool advancedOpen: false
     property int gainMode: 0
     property bool ppmSet: false
@@ -70,6 +86,11 @@ Rectangle {
         void entriesRevision;
         void entries;
         void draft;
+        // Of shared files what is shown: the file can be another one by now.
+        if (importedFiles.shared && csvMode)
+            return targetRows.some(function (row) {
+                return scanLists.protocolForType(row.type).id === "tetra_dmo";
+            });
         return scanListStarter.hasTetraTargets(selectedDraft());
     }
 
@@ -114,7 +135,8 @@ Rectangle {
         else if (importRevealPending && targetImportProblem.length)
             Theme.revealFocus(scroll, content, targetImportProblemLine);
     }
-    function showValidation(text, field) {
+    function showValidation(text, field, ofTargets) {
+        validationOfTargets = ofTargets === true;
         validationField = field || null;
         validationText = text;
         validationRevealPending = text.length > 0;
@@ -169,6 +191,38 @@ Rectangle {
         importRevealTimer.stop();
     }
 
+    // Everything here that says something of the target file, as that is now: its rows, how many, what they need of the
+    // bandwidth (tetraTargets), and whether they can be used. What a check of the version before said goes with it. Of
+    // shared files that were not listed yet nothing is said but that.
+    function readTargets() {
+        var known = importedFiles.listed;
+        var preview = known ? importedFiles.targetPreview(draft.targetsCsvPath) : {ok: true};
+        targetsRead = known && preview.ok;
+        targetRows = preview.rows || [];
+        if (!preview.ok || validationOfTargets)
+            showValidation(preview.ok ? "" : preview.error, null, true);
+    }
+
+    // Takes @p file, a picker's entry or an import's result, for the field @p field. False when it is another one by
+    // now: that is said, and the picker shows again what the list has.
+    function takePicked(field, file) {
+        if (!file.path || importedFiles.isStill(file.path, file.mark || "")) {
+            pickedFiles = Util.withPick(pickedFiles, field, file);
+            return true;
+        }
+        showValidation(importedFiles.changedText);
+        draft = Object.assign({}, draft);
+        return false;
+    }
+
+    // Whether each picked file is still the one that was shown.
+    function pickedStay() {
+        if (importedFiles.arePicked(csvMode ? pickedFiles : Util.withPick(pickedFiles, "targetsCsvPath", null)))
+            return true;
+        showValidation(importedFiles.changedText);
+        return false;
+    }
+
     function selectTargets(path) {
         clearImportProblem();
         targetsGeneration++;
@@ -176,9 +230,8 @@ Rectangle {
             "targetSource": "csv",
             "targetsCsvPath": path
         });
-        var preview = importedFiles.targetPreview(path);
-        targetRows = preview.rows || [];
-        showValidation(preview.ok ? "" : preview.error);
+        showValidation("");
+        readTargets();
     }
 
     // #832: which draft an import belongs to. Every openFor() and every close
@@ -201,6 +254,7 @@ Rectangle {
     }
     // Closing the editor, by any route, ends a pick still out.
     onVisibleChanged: {
+        importedFiles.watch(screen, visible);
         if (!visible) {
             stopImport();
             importRevealTimer.stop();
@@ -230,9 +284,10 @@ Rectangle {
         onFinished: function (result, context) {
             if (!screen.importWanted(context))
                 return;
-            if (result.ok)
-                screen.selectTargets(result.path);
-            else if (result.error !== "cancelled")
+            if (result.ok) {
+                if (screen.takePicked("targetsCsvPath", result))
+                    screen.selectTargets(result.path);
+            } else if (result.error !== "cancelled")
                 screen.showImportProblem(Util.importMessage(result, "csv"));
         }
     }
@@ -338,11 +393,9 @@ Rectangle {
         protocol.currentIndex = 0;
         scroll.contentY = 0;
         targetRows = [];
-        if (csvMode && draft.targetsCsvPath) {
-            var preview = importedFiles.targetPreview(draft.targetsCsvPath);
-            targetRows = preview.rows || [];
-            showValidation(preview.ok ? "" : preview.error);
-        }
+        pickedFiles = {};
+        if (csvMode && draft.targetsCsvPath)
+            readTargets();
         scanAirspy.resetText();
         initialDraft = fingerprint();
     }
@@ -560,6 +613,12 @@ Rectangle {
         }
         if (!validateTunerSettings() || !validateEntrySettings())
             return false;
+        // Shared files: the check is of the file as it is now, so what is shown has to be that too.
+        if (importedFiles.shared && csvMode) {
+            readTargets();
+            if (!targetsRead)
+                return false;
+        }
         // Gate r1 F7: Save holds the list to its own tuner, as it is stored; what
         // its next start on the app receiver would say is shown beside it.
         var candidate = Object.assign({}, selectedDraft(), {
@@ -567,7 +626,7 @@ Rectangle {
         });
         var result = scanListStarter.validateSaved(candidate);
         if (!result.ok) {
-            showValidation(result.error);
+            showValidation(result.error, null, csvMode);
             return false;
         }
         // Its next start, as it will run: on the app receiver while one is
@@ -577,11 +636,11 @@ Rectangle {
         var structure = next.ok ? scanListStarter.startStructureRefusal(candidate) : ({});
         var notes = structure.message ? [structure.shortText || structure.message]
                   : next.ok ? next.warnings : [next.shortText || next.error];
-        showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"));
+        showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"), null, csvMode);
         return true;
     }
     function save() {
-        if (!validate())
+        if (!validate() || !pickedStay())
             return;
         draft.isDraft = false;
         if (persist()) {
@@ -591,7 +650,7 @@ Rectangle {
     }
     function saveDraft() {
         Navigation.clearInput(screen.Window.window);
-        if (!validateTunerSettings() || !validateEntrySettings())
+        if (!validateTunerSettings() || !validateEntrySettings() || !pickedStay())
             return;
         draft.isDraft = true;
         if (persist()) {
@@ -621,7 +680,10 @@ Rectangle {
         if (entryRows)
             rebuildEntryRows();
     }
-    Component.onCompleted: rebuildEntryRows()
+    Component.onCompleted: {
+        importedFiles.watch(screen, visible);
+        rebuildEntryRows();
+    }
     color: Theme.bg
 
     ListModel {
@@ -892,6 +954,8 @@ Rectangle {
                             width: parent.width
                             spacing: 10
                             ReadableText {
+                                objectName: "scanTargetCount"
+                                visible: !importedFiles.shared || screen.targetsRead
                                 text: qsTr("%1 targets").arg(screen.targetRows.length)
                                 color: Theme.textSecondary
                                 font.family: Theme.sans
@@ -924,7 +988,23 @@ Rectangle {
                                 return i;
                         return 0;
                     }
-                    onActivated: screen.selectTargets(model[currentIndex].path)
+                    onActivated: {
+                        var file = model[currentIndex];
+                        if (screen.takePicked("targetsCsvPath", file))
+                            screen.selectTargets(file.path);
+                    }
+                }
+                ReadableText {
+                    objectName: "scanTargetReadError"
+                    width: parent.width
+                    readonly property bool problem: importedFiles.readError.length > 0
+                    text: importedFiles.listNote
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    color: problem ? Theme.magenta : Theme.textSecondary
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(13)
+                    Accessible.role: problem ? Accessible.AlertMessage : Accessible.StaticText
                 }
                 OutlineButton {
                     objectName: "scanImportTargets"
@@ -1468,7 +1548,22 @@ Rectangle {
                                             return i;
                                     return -1;
                                 }
-                                onActivated: screen.draft[modelData.key] = model[currentIndex].path
+                                onActivated: {
+                                    var file = model[currentIndex];
+                                    if (screen.takePicked(modelData.key, file))
+                                        screen.draft[modelData.key] = file.path;
+                                }
+                            }
+                            ReadableText {
+                                width: parent.width
+                                readonly property bool problem: importedFiles.readError.length > 0
+                                text: importedFiles.listNote
+                                visible: text.length > 0
+                                wrapMode: Text.Wrap
+                                color: problem ? Theme.magenta : Theme.textSecondary
+                                font.family: Theme.sans
+                                font.pixelSize: Theme.fontSize(13)
+                                Accessible.role: problem ? Accessible.AlertMessage : Accessible.StaticText
                             }
                         }
                     }

@@ -8664,6 +8664,7 @@ if(DSD_ENABLE_QT_UI)
             ui/test_ui_qt_qml_main.cpp
             ui/qml_test_context.h
             ui/qml_backup_recorder.h
+            ui/qml_shared_folder.h
             # WP-F2: real network fixture, using only the snapshot-copy facade.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/p25_network_model.cpp
             ${PROJECT_SOURCE_DIR}/src/app_control/p25_network.c
@@ -8951,6 +8952,20 @@ if(DSD_ENABLE_QT_UI)
                 LABELS qml
                 ENVIRONMENT
                     "${_dsd_qml_test_env};DSD_QML_TEST_ACCESSIBILITY=1;QT_QUICK_CONTROLS_STYLE=Basic"
+        )
+        # Files that the window has together with the terminal program (DSD_QML_TEST_SHARED=1): in a run of their own,
+        # since a process shares its files until it ends.
+        add_test(
+            NAME UI_QT_QML_SHARED_IMPORTS
+            COMMAND
+                dsd-neo_test_ui_qt_qml -input
+                ${CMAKE_CURRENT_SOURCE_DIR}/ui/qml_shared
+        )
+        set_tests_properties(
+            UI_QT_QML_SHARED_IMPORTS
+            PROPERTIES
+                LABELS qml
+                ENVIRONMENT "${_dsd_qml_test_env};DSD_QML_TEST_SHARED=1"
         )
         # The lifecycle host's notice folder (qml_test_context.h): the project's LICENSE and
         # an index naming it and a file the folder lacks, as the APK staging writes one.

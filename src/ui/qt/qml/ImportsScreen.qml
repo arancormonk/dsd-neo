@@ -13,7 +13,9 @@ Item {
     id: screen
     Keys.onEscapePressed: Navigation.back(screen.Window.window)
     Keys.onBackPressed: Navigation.back(screen.Window.window)
+    Component.onCompleted: importedFiles.watch(screen, visible)
     onVisibleChanged: {
+        importedFiles.watch(screen, visible);
         if (visible) {
             Qt.callLater(function () {
                 if (screen.visible && Navigation.allows(screen) && !Navigation.contains(screen, screen.Window.window.activeFocusItem))
@@ -87,7 +89,7 @@ Item {
             return [qsTr("Empty list"), Qt.formatDateTime(new Date(importedAt * 1000), "MMM d")].join(" · ");
         if (accepted === 0)
             return qsTr("No usable rows — check the file format");
-        var parts = [accepted + " " + nounFor(type, accepted)];
+        var parts = [accepted < 0 ? qsTr("Rows not counted") : accepted + " " + nounFor(type, accepted)];
         if (skipped > 0)
             parts.push(skipped === 1 ? qsTr("1 row skipped") : qsTr("%1 rows skipped").arg(skipped));
         parts.push(Qt.formatDateTime(new Date(importedAt * 1000), "MMM d"));
@@ -160,6 +162,15 @@ Item {
             // onto frequencies it never asked for.
             if (screen.usable(result))
                 screen.reloadIfInUse(qsTr("Refreshed"), result);
+        }
+    }
+
+    // Shared files that cannot be read are said as they happen, once until they can.
+    Connections {
+        target: importedFiles
+        function onReadStateChanged() {
+            if (screen.visible && importedFiles.readError.length > 0)
+                Navigation.announce(screen, noticeLine, importedFiles.readError);
         }
     }
 
@@ -277,10 +288,13 @@ Item {
 
     MicroLabel {
         id: countLabel
+        objectName: "importsCount"
         anchors.top: header.bottom
         anchors.left: parent.left
         anchors.topMargin: 6
         anchors.leftMargin: Theme.screenPadding
+        // Files that the terminal program has too are not known until they were read once, nor is an old "0" a count.
+        visible: importedFiles.listed && (importedFiles.count > 0 || importedFiles.readError.length === 0)
         text: importedFiles.count === 1 ? qsTr("1 file") : qsTr("%1 files").arg(importedFiles.count)
     }
 
@@ -288,19 +302,24 @@ Item {
         id: noticeLine
         objectName: "importsNotice"
 
+        // What came of the last action, and why the list is the one of before.
+        readonly property bool problem: screen.noticeIsProblem || importedFiles.readError.length > 0
+
         anchors.top: countLabel.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.topMargin: 8
         anchors.leftMargin: Theme.screenPadding
         anchors.rightMargin: Theme.screenPadding
-        visible: screen.notice.length > 0
-        text: screen.notice
+        visible: text.length > 0
+        text: [screen.notice, screen.notice === importedFiles.listNote ? "" : importedFiles.listNote].filter(function (line) {
+            return line.length > 0;
+        }).join("\n")
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(13)
-        color: screen.noticeIsProblem ? Theme.magenta : Theme.textSubdued
+        color: problem ? Theme.magenta : Theme.textSubdued
         wrapMode: Text.Wrap
-        Accessible.role: !reachable ? Accessible.Pane : (screen.noticeIsProblem ? Accessible.AlertMessage : Accessible.StaticText)
+        Accessible.role: !reachable ? Accessible.Pane : (problem ? Accessible.AlertMessage : Accessible.StaticText)
     }
 
     ListView {
@@ -336,6 +355,8 @@ Item {
             required property int accepted
             required property int skipped
             required property var importedAt
+            // A shared file whose record cannot be read: nobody knows what it is.
+            required property bool unreadable
 
             width: ListView.view.width
             height: rowColumn.height + 2 * Theme.cardPadding
@@ -388,13 +409,19 @@ Item {
                 // lands while the screen is covered renames nothing.
                 Accessible.name: fileRow.inTree ? fileRow.name : ""
                 // The kind badge's words first.
-                Accessible.description: fileRow.inTree ? badge.label + " · " + summaryLine.text : ""
+                Accessible.description: !fileRow.inTree ? "" : fileRow.unreadable ? summaryLine.text : badge.label + " · " + summaryLine.text
                 Accessible.focusable: fileRow.inTree
                 Accessible.ignored: !fileRow.inTree
                 Accessible.onPressAction: fileRow.activate()
                 // The card's Tab stop, held while focused (see OutlineButton);
                 // keys reach the card from here.
                 activeFocusOnTab: fileRow.inTree || activeFocus
+                // Rows of shared files come in above it by themselves, and the
+                // view then hands the keyboard to its current item.
+                onActiveFocusChanged: {
+                    if (activeFocus && importedFiles.shared)
+                        fileList.currentIndex = fileRow.index;
+                }
                 // On the card's own edge: the list clips, and a ring drawn outside
                 // the card lost its top and sides there.
                 FocusFrame {
@@ -451,7 +478,7 @@ Item {
                         width: parent.width
                         // Read in the card's description.
                         Accessible.ignored: true
-                        text: screen.summaryFor(fileRow.type, fileRow.accepted, fileRow.skipped, Number(fileRow.importedAt))
+                        text: fileRow.unreadable ? qsTr("%1 cannot be read.").arg(fileRow.name) : screen.summaryFor(fileRow.type, fileRow.accepted, fileRow.skipped, Number(fileRow.importedAt))
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(12)
                         color: fileRow.accepted === 0 && !screen.emptyList(fileRow.type, fileRow.accepted, fileRow.skipped) ? Theme.magenta : Theme.textSubdued
@@ -474,7 +501,8 @@ Item {
             // The view is already inset by the screen padding, so this is the
             // second step in from the edge, not the first.
             width: parent.width - 2 * Theme.screenPadding
-            visible: importedFiles.count === 0
+            // Nobody knows that there is none before the list was read, nor while it cannot be.
+            visible: importedFiles.count === 0 && importedFiles.listed && importedFiles.readError.length === 0
             text: qsTr("No imported files yet. Import a channel map, talkgroup list, key file, P25 band plan, or radio ID list to use it in your systems.")
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(14)
@@ -600,6 +628,7 @@ Item {
             objectName: "updateFromFileButton"
 
             width: parent.width
+            visible: !importedFiles.shared
             text: qsTr("Update from file")
             onClicked: {
                 actionSheet.visible = false;
@@ -634,7 +663,7 @@ Item {
 
         OutlineButton {
             width: parent.width
-            visible: decoderHost.running && importedFiles.get(screen.actionRow).type !== "vertexKeys" && importedFiles.get(screen.actionRow).type !== "trunkTargets"
+            visible: decoderHost.running && importedFiles.get(screen.actionRow).unreadable !== true && importedFiles.get(screen.actionRow).type !== "vertexKeys" && importedFiles.get(screen.actionRow).type !== "trunkTargets"
             text: qsTr("Apply to running session")
             onClicked: {
                 actionSheet.visible = false;
@@ -653,6 +682,7 @@ Item {
 
         OutlineButton {
             width: parent.width
+            visible: !importedFiles.shared
             text: qsTr("Remove")
             onClicked: {
                 actionSheet.visible = false;

@@ -5055,6 +5055,14 @@ enforced (root). `UI_QT_BACKUP_MODEL` holds a job on the worker at a gate in its
 so the libraries' expected log lines stay quiet, but its own `FAIL:` and `note:` lines go straight to the real stderr,
 so a step that crashes or hangs still shows them.
 
+#### Files shared with the terminal program
+
+`UI_QT_QML_SHARED_IMPORTS` runs the same binary over `tests/ui/qml_shared/` with `DSD_QML_TEST_SHARED=1`: the window
+then has its files together with the terminal program from its start on (`QmlSharedFolder`, `sharedFolder` in QML),
+which lasts for the process. The lock is held from before the window is there until the first file of the folder lets it
+go, for the screens that are open before anything was listed. What the other program does is done to the files there;
+two real programs are `UI_QT_SHARED_IMPORTS`, whose second process does what `other({"put", ...})` tells it.
+
 #### Accessibility event counts
 
 `UI_QT_QML_A11Y_CHURN` (issue #782) counts the accessibility events the real screens raise: on Android, Qt's

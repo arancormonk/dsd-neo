@@ -152,7 +152,7 @@ ModalSheet {
                 readonly property bool full: !on && sheet.listCount >= sheet.maxLists
                 objectName: "scanTogetherRow_" + modelData.uid
                 title: modelData.name
-                subtitle: modelData.reason.length > 0 ? modelData.reason : full ? qsTr("A scan runs %1 lists at most").arg(sheet.maxLists) : modelData.entryCount === 1 ? qsTr("1 entry") : qsTr("%1 entries").arg(modelData.entryCount)
+                subtitle: modelData.reason.length > 0 ? modelData.reason : full ? qsTr("A scan runs %1 lists at most").arg(sheet.maxLists) : modelData.entryCount < 0 ? qsTr("Entries not counted") : modelData.entryCount === 1 ? qsTr("1 entry") : qsTr("%1 entries").arg(modelData.entryCount)
                 checked: on
                 enabled: modelData.reason.length === 0 && !full
                 showDivider: index < sheet.others.length - 1

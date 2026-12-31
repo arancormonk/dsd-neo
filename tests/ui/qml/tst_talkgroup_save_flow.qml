@@ -25,6 +25,23 @@ Item {
             released = released.concat([path]);
         }
     }
+    // Files that the terminal program has too: the record is written beside the interface, and the answer comes later.
+    QtObject {
+        id: sharedLibrary
+        readonly property bool shared: true
+        property var described: []
+        property var released: []
+        signal talkgroupListDescribed(string path, bool ok)
+        function newTalkgroupListPath() {
+            return "/shared/list.csv";
+        }
+        function describeTalkgroupList(path) {
+            described = described.concat([path]);
+        }
+        function releaseTalkgroupListPath(path) {
+            released = released.concat([path]);
+        }
+    }
     QtObject {
         id: systems
         property int updates: 0
@@ -119,6 +136,28 @@ Item {
                 results: list,
                 missedThrough: missedThrough || "0"
             };
+        }
+        function test_shared_files_are_registered_later_data() {
+            return [{tag: "worked", ok: true}, {tag: "failed", ok: false}];
+        }
+        function test_shared_files_are_registered_later(data) {
+            loader.item.library = sharedLibrary;
+            sharedLibrary.described = [];
+            sharedLibrary.released = [];
+            verify(loader.item.save("original", "7", 8, running));
+            deliver([result("9", "7", 8, "/shared/list.csv", true)]);
+            compare(sharedLibrary.described, ["/shared/list.csv"]);
+            compare(systems.updates, 0);
+            compare(loader.item.message, "Saving talkgroup list…");
+            verify(!loader.item.save("original", "7", 8, running), "a second one began before the first was through");
+            sharedLibrary.talkgroupListDescribed("/shared/another.csv", true);
+            compare(systems.updates, 0);
+            sharedLibrary.talkgroupListDescribed("/shared/list.csv", data.ok);
+            compare(systems.updates, data.ok ? 1 : 0);
+            compare(sharedLibrary.released, data.ok ? [] : ["/shared/list.csv"]);
+            compare(loader.item.message, data.ok ? "Talkgroup list saved" : "Talkgroup list exported, but adding it to Imports failed; system association was not changed");
+            sharedLibrary.talkgroupListDescribed("/shared/list.csv", true);
+            compare(systems.updates, data.ok ? 1 : 0);
         }
         function test_waits_for_new_matching_result() {
             verify(loader.item.save("original", "9007199254740993", 8, running));
