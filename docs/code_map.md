@@ -11251,6 +11251,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       once more before the user hears of it. It decides nothing else. A library that is not there is `NOT_READ`
       too: who makes the folder does so before the first removal. Tests: `UI_SHARED_IMPORTS_DELETE_*`,
       `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS[_CXX]`.
+    - `library_pairs.cpp` (`library_pairs.h`, C) puts the terminal's "<stem> group.csv" and "<stem> chan.csv" in place
+      with one change. An import replaces only a pair of the terminal's own form of name (`<system> - <site>`, a short
+      dash, which the window never writes) whose two records name the same complete site ids, under the name as it was
+      written (`dsd_app_import_names_clean()`); a half without a new text stays with its bytes and the new recipe if it
+      loads and is the very file that was listed. One that loads and cannot be copied fails the import (NOT_KEPT): a
+      pair beside it would be the wrong answer. Anything else gets the next number that no file, record or record of the
+      library has. A record whose file is gone takes no name: the import goes over it, so it has to be handed to the
+      change as what is there. Nothing is reserved: when the commit says that something else came, all is decided anew,
+      eight times at most. The result has the marks of what was put in (`dsd_app_import_installed()`), for a hold before
+      the session gets it; without them (`not_told`) no session gets it. `dsd_app_library_pair_renew()` is the
+      refresh's: each new text is written to a staging folder and has to load with a row before anything is put in.
+      Tests: `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS[_CXX]`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

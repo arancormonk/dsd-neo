@@ -2006,6 +2006,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_pairs
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS
+  dsd-neo/app_control/library_pairs.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_pairs_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS_CXX
+  dsd-neo/app_control/library_pairs.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX
   dsd-neo/app_control/session_scan_protocols.h

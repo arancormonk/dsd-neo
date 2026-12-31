@@ -59,19 +59,28 @@ dsd_app_imports_answer dsd_app_import_names_read(dsd_app_import_names** out);
  * @return 0; -1 when there was no memory to note it: no name is given any more then. */
 int dsd_app_import_names_add(dsd_app_import_names* names, const char* path);
 
+/** Why there is no name. */
+#define DSD_APP_IMPORT_NAMES_TAKEN     (-1) /**< all numbers are taken */
+#define DSD_APP_IMPORT_NAMES_TOO_LONG  (-2) /**< the path would be, with any */
+#define DSD_APP_IMPORT_NAMES_NO_MEMORY (-3)
+
 /**
  * @brief A path for a file called @p wanted, a name and not a path. What follows its last "." is its ending, up to 32
  * bytes after it; one that ends as a record does gets ".csv".
  * @param file_first The file is written before its record, by somebody who knows nothing of that: a record that is left
  *                   takes the name then, or it would describe the file until its own comes.
  * @param path Receives it, DSD_APP_IMPORT_PATH_MAX bytes.
- * @return 0; -1 when there is none: all numbers are taken, the path is too long, or too little memory.
+ * @return 0; one of DSD_APP_IMPORT_NAMES_* when there is none.
  */
 int dsd_app_import_names_file(dsd_app_import_names* names, const char* wanted, int file_first, char* path);
 
 /** @brief The same for the two files of a RadioReference import, "<stem> group.csv" and "<stem> chan.csv", with one
  * number: "<stem> (2) group.csv". */
 int dsd_app_import_names_pair(dsd_app_import_names* names, const char* stem, char* group_path, char* chan_path);
+
+/** @brief The stem that dsd_app_import_names_pair() makes of @p stem, before a number and the endings: to look for an
+ * import that has it. @param clean Receives it, DSD_APP_IMPORT_PATH_MAX bytes. */
+void dsd_app_import_names_clean(const char* stem, char* clean);
 
 /** @brief Forget @p names (NULL is nothing). */
 void dsd_app_import_names_free(dsd_app_import_names* names);

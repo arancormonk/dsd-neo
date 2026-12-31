@@ -13,6 +13,7 @@ target_sources(
         library_merge.cpp
         library_namings.cpp
         library_operations.cpp
+        library_pairs.cpp
         library_references.cpp
         library_removal.cpp
         record_compare.cpp
