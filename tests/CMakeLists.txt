@@ -5360,6 +5360,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_adding.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_arrivals.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp

@@ -10,6 +10,7 @@ target_sources(
         backup_reading.cpp
         library.cpp
         library_adding.cpp
+        library_arrivals.cpp
         library_change.cpp
         library_commit.cpp
         library_files.cpp
