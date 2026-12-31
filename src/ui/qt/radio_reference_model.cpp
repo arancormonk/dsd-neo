@@ -2058,11 +2058,12 @@ write_staging(const QString& path, const QString& text) {
 QVariantMap
 not_adopted(const QVariantMap& adopted) {
     // A file the library could not take back is journaled; its next load removes it. One that may be there after all is
-    // named by the library's own sentence.
-    const bool untold = adopted.value(QStringLiteral("error")).toString() == QLatin1String("untold");
+    // named by the library's own sentence, and so is what files that another program has too cannot do yet.
+    const QString error = adopted.value(QStringLiteral("error")).toString();
+    const bool told = error == QLatin1String("untold") || error == QLatin1String("shared");
     return {{QStringLiteral("ok"), false},
-            {QStringLiteral("error"), untold ? QStringLiteral("untold") : QStringLiteral("import")},
-            {QStringLiteral("detail"), untold ? adopted.value(QStringLiteral("detail")) : QVariant()},
+            {QStringLiteral("error"), told ? error : QStringLiteral("import")},
+            {QStringLiteral("detail"), told ? adopted.value(QStringLiteral("detail")) : QVariant()},
             {QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed"))}};
 }
 
@@ -2197,6 +2198,15 @@ RadioReferenceModel::discardImport(const QStringList& paths) {
 
 QVariantMap
 RadioReferenceModel::performImport(const QVariantMap& plan, const QString& systemName, int savedRow) {
+    // Asked first: a plan can generate no file at all, and would then save a system all the same.
+    if (m_importedFiles != nullptr && m_importedFiles->shared()) {
+        return not_adopted(m_importedFiles->importGeneratedFiles({}));
+    }
+    return importPlan(plan, systemName, savedRow);
+}
+
+QVariantMap
+RadioReferenceModel::importPlan(const QVariantMap& plan, const QString& systemName, int savedRow) {
     if (plan.value(QStringLiteral("batch")).toBool()) {
         return performSiteImports(plan, systemName);
     }
@@ -2325,6 +2335,10 @@ RadioReferenceModel::refreshProvenanceRefusal(const QVariantMap& entry) {
 bool
 RadioReferenceModel::refreshRow(int row) {
     if (m_importedFiles == nullptr) {
+        return false;
+    }
+    if (m_importedFiles->shared()) {
+        setError(ConfigError, tr("Refreshing from RadioReference does not work with shared files yet."));
         return false;
     }
     const QVariantMap entry = m_importedFiles->get(row);

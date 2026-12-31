@@ -7975,12 +7975,15 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_imported_files_model
         ui/test_ui_qt_imported_files_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_shared.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_imports.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_archive_incoming.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_typed_paths.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/csv_bundle_import.cpp
@@ -8012,6 +8015,8 @@ if(DSD_ENABLE_QT_UI)
             # Moves reported as failed, and files that cannot be looked at.
             dsd_rename_noreplace=import_test_rename_noreplace
             dsd_path_file_mark=import_test_path_file_mark
+            # A file system without locks.
+            dsd_file_lock_take=import_test_file_lock_take
     )
     set_target_properties(
         dsd-neo_test_ui_qt_imported_files_model
@@ -8022,8 +8027,48 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_imported_files_model
     )
     add_test(
-        NAME UI_QT_IMPORTED_FILES_SHARED
-        COMMAND dsd-neo_test_ui_qt_imported_files_model --shared
+        NAME UI_QT_IMPORTED_FILES_BROKEN_LOCK
+        COMMAND dsd-neo_test_ui_qt_imported_files_model --broken-lock
+    )
+    add_test(
+        NAME UI_QT_IMPORTED_FILES_NO_LOCKS
+        COMMAND dsd-neo_test_ui_qt_imported_files_model --no-locks
+    )
+
+    # The same list over files that the terminal program has too: a second real process is that one. One program for
+    # all cases, since a process shares its files until it ends.
+    add_executable(
+        dsd-neo_test_ui_qt_shared_imports
+        ui/shared_imports_checks.cpp
+        ui/shared_imports_probe.c
+        ui/test_ui_qt_shared_imports.cpp
+        test_support/second_process.c
+        # With its hooks, by which a test holds a change right before a file moves.
+        ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_shared_imports
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_shared_imports
+        PRIVATE dsd-neo_ui_qt Qt6::Test dsd-neo_crypto dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_shared_imports
+        PRIVATE QT_NO_KEYWORDS DSD_NEO_TEST_HOOKS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_shared_imports
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(
+        NAME UI_QT_SHARED_IMPORTS
+        COMMAND dsd-neo_test_ui_qt_shared_imports
+    )
+    set_tests_properties(
+        UI_QT_SHARED_IMPORTS
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 
     # The configuration backup archive (issue #580): stores built by the real
@@ -8184,6 +8229,8 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_shared.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_imports.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_archive_incoming.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_typed_paths.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/csv_bundle_import.cpp
@@ -8222,9 +8269,14 @@ if(DSD_ENABLE_QT_UI)
         NAME UI_QT_RADIO_REFERENCE
         COMMAND dsd-neo_test_ui_qt_radio_reference_model
     )
+    add_test(
+        NAME UI_QT_RADIO_REFERENCE_SHARED
+        COMMAND dsd-neo_test_ui_qt_radio_reference_model --shared
+    )
 
     set_tests_properties(
         UI_QT_RADIO_REFERENCE
+        UI_QT_RADIO_REFERENCE_SHARED
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
     )
@@ -8250,6 +8302,8 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_shared.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_imports.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_archive_incoming.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_typed_paths.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/csv_bundle_import.cpp
@@ -8309,6 +8363,8 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_shared.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_imports.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_archive_incoming.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_typed_paths.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/csv_bundle_import.cpp
@@ -8458,6 +8514,8 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_shared.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_imports.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_archive_incoming.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_typed_paths.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/csv_bundle_import.cpp
@@ -8656,6 +8714,8 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/diagnostics_log.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_model.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/imported_files_shared.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_imports.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_archive_incoming.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/backup_typed_paths.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/input_commit.cpp
@@ -14794,6 +14854,7 @@ set(_DSD_RUNTIME_CONFIG_APPLY_LIBS
 foreach(
     _qt_import_target
     dsd-neo_test_ui_qt_imported_files_model
+    dsd-neo_test_ui_qt_shared_imports
     dsd-neo_test_ui_qt_radio_reference_model
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards
@@ -14809,7 +14870,7 @@ foreach(
     if(TARGET ${_qt_import_target})
         target_link_libraries(
             ${_qt_import_target}
-            PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS}
+            PRIVATE dsd-neo_library ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS}
         )
         if(
             CMAKE_SYSTEM_NAME STREQUAL "Linux"

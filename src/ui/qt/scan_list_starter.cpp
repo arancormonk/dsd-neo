@@ -1095,6 +1095,10 @@ ScanListStarter::csvSelectionError(const QVariantMap& prepared) const {
     if (path.isEmpty()) {
         return QStringLiteral("Choose a target CSV for this list: import one, or select one you imported before.");
     }
+    QString trouble = m_targetFileTrouble ? m_targetFileTrouble(path) : QString();
+    if (!trouble.isEmpty()) {
+        return trouble;
+    }
     // A named file the library no longer has as a target CSV: why is not known here, only that it can't be used.
     if (!m_targetFileLookup || !m_targetFileLookup(path) || !QFileInfo(path).isFile()) {
         return QStringLiteral(

@@ -9473,8 +9473,8 @@ class Setup : public QObject {
         // As qt_ui.cpp's wire_target_files(): a scan's start preflights its lists by UID (gate r1 F8).
         starter->setListLookup([scan_lists](const QString& uid) { return scan_lists->getByUid(uid); });
         scan_lists->setAcceptedRowsLookup([imported_files](const QString& path) {
-            const int row = imported_files->rowForPath(path);
-            return row >= 0 ? imported_files->get(row).value(QStringLiteral("accepted")).toInt() : -1;
+            const int rows = imported_files->countedRows(path);
+            return rows >= 0 ? rows : dsd_qt::ScanListsModel::kRowsUnknown;
         });
         starter->setTargetFileLookup([imported_files](const QString& path) {
             const int row = imported_files->rowForPath(path);

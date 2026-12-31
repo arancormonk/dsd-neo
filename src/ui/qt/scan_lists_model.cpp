@@ -292,7 +292,7 @@ ScanListsModel::entryCount(const QVariantMap& list) const {
         return static_cast<int>(list.value("entries").toList().size());
     }
     const int accepted = m_acceptedRows ? m_acceptedRows(list.value("targetsCsvPath").toString()) : -1;
-    return accepted > 0 ? accepted : 0;
+    return accepted == kRowsUnknown ? -1 : std::max(accepted, 0);
 }
 
 namespace {

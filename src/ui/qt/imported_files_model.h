@@ -13,6 +13,10 @@
  * into durable app storage on the Qt thread and records one library row per
  * stored file. Saved systems reference stored paths, so one file can serve
  * several systems.
+ *
+ * While the window shares its files with the terminal program (shared()), the rows are the records beside the files in
+ * `<config dir>/imports`, and there is neither an index nor a journal. The two ways part in load, commit and remove;
+ * the shared one is in imported_files_shared.cpp, over SharedImports.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_IMPORTED_FILES_MODEL_H_
@@ -33,9 +37,12 @@
 #include <Qt>
 #include <QtGlobal>
 #include <functional>
+#include <memory>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 
 #include <dsd-neo/platform/file_compat.h>
+
+class QTimer;
 
 namespace dsd_qt {
 struct BundleRevisions;
@@ -43,7 +50,12 @@ struct LibraryFile;
 
 class DecoderHost;
 class ImportService;
+class ImportTurn;
+class SharedImports;
+struct ImportJob;
 struct ImportProbe;
+struct SharedImport;
+struct SharedListing;
 
 class ImportedFilesModel : public QAbstractListModel {
     Q_OBJECT
@@ -52,6 +64,16 @@ class ImportedFilesModel : public QAbstractListModel {
     Q_PROPERTY(bool importing READ importing NOTIFY importingChanged)
     /** Changes with every change to the library, a replaced file's counts included; bind entriesForType() to it. */
     Q_PROPERTY(int revision READ revision NOTIFY entriesChanged)
+    /** Whether the terminal program has the same files. For as long as the program runs. */
+    Q_PROPERTY(bool shared READ shared CONSTANT)
+    /** Whether the rows are known: they are not until shared files were read for the first time. */
+    Q_PROPERTY(bool listed READ isListed NOTIFY readStateChanged)
+    /** Why shared files could not be read the last time, as a sentence; the rows are those of before. Else empty. */
+    Q_PROPERTY(QString readError READ readError NOTIFY readStateChanged)
+    /** What a list with no rows says of itself: readError, or that it is being read for the first time. Else empty. */
+    Q_PROPERTY(QString listNote READ listNote NOTIFY readStateChanged)
+    /** What the user is told about a shared file that is not the one they saw any more. */
+    Q_PROPERTY(QString changedText READ changedText CONSTANT)
 
   public:
     /* Append new roles; never insert. A delegate that binds by number would
@@ -66,7 +88,8 @@ class ImportedFilesModel : public QAbstractListModel {
         OriginRole,     // "" for a picked file, "radioreference" for a generated one
         RrSidRole,      // RadioReference system id
         RrKindRole,     // "group" | "chan"
-        RrSiteIdsRole   // every selected siteId, comma-joined - what a refresh matches on
+        RrSiteIdsRole,  // every selected siteId, comma-joined - what a refresh matches on
+        UnreadableRole  // a shared file whose record cannot be read: it has no type, and can only be removed
     };
 
     /**
@@ -138,6 +161,44 @@ class ImportedFilesModel : public QAbstractListModel {
         return static_cast<int>(m_revision & 0x7fffffffU);
     }
 
+    /** @brief Whether the terminal program has the same files (dsd_managed_current_mode() as this was made). */
+    bool
+    shared() const {
+        return m_shared != nullptr;
+    }
+
+    bool
+    isListed() const {
+        return m_listed;
+    }
+
+    QString
+    readError() const {
+        return m_readError;
+    }
+
+    QString listNote() const;
+    static QString changedText();
+
+    /**
+     * @brief Whether at @p path is still the file with the record that @p mark is of, which get(), entriesForType() and
+     * an import's result have as "mark". Asked of the disk, not of the list, which is read again when it is not. An
+     * empty mark is of no file. Always true for files that are not shared.
+     */
+    Q_INVOKABLE bool isStill(const QString& path, const QString& mark);
+    /** @brief isStill() of all that was picked in a form: @p picked has a map with "path" and "mark" for each field
+     * that the user chose a file for. */
+    Q_INVOKABLE bool arePicked(const QVariantMap& picked);
+    /** @brief The mark of the shared file at @p path as it is listed; empty for none. */
+    Q_INVOKABLE QString markOf(const QString& path) const;
+
+    /**
+     * @brief Shared files: @p viewer shows them from now on, or with @p on false not any more. They are read then, and
+     * again once a second when something changed, until the last viewer is done or gone. Else nothing: no other program
+     * changes them.
+     */
+    Q_INVOKABLE void watch(QObject* viewer, bool on);
+
     /**
      * WP-D1: generate an app-owned destination without registering or writing a file. The path stays reserved while
      * its Save talkgroup list request lasts, so no import takes its name: until registerTalkgroupList() hands the name
@@ -147,9 +208,16 @@ class ImportedFilesModel : public QAbstractListModel {
     /**
      * Register a successfully exported list in place; the engine keeps writing this path. False, with no row added,
      * when the library cannot be saved; the file stays where it is. A registered path is no longer reserved: its row
-     * holds the name from then on.
+     * holds the name from then on. False for shared files, which describeTalkgroupList() registers.
      */
     Q_INVOKABLE bool registerTalkgroupList(const QString& path);
+    /**
+     * registerTalkgroupList() for shared files, which can have to wait for another program: writes the record beside
+     * the list that the decoder wrote. talkgroupListDescribed() answers it once.
+     */
+    Q_INVOKABLE void describeTalkgroupList(const QString& path);
+    /** @brief SharedImports::besideForTest(). */
+    void besideForTest(const std::function<void()>& job);
     /**
      * Give back a newTalkgroupListPath() name whose request ended with no row for it (issue #903): its export failed
      * or was never queued, its result was not received, a new request replaced it, or Imports could not record it.
@@ -180,9 +248,16 @@ class ImportedFilesModel : public QAbstractListModel {
      *         (ok, no usable row) on success, with sitesKept true when the systems naming a replaced RadioReference
      *         file could not be saved without its site (setAfterUserReplace()), else too_large (limitBytes), read,
      *         local (noSpace), format (detail), changed (detail), stale, busy, save (detail), path or cancelled.
+     *
+     * Shared files: @p replaceMark is the row's "mark" as the user saw it (get()), and only that very file with that
+     * very record is replaced; any other one, or no mark, is "changed". The commit runs beside the Qt thread, and a
+     * cancel holds until it begins: one that came too late has no answer of its own, the import's follows. A CSV that
+     * needs companions is refused ("shared", with detail), and so is an update of an import that has some. An import
+     * that could not be undone is "untold", its detail naming where the old file is.
      */
     Q_INVOKABLE int beginImport(const QString& reference, const QString& fileName, const QString& type,
-                                const QVariantMap& companions, const QString& replacePath);
+                                const QVariantMap& companions, const QString& replacePath,
+                                const QString& replaceMark = QString());
     /**
      * @brief Cancel import @p id. One whose commit has not run is answered "cancelled" at once (queued), without
      * waiting for its copy to stop: a provider that ignores the cancel cannot hold the caller. The copy is still told
@@ -309,7 +384,19 @@ class ImportedFilesModel : public QAbstractListModel {
     Q_INVOKABLE bool rowFileReadable(const QString& path) const;
     Q_INVOKABLE QVariantMap targetPreview(const QString& path) const;
 
-    /** @brief One library row as a field map. */
+    /** @brief Whether @p path is an imported target list. Shared files: as its record says now. */
+    bool isTargetList(const QString& path) const;
+    /** @brief How many rows the imported file at @p path has, 0 when there is none; -1 when nobody knows: they could
+     * not be counted, its record cannot be read, or shared files were not read yet. */
+    Q_INVOKABLE int countedRows(const QString& path) const;
+    /** @brief The sentence for a shared file whose record cannot be read now, so that nobody knows what it is; empty
+     * for any other. */
+    QString unreadableText(const QString& path) const;
+
+    /**
+     * @brief One library row as a field map. Of a shared file also "mark", which is another one once the file or its
+     * record is another one, and "unreadable".
+     */
     Q_INVOKABLE QVariantMap get(int row) const;
 
     /** @brief Rows of one type, for the wizard's picker sheets. */
@@ -355,6 +442,10 @@ class ImportedFilesModel : public QAbstractListModel {
     void importFinished(int id, const QVariantMap& result);
     /** inspectDocument()'s answer, exactly once per id. */
     void documentInspected(int id, const QVariantMap& result);
+    /** isListed() or readError() changed. */
+    void readStateChanged();
+    /** describeTalkgroupList()'s answer, once for each call. */
+    void talkgroupListDescribed(const QString& path, bool ok);
 
   private:
     /** What a request imports into: a new row of a type, or the row a replace began against (its commit needs that row
@@ -369,6 +460,8 @@ class ImportedFilesModel : public QAbstractListModel {
         bool bundle = false;
         /* A guarded refresh: the file's identity (refreshSnapshot()) its move must still find; empty for none. */
         QVariantMap identity = {};
+        /* A shared file: what the user saw, which the commit must still find. */
+        std::shared_ptr<const SharedImport> seen = {};
     };
 
     QVariantMap companionDetails(const QVariantMap& requiredDetails) const;
@@ -464,6 +557,8 @@ class ImportedFilesModel : public QAbstractListModel {
         quint64 revision = 0;
         /* In memory only: the file as it was staged, for a batch that is taken back (discardPublished()). */
         dsd_file_mark_t staged{};
+        /* In memory only: a shared file as it was read. */
+        std::shared_ptr<const SharedImport> seen;
     };
 
     static Row rowFromMap(const QVariantMap& map);
@@ -524,6 +619,36 @@ class ImportedFilesModel : public QAbstractListModel {
     bool save() const;
     bool saveRows(const QList<Row>& rows) const;
 
+    /* Shared files, imported_files_shared.cpp. */
+
+    /** Makes the worker and asks for the list for the first time. */
+    void startShared();
+    /** Reads the list, not twice at a time; unless @p always, only if the folders changed. */
+    void readShared(bool always);
+    /** Takes what was read: rows are matched by their path, so that a list on the screen keeps its place. */
+    void takeListing(const SharedListing& now);
+    /** takeListing() of what was read after a change: @p changed when the folder is, or may be, another one than
+     * before. */
+    void takeListingAfter(bool changed, const SharedListing& now);
+    /** The rows as @p next has them. False when nothing changed. */
+    bool mergeRows(const QList<Row>& next);
+    void setReadState(bool known, const QString& error);
+    void updateSharedTimer();
+    static Row rowFromShared(const std::shared_ptr<const SharedImport>& import);
+    /** mapFromRow() with what a screen has to know of a shared file. */
+    QVariantMap shownMap(const Row& row) const;
+    /** The row at @p path that is still what @p mark was given for; -1 when there is none. */
+    int rowSeen(const QString& path, const QString& mark) const;
+    int sharedRowForPath(const QString& path) const;
+    /** Copies and checks a file that is to stand alone; its bytes are "text" then. On the import worker. */
+    static QVariantMap stageAlone(const ImportJob& job, const QVariantMap& request);
+    int beginShared(const QVariantMap& request, const QString& replacePath, const QString& replaceMark);
+    QVariantMap sharedRefusal(const QString& type, const QString& replacePath, const QString& replaceMark,
+                              ImportTarget* target) const;
+    void commitShared(qint64 id, const QVariantMap& staged, bool cancelled, const ImportTarget& target);
+    void answerShared(qint64 id, const QVariantMap& result);
+    static QVariantMap radioReferenceRefusal();
+
     DecoderHost* m_host = nullptr;
     QPointer<ImportService> m_imports;
     ReplaceFile m_replaceFile;
@@ -546,6 +671,20 @@ class ImportedFilesModel : public QAbstractListModel {
     QHash<qint64, InFlight> m_inFlight;
     /* Imports answered at their cancel whose commit has not run yet: it publishes nothing and answers nothing. */
     QSet<qint64> m_dropped;
+    /* Shared files: the cancel of each import whose commit was begun beside this thread. */
+    QHash<qint64, std::shared_ptr<ImportTurn>> m_committing;
+    std::unique_ptr<SharedImports> m_shared;
+    QTimer* m_sharedTimer = nullptr;
+    QSet<QObject*> m_viewers;
+    QString m_readError;
+    bool m_listed = true;
+    /* A change worked and the list was not read since: the rows are not those of now. */
+    bool m_outdated = false;
+    bool m_reading = false;
+    /* A whole read was asked for while one ran. */
+    bool m_readAgain = false;
+    /* The last one found the lock busy: it is tried again. */
+    bool m_readBusy = false;
     /* Probes not answered yet; apart from m_inFlight, so a probe is never an import (importing(), cancelImport()). */
     QSet<qint64> m_probes;
 };

@@ -1003,6 +1003,8 @@ test_scan_bundle_prefs_and_uid_repair() {
     looked.setAcceptedRowsLookup([](const QString& path) { return path == "/imports/targets.csv" ? 12 : -1; });
     check(looked.entryCount(csv) == 12);
     check(looked.entryCount({{"targetSource", "csv"}, {"targetsCsvPath", "/gone.csv"}}) == 0);
+    looked.setAcceptedRowsLookup([](const QString&) { return dsd_qt::ScanListsModel::kRowsUnknown; });
+    check(looked.entryCount(csv) == -1);
 }
 
 /* Scan-list repair warnings so far. The log tap is installed once and never replaced, so what it counts into must live

@@ -85,11 +85,15 @@ class ScanListsModel : public QAbstractListModel {
     Q_INVOKABLE void touch(int row);
     /**
      * @brief How many targets @p list holds as Home counts them (issue #697): its entries, or for a list over an
-     * imported target CSV the rows that file's import accepted (setAcceptedRowsLookup()), 0 when the file is gone.
+     * imported target CSV the rows that file's import accepted (setAcceptedRowsLookup()), 0 when the file is gone and
+     * -1 when nobody knows.
      */
     Q_INVOKABLE int entryCount(const QVariantMap& list) const;
 
-    /** @brief How entryCount() reads an imported target CSV's accepted rows by path: -1 for no such file. */
+    static constexpr int kRowsUnknown = -2;
+
+    /** @brief How entryCount() reads an imported target CSV's accepted rows by path: -1 for no such file, kRowsUnknown
+     * when nobody knows how many there are. */
     void
     setAcceptedRowsLookup(std::function<int(const QString&)> lookup) {
         m_acceptedRows = std::move(lookup);

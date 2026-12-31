@@ -149,6 +149,12 @@ class ScanListStarter : public QObject {
         m_targetFileLookup = std::move(lookup);
     }
 
+    /** @brief Why nobody can tell now whether a file is an imported target CSV, as a sentence; else empty. */
+    void
+    setTargetFileTrouble(std::function<QString(const QString&)> trouble) {
+        m_targetFileTrouble = std::move(trouble);
+    }
+
     void
     setDecryptionProfiles(DecryptionProfileProvider* profiles) {
         m_profiles = profiles;
@@ -238,6 +244,7 @@ class ScanListStarter : public QObject {
 
     mutable QHash<QString, CsvTetraVerdict> m_csvTetra;
     std::function<bool(const QString&)> m_targetFileLookup;
+    std::function<QString(const QString&)> m_targetFileTrouble;
     std::function<QVariantMap(const QString&)> m_listLookup;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems;
