@@ -1824,6 +1824,8 @@ int
 in_folder(const std::function<int()>& test) {
     host_make();
     const int rc = host_has_locks() ? test() : host_not_checked("locks: this file system has none");
+    host_before_lock(nullptr);
+    host_fail_locks(0); // a case can end with locks that fail, and the slot is given back with one
     tidy_host_leave(config().c_str());
     host_remove(host_dir());
     return rc;
