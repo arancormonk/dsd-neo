@@ -59,7 +59,7 @@ uint64_t library_folder_held_ns(void);
 int library_folder_holds(void);
 /** Forgets until when was waited for that lock so far. */
 void library_folder_forget_waits(void);
-/** Whether all waits for it since then were to end at one time. */
+/** Whether there was more than one wait for it since then, and all were to end at one time. */
 int library_folder_waited_once(void);
 /** Stops the clock of the code under test, which then moves by what is slept alone; 0 lets it go on. */
 void library_folder_stop_clock(int on);

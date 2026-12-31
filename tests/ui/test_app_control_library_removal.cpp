@@ -714,7 +714,8 @@ removed_lists() {
     /* A target list, whose channel map it is that names the file, and an option of a list. */
     put_stores("", list_naming({{u"targetsCsvPath", "targets.csv"}}), "");
     /* The path of a map in a list is resolved already. When it could be expanded again nobody can tell. */
-    const bool plain = std::string(library_folder_marks()).find_first_of("$~") == std::string::npos;
+    const std::string at = std::string(library_folder_marks()) + "/";
+    const bool plain = at.find('$') == std::string::npos && at.find("/~/") == std::string::npos;
     CHECK(stays(
         {plain ? "list targetsCsvPath a.csv stays through map.csv" : "list targetsCsvPath  stays through map.csv"}));
     put_text(here("targets.csv"), "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
@@ -763,7 +764,14 @@ removed_lists() {
     put_text(here("m$DSD_TEST_REST.csv"), keyed);
     put_text(here("targets.csv"), std::string(kTargets) + "t,dmr-trunk,456318750,$DSD_TEST_MAP,,,\n");
     put_stores("", list_naming({{u"targetsCsvPath", "targets.csv"}}), "");
-    CHECK(stays({"list targetsCsvPath  stays through m$DSD_TEST_REST.csv"}));
+    CHECK(stays({"list targetsCsvPath  stays through targets.csv"}));
+    /* Also when nothing is at that path, for the other one may be opened then. */
+    CHECK(dsd_remove_file(here("m$DSD_TEST_REST.csv").c_str()) == 0);
+    CHECK(stays({"list targetsCsvPath  stays through targets.csv"}));
+    /* So it is with any file that a list names. */
+    put_text(here("map.csv"), "channel,frequency,keys_hex_csv\n1,450000000,$DSD_TEST_MAP\n");
+    put_stores(system_naming({{u"chanCsvPath", "map.csv"}}), "", "");
+    CHECK(stays({"one chanCsvPath  stays through map.csv"}));
     return 0;
 }
 
@@ -824,6 +832,14 @@ removed_bundles() {
         CHECK(remove_agreed(&library, {name}).status == Status::Ok && is_gone(name) && is_whole("b.csv"));
         CHECK(is_there(here("bundles/b1/keys.csv")));
         CHECK(remove_agreed(&library, {"b.csv"}).status == Status::Ok && is_gone("b.csv"));
+    }
+    /* Two folders whose names differ in the case of letters are two bundles where the disk has both. */
+    fresh("a.csv");
+    if (!is_there(here("bundles/B1")) && dsd_mkdir(here("bundles/B1").c_str(), 0700) == 0) {
+        put_import("other.csv", kMap, "kind = chan\nsid = 0\nbundle = B1\n");
+        CHECK(remove_agreed(&library, {"a.csv"}).status == Status::Ok && is_gone("a.csv"));
+        CHECK(!is_there(here("bundles/b1")) && is_there(here("bundles/B1")) && is_whole("other.csv"));
+        CHECK(remove_agreed(&library, {"other.csv"}).status == Status::Ok && !is_there(here("bundles/B1")));
     }
     /* A file in it by any path that leads there: another case, a link right into it, one that is gone. */
     const std::string link = elsewhere("other-name");

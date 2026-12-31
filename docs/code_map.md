@@ -11205,9 +11205,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - Who names a file (`library_namings.cpp`): the fields (`files_of()`), and what a channel map or a target list in
       `imports` or `library` that a field names has in it, as `dsd_app_scan_csv_inspect()` reads it. A list elsewhere
       is not read; one that cannot be understood may name anything; one that is not there is noted, and one that came
-      or changed by the time the lock is held is `Busy`. A map that a target list names is not understood when its
-      path could be expanded once more (a `$`, a `~`). The decoder does expand it a second time; not to follow that is
-      a choice here, on the safe side.
+      or changed by the time the lock is held is `Busy`. What a list names is resolved already, and
+      what opens it expands it a second time. Where that could make another path of it (a `$`, a `~`), whether anything
+      is there or not, it may be any file; not to follow it is a choice here, on the safe side. All of this is read with
+      the shared lock, so never in the middle of another program's change.
     - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
       ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
       A to Z. What nobody can place counts as naming the file.

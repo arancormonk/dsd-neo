@@ -24,8 +24,9 @@
  * one is written.
  *
  * Nothing here throws but the constructor and pick_file(). With too little memory a change is Failed with nothing
- * written, and a store CannotRead: never empty. Records hold keys and passwords (stored_record.h); no message or log line
- * made here has a value in it, but for the name of an imported file.
+ * written, but for Library::remove_files(), which says what is left; and a store CannotRead: never empty. Records hold
+ * keys and passwords (stored_record.h); no message or log line made here has a value in it, but for the name of an
+ * imported file.
  *
  * C++ only.
  */
@@ -143,8 +144,9 @@ struct FileUser {
 
 /** What became of Library::remove_files(). */
 struct Removed {
-    /** Ok: all of them are gone. Busy, FileChanged, InUse, OtherLibrary, CannotRead, ReadOnly, NotShared: nothing was
-        changed. */
+    /** Ok: all of them are gone, but for a record that could not be removed after its file: one that nobody understands
+        is still listed then, and can be removed again. Busy, FileChanged, InUse, OtherLibrary, CannotRead, ReadOnly,
+        NotShared: nothing was changed. */
     Status status = Status::Failed;
     /** The library that was asked, for remove_files(). */
     std::string mark;

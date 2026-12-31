@@ -62,12 +62,11 @@ class Namings {
     };
 
     const NamedPlace& place(const std::string& path, bool expanded);
-    const List& list(const std::string& path, const NamedPlace& where, bool channel_map, bool resolved);
+    const List& list(const std::string& path, const NamedPlace& where, bool channel_map);
     void follow(const Naming& by, const std::string& path, bool channel_map, const Goes& goes, const Each& each);
 
     std::map<std::pair<std::string, bool>, NamedPlace> m_places;
-    /* By the path, whether that was expanded already, and whether it is a channel map. */
-    std::map<std::pair<std::pair<std::string, bool>, bool>, List> m_lists;
+    std::map<std::pair<std::string, bool>, List> m_lists;
 };
 
 } // namespace dsd_library

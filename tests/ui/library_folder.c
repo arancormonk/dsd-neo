@@ -54,7 +54,8 @@ static char g_absent[64];
 static void (*g_then)(void);
 static int g_holds;
 static uint64_t g_first_deadline;
-static uint64_t g_last_deadline;
+static int g_other_deadlines;
+static int g_deadlines;
 static const dsd_file_lock* g_alone; /* the lock between the programs, not shared */
 static uint64_t g_alone_since;
 static uint64_t g_held_ns;
@@ -129,12 +130,13 @@ library_folder_holds(void) {
 void
 library_folder_forget_waits(void) {
     g_first_deadline = 0U;
-    g_last_deadline = 0U;
+    g_other_deadlines = 0;
+    g_deadlines = 0;
 }
 
 int
 library_folder_waited_once(void) {
-    return g_first_deadline != 0U && g_first_deadline == g_last_deadline;
+    return g_deadlines > 1 && g_other_deadlines == 0;
 }
 
 dsd_file_lock_status
@@ -142,7 +144,8 @@ test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock
     g_waits += deadline_ns != 0U ? 1 : 0;
     if (deadline_ns != 0U && ends_in(path, "library.lock")) {
         g_first_deadline = g_first_deadline != 0U ? g_first_deadline : deadline_ns;
-        g_last_deadline = deadline_ns;
+        g_other_deadlines += deadline_ns != g_first_deadline ? 1 : 0;
+        g_deadlines++;
     }
     if (g_broken_locks != 0) {
         *out = NULL;

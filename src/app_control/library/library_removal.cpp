@@ -7,8 +7,9 @@
  * Imports that go, with their records and bundles: those the user picked, and the records that are left of others.
  *
  * Who names them is worked out on the rows before the lock is asked for, as every change is (library_commit.h), and so
- * is whose a bundle is and what is in it. With the lock each import is looked at again, and each list that was read;
- * then the stores are put in place, and then the files go in one change of <dsd-neo/app_control/import_change.h>.
+ * is whose a bundle is and what is in it; the shared lock is held for that. With the lock each import is looked at
+ * again, and each list that was read; then the stores are put in place, and then the files go in one change of
+ * <dsd-neo/app_control/import_change.h>.
  *
  * That another record has a bundle is seen before the lock alone. No program makes a second record for one
  * (dsd_app_import_put_record()): a copy made by hand has it, and a hand asks for no lock.
@@ -180,11 +181,11 @@ is_goner(const dsd_app_import_entry& entry, const Goner& goner) {
    no bundle may have any. */
 bool
 may_have_bundle(const dsd_app_import_entry& entry, const Goner& goner) {
-    if (dsd_strcasecmp(goner.bundle.c_str(), entry.record.bundle) == 0) {
-        return true;
+    if (entry.seen.bundle.kind != 0) {
+        return dsd_file_object_same(&entry.seen.bundle, &goner.entry.seen.bundle) != 0;
     }
-    return entry.seen.bundle.kind != 0 ? dsd_file_object_same(&entry.seen.bundle, &goner.entry.seen.bundle) != 0
-                                       : entry.state == DSD_APP_IMPORT_UNREADABLE && entry.record.rr.kind[0] == '\0';
+    return dsd_strcasecmp(goner.bundle.c_str(), entry.record.bundle) == 0
+           || (entry.state == DSD_APP_IMPORT_UNREADABLE && entry.record.rr.kind[0] == '\0');
 }
 
 /* Whether @p goner has a bundle that is there, and no other record of @p all has it, not even one that goes as well. */
@@ -565,6 +566,24 @@ look_at_picked(Removal* removal) {
     return told ? Status::Ok : Status::CannotRead;
 }
 
+/* What goes and who names it. Not while another program is in the middle of a change, which it can take back: a list
+   that is read then could look afterwards as if it had never been another one. */
+Status
+look_at_all(const Loaded& now, Removal* removal) {
+    dsd_file_lock* taken = nullptr;
+    const dsd_managed_status locked = dsd_managed_lock(1, removal->deadline_ns, &taken);
+    const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
+    if (locked != DSD_MANAGED_OK) {
+        return locked == DSD_MANAGED_BUSY ? Status::Busy : Status::CannotRead;
+    }
+    const Status looked = look_at_picked(removal);
+    if (looked == Status::Ok) {
+        removal->out.users = find_users(now, removal);
+        removal->asked = true;
+    }
+    return looked;
+}
+
 Change
 picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     removal->goners.clear();
@@ -575,13 +594,11 @@ picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     if (!all_whole(now)) {
         return only(Status::CannotRead); /* who knows what it names */
     }
-    const Status looked = look_at_picked(removal.get());
+    const Status looked = look_at_all(now, removal.get());
     if (looked != Status::Ok) {
         return only(looked);
     }
-    std::vector<FileUser>& users = removal->out.users;
-    users = find_users(now, removal.get());
-    removal->asked = true;
+    const std::vector<FileUser>& users = removal->out.users;
     const std::vector<FileUser>& may_lose = removal->may_lose;
     const bool agreed = std::all_of(users.begin(), users.end(), [&may_lose](const FileUser& user) {
         return user.can_let_go && std::any_of(may_lose.begin(), may_lose.end(), [&user](const FileUser& known) {
@@ -717,7 +734,7 @@ say_what_is_left(const std::vector<dsd_app_import_entry>& picked, const Removed&
     }
     const auto is_gone = [&now](const FileUser& user) {
         return std::none_of(now.users.begin(), now.users.end(), [&user](const FileUser& u) {
-            return u.store == user.store && u.uid == user.uid && u.key == user.key;
+            return u.store == user.store && u.uid == user.uid && u.key == user.key && u.file == user.file;
         });
     };
     out->let_go = out->let_go && std::any_of(out->users.begin(), out->users.end(), is_gone);
@@ -731,6 +748,7 @@ ask_users(Loaded* loaded, const std::vector<dsd_app_import_entry>& files, std::u
     const std::shared_ptr<Removal> removal = std::make_shared<Removal>();
     removal->picked = files;
     removal->only_asked = true;
+    removal->deadline_ns = deadline_ns;
     const Saved asked =
         commit(loaded, deadline_ns, nullptr, [&removal](const Loaded& now) { return picked_removed(now, removal); });
     Removed out = std::move(removal->out);
