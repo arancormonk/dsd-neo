@@ -1442,7 +1442,7 @@ ImportedFilesModel::importGeneratedFile(const QString& sourcePath, const QString
 QVariantMap
 ImportedFilesModel::importGeneratedFiles(const QVariantList& files) {
     if (m_shared) {
-        return radioReferenceRefusal();
+        return failure(QStringLiteral("local"));
     }
     QSet<QString> taken = takenPaths();
     QList<Row> published;
@@ -1549,7 +1549,7 @@ ImportedFilesModel::discardPublished(const QList<Row>& rows) const {
 QVariantMap
 ImportedFilesModel::refreshGeneratedFile(int row, const QString& sourcePath) {
     if (m_shared) {
-        return radioReferenceRefusal();
+        return failure(QStringLiteral("local"));
     }
     if (row < 0 || row >= m_rows.size()) {
         return failure(QStringLiteral("path"));
@@ -1579,7 +1579,7 @@ ImportedFilesModel::refreshSnapshot(int row) const {
 QVariantMap
 ImportedFilesModel::refreshGeneratedFile(const QVariantMap& snapshot, const QString& sourcePath) {
     if (m_shared) {
-        return radioReferenceRefusal();
+        return failure(QStringLiteral("local"));
     }
     const int row = rowForPath(snapshot.value(QStringLiteral("path")).toString());
     if (row < 0) {

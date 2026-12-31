@@ -129,6 +129,9 @@ Item {
     // only for the system being edited. See applyRadioReference().
     property bool chanCsvGenerated: false
     property bool groupCsvGenerated: false
+    // The files that the edited system came with, as long as the form has them: whether an import generated one is asked
+    // when another import may put its own there.
+    property var openedCsv: ({})
     // Issue #903: the system remembers the talkgroups it hears (on for a new one).
     property bool rememberTalkgroups: true
     property string keyCsvPath: ""
@@ -247,10 +250,14 @@ Item {
         importedSites = [];
         chanCsvGenerated = false;
         groupCsvGenerated = false;
+        openedCsv = {};
     }
 
-    // Whether a library file is one a RadioReference import generated.
+    // Whether a library file is one a RadioReference import generated. Of a shared one its record says so, also before
+    // the files were listed.
     function generatedByRadioReference(path) {
+        if (importedFiles.shared)
+            return path.length > 0 && importedFiles.pickNow(path).origin === "radioreference";
         var row = path.length > 0 ? importedFiles.rowForPath(path) : -1;
         return row >= 0 && importedFiles.get(row).origin === "radioreference";
     }
@@ -570,8 +577,7 @@ Item {
         chanCsvPath = sys.chanCsvPath;
         groupCsvPath = sys.groupCsvPath;
         pickedFiles = {};
-        chanCsvGenerated = generatedByRadioReference(chanCsvPath);
-        groupCsvGenerated = generatedByRadioReference(groupCsvPath);
+        openedCsv = {chan: chanCsvPath, group: groupCsvPath};
         // An older saved system has no answer: it remembers.
         rememberTalkgroups = sys.rememberTalkgroups !== false;
         keyCsvPath = sys.keyCsvPath;
@@ -851,9 +857,23 @@ Item {
         wizard.saved(first);
     }
 
+    // The files of a per-site batch but the first site's, which are in pickedFiles as long as the form has them: still
+    // what the import put in.
+    function otherSitesFilesArePicked() {
+        return importedSites.slice(1).every(function (site) {
+            var files = Util.withPick({}, "chan", {path: site.chanCsvPath, mark: site.chanCsvMark});
+            return importedFiles.arePicked(Util.withPick(files, "group", {path: site.groupCsvPath, mark: site.groupCsvMark}));
+        });
+    }
+
     function commit() {
         if (!sourceKnown || !hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
+        // The form has no picker for the files of the later sites.
+        if (!otherSitesFilesArePicked()) {
+            showSaveProblem(qsTr("The files of these sites changed meanwhile. Import the sites from RadioReference again."));
+            return;
+        }
         if (!importedFiles.arePicked(pickedFiles)) {
             showSaveProblem(importedFiles.changedText);
             return;
@@ -958,6 +978,7 @@ Item {
     // Assign an imported/picked library path to the field the picker serves.
     function assignCsvPath(target, path, hex) {
         pickedFiles = Util.withPick(pickedFiles, target, null);
+        openedCsv = Object.assign({}, openedCsv, {[target]: ""});
         csvNotice = "";
         csvNoticeIsProblem = false;
         bumpCsvGeneration(target);
@@ -975,6 +996,11 @@ Item {
         } else if (target === "src") {
             srcCsvPath = path;
         }
+    }
+
+    // Whether @a path is the file that the edited system came with for @a target, and an import generated it.
+    function openedIsGenerated(target, path) {
+        return path.length > 0 && openedCsv[target] === path && generatedByRadioReference(path);
     }
 
     /**
@@ -1012,16 +1038,18 @@ Item {
 
         var keepPicked = editRow >= 0;
         var chan = result.chanCsvPath || "";
-        if (chan.length > 0 || chanCsvGenerated || !keepPicked) {
+        if (chan.length > 0 || chanCsvGenerated || !keepPicked || openedIsGenerated("chan", chanCsvPath)) {
             bumpCsvGeneration("chan");
             chanCsvPath = chan;
             chanCsvGenerated = chan.length > 0;
+            pickedFiles = Util.withPick(pickedFiles, "chan", {path: chan, mark: result.chanCsvMark});
         }
         var group = result.groupCsvPath || "";
-        if (group.length > 0 || groupCsvGenerated || !keepPicked) {
+        if (group.length > 0 || groupCsvGenerated || !keepPicked || openedIsGenerated("group", groupCsvPath)) {
             bumpCsvGeneration("group");
             groupCsvPath = group;
             groupCsvGenerated = group.length > 0;
+            pickedFiles = Util.withPick(pickedFiles, "group", {path: group, mark: result.groupCsvMark});
         }
         if (result.freqMhz && result.freqMhz.length > 0)
             freqField.text = result.freqMhz;

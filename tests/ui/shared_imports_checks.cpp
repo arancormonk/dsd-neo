@@ -22,6 +22,7 @@
 #include <QJsonValue>
 #include <QLatin1String>
 #include <QObject>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -29,6 +30,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -36,6 +38,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <memory>
 #include <stdio.h>
 #include <utility>
@@ -148,7 +151,9 @@ bool
 other_does(Other* self, const std::vector<std::string>& words) {
     const std::string& verb = words[0];
     if (verb == "hold") {
-        return dsd_file_lock_take((self->temp + "/config/library.lock").c_str(), 0, 0U, &self->lock)
+        // The window can be reading at this moment.
+        const std::uint64_t until = dsd_realtime_mono_ns() + 60ULL * 1000000000ULL;
+        return dsd_file_lock_take((self->temp + "/config/library.lock").c_str(), 0, until, &self->lock)
                == DSD_FILE_LOCK_OK;
     }
     if (verb == "let") {
@@ -596,14 +601,21 @@ run_tests(int argc, char** argv) {
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
     QCoreApplication::setApplicationName(QStringLiteral("shared-imports-%1").arg(QCoreApplication::applicationPid()));
     dsd_test_qt_isolate_paths();
+    // AppPrefs has a scope of its own, which the paths alone do not move.
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp_path(QStringLiteral("settings")));
     make_own_files();
     const QMap<QString, QByteArray> own = data_texts();
+    // It has the lock while it begins, which can take longer than the window waits for it.
+    expect("the other program has begun", other({"let"}));
     expect("the files are shared",
            dsd_managed_share(temp_path(QStringLiteral("config")).toUtf8().constData(), "desktop window")
                == DSD_MANAGED_SHARED);
     check_list();
     check_changes();
     check_actions();
+#ifdef USE_EXPAT // or nobody can read the recorded answers
+    check_radioreference();
+#endif
     expect("the window's own index, its journal and their files are as they were",
            own.size() > 3 && data_texts() == own);
     ask({"end"});

@@ -142,6 +142,12 @@ rr_refresh_group(const dsd_rr_refresh_system* system, dsd_rr_refresh_result* res
     return rr_refresh_generated(rc, result->text, DSD_RR_REFRESH_NO_USABLE_ID);
 }
 
+/* Whether @p record is of a talkgroup list for more than one site that is called by none of them: it stays that. */
+static int
+rr_refresh_is_for_all_sites(const dsd_rr_provenance* record) {
+    return !rr_refresh_is_chan(record) && record->site_label[0] == '\0' && strchr(record->site_ids, ',') != NULL;
+}
+
 /* Bring the record of a file that has a new text up to date. The sites stay as they were recorded: one missing from
    this fetch could never come back otherwise. How the system is started stays too: the user may have chosen it. */
 static void
@@ -152,7 +158,7 @@ rr_refresh_new_record(const dsd_rr_refresh_system* system, const rr_refresh_site
     if (system->info->name[0] != '\0') {
         rr_copy_field(record->system_name, sizeof(record->system_name), system->info->name);
     }
-    if (sites->found_count > 0U && sites->shared == 0U) {
+    if (sites->found_count > 0U && sites->shared == 0U && !rr_refresh_is_for_all_sites(record)) {
         rr_site_label(&sites->found[0], sites->found_count, dsd_rr_protocol_is_conventional(system->info->protocol),
                       record->site_label, sizeof(record->site_label));
     }

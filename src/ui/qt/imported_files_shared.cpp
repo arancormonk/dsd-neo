@@ -274,6 +274,19 @@ ImportedFilesModel::markOf(const QString& path) const {
     return row >= 0 ? m_rows.at(row).seen->mark : QString();
 }
 
+QVariantMap
+ImportedFilesModel::pickNow(const QString& path) const {
+    const SharedImportRef now = m_shared ? shared_import_at(path) : SharedImportRef();
+    if (!now) {
+        return {};
+    }
+    const Row row = rowFromShared(now);
+    return {{QStringLiteral("path"), now->path},
+            {QStringLiteral("mark"), now->mark},
+            {QStringLiteral("type"), row.type},
+            {QStringLiteral("origin"), row.origin}};
+}
+
 QString
 ImportedFilesModel::listNote() const {
     return m_listed || !m_readError.isEmpty() ? m_readError : tr("Reading the imported files…");
@@ -415,20 +428,74 @@ ImportedFilesModel::commitShared(qint64 id, const QVariantMap& staged, bool canc
     what.there = target.seen;
     what.reserved = QStringList(taken.cbegin(), taken.cend());
     what.turn = std::make_shared<ImportTurn>();
+    putShared(id, what);
+}
+
+void
+ImportedFilesModel::putShared(qint64 id, const SharedPut& what) {
     m_committing.insert(id, what.turn);
-    m_shared->put(what, [this, id](const QVariantMap& put, const SharedListing& now) {
-        const bool before = importing();
-        QVariantMap result = put;
-        const bool may_be_there = result.take(QStringLiteral("mayBeNew")).toBool();
-        // Through for whoever hears of the list, so that a cancel from there finds nothing to answer.
-        m_committing.remove(id);
-        const bool answered = !m_inFlight.remove(id); // at its cancel
-        takeListingAfter(may_be_there, now);
-        if (!answered) {
-            Q_EMIT importFinished(static_cast<int>(id), result);
-        }
-        updateImporting(before);
-    });
+    m_shared->put(what, [this, id](const QVariantMap& put, const SharedListing& now) { finishShared(id, put, now); });
+}
+
+void
+ImportedFilesModel::finishShared(qint64 id, const QVariantMap& put, const SharedListing& now) {
+    const bool before = importing();
+    QVariantMap result = put;
+    const bool may_be_there = result.take(QStringLiteral("mayBeNew")).toBool();
+    // Through for whoever hears of the list, so that a cancel from there finds nothing to answer.
+    m_committing.remove(id);
+    const bool answered = !m_inFlight.remove(id); // at its cancel
+    takeListingAfter(may_be_there, now);
+    if (!answered) {
+        Q_EMIT importFinished(static_cast<int>(id), result);
+    }
+    updateImporting(before);
+}
+
+int
+ImportedFilesModel::beginOnWorker(const QString& name, const QString& type) {
+    const bool before = importing();
+    const auto id = static_cast<int>(ImportService::newRequestId());
+    m_inFlight.insert(id, InFlight{name, type});
+    updateImporting(before);
+    return id;
+}
+
+int
+ImportedFilesModel::beginPairs(const QList<SharedPair>& pairs) {
+    if (!m_shared) {
+        return answerLater(refusal(QStringLiteral("local"), QString()));
+    }
+    const QSet<QString> taken = takenPaths();
+    const int id = beginOnWorker(QString(), QString());
+    const auto turn = std::make_shared<ImportTurn>();
+    m_committing.insert(id, turn);
+    m_shared->putPairs(pairs, QStringList(taken.cbegin(), taken.cend()), turn,
+                       [this, id](const QVariantMap& put, const SharedListing& now) { finishShared(id, put, now); });
+    return id;
+}
+
+int
+ImportedFilesModel::beginRenewal(const std::shared_ptr<const SharedImport>& there, const QByteArray& text,
+                                 const dsd_import_record& record) {
+    if (!m_shared || !there) {
+        return answerLater(refusal(QStringLiteral("local"), QString()));
+    }
+    SharedPut what;
+    what.type = there->type;
+    what.name = there->name;
+    what.text = text;
+    what.there = there;
+    what.renewed = std::make_shared<dsd_import_record>(record);
+    what.turn = std::make_shared<ImportTurn>();
+    const int id = beginOnWorker(what.name, what.type);
+    putShared(id, what);
+    return id;
+}
+
+SharedImportRef
+ImportedFilesModel::seenAt(int row) const {
+    return row >= 0 && row < m_rows.size() ? m_rows.at(row).seen : nullptr;
 }
 
 void
@@ -523,11 +590,6 @@ ImportedFilesModel::cleanUpShared() {
     if (m_shared) {
         m_shared->cleanUp([this](bool changed) { readAfter(changed); });
     }
-}
-
-QVariantMap
-ImportedFilesModel::radioReferenceRefusal() {
-    return refusal(QStringLiteral("shared"), tr("Importing from RadioReference does not work with shared files yet."));
 }
 
 } // namespace dsd_qt

@@ -19,6 +19,7 @@
 #include <QSet>
 #include <QThreadPool>
 #include <QVariant>
+#include <QVariantList>
 #include <Qt>
 #include <QtGlobal>
 #include <algorithm>
@@ -328,31 +329,38 @@ numbers_at_end(QString stem) {
     return count;
 }
 
-/* The name of @p wanted as it goes into the record of a file called @p leaf: with the number that one got, so that two
-   files of one name are told apart. A number that was asked for is none, unless it was cut off. */
+/* The name @p before and @p ending as it goes into the record of a file whose name is @p stem and an ending: with the
+   number that one got, so that two files of one name are told apart. A number that was asked for is none, unless it was
+   cut off. */
+QString
+numbered_name(const QString& before, const QString& ending, const QString& stem) {
+    const int asked = (before + ending).toUtf8().size() > DSD_APP_IMPORT_NAME_MAX ? 0 : numbers_at_end(before);
+    return before + (numbers_at_end(stem) > asked ? stem.mid(stem.lastIndexOf(QStringLiteral(" ("))) : QString())
+           + ending;
+}
+
+/* numbered_name() of @p wanted for a file called @p leaf. */
 QString
 shown_name(const QString& wanted, const QString& leaf) {
     const qsizetype dot = leaf.lastIndexOf(QLatin1Char('.'));
-    const QString stem = dot > 0 ? leaf.left(dot) : leaf;
     const qsizetype end = wanted.lastIndexOf(QLatin1Char('.'));
     const QString before = end > 0 ? wanted.left(end) : wanted;
-    const int asked = wanted.toUtf8().size() > DSD_APP_IMPORT_NAME_MAX ? 0 : numbers_at_end(before);
-    return numbers_at_end(stem) > asked
-               ? before + stem.mid(stem.lastIndexOf(QStringLiteral(" ("))) + wanted.mid(before.size())
-               : wanted;
+    return numbered_name(before, wanted.mid(before.size()), dot > 0 ? leaf.left(dot) : leaf);
 }
 
 dsd_import_record
 record_of(const SharedPut& what, const QString& name) {
-    dsd_import_record record = {};
-    DSD_SNPRINTF(record.rr.kind, sizeof record.rr.kind, "%s", import_kind_of(what.type));
-    /* The window's index takes a file without an answer for this one. */
-    record.policy = DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
-    record.rr.partial_enc_as_de = 1;
+    dsd_import_record record = what.renewed ? *what.renewed : dsd_import_record{};
+    if (!what.renewed) {
+        DSD_SNPRINTF(record.rr.kind, sizeof record.rr.kind, "%s", import_kind_of(what.type));
+        /* The window's index takes a file without an answer for this one. */
+        record.policy = DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
+        record.rr.partial_enc_as_de = 1;
+        dsd_import_record_set_name(&record, name.toUtf8().constData());
+    }
     record.counted = 1;
     record.usable = what.accepted;
     record.malformed = what.skipped;
-    dsd_import_record_set_name(&record, name.toUtf8().constData());
     return record;
 }
 
@@ -362,8 +370,21 @@ is_record_alone(const dsd_app_import_left& left, const QByteArray& path) {
     return left.count == 1 && path + ".rr" == left.path;
 }
 
-/* What is said of a change that put @p what in at @p path, called @p name, and ended with @p outcome. What could not be
- * put back comes first, whatever ended it; of a new import a record alone is nothing, the next one goes over it. */
+/* What is said of a change that ended with @p outcome and left nothing behind. */
+QVariantMap
+answer_of(dsd_app_import_outcome outcome) {
+    switch (outcome) {
+        case DSD_APP_IMPORT_CHANGE_DONE: return {{QStringLiteral("ok"), true}};
+        case DSD_APP_IMPORT_CHANGE_NOT_NOW: return not_now();
+        case DSD_APP_IMPORT_CHANGE_CHANGED: return refused(QStringLiteral("changed"), SharedImports::changedText());
+        case DSD_APP_IMPORT_CHANGE_TAKEN: return refused(QStringLiteral("taken"));
+        default: break;
+    }
+    return refused(QStringLiteral("local"));
+}
+
+/* The same of a change that put @p what in at @p path, called @p name. What could not be put back comes first, whatever
+ * ended it; of a new import a record alone is nothing, the next one goes over it. */
 QVariantMap
 answer_of(dsd_app_import_outcome outcome, const dsd_app_import_left& left, const SharedPut& what,
           const QByteArray& path, const QString& name) {
@@ -380,14 +401,7 @@ answer_of(dsd_app_import_outcome outcome, const dsd_app_import_left& left, const
                                .arg(name)
                            + kept_text(left));
     }
-    switch (outcome) {
-        case DSD_APP_IMPORT_CHANGE_DONE: return {{QStringLiteral("ok"), true}};
-        case DSD_APP_IMPORT_CHANGE_NOT_NOW: return not_now();
-        case DSD_APP_IMPORT_CHANGE_CHANGED: return refused(QStringLiteral("changed"), SharedImports::changedText());
-        case DSD_APP_IMPORT_CHANGE_TAKEN: return refused(QStringLiteral("taken"));
-        default: break;
-    }
-    return refused(QStringLiteral("local"));
+    return answer_of(outcome);
 }
 
 /* Commits @p change. A target list goes in only while no session uses it, this program's own included, which is asked
@@ -544,6 +558,20 @@ end_site(Library* library, const Row& system) {
     return saved == Status::Ok || saved == Status::Deleted;
 }
 
+/* What every answer about @p what has. */
+QVariantMap
+told_of(const SharedPut& what, QVariantMap result) {
+    if (result.value(QStringLiteral("ok")).toBool()) {
+        result.insert(QStringLiteral("error"), what.accepted == 0 ? QStringLiteral("empty") : QString());
+        result.insert(QStringLiteral("accepted"), what.accepted);
+        result.insert(QStringLiteral("skipped"), what.skipped);
+    } else if (!result.contains(QStringLiteral("name"))) {
+        result.insert(QStringLiteral("name"), what.name);
+    }
+    result.insert(QStringLiteral("type"), what.type);
+    return result;
+}
+
 QVariantMap
 put_import(Library* library, const SharedPut& what) {
     if (what.turn->cancelled()) {
@@ -565,15 +593,227 @@ put_import(Library* library, const SharedPut& what) {
         result.insert(QStringLiteral("detail"), result.value(QStringLiteral("detail")).toString() + QLatin1Char(' ')
                                                     + ImportedFilesModel::sitesKeptText());
     }
-    if (result.value(QStringLiteral("ok")).toBool()) {
-        result.insert(QStringLiteral("error"), what.accepted == 0 ? QStringLiteral("empty") : QString());
-        result.insert(QStringLiteral("accepted"), what.accepted);
-        result.insert(QStringLiteral("skipped"), what.skipped);
-    } else if (!result.contains(QStringLiteral("name"))) {
-        result.insert(QStringLiteral("name"), what.name);
+    return told_of(what, result);
+}
+
+/* ---- What was made of RadioReference ---- */
+
+/* A folder of the programs' own in which a text is read as a session would read its file; goes with this. */
+class TextCheck {
+  public:
+    TextCheck() {
+        if (dsd_managed_take_slot(dsd_realtime_mono_ns() + kSlotWaitNs) == 0
+            || dsd_managed_staging_dir(m_folder, sizeof m_folder) != 0) {
+            m_folder[0] = '\0';
+        }
     }
-    result.insert(QStringLiteral("type"), what.type);
+
+    ~TextCheck() {
+        if (ready() && dsd_remove_tree(m_folder) != 0) {
+            LOG_WARN("Imports: %s could not be removed\n", m_folder);
+        }
+    }
+
+    TextCheck(const TextCheck&) = delete;
+    TextCheck& operator=(const TextCheck&) = delete;
+
+    [[nodiscard]] bool
+    ready() const {
+        return m_folder[0] != '\0';
+    }
+
+    /* Counts the rows of @p text as those of a file of @p type. False when it can be none. */
+    bool
+    count(const QByteArray& text, const QString& type, int* accepted, int* skipped) const {
+        const QByteArray path = QByteArray(m_folder) + "/text.csv";
+        FILE* const file = dsd_fopen_private(path.constData(), "wb");
+        const auto size = static_cast<size_t>(text.size());
+        const bool written = file != nullptr && fwrite(text.constData(), 1U, size, file) == size;
+        return file != nullptr && fclose(file) == 0 && written
+               && ImportedFilesModel::validate(QString::fromUtf8(path), type, accepted, skipped);
+    }
+
+  private:
+    char m_folder[DSD_APP_IMPORT_PATH_MAX] = {};
+};
+
+/* SharedImports::put() of a refresh: the text over what the user saw, whose record says the rest. */
+QVariantMap
+renew_import(const SharedPut& made) {
+    SharedPut what = made;
+    const TextCheck check;
+    if (!check.ready()) {
+        return told_of(what, not_now());
+    }
+    if (!check.count(what.text, what.type, &what.accepted, &what.skipped) || what.accepted == 0) {
+        return told_of(what, refused(QStringLiteral("unusable")));
+    }
+    return told_of(what, put_at(what, QByteArray(what.there->entry.path)));
+}
+
+/* One file of a pair, and where it goes. */
+struct MadeFile {
+    const QByteArray* text = nullptr;
+    dsd_import_record record = {};
+    /* What its name is after the pair's. */
+    const char* ending = "";
+    size_t pair = 0;
+    QByteArray path;
+};
+
+/* The files of @p pairs with their rows counted. False when one of them can be none of its type. */
+bool
+count_made(const QList<SharedPair>& pairs, const TextCheck& check, std::vector<MadeFile>* files) {
+    for (qsizetype i = 0; i < pairs.size(); i++) {
+        const SharedPair& pair = pairs.at(i);
+        const MadeFile halves[] = {
+            {&pair.group, pair.groupRecord, " group.csv", static_cast<size_t>(i), QByteArray()},
+            {&pair.chan, pair.chanRecord, " chan.csv", static_cast<size_t>(i), QByteArray()},
+        };
+        for (const MadeFile& half : halves) {
+            if (half.text->isEmpty()) {
+                continue;
+            }
+            MadeFile file = half;
+            if (!check.count(*file.text, import_type_of(file.record.rr.kind), &file.record.usable,
+                             &file.record.malformed)) {
+                return false;
+            }
+            file.record.counted = 1;
+            files->push_back(file);
+        }
+    }
+    return true;
+}
+
+/* Gives each of @p files a free path, and its record the name it is shown by. Empty, or why there is none. */
+QVariantMap
+name_made(Library* library, const QList<SharedPair>& pairs, const QStringList& reserved, std::vector<MadeFile>* files) {
+    dsd_app_import_names* read = nullptr;
+    if (dsd_app_import_names_read(&read) != DSD_APP_IMPORTS_READ) {
+        return refused(QStringLiteral("busy"), SharedImports::readError());
+    }
+    const Names names(read, dsd_app_import_names_free);
+    QVariantMap trouble = add_taken(library, reserved, names.get());
+    if (!trouble.isEmpty()) {
+        return trouble;
+    }
+    std::vector<std::pair<QByteArray, QByteArray>> paths;
+    for (const SharedPair& pair : pairs) {
+        char group[DSD_APP_IMPORT_PATH_MAX];
+        char chan[DSD_APP_IMPORT_PATH_MAX];
+        if (dsd_app_import_names_pair(names.get(), pair.stem.toUtf8().constData(), group, chan) != 0) {
+            return refused(QStringLiteral("local"));
+        }
+        paths.emplace_back(group, chan);
+    }
+    for (MadeFile& file : *files) {
+        const bool is_chan = qstrcmp(file.record.rr.kind, "chan") == 0;
+        file.path = is_chan ? paths[file.pair].second : paths[file.pair].first;
+        const QString leaf = QFileInfo(QDir::fromNativeSeparators(QString::fromUtf8(file.path))).fileName();
+        const QString name = numbered_name(pairs.at(static_cast<qsizetype>(file.pair)).stem,
+                                           QString::fromLatin1(file.ending), leaf.chopped(qstrlen(file.ending)));
+        dsd_import_record_set_name(&file.record, name.toUtf8().constData());
+    }
+    return {};
+}
+
+/* What went in with @p change. */
+QVariantList
+made_files(const dsd_app_import_change* change, const std::vector<MadeFile>& files) {
+    QVariantList out;
+    for (const MadeFile& file : files) {
+        dsd_app_import_seen seen = {};
+        (void)dsd_app_import_installed(change, file.path.constData(),
+                                       &seen); // it is in: a mark of nothing fits no file
+        out.append(QVariantMap{{QStringLiteral("path"), QDir::fromNativeSeparators(QString::fromUtf8(file.path))},
+                               {QStringLiteral("mark"), shared_import_mark(seen)}});
+    }
+    return out;
+}
+
+/* What is said of an import of which something may be there: @p left names one place, which can be a record's, and the
+ * folder that has the rest. Nothing was there before. */
+QVariantMap
+unsure_import(const dsd_app_import_left& left) {
+    QString text = SharedImports::tr(
+        "Some files of this import may be there. Look at them in Imported files before you use them.");
+    if (left.kept[0] != '\0') {
+        text += QLatin1Char(' ')
+                + SharedImports::tr("There can be more of it in %1.")
+                      .arg(QDir::toNativeSeparators(QString::fromUtf8(left.kept)));
+    }
+    return refused(QStringLiteral("untold"), text);
+}
+
+/* One change with all of @p files at their paths. */
+QVariantMap
+put_made_once(const std::vector<MadeFile>& files, ImportTurn* turn) {
+    const Change change(dsd_app_import_change_new(), dsd_app_import_change_free);
+    if (!change) {
+        return not_now();
+    }
+    dsd_app_import_outcome outcome = DSD_APP_IMPORT_CHANGE_DONE;
+    for (auto file = files.begin(); file != files.end() && outcome == DSD_APP_IMPORT_CHANGE_DONE; ++file) {
+        dsd_app_import_entry gone = {};
+        const dsd_app_import_wanted wanted = {file->text->constData(), static_cast<size_t>(file->text->size()),
+                                              &file->record, nullptr};
+        outcome =
+            dsd_app_import_put_record(change.get(), file->path.constData(), left_record(file->path, &gone), &wanted);
+    }
+    dsd_app_import_left left = {};
+    if (outcome == DSD_APP_IMPORT_CHANGE_DONE) {
+        if (!turn->begin()) {
+            return refused(QStringLiteral("cancelled"));
+        }
+        outcome = dsd_app_import_commit(change.get(), &left);
+    }
+    // One record alone is nothing: the next import goes over it.
+    const bool unsure = left.count > 0 && std::none_of(files.begin(), files.end(), [&left](const MadeFile& file) {
+                            return is_record_alone(left, file.path);
+                        });
+    QVariantMap result = unsure ? unsure_import(left) : answer_of(outcome);
+    if (outcome == DSD_APP_IMPORT_CHANGE_DONE) {
+        result.insert(QStringLiteral("files"), made_files(change.get(), files));
+    }
+    result.insert(QStringLiteral("mayBeNew"), outcome == DSD_APP_IMPORT_CHANGE_DONE || unsure);
     return result;
+}
+
+/* SharedImports::putPairs(). */
+QVariantMap
+put_pairs(Library* library, const QList<SharedPair>& pairs, const QStringList& reserved, ImportTurn* turn) {
+    if (turn->cancelled()) {
+        return refused(QStringLiteral("cancelled"));
+    }
+    std::vector<MadeFile> files;
+    {
+        const TextCheck check;
+        if (!check.ready()) {
+            return not_now();
+        }
+        if (!count_made(pairs, check, &files)) {
+            return refused(QStringLiteral("format"));
+        }
+    }
+    if (files.empty()) { // a system that has none is imported all the same
+        return turn->begin() ? QVariantMap{{QStringLiteral("ok"), true}, {QStringLiteral("files"), QVariantList()}}
+                             : refused(QStringLiteral("cancelled"));
+    }
+    QVariantMap result;
+    for (int tries = 0; tries < kNameTries; tries++) {
+        QVariantMap trouble = name_made(library, pairs, reserved, &files);
+        if (!trouble.isEmpty()) {
+            return trouble;
+        }
+        result = put_made_once(files, turn);
+        const QString error = result.value(QStringLiteral("error")).toString();
+        // Something came to a place, or a record that was left there is another one by now.
+        if (error != QLatin1String("taken") && error != QLatin1String("changed")) {
+            return result;
+        }
+    }
+    return refused(QStringLiteral("local"));
 }
 
 /* ---- An import that goes ---- */
@@ -1035,11 +1275,12 @@ SharedImports::read(bool always, Listed done) {
         std::move(done));
 }
 
+template <class Work>
 void
-SharedImports::put(const SharedPut& what, Changed done) {
+SharedImports::change(Work work, Changed done) {
     run(
-        [what](Worker* worker) {
-            const QVariantMap result = put_import(&worker->library, what);
+        [work = std::move(work)](Worker* worker) {
+            const QVariantMap result = work(&worker->library);
             return std::make_pair(result, read_list(true, &worker->folders, &worker->read_once, &worker->counts));
         },
         [done = std::move(done)](const std::pair<QVariantMap, SharedListing>& answer) {
@@ -1048,15 +1289,25 @@ SharedImports::put(const SharedPut& what, Changed done) {
 }
 
 void
+SharedImports::put(const SharedPut& what, Changed done) {
+    change([what](Library* library) { return what.renewed ? renew_import(what) : put_import(library, what); },
+           std::move(done));
+}
+
+void
+SharedImports::putPairs(const QList<SharedPair>& pairs, const QStringList& reserved,
+                        const std::shared_ptr<ImportTurn>& turn, Changed done) {
+    change([pairs, reserved, turn](Library* library) { return put_pairs(library, pairs, reserved, turn.get()); },
+           std::move(done));
+}
+
+void
 SharedImports::describe(const QString& path, Changed done) {
-    run(
-        [path](Worker* worker) {
-            const QVariantMap result{{QStringLiteral("ok"), describe_list(path)}, {QStringLiteral("path"), path}};
-            return std::make_pair(result, read_list(true, &worker->folders, &worker->read_once, &worker->counts));
+    change(
+        [path](Library* /*library*/) {
+            return QVariantMap{{QStringLiteral("ok"), describe_list(path)}, {QStringLiteral("path"), path}};
         },
-        [done = std::move(done)](const std::pair<QVariantMap, SharedListing>& answer) {
-            done(answer.first, answer.second);
-        });
+        std::move(done));
 }
 
 void

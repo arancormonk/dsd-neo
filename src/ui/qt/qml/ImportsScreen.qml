@@ -223,7 +223,9 @@ Item {
                 // The model knows why — the site is gone, the credentials are
                 // missing, another request retired this one. resultNotice()'s
                 // generic "Could not read that file" would name the wrong cause.
-                screen.notice = radioReference.errorText.length > 0 ? radioReference.errorText : qsTr("That file could not be refreshed");
+                // What became of a shared file is in its own answer: another request can have been made since.
+                var why = importedFiles.shared && result.detail ? result.detail : radioReference.errorText;
+                screen.notice = why.length > 0 ? why : qsTr("That file could not be refreshed");
                 screen.noticeIsProblem = true;
                 return;
             }

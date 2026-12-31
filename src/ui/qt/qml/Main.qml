@@ -2894,7 +2894,8 @@ Window {
         for (var sibling of siblings) {
             var site = savedSystems.get(sibling);
             savedIds.push(site.rrSiteId);
-            if (reuse === null && (site.groupCsvPath || "").length > 0 && importedFiles.rowFileReadable(site.groupCsvPath))
+            if (reuse === null && (site.groupCsvPath || "").length > 0 && importedFiles.rowFileReadable(site.groupCsvPath)
+                && (!importedFiles.shared || importedFiles.pickNow(site.groupCsvPath).type === "group"))
                 reuse = site;
         }
         return {
@@ -2907,6 +2908,8 @@ Window {
             title: savedSystems.siteGroupTitle(siblings[0]),
             savedSiteIds: savedIds,
             reuseGroupPath: reuse ? reuse.groupCsvPath : "",
+            // Shared files: that list as it is now, which the save asks for again.
+            reuseGroupFile: reuse ? importedFiles.pickNow(reuse.groupCsvPath) : {},
             reuseName: reuse ? savedSystems.siteLabel(reuse.uid) : ""
         };
     }
@@ -2936,38 +2939,50 @@ Window {
         radioReferenceScreen.openForAddSites(target);
     }
 
-    // Save the sites an Add sites import made (#962), or take its files back.
-    function saveAddedSites(result) {
-        var target = radioReferenceScreen.addTarget;
-        // The card by its lead, else by its group: a lead removed meanwhile, or no longer in the group (an edit that
-        // ended its RadioReference link), leaves the card to its other sites.
-        // With nothing left in the group, the lead's own group if it is in one (the card moved to another receiver).
+    // The card that @a target is about as it is now, or null when it is gone: by its lead, else by its group: a lead
+    // removed meanwhile, or no longer in the group (an edit that ended its RadioReference link), leaves the card to its
+    // other sites.
+    function addSitesTargetNow(target) {
         var leadRow = savedSystems.rowForUid(target.leadUid);
         var row = leadRow >= 0 && savedSystems.siteGroupKey(leadRow) === target.groupKey ? leadRow : -1;
         for (var i = 0; row < 0 && i < savedSystems.count; i++) {
             if (savedSystems.siteGroupKey(i) === target.groupKey)
                 row = i;
         }
+        // With nothing left in the group, the lead's own group if it is in one (the card moved to another receiver).
         if (row < 0 && leadRow >= 0 && savedSystems.siteGroupKey(leadRow).length > 0)
             row = leadRow;
-        var current = row >= 0 ? mainRoot.addSitesTarget(row) : null;
+        return row >= 0 ? mainRoot.addSitesTarget(row) : null;
+    }
+
+    // Save the sites an Add sites import made (#962), or take its files back. Shared ones stay.
+    function saveAddedSites(result) {
+        var target = radioReferenceScreen.addTarget;
+        var current = mainRoot.addSitesTargetNow(target);
         var added = null;
         // The card as the sites were chosen against: its lead and the receiver the new sites copy from it, its group,
         // its saved sites (one removed meanwhile is offered again on review) and the talkgroup list the new sites use,
-        // still readable.
+        // still readable, and for shared files the very one.
         var unchanged = current !== null && current.leadUid === target.leadUid && current.leadReceiver === target.leadReceiver
             && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
-            && current.savedSiteIds.slice().sort().join(",") === target.savedSiteIds.slice().sort().join(",");
-        if (unchanged)
+            && current.savedSiteIds.slice().sort().join(",") === target.savedSiteIds.slice().sort().join(",")
+            && (target.reuseGroupPath.length === 0 || importedFiles.arePicked({reuse: target.reuseGroupFile || {}}));
+        // Shared files: what the import put in, not what somebody has put in its place since.
+        var installed = importedFiles.arePicked(Object.assign({}, result.files || []));
+        if (unchanged && installed)
             added = savedSystems.addSitesLike(target.leadUid, target.groupKey, target.leadReceiver, result.rows || []);
         if (added === null || added.ok !== true) {
-            var cleaned = radioReference.discardImport(result.adoptedPaths || []);
-            var message = added === null ? (current === null ? qsTr("That system is no longer saved, so no sites were added.") : qsTr("The system changed while you were choosing sites. Review them again.")) : added.message;
-            radioReferenceScreen.showAddFailure(cleaned ? message : message + " " + qsTr("Some imported files could not be removed; they are in Imports."));
-            if (current !== null)
-                radioReferenceScreen.retarget(current);
-            else
-                radioReferenceScreen.retarget(null);
+            var message = added !== null ? added.message : current === null ? qsTr("That system is no longer saved, so no sites were added.") : !unchanged ? qsTr("The system changed while you were choosing sites. Review them again.") : importedFiles.changedText;
+            if (importedFiles.shared) {
+                // The other program can have taken one of them by now: what went in stays.
+                if ((result.files || []).length > 0)
+                    message += " " + qsTr("You can find the imported files in Imported files.");
+            } else if (!radioReference.discardImport(result.adoptedPaths || [])) {
+                message += " " + qsTr("Some imported files could not be removed; they are in Imports.");
+            }
+            // First the card as it is now: what can be pressed after that follows from it.
+            radioReferenceScreen.retarget(mainRoot.addSitesTargetNow(target));
+            radioReferenceScreen.showAddFailure(message);
             return;
         }
         mainRoot.radioReferenceOpen = false;

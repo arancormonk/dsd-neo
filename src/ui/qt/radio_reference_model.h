@@ -30,6 +30,7 @@
 #define DSD_NEO_SRC_UI_QT_RADIO_REFERENCE_MODEL_H_
 
 #include <QByteArray>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QObject>
@@ -42,6 +43,7 @@
 #include <QtGlobal>
 
 #include <functional>
+#include <memory>
 #include <stddef.h>
 #include <vector>
 
@@ -74,6 +76,8 @@ QVariantList rr_site_freqs_hz(const dsd_rr_site& site);
 class AppPrefs;
 class DecoderHost;
 class ImportedFilesModel;
+struct SharedImport;
+struct SharedPair;
 class LocationRequests;
 
 class RadioReferenceModel : public QObject {
@@ -99,6 +103,8 @@ class RadioReferenceModel : public QObject {
     /* accountState == AccountChecking, for QML that cannot see the enum names. */
     Q_PROPERTY(bool checkingAccount READ checkingAccount NOTIFY accountStateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    /** Shared files: busy only because a refreshed file goes in, which nobody can cancel. */
+    Q_PROPERTY(bool savingRefresh READ savingRefresh NOTIFY busyChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY statusChanged)
     /* An opaque int for C++ and tests. QML branches on the two derived booleans
@@ -215,7 +221,12 @@ class RadioReferenceModel : public QObject {
 
     bool
     busy() const {
-        return m_outstanding > 0 || m_locationRequestId != 0;
+        return m_outstanding > 0 || m_locationRequestId != 0 || !m_sharedRefreshes.isEmpty();
+    }
+
+    bool
+    savingRefresh() const {
+        return m_outstanding == 0 && m_locationRequestId == 0 && !m_sharedRefreshes.isEmpty();
     }
 
     QString
@@ -381,14 +392,24 @@ class RadioReferenceModel : public QObject {
      *         stored, {ok: false, error: "untold", detail} with the sentence to show.
      *         Every single-site row carries the RR database IDs and position.
      *         Never calls savedSystems.add() itself.
+     *
+     *         Shared files (ImportedFilesModel::shared()) go in beside this thread: {ok: false, pending: true, id}.
+     *         importAnswered() has the result then, one that cannot begin is answered here. One site: the field map
+     *         above. A per-site batch: {ok, error, rows}, without adoptedPaths, because what went in stays. Both have
+     *         "files", a map with "path" and "mark" for each file that went in, and beside each path of the field map
+     *         or a row the mark of a file that went in ("groupCsvMark", "chanCsvMark"); a reused list has none.
      */
     Q_INVOKABLE QVariantMap performImport(const QVariantMap& plan, const QString& systemName, int savedRow);
 
     /**
      * @brief Take back library files a batch import adopted (its result's adoptedPaths), after the caller's own
-     *        save failed (#962). Never pass a reused list. False when a file could not be removed; it stays in Imports.
+     *        save failed (#962). Not for shared files, which stay. Never pass a reused list. False when a file could not be removed; it stays in Imports.
      */
     Q_INVOKABLE bool discardImport(const QStringList& paths);
+
+    /** @brief Shared files: nobody waits for the import @p id any more. It is answered "cancelled". Nothing goes in if
+     *         that had not begun; else what went in is in Imported files. */
+    Q_INVOKABLE void cancelSharedImport(int id);
 
     /**
      * @brief Re-fetch a generated library row and replace its file in place.
@@ -488,6 +509,8 @@ class RadioReferenceModel : public QObject {
     void systemPlaceIdsReady(const QVariantList& stids);
     /** @brief One refreshRow() outcome; @p result has ImportedFilesModel::refreshGeneratedFile()'s shape. */
     void refreshFinished(int row, const QVariantMap& result);
+    /** @brief performImport()'s answer for shared files, once for each id. */
+    void importAnswered(int id, const QVariantMap& result);
 
   private:
     /** @brief Which call a completion belongs to. */
@@ -609,8 +632,6 @@ class RadioReferenceModel : public QObject {
 
     void setStatus(const QString& status);
     void setError(int kind, const QString& text);
-    /** performImport() once it is known that the library takes generated files. */
-    QVariantMap importPlan(const QVariantMap& plan, const QString& systemName, int savedRow);
     void clearSystem();
     void finishSystemLoad();
 
@@ -639,8 +660,43 @@ class RadioReferenceModel : public QObject {
     QVariantMap performSiteImports(const QVariantMap& plan, const QString& systemName);
     /** @brief Stage the batch's talkgroup list (when @p generatesGroup) and channel maps into @p dir as @p files. */
     bool stageBatchFiles(const QString& dir, const QString& systemName, bool generatesGroup, QVariantList* files) const;
-    /** @brief The batch's saved-system rows over the adopted @p paths (the group file first when @p generatesGroup). */
-    QVariantMap batchRows(const QString& systemName, const QStringList& paths, bool generatesGroup) const;
+
+    /** What was asked of performImport(), which another preview does not change any more. */
+    struct Import {
+        QVariantMap plan;
+        QString systemName;
+        int savedRow = -1;
+        /* A batch: the plan of each site. */
+        QVariantList sites;
+        QString reusedGroup;
+        /* Empty for none, and for a batch that uses a list again. */
+        QString groupText;
+        /* Shared files: nobody waits for it any more (cancelSharedImport()). */
+        bool dropped = false;
+    };
+
+    /** @brief Whether @p plan is the batch that was previewed last. */
+    bool takesBatch(const QVariantMap& plan) const;
+    Import importOf(const QVariantMap& plan, const QString& systemName, int savedRow) const;
+    /** @brief performImport()'s result once @p files are in, each a map with its path, a list before its map. */
+    static QVariantMap importResult(const Import& import, const QVariantList& files);
+    static QVariantMap sitesResult(const Import& import, const QVariantList& files);
+    static QVariantMap systemResult(const Import& import, const QVariantList& files);
+
+    /* Shared files, radio_reference_shared.cpp. */
+
+    /** @brief performImport(): has the library put the files in. */
+    QVariantMap beginSharedImport(const QVariantMap& plan, const QString& systemName, int savedRow);
+    /** @brief The files of @p import, each with its record. False when one cannot have one. */
+    static bool sharedPairs(const Import& import, QList<SharedPair>* pairs);
+    /** @brief The library's answer to @p id, if that is an import or a refresh of this. */
+    void onSharedFinished(int id, const QVariantMap& result);
+    /** @brief refreshProvenanceRefusal() by the shared rule. */
+    static QString sharedRefreshRefusal(const SharedImport& file);
+    /** @brief completeRefresh() by the shared rule. The pending refresh ends here: what the library then does with the
+     *         new text cannot be abandoned any more. */
+    void completeSharedRefresh();
+
     /** @brief A batch site's name, "<systemName> — <site>". */
     static QString batchRowName(const QVariantMap& site, const QString& systemName);
     /** @brief Write @p text into @p dir and append its importGeneratedFiles() entry to @p files; false on a write error. */
@@ -662,19 +718,29 @@ class RadioReferenceModel : public QObject {
      *         only; false with the error set when no talkgroup is writable (the stored copy is kept). */
     bool refreshGroupText(QString* text);
 
+    /** A refresh that is over and still to be answered: before anything is said that somebody can act on. */
+    struct EndedRefresh {
+        int row = -1; // none
+        /* Of a shared file, whose row is where it is when the answer goes out. */
+        QString sharedPath;
+    };
+
+    /** @brief Forget the pending refresh, if there is one. */
+    EndedRefresh forgetRefresh();
+    /** @brief Answer @p ended, unless it is none. */
+    void answerRefresh(const EndedRefresh& ended, const QVariantMap& result);
     /** @brief Report a refresh outcome and forget the pending state. */
     void endRefresh(const QVariantMap& result);
 
     /**
-     * @brief Retire a refresh that will never complete, without leaving its
-     *        caller waiting.
+     * @brief Answer a refresh that will never complete, which forgetRefresh()
+     *        gave, without leaving its caller waiting.
      *
      * refreshRow() documents that a true return means refreshFinished() follows,
      * so every path that abandons one - a second request, a cancel - has to say
-     * so. No-op when no refresh is pending, which also makes it safe against the
-     * signal handler re-entering.
+     * so. No-op when none was pending.
      */
-    void abandonRefresh();
+    void abandonRefresh(const EndedRefresh& ended);
 
     AppPrefs* m_prefs = nullptr;
     ImportedFilesModel* m_importedFiles = nullptr;
@@ -752,6 +818,8 @@ class RadioReferenceModel : public QObject {
     /* The row as the refresh found it (ImportedFilesModel::refreshSnapshot()): the commit installs only over that
      * row and file, never over an update from a file, a same-name import or a session's talkgroup edit made since. */
     QVariantMap m_refreshSnapshot;
+    /* The same of a shared file: what the user saw, with its record. Null when files are not shared. */
+    std::shared_ptr<const SharedImport> m_refreshSeen;
     QString m_refreshKind;
     /* Every site to regenerate from, as TrsSite.siteId in selection order.
      * siteId and never the RF site number: a system numbers several sites the
@@ -760,6 +828,10 @@ class RadioReferenceModel : public QObject {
     /* The partial-encryption answer the original import was given, so a refresh
      * regenerates the same group CSV instead of the UI default. */
     int m_refreshEncryptionPolicy = DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
+    /* Shared files: what the library was asked for and has not answered, by its request: imports, and the path of each
+     * file that is refreshed. */
+    QHash<int, Import> m_sharedImports;
+    QHash<int, QString> m_sharedRefreshes;
 };
 
 } // namespace dsd_qt

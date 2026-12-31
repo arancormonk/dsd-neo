@@ -30,6 +30,7 @@
 #include <atomic>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/runtime/import_record.h>
 #include <functional>
 #include <memory>
 
@@ -160,6 +161,21 @@ struct SharedPut {
     /** Paths nobody has yet that a new import must not take. */
     QStringList reserved;
     std::shared_ptr<ImportTurn> turn;
+    /** A refresh from RadioReference: the record that @c there is to have, whose rows are counted anew. Null for a file
+     * of the user's own. */
+    std::shared_ptr<const dsd_import_record> renewed;
+};
+
+/** What was made of RadioReference for one system or site: a talkgroup list, a channel map or both, which get one name
+ * with one number. */
+struct SharedPair {
+    /** What both names begin with. */
+    QString stem;
+    /** Empty for none. */
+    QByteArray group;
+    QByteArray chan;
+    dsd_import_record groupRecord = {};
+    dsd_import_record chanRecord = {};
 };
 
 class SharedImports : public QObject {
@@ -186,8 +202,14 @@ class SharedImports : public QObject {
 
     /** @brief Put @p what in with one change, over the import the user saw or under a free name. When the user's own
      * file went over one from RadioReference, or may have, the saved systems that named it before let go of its site;
-     * one that could not be saved, or changed meanwhile, is "sitesKept" in the result. */
+     * one that could not be saved, or changed meanwhile, is "sitesKept" in the result. After a refresh they keep it, and
+     * a text without a row that can be used is "unusable". */
     void put(const SharedPut& what, Changed done);
+
+    /** @brief Put all of @p pairs in with one change, under free names, or nothing. "files" in the result has a map
+     * with "path" and "mark" for each, in the order of @p pairs, a list before its map. */
+    void putPairs(const QList<SharedPair>& pairs, const QStringList& reserved, const std::shared_ptr<ImportTurn>& turn,
+                  Changed done);
 
     /** @brief Write the record of the talkgroup list that the decoder wrote at @p path. */
     void describe(const QString& path, Changed done);
@@ -229,6 +251,9 @@ class SharedImports : public QObject {
 
     template <class Job, class Done>
     void run(Job job, Done done);
+    /** run() of what changes the imports, with the list as it is after it. */
+    template <class Work>
+    void change(Work work, Changed done);
 
     std::shared_ptr<Worker> m_worker;
     std::shared_ptr<Link> m_link;

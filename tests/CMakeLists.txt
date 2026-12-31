@@ -8167,8 +8167,10 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_shared_imports
         ui/shared_imports_checks.cpp
         ui/shared_imports_probe.c
+        ui/shared_imports_radioreference.cpp
         ui/test_ui_qt_shared_imports.cpp
         ui/test_ui_qt_shared_imports_actions.cpp
+        ui/test_ui_qt_shared_imports_radioreference.cpp
         test_support/second_process.c
         # With its hooks, by which a test holds a change right before a file moves.
         ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
@@ -8179,11 +8181,20 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_shared_imports
-        PRIVATE dsd-neo_ui_qt Qt6::Test dsd-neo_crypto dsd-neo_test_support
+        PRIVATE
+            dsd-neo_ui_qt
+            Qt6::Test
+            dsd-neo_crypto
+            dsd-neo_test_support
+            # The recorded answers of RadioReference take expat to read.
+            dsd-neo_feature_expat
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_shared_imports
-        PRIVATE QT_NO_KEYWORDS DSD_NEO_TEST_HOOKS
+        PRIVATE
+            QT_NO_KEYWORDS
+            DSD_NEO_TEST_HOOKS
+            "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
     )
     set_target_properties(
         dsd-neo_test_ui_qt_shared_imports
@@ -8457,6 +8468,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/input_commit.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_shared.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/rr_saved_password.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/settings_recovery.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/text_order.cpp
@@ -8508,14 +8520,9 @@ if(DSD_ENABLE_QT_UI)
         NAME UI_QT_RADIO_REFERENCE
         COMMAND dsd-neo_test_ui_qt_radio_reference_model
     )
-    add_test(
-        NAME UI_QT_RADIO_REFERENCE_SHARED
-        COMMAND dsd-neo_test_ui_qt_radio_reference_model --shared
-    )
 
     set_tests_properties(
         UI_QT_RADIO_REFERENCE
-        UI_QT_RADIO_REFERENCE_SHARED
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
     )
@@ -8533,6 +8540,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_shared.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
@@ -8594,6 +8602,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/sign_in_autofill.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_shared.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp

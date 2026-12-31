@@ -549,17 +549,14 @@ check_refused() {
            is_refused(import_file(model, source_file("map.csv", kMap), "chan", row_of(model, "bundles/b1/map.csv")),
                       "shared",
                       "map.csv has other files with it. Updating such files does not work with shared files yet."));
-    const QString no_radioreference = "Importing from RadioReference does not work with shared files yet.";
     const QVariantMap generated{
         {"sourcePath", keys}, {"fileName", "keys.csv"}, {"type", "keysHex"}, {"origin", QVariantMap()}};
-    expect("files from RadioReference",
-           is_refused(model.importGeneratedFiles({generated}), "shared", no_radioreference)
-               && is_refused(model.importGeneratedFile(keys, "keys.csv", "keysHex", QVariantMap()), "shared",
-                             no_radioreference));
     const int site = model.rowForPath(import_path("site.csv"));
-    expect("their refresh", is_refused(model.refreshGeneratedFile(site, keys), "shared", no_radioreference)
-                                && is_refused(model.refreshGeneratedFile(model.refreshSnapshot(site), keys), "shared",
-                                              no_radioreference));
+    expect("nothing of today's way with generated files",
+           is_refused(model.importGeneratedFiles({generated}), "local", "")
+               && is_refused(model.importGeneratedFile(keys, "keys.csv", "keysHex", QVariantMap()), "local", "")
+               && is_refused(model.refreshGeneratedFile(site, keys), "local", "")
+               && is_refused(model.refreshGeneratedFile(model.refreshSnapshot(site), keys), "local", ""));
     expect("nothing of today's removal", !model.remove(site) && !model.takeBackAdopted({import_path("site.csv")})
                                              && !model.registerTalkgroupList(import_path("site.csv")));
     settle(model);

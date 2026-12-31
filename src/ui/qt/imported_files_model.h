@@ -41,7 +41,9 @@
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/import_record.h>
 
+class QByteArray;
 class QTimer;
 
 namespace dsd_qt {
@@ -57,6 +59,8 @@ struct ImportProbe;
 struct SharedAnswer;
 struct SharedImport;
 struct SharedListing;
+struct SharedPair;
+struct SharedPut;
 struct SharedUsers;
 
 class ImportedFilesModel : public QAbstractListModel {
@@ -199,6 +203,9 @@ class ImportedFilesModel : public QAbstractListModel {
     Q_INVOKABLE bool arePicked(const QVariantMap& picked);
     /** @brief The mark of the shared file at @p path as it is listed; empty for none. */
     Q_INVOKABLE QString markOf(const QString& path) const;
+    /** @brief The shared import at @p path as it is on the disk now, as arePicked() takes it: a map with "path" and
+     * "mark", and with its "type" and "origin" as get() has them. Empty for none. */
+    Q_INVOKABLE QVariantMap pickNow(const QString& path) const;
 
     /**
      * @brief Shared files: @p viewer shows them from now on, or with @p on false not any more. They are read then, and
@@ -316,6 +323,9 @@ class ImportedFilesModel : public QAbstractListModel {
      * call: every file it published is removed again and no row is added. A file that cleanup cannot remove is
      * recorded in the commit journal, and the next load removes it unless something names it by then.
      *
+     * Not for shared files, as importGeneratedFile() and refreshGeneratedFile() are not: "local" then. They have
+     * beginPairs() and beginRenewal().
+     *
      * @param files Each a map {sourcePath, fileName, type, origin}, as importGeneratedFile()'s parameters.
      * @return {ok: true, rows: [importGeneratedFile()'s result for each file, in order], paths: [each stored path]},
      *         or {ok: false, error, cleanupFailed} with error as importGeneratedFile()'s (the failing file's name, type
@@ -323,6 +333,26 @@ class ImportedFilesModel : public QAbstractListModel {
      *         when a published file could not be removed.
      */
     Q_INVOKABLE QVariantMap importGeneratedFiles(const QVariantList& files);
+
+    /**
+     * @brief Shared files: put all files of @p pairs in with one change, or none, under free names.
+     *
+     * @return The request id (> 0); importFinished() answers it once: ok with "files", a map with "path" and "mark" for
+     * each in the order of @p pairs, a list before its map; else error, and detail where there is a sentence. Before
+     * the change begins cancelImport() ends it with nothing put in. What went in stays, whoever gave it up.
+     */
+    int beginPairs(const QList<SharedPair>& pairs);
+    /**
+     * @brief Shared files: put @p text in place of the file @p there with @p record, which a refresh from
+     * RadioReference gave, if both are still what was seen.
+     *
+     * @return The request id (> 0); importFinished() answers it once, as an update of a file, and with "unusable" when
+     * no row of @p text can be used. The systems that name the file keep their site.
+     */
+    int beginRenewal(const std::shared_ptr<const SharedImport>& there, const QByteArray& text,
+                     const dsd_import_record& record);
+    /** @brief Shared files: the file of row @p row as it is listed; null for none. */
+    std::shared_ptr<const SharedImport> seenAt(int row) const;
 
     /**
      * @brief Replace a generated row's file in place, keeping its stored path.
@@ -397,9 +427,10 @@ class ImportedFilesModel : public QAbstractListModel {
     void cleanUpShared();
     /**
      * @brief Take back the rows an import adopted moments ago (@p paths, as it returned them), when the caller's own
-     * save then failed (#962). remove() without its guards: no saved system or session names such a file yet. The
-     * rows whose files went leave with one index save and one change notice. False when a file would not go (it then
-     * stays listed in Imports) or the index would not save (every row stays listed until a retry or the next load).
+     * save then failed (#962); not for shared files. remove() without its guards: no saved system or
+     * session names such a file yet. The rows whose files went leave with one index save and one change notice. False
+     * when a file would not go (it then stays listed in Imports) or the index would not save (every row stays listed
+     * until a retry or the next load).
      */
     bool takeBackAdopted(const QStringList& paths);
     /**
@@ -688,7 +719,12 @@ class ImportedFilesModel : public QAbstractListModel {
                               ImportTarget* target) const;
     void commitShared(qint64 id, const QVariantMap& staged, bool cancelled, const ImportTarget& target);
     void answerShared(qint64 id, const QVariantMap& result);
-    static QVariantMap radioReferenceRefusal();
+    /** Hands @p what to the worker as the request @p id. */
+    void putShared(qint64 id, const SharedPut& what);
+    /** Begins a request that has nothing to copy first, about files of @p type. */
+    int beginOnWorker(const QString& name, const QString& type);
+    /** The end of the request @p id: the list as it is @p now, then the answer, unless its cancel was that. */
+    void finishShared(qint64 id, const QVariantMap& put, const SharedListing& now);
     void answerRemoval(int id, const SharedAnswer& answer);
     /** Refuses a removal before anybody was asked: the file is another one by now. */
     int refuseRemoval();

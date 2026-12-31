@@ -8307,8 +8307,9 @@ suite runs under this compiler.
     or without curl and expat, so the no-expat configuration still builds it. `radioreference/rr_provenance.c`
     reads and writes the plain-text `<file>.rr` sidecars that make a generated CSV refreshable. Both
     frontends consume that header, so the Qt model and the terminal wizard cannot drift apart.
-    The one refresh rule (`radioreference/rr_refresh.c`, `include/dsd-neo/runtime/radioreference_refresh.h`; the
-    terminal calls it when the files are shared, and both frontends have rules of their own otherwise):
+    The one refresh rule (`radioreference/rr_refresh.c`, `include/dsd-neo/runtime/radioreference_refresh.h`; both
+    frontends call it when the files are shared, the window with today's sentences below
+    (`radio_reference_shared.cpp`), and have rules of their own otherwise):
     `dsd_rr_refresh_build()` takes a fetched system and any number of records, as they were read before the fetch, and
     answers each in its place: a new text and record, or why the file stays, with its record and listening policy
     unchanged. A talkgroup list needs no site; a channel map looks up every recorded site id, leaves out and counts what
@@ -28489,11 +28490,38 @@ Qt Quick frontend (`src/ui/qt`):
     stores in the data folder until they are moved to the library.
   - `describeTalkgroupList()` writes the record beside a list that the decoder exported, if that is still there with the
     claim and the mutex; `TalkgroupSaveFlow.qml` waits for `talkgroupListDescribed()`.
-  - Not yet, and refused with a sentence (`error` "shared"): a CSV that needs companion files, an update of an import
-    that has some, importing and refreshing from RadioReference, Add sites. An import from there is refused where it
-    begins (`RadioReferenceModel::performImport()`): a plan without files would go on to a saved system.
+  - From RadioReference (`radio_reference_shared.cpp`): `performImport()` hands texts and records to the worker and
+    returns `{pending, id}`; `importAnswered()` has the result, with the mark of each file and all of them in `files`.
+    `beginPairs()` puts them in with one change, all or none (`put_pairs()`): what is made for one system or site is a
+    pair with one number, "<name> group.csv" and "<name> chan.csv" with the long dash that no import of the terminal
+    has, so the terminal never replaces them. A record has what the terminal's have, how to start the system included.
+    The one list of several sites is of all of them: it starts none, and has the name of none, after a refresh too. A
+    batch of one site is that site: its list and its map are one pair. Each text is read as a session would first
+    (`TextCheck`), which gives its rows. What a record says of the system comes with the preview (`record` in the plan),
+    and the result is made of a copy of what was asked (`RadioReferenceModel::Import`): another system or preview
+    changes nothing about it. When some of an import may be there after a failure, it is `untold` with one sentence for
+    all of it (`unsure_import()`).
+  - What went in stays, whoever gave the import up and whatever becomes of the saved systems: whole, valid files that
+    Imported files lists. While it runs nothing on the screen but going back can be pressed. Leaving the screen or the
+    system (`giveUpImport()`, `cancelSharedImport()`) ends an import that has not begun to go in, and is answered
+    `cancelled`; what nobody can tell then is in the log. When the sites of Add sites cannot be saved the message says
+    where the files are. The list that new sites use again has to be a talkgroup list, and is compared with what it was
+    when the card was opened (`pickNow()`, `reuseGroupFile`) before they are saved. The wizard keeps the marks as those
+    of picked files; for a file of a later site, which has no picker, it says to import the sites again.
+  - A refresh (`completeSharedRefresh()`): `dsd_rr_refresh_build()` for the file that was pressed, with its record as
+    the row had it before anything was fetched, then `beginRenewal()`: that very file and record are replaced, or
+    nothing is. The name, the sites of the systems and the answer about encrypted talkgroups stay. `busy` holds until
+    the file is in, so there is one at a time; `savingRefresh` says that it is only that, and the screen then offers no
+    Cancel. Another request to RadioReference does not abandon it by then, and why
+    the file stays is in its own answer (`detail`), not in `errorText`. A refresh is over before anything is emitted
+    that somebody can act on (`forgetRefresh()`), and is answered for the row that has its path at that moment, -1 for
+    none.
+  - Saved systems are the window's own until its models are moved to the library: the library is asked who names a file,
+    and `SavedSystemsModel` is not.
+  - Not yet, and refused with a sentence (`error` "shared"): a CSV that needs companion files, and an update of an import
+    that has some.
   - Tests: `UI_QT_SHARED_IMPORTS` (a second real process is the terminal program: `shared_imports_checks.h`),
-    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_QT_RADIO_REFERENCE_SHARED`,
+    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`),
     `tst_talkgroup_save_flow.qml`.
 - Removing a library file (issue #801) runs in this order: `ImportsScreen.qml`'s Remove file clears the path from saved
   systems (`SavedSystemsModel::clearCsvPath`, told the file's origin by `ImportedFilesModel::fromRadioReference()`;

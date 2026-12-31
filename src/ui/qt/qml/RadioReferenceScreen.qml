@@ -110,6 +110,60 @@ Item {
     // A preview of one saved system per site (#962).
     readonly property bool batchPlan: plan.batch === true
 
+    // Shared files: the import that is put in beside the interface, 0 for none. What it brings is for this visit to this
+    // system: whoever leaves the screen or the system gives it up. Until then going back is all there is to press.
+    property int importRequest: 0
+    readonly property bool importing: importRequest > 0
+    function giveUpImport() {
+        if (!importing)
+            return;
+        var id = importRequest;
+        importRequest = 0;
+        radioReference.cancelSharedImport(id);
+    }
+    onVisibleChanged: {
+        if (visible)
+            return;
+        giveUpImport();
+        failureUnsaid = false;
+    }
+    // Shared files: what an import came to is said once nothing covers the notice, and the keyboard goes where the next
+    // try is. The last problem read out and how many have been, for tests.
+    property bool failureUnsaid: false
+    property string announced: ""
+    property int announcements: 0
+    readonly property bool inFront: visible && Navigation.allows(screen)
+    onInFrontChanged: Qt.callLater(screen.sayFailure)
+    function sayFailure() {
+        if (!failureUnsaid || !inFront)
+            return;
+        failureUnsaid = false;
+        (importButton.enabled ? importButton : back).forceActiveFocus();
+        Navigation.announce(screen, noticeLine, notice);
+    }
+    function showFailure(text) {
+        notice = text;
+        noticeIsProblem = true;
+        failureUnsaid = importedFiles.shared;
+        sayFailure();
+    }
+    // Shared files: a refresh that Imported files began can still be putting its file in. That is no request to cancel.
+    readonly property bool savingRefresh: radioReference.savingRefresh === true
+    readonly property bool savingInFront: savingRefresh && inFront
+    onSavingInFrontChanged: {
+        if (savingInFront)
+            Navigation.announce(screen, noticeLine, noticeLine.text);
+    }
+    Connections {
+        target: importedFiles.shared ? radioReference : null
+        function onImportAnswered(id, result) {
+            if (id !== screen.importRequest)
+                return;
+            screen.importRequest = 0;
+            screen.finishImport(result);
+        }
+    }
+
     // Transient outcome line under the header; magenta when it reports a problem.
     property string notice: ""
     property bool noticeIsProblem: false
@@ -711,17 +765,29 @@ Item {
     }
 
     function doImport() {
-        if (!screen.planOk() || !screen.rrLive())
+        if (!screen.planOk() || !screen.rrLive() || screen.importing)
             return;
         // -1: this screen never writes a saved system. The wizard owns that, and
         // it is the half that knows whether it is editing a row or adding one.
         var result = radioReference.performImport(screen.plan, screen.addMode ? screen.addTarget.title : screen.systemName(), -1);
+        if (result.pending === true) {
+            screen.clearNotice();
+            screen.failureUnsaid = false;
+            screen.importRequest = result.id;
+            // The button that had the keyboard is off now.
+            back.forceActiveFocus();
+            return;
+        }
+        screen.finishImport(result);
+    }
+
+    function finishImport(result) {
         if (result.ok !== true) {
-            screen.notice = result.error === "untold" || result.error === "shared" ? result.detail : result.error === "import" ? qsTr("The generated files could not be added to your library.") : qsTr("The import could not be completed.");
+            var text = result.detail ? result.detail : result.error === "import" ? qsTr("The generated files could not be added to your library.") : qsTr("The import could not be completed.");
             // A batch whose rollback left files behind: the library removes them at its next start (#962).
             if (result.cleanupFailed === true)
-                screen.notice += " " + qsTr("Some of them could not be removed yet; they are removed the next time DSD-neo starts.");
-            screen.noticeIsProblem = true;
+                text += " " + qsTr("Some of them could not be removed yet; they are removed the next time DSD-neo starts.");
+            screen.showFailure(text);
             return;
         }
         if (screen.addMode) {
@@ -779,8 +845,7 @@ Item {
 
     // Main could not save the sites; the screen stays on them for another try.
     function showAddFailure(message) {
-        screen.notice = message;
-        screen.noticeIsProblem = true;
+        screen.showFailure(message);
     }
 
     Rectangle {
@@ -969,10 +1034,10 @@ Item {
         // same set the form offers: a build that bakes the application key in,
         // with no override stored, leaves username and password as the two
         // possible culprits.
-        text: radioReference.errorIsSubscription ? qsTr("This account's RadioReference premium subscription has expired.") : radioReference.errorIsAuth ? (screen.offersAppKey ? qsTr("RadioReference did not accept that username, password or application key.") : qsTr("RadioReference did not accept that username or password.")) : radioReference.errorText.length > 0 ? radioReference.errorText : screen.notice.length > 0 ? screen.notice : screen.savedPasswordNotice
+        text: radioReference.errorIsSubscription ? qsTr("This account's RadioReference premium subscription has expired.") : radioReference.errorIsAuth ? (screen.offersAppKey ? qsTr("RadioReference did not accept that username, password or application key.") : qsTr("RadioReference did not accept that username or password.")) : radioReference.errorText.length > 0 ? radioReference.errorText : screen.savingRefresh ? qsTr("Saving the refreshed file…") : screen.notice.length > 0 ? screen.notice : screen.savedPasswordNotice
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(13)
-        color: (radioReference.errorText.length > 0 || screen.noticeIsProblem || (screen.notice.length === 0 && screen.savedPasswordNotice.length > 0)) ? Theme.magenta : Theme.textSubdued
+        color: (radioReference.errorText.length > 0 || (!screen.savingRefresh && (screen.noticeIsProblem || (screen.notice.length === 0 && screen.savedPasswordNotice.length > 0)))) ? Theme.magenta : Theme.textSubdued
         wrapMode: Text.Wrap
     }
 
@@ -1065,7 +1130,8 @@ Item {
                     // form's own result line says only checking and verified.
                     RadioReferenceAccountEditor {
                         width: parent.width
-                        active: screen.visible
+                        active: screen.visible && !screen.importing
+                        enabled: !screen.importing
                         showsFailures: false
                         usernameLabel: qsTr("RadioReference username")
                         appKeyLabel: qsTr("RadioReference application key")
@@ -1319,6 +1385,7 @@ Item {
                         return;
                     Navigation.commitComposing(false);
                     screen.leaveSystem(function () {
+                        screen.giveUpImport();
                         screen.clearNotice();
                         if (screen.rrLive())
                             radioReference.closeSystem();
@@ -1472,6 +1539,7 @@ Item {
                         width: parent.width - 2 * Theme.cardPadding
                         x: Theme.cardPadding
                         placeholderText: radioReference.conventional ? qsTr("Search repeaters") : qsTr("Search sites")
+                        enabled: !screen.importing
                         text: screen.siteSearch
                         onTextChanged: screen.siteSearch = text
                     }
@@ -1496,14 +1564,14 @@ Item {
                         OutlineButton {
                             objectName: "radioReferenceSelectAll"
                             width: (parent.width - parent.spacing) / 2
-                            enabled: !radioReference.busy && screen.addableRows.length > 0
+                            enabled: !radioReference.busy && !screen.importing && screen.addableRows.length > 0
                             text: screen.siteSearch.trim().length > 0 ? qsTr("Select %1 shown").arg(screen.addableRows.length) : qsTr("Select all")
                             onClicked: screen.selectShown()
                         }
                         OutlineButton {
                             objectName: "radioReferenceClearSelection"
                             width: (parent.width - parent.spacing) / 2
-                            enabled: !radioReference.busy && screen.selectedSites.length > 0
+                            enabled: !radioReference.busy && !screen.importing && screen.selectedSites.length > 0
                             text: qsTr("Clear")
                             onClicked: screen.clearSelection()
                         }
@@ -1596,7 +1664,7 @@ Item {
                                     siteRow.node.forceActiveFocus();
                             }
                             function choose() {
-                                if (!radioReference.busy && !siteRow.unavailable && Navigation.allows(siteRow) && siteRow.visible)
+                                if (!radioReference.busy && !screen.importing && !siteRow.unavailable && Navigation.allows(siteRow) && siteRow.visible)
                                     screen.toggleSite(modelData.index);
                             }
 
@@ -1683,7 +1751,7 @@ Item {
                                     // Issue #902: its reach for the keyboard (PressGate).
                                     readonly property bool inReach: navigationAllowed && visible
 
-                                    activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy) || activeFocus
+                                    activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !screen.importing) || activeFocus
                                     Accessible.role: screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
                                     Accessible.name: !navigationAllowed || !visible ? "" : siteRow.modelData.site.descr
                                     Accessible.focusable: navigationAllowed && visible
@@ -1731,7 +1799,7 @@ Item {
                                     }
 
                                     GatedTapHandler {
-                                        enabled: !radioReference.busy
+                                        enabled: !radioReference.busy && !screen.importing
                                         onAllowedTap: siteRow.choose()
                                     }
                                 }
@@ -1823,6 +1891,7 @@ Item {
                         title: screen.encryptionPolicies[screen.encryptionPolicy - 1]
                         subtitle: screen.encryptionPolicy === 1 ? qsTr("Individual calls follow your listening policy and available decryption keys.") : qsTr("Exclude these talkgroups entirely, including their unencrypted calls. Adding keys will not unblock them.")
                         showDivider: screen.isP25 || screen.isEdacs
+                        tapEnabled: !screen.importing
                         onTapped: encryptionPolicyChoices.open(qsTr("Listening policy"), screen.encryptionPolicies, function (index) {
                             screen.encryptionPolicy = index + 1;
                         })
@@ -1837,6 +1906,7 @@ Item {
                         // Counts of a batch that built; a blocked one has none to give.
                         subtitle: screen.planOk() ? qsTr("%1 of %2 selected sites are simulcast (LSM/QPSK) on RadioReference").arg(screen.planField("simulcastCount", 0)).arg(screen.planField("siteCount", 0)) : ""
                         showDivider: screen.isEdacs
+                        tapEnabled: !screen.importing
                         onTapped: simulcastChoiceSheet.open(qsTr("Simulcast (LSM/QPSK)"), screen.simulcastChoices(), function (index) {
                             screen.simulcastOverride = index - 1;
                         }, screen.simulcastOverride + 1)
@@ -1848,6 +1918,7 @@ Item {
                         title: qsTr("Simulcast (LSM/QPSK)")
                         subtitle: screen.recordSimulcast ? qsTr("Detected from the RadioReference site record") : qsTr("Turn on if standard P25 never locks here")
                         checked: screen.simulcast
+                        enabled: !screen.importing
                         onToggled: function (state) {
                             screen.simulcastOverride = state ? 1 : 0;
                         }
@@ -1859,6 +1930,7 @@ Item {
                         title: qsTr("ESK")
                         subtitle: screen.recordEsk ? qsTr("Detected from the RadioReference system flavor") : qsTr("EDACS scrambling — turn on if this system uses it")
                         checked: screen.esk
+                        enabled: !screen.importing
                         onToggled: function (state) {
                             screen.eskOverride = state ? 1 : 0;
                         }
@@ -2028,8 +2100,8 @@ Item {
         visible: screen.systemLoaded
         // Disabled rather than hidden: a button that vanishes when a site is
         // deselected reads as the screen breaking.
-        enabled: !radioReference.busy && screen.planOk() && screen.planBlockedReason().length === 0
-        text: screen.addMode ? qsTr("Review · %1 new sites").arg(screen.selectedSites.length) : qsTr("Review import · %1 selected").arg(screen.selectedSites.length)
+        enabled: !radioReference.busy && !screen.importing && screen.planOk() && screen.planBlockedReason().length === 0
+        text: screen.importing ? qsTr("Importing…") : screen.addMode ? qsTr("Review · %1 new sites").arg(screen.selectedSites.length) : qsTr("Review import · %1 selected").arg(screen.selectedSites.length)
         onClicked: {
             screen.reviewedRevision = screen.planRevision;
             reviewSheet.visible = true;
@@ -2124,7 +2196,7 @@ Item {
     ModalSheet {
         objectName: "radioReferenceBusyOverlay"
         accessibleName: qsTr("RadioReference request")
-        visible: radioReference.busy
+        visible: radioReference.busy && !screen.savingRefresh
         dismissHandler: function () {
             if (screen.rrLive())
                 radioReference.cancel();
