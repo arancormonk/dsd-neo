@@ -78,6 +78,19 @@ Trouble lock_programs(const std::string& config_dir, std::uint64_t until_ns, Pro
  * the programs is held for it and waited for until @p until_ns: a save of the old library may have it. */
 Trouble bring_back(const std::string& config_dir, std::uint64_t until_ns);
 
+/** Which library is in its place. */
+enum class Swapped {
+    New,
+    Old,
+    /** None, so that the next start brings the old one back (bring_back()), or nobody can tell. */
+    Untold
+};
+
+/** @brief Puts `library.sessions/new` in the place of the library, which becomes `library.sessions/before`. For one who
+ * holds the lock between the programs too. What was called `before` until then is no library that anybody goes back to:
+ * it is put away first. When the new one cannot get its place, the old one gets it back. */
+Swapped swap_new(const std::string& config_dir);
+
 /** @brief Removes the replaced libraries, `library.sessions/before` too if there is a library that can be read whole.
  * What cannot be removed stays for the next one who comes by. */
 void remove_replaced(const std::string& config_dir);

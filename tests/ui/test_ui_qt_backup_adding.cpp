@@ -15,6 +15,7 @@
 #include <QIODevice>
 #include <QJsonDocument>
 #include <QLatin1String>
+#include <QList>
 #include <QMap>
 #include <QString>
 #include <QStringList>
@@ -26,6 +27,7 @@
 #include <dsd-neo/app_control/library_backup.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
+#include <map>
 #include <memory>
 #include <stdio.h>
 #include <string>
@@ -33,6 +35,7 @@
 #include <vector>
 #include "../test_support/qt_library_import.h"
 #include "../test_support/qt_test_paths.h"
+#include "app_prefs.h"
 #include "backup_apply.h"
 #include "backup_content.h"
 #include "backup_plan.h"
@@ -40,8 +43,10 @@
 #include "decryption_profiles_model.h"
 #include "imported_files_model.h"
 #include "json_store.h"
+#include "record_table.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
+#include "stored_json.h"
 
 namespace {
 
@@ -292,6 +297,8 @@ main(int argc, char** argv) {
 
     TestHost host;
     make_library(host);
+    expect("settings are saved", dsd_qt::AppPrefs::replacePortable(
+                                     {{"tuner/gainDb", 12}, {"radio/squelch", "auto+10"}, {"ui/appearance", "dark"}}));
     const QByteArray first = make_backup();
     const auto before = read_staged(first, "first");
     use_on_phone(first);
@@ -300,6 +307,15 @@ main(int argc, char** argv) {
         expect("everything is in the backup",
                before->holding.of(Store::Systems).size() == 3 && before->holding.of(Store::ScanLists).size() == 2
                    && before->holding.of(Store::Profiles).size() == 4 && before->holding.imports.size() == 7);
+        /* Those that the programs share, and no other, in the window's table and in the library's. */
+        const dsd_library::Fields wanted = {{u"radio/squelch", dsd_library::text_json(u"auto+10")},
+                                            {u"tuner/gainDb", dsd_library::whole_json(12)}};
+        expect("a replacement has the settings", before->settings == wanted);
+        for (const QString& key : dsd_qt::AppPrefs::portableKeys()) {
+            const bool known = find_row(dsd_library::settings_table(), key.toStdU16String()) != nullptr;
+            expect(qPrintable("the library knows what is shared: " + key),
+                   known == dsd_qt::AppPrefs::sharedKeys().contains(key));
+        }
         expect_added("a phone's backup brings nothing new", *after, *before, 0, 0, 0, 0);
         expect_added("and has all of the first one", *before, *after, 0, 0, 0, 0);
         expect_added("to nothing it brings everything", *after, dsd_library::Backup(), 3, 2, 4, 7);

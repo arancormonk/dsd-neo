@@ -11394,14 +11394,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         of the kind of its field (`record_by_field()`), as a file without a record is here. `rrRecipe` of an index row
         is an object with `protocol` (`dsd_rr_protocol_token()`), `tuneHz`, `trunking`, `scanList`, `simulcast`, `esk`,
         `systemName` and `siteLabel`. A file whose sites or `rrKind` the phone would not refresh is the user's own. A
-        channel map or a target list that names another import of the backup by a relative path (`names_in()`) makes the
-        whole backup `NamesLost`: it can only take the place of everything. One that is damaged, or names what is not in
-        the backup, comes in as it is, and is the user's own.
+        channel map or a target list that is damaged, or names what is not in the backup, another import of it by a
+        relative path, or a file of it by one with `..` (`names_in()`), comes in as it is, and is the user's own. Of the
+        last two kinds the user is told (`AddPlan::cut_off_lists`), also when an equal one here is used for a record
+        that comes in: it may not find that file any more. The file that a scan list with entries has in
+        `targetsCsvPath` comes in too. `Backup::settings` has the settings that the programs share, by
+        `settings_table()`: **a setting that comes to be shared needs its line there** (`UI_QT_BACKUP_ADDING` compares
+        it with `AppPrefs`).
+      - `library_arrivals.cpp`: `Ours`, the imports here as they were seen and what names them, and `Arrivals`, the
+        files of the backup that come in, for the adding and the replacement alike.
       - Each file that comes in and is not RadioReference's gets a bundle of its own with a new id, with companions or
-        without: no name in a list here leads there, and none in it to a file here. A companion is known by its path
-        from the folder of its import, never by the id of the bundle, so no text is rewritten. RadioReference's files go
-        right into `imports`, where the terminal looks for them, one half of a pair under a name of which the other is
-        free too.
+        without: no name in a list here leads there, and none in it to a file here, unless it is cut off. A
+        companion is known by its path from the folder of its import, never by the id of the bundle, so no text is
+        rewritten. RadioReference's files go right into `imports`, where the terminal looks for them, one half of a pair
+        under a name of which the other is free too.
       - `library_adding.cpp` is one `commit()` after a `load()`, which saves the ids that records here lack: what is
         here is read and compared, the files are named and staged and the stores written, and what can be synced is
         (`dsd_app_import_prepare()`); with the lock, each import that was found to be the backup's is looked at again
@@ -11410,7 +11416,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         of one that is missing and that a record or a list here names. A name that was taken, an import that changed and
         a program that is just starting are tried again for some five seconds. Stopped or failed anywhere, what is in is
         whole and stays, also files that no record names yet, and adding again uses it. Nothing is taken back.
-      - Tests: `APP_CONTROL_BACKUP` (the two pure parts), `APP_CONTROL_LIBRARY_ADDING_*` (two programs, every step),
+      - `library_replacing.cpp` (`Library::replace_all()`) puts the backup in the place of the library. It holds
+        `library.takeover.lock` alone to its end. The files are staged as for an adding, and the new library is made and
+        read back in `library.sessions/new`, before `library.lock` is asked for. With that: no lease of any program
+        names anything, the stores have what the user was shown (`ReplacePlan`, by digests; else `Clash` with a new
+        plan), the imports are as they were seen; then the files go in, and `swap_new()` (`library_whole.cpp`) renames
+        `library` to `before` and `new` to `library`. Stopped between the two, the next start brings the old one back
+        (`bring_back()`); failed there, the old one gets its name back at once. An older `before` is put away first,
+        whatever the library beside it is like. Settings of a newer version stay, others that the backup does not have
+        are at their defaults. All imports stay; an equal one is used, a list that has grown or a file without a
+        record is not. Ids in the settings go through the ids of the records (`added_settings()`). Refused writes
+        nothing; after `Ok` the object has the new library or none. While `imports` is a link into the library nothing is replaced, for it would go too: on
+        Windows any link, since nothing there tells where it leads.
+      - Tests: `APP_CONTROL_BACKUP` (the two pure parts), `APP_CONTROL_LIBRARY_ADDING_*` and
+        `APP_CONTROL_LIBRARY_REPLACING_*` (two programs, every step),
         `UI_QT_BACKUP_ADDING` (a real archive, before and after a phone's models),
         `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_BACKUP_CXX`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for

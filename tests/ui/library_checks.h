@@ -165,6 +165,9 @@ class AllSteps {
     static int count();
     /** @brief Whether the library has taken the lock since the first step: another program waits then. */
     static bool is_locked();
+    /** @brief Whether the step is about the second, third or fourth store. The four go through the same code, one after
+     * the other: what stops or fails at each step of the first and at the mark has all kinds of steps. */
+    static bool is_repeated();
 
   private:
     Steps m_steps;
@@ -221,6 +224,14 @@ int adding_failures();
 int adding_told_failed();
 int adding_refused();
 int adding_memory();
+int replacing_all();
+int replacing_refused();
+int replacing_no_slot();
+int replacing_beside();
+int replacing_stops();
+int replacing_failures();
+int replacing_told_failed();
+int replacing_memory();
 int start_first();
 int start_config_folder();
 int start_reasons();

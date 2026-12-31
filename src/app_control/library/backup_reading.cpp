@@ -35,6 +35,7 @@
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_references.h"
+#include "record_table.h"
 #include "stored_json.h"
 
 namespace dsd_library {
@@ -42,6 +43,7 @@ namespace dsd_library {
 namespace {
 
 constexpr const char* kIndex = "imported_files.json";
+constexpr const char* kRanges = "signal-search-ranges.json";
 constexpr const char* kFiles = "/files/";
 
 /* ---- A row of the index ---- */
@@ -166,11 +168,11 @@ note_named(const dsd_app_scan_csv_reference* reference, void* all) {
 
 /* What becomes of a name in a list that comes in with its companions, somewhere else than it was; from good to bad. */
 enum class Names {
-    /* It leads to a companion, or is a whole path. */
+    /* It leads down to a companion, or is a whole path. */
     Kept,
     /* It leads to nothing in the backup, or nobody can tell what it is: it was no better where it came from. */
     Open,
-    /* It leads to another import of the backup by its place there. */
+    /* It leads to another import of the backup by its place there, or up on its way, where nothing comes along. */
     Lost
 };
 
@@ -185,8 +187,11 @@ name_in(const Named& name, const ImportCopy& copy, const std::string& inside) {
     if (file.empty() || file.compare(0, inside.size(), inside) != 0 || file == canonical(copy.file)) {
         return Names::Open;
     }
-    const bool is_own = std::any_of(copy.companions.begin(), copy.companions.end(),
-                                    [&file](const Companion& own) { return canonical(own.file) == file; });
+    std::string steps = "/" + name.path + "/";
+    std::replace(steps.begin(), steps.end(), '\\', '/');
+    const bool is_own = steps.find("/../") == std::string::npos
+                        && std::any_of(copy.companions.begin(), copy.companions.end(),
+                                       [&file](const Companion& own) { return canonical(own.file) == file; });
     return is_own ? Names::Kept : Names::Lost;
 }
 
@@ -242,13 +247,40 @@ class Reader {
         const std::string inside = canonical(m_folder + kFiles);
         for (ImportCopy& copy : out->imports) {
             const Names names = names_in(copy, inside);
-            if (names == Names::Lost) {
-                LOG_WARN("WARNING: Library: %s of the backup names a file of another import\n", copy.name.c_str());
-                out->names_lost = true;
-            } else if (names == Names::Open) {
+            copy.cut_off = names == Names::Lost;
+            if (names != Names::Kept) {
                 /* RadioReference's files name nothing, and lie beside files that this could name. */
                 copy.record = own_record(copy.record);
             }
+        }
+        return true;
+    }
+
+    /* Its settings that the programs share, and the ranges of a Signal search, which a backup has as a store. */
+    bool
+    read_settings(Backup* backup) const {
+        Fields* const out = &backup->settings;
+        const FileText file = read_file(m_folder + "/prefs.json");
+        Json ranges;
+        if (file.state == FileText::State::Unreadable || !read_text(kRanges, &ranges)) {
+            return refuse("its settings cannot be read");
+        }
+        backup->has_settings = file.state == FileText::State::Read;
+        const StoredRows read = split_rows(Store::Settings, file.text.data(), file.text.size(), std::string());
+        if (backup->has_settings && read.state != StoredRows::State::Whole) {
+            return refuse("its settings are damaged");
+        }
+        for (const auto& field : read.rows.empty() ? Fields() : read.rows.front().fields) {
+            if (find_row(settings_table(), field.first) != nullptr) {
+                out->insert(field);
+            }
+        }
+        std::vector<Json> all;
+        if (!ranges.empty() && !parse_list(ranges.data(), ranges.size(), &all)) {
+            return refuse("its search ranges are damaged");
+        }
+        if (!all.empty()) {
+            (*out)[u"search/ranges"] = list_json(all);
         }
         return true;
     }
@@ -354,13 +386,22 @@ class Reader {
         return true;
     }
 
+    /* What the record @p fields names, the target list of a scan list with entries too, which does not count now. */
+    static std::vector<NamedFile>
+    all_files_of(Store store, Fields fields) {
+        if (store == Store::ScanLists) {
+            fields[u"targetSource"] = text_json(u"csv");
+        }
+        return files_of(store, fields);
+    }
+
     /* Finds what the records name. A file that is not in the index is an import all the same: of the kind of the field
        that names it, and called as it is. */
     bool
     place_all() {
         for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
             for (const Row& row : m_out->of(store)) {
-                for (const NamedFile& file : files_of(store, row.fields)) {
+                for (const NamedFile& file : all_files_of(store, row.fields)) {
                     const std::string name = below(file.path);
                     if (!has(name)) {
                         return refuse("a record names a file that is not in it");
@@ -393,7 +434,8 @@ std::shared_ptr<const Backup>
 read_backup(const std::string& folder, const std::string& root) {
     try {
         const std::shared_ptr<Backup> out = std::make_shared<Backup>();
-        return Reader(folder, root).run(&out->holding) ? out : nullptr;
+        Reader reader(folder, root);
+        return reader.run(&out->holding) && reader.read_settings(out.get()) ? out : nullptr;
     } catch (const std::exception& error) {
         LOG_ERROR("Library: the staged backup cannot be read now: %s\n", error.what());
     }

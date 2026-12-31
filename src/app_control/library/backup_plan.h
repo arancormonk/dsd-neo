@@ -28,6 +28,10 @@ namespace dsd_library {
 
 struct Backup {
     Holding holding;
+    /** Its settings that the programs share (settings_table()), and whether it has any file of them: without one nobody
+     * can say that all are at their defaults. */
+    Fields settings;
+    bool has_settings = false;
 };
 
 /** What an adding does with an imported file of the backup. */
@@ -47,7 +51,7 @@ struct ImportSource {
 
 /** What adding comes to. */
 struct Adding {
-    /** What the user is told, without the mark. Nothing else is there unless its status is Ok; else it is NamesLost. */
+    /** What the user is told, without the mark. */
     AddPlan told;
     /** Of each store: the id each record of the backup has here afterwards. The records that are Added, in the order of
      * the backup, get these. A reference to a record that the backup does not have gets one that nobody has. */
@@ -69,7 +73,16 @@ struct Adding {
     }
 };
 
-Adding work_out(const Holding& backup, const Holding& here);
+/**
+ * @brief What becomes of the records and the files of @p backup.
+ * @param replaces It takes the place of all records, and @p here has only imports: every record comes in, and an import
+ *                 here is used when it is equal, not when it has grown.
+ */
+Adding work_out(const Holding& backup, const Holding& here, bool replaces = false);
+
+/** @brief The settings of @p backup with the ids that its records have here: of what was started last, and of the
+ * pins. */
+Fields added_settings(const Backup& backup, const Adding& adding);
 
 /**
  * @brief The records of @p store that come in, made for the library @p mark.

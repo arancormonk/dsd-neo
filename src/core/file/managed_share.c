@@ -60,6 +60,7 @@ enum {
     ROOT_LOCK,                 /* the lock file itself */
     ROOT_COUNT,                /* so many names below the config folder */
     ROOT_PROFILE = ROOT_COUNT, /* a decryption profile, no path */
+    ROOT_ANYTHING,             /* whatever a lease names, for who asks whether it names something */
     ROOT_UNKNOWN,              /* cannot be told: treated as managed, and refused */
     ROOT_NONE,                 /* not managed */
 };
@@ -436,6 +437,9 @@ managed_names_alike(const char* a, const char* b, size_t len) {
    counts as yes. */
 static int
 managed_entry_is(const char* entry, const managed_target* target) {
+    if (target->root == ROOT_ANYTHING) {
+        return 1;
+    }
     const size_t len = strlen(target->name);
     if (target->root == ROOT_PROFILE || strncmp(entry, DSD_MANAGED_PROFILE, sizeof DSD_MANAGED_PROFILE - 1U) == 0) {
         return strcmp(entry, target->name) == 0;
@@ -786,6 +790,24 @@ dsd_managed_in_use(const char* const* paths, size_t count) {
     }
     free(targets);
     return used;
+}
+
+int
+dsd_managed_anybody_uses(void) {
+    managed_refusal_forget();
+    if (s_mode != DSD_MANAGED_SHARED) {
+        DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not shared by this program");
+        return 1;
+    }
+    managed_target anything;
+    DSD_MEMSET(&anything, 0, sizeof anything);
+    anything.root = ROOT_ANYTHING;
+    size_t size = 0;
+    dsd_mutex_lock(&s_mu);
+    char* own = managed_lease_text(&size);
+    dsd_mutex_unlock(&s_mu);
+    t_refused_by_own = managed_lease_text_names(own, size, &anything, 1U);
+    return t_refused_by_own || managed_used_by_others(&anything, 1U);
 }
 
 /* dsd_managed_place_of(), with the name of an import in @p name. */

@@ -143,6 +143,12 @@ int dsd_managed_is_decoding(void);
  * change counts as used. @return 1, with dsd_managed_refusal() saying who, or 0. */
 int dsd_managed_in_use(const char* const* paths, size_t count);
 
+/** @brief Whether a session of any program, this one included, uses anything at all: a managed file or a decryption
+ * profile, or it starts and may. For one who holds the lock between the programs, not shared, and is about to put
+ * another library in the place of the one that is there. @return As dsd_managed_in_use(); 1 also when this program does
+ * not share with a lock that works. */
+int dsd_managed_anybody_uses(void);
+
 /** Where a path leads (dsd_managed_place_of()). */
 typedef enum {
     DSD_MANAGED_ELSEWHERE = 0, /**< not managed */

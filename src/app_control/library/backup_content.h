@@ -51,6 +51,8 @@ struct ImportCopy {
     std::vector<Companion> companions;
     /** Of one here: a record of the library names it or a file of its bundle, or may. */
     bool named = false;
+    /** Of a backup: a list with a name that may lead elsewhere from another folder (AddPlan::cut_off_lists). */
+    bool cut_off = false;
 };
 
 /** What a path in a record leads to. */
@@ -69,9 +71,6 @@ struct Holding {
     std::map<Text, ImportPlace> places;
     /** Of those here, the paths that lead out of the programs' folders: no backup carries such a file. */
     std::set<Text> elsewhere;
-    /** Of a backup: a channel map or a target list in it names a file that is not of its own bundle by its place, which
-     * it does not have here. */
-    bool names_lost = false;
 
     const std::vector<Row>&
     of(Store store) const {
