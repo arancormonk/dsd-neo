@@ -1497,6 +1497,38 @@ DecryptionProfilesModel::keyEntryError(const QString& profileUid, const QVariant
     return problem;
 }
 
+/* Whether the profile @p row is what the move of a system's legacy keys makes of @p draft, and nothing more. */
+static bool
+holdsLegacyKeysOf(const QVariantMap& row, const QVariantMap& draft) {
+    static constexpr const char* texts[] = {"protocol",       "mode",        "directType",
+                                            "directValue",    "keySource",   "legacyCsvPath",
+                                            "mappingCsvPath", "vendorValue", "vendorCsvPath"};
+    static constexpr const char* lists[] = {"keys", "mappings"};
+    return row.value("legacy").toBool() && row.value("legacyCsvHex").toBool() == draft.value("legacyCsvHex").toBool()
+           && row.value("force").toInt() == draft.value("force").toInt()
+           && std::all_of(std::begin(texts), std::end(texts),
+                          [&](const char* key) { return row.value(key).toString() == draft.value(key).toString(); })
+           && std::all_of(std::begin(lists), std::end(lists),
+                          [&](const char* key) { return row.value(key).toList().isEmpty(); });
+}
+
+/* The id of the profile for the legacy keys in @p draft of the system @p uid, and whether that is there already, made by a
+   start that ended before the system was saved. It is the system's id; where a profile has that and holds anything else,
+   for one can come from elsewhere, the first of "<id>-2", "<id>-3", ... that is free or the system's own. */
+QString
+DecryptionProfilesModel::migratedProfile(const QString& uid, const QVariantMap& draft, bool* made) const {
+    QString id = uid;
+    for (int number = 2;; ++number) {
+        const int at = rowForUid(id);
+        *made = at >= 0 && holdsLegacyKeysOf(m_rows[at], draft)
+                && !configuration(id, nullptr, nullptr).isEmpty(); // one that no start could use is none
+        if (at < 0 || *made) {
+            return id;
+        }
+        id = QStringLiteral("%1-%2").arg(uid).arg(number);
+    }
+}
+
 /* A system whose material cannot make a profile (an attached key CSV the loader refuses, say) keeps its legacy fields
    and is logged by reference and reason, never material; the others migrate all the same. It is tried again on the
    next start, so a file replaced meanwhile migrates then. */
@@ -1518,22 +1550,24 @@ DecryptionProfilesModel::migrateLegacySystems() {
             continue;
         }
         const QString uid = system.value("uid").toString();
-        if (rowForUid(uid) < 0) {
-            const int oldForce = system.value("encForceKey").toInt();
-            const auto result = saveDraft({{"uid", uid},
-                                           {"label", system.value("name")},
-                                           {"protocol", protocolFor(system.value("decodeFlag").toString())},
-                                           {"legacy", true},
-                                           {"mode", type.isEmpty() ? "automatic" : "direct"},
-                                           {"directType", type},
-                                           {"directValue", m_systems->keyValueForUid(uid)},
-                                           {"keySource", "csv"},
-                                           {"legacyCsvPath", csv},
-                                           {"legacyCsvHex", system.value("keyCsvHex")},
-                                           {"force", oldForce == 2   ? 0x21
-                                                     : oldForce == 1 ? 1
-                                                                     : -1}},
-                                          &admissions);
+        const int oldForce = system.value("encForceKey").toInt();
+        QVariantMap draft{{"label", system.value("name")},
+                          {"protocol", protocolFor(system.value("decodeFlag").toString())},
+                          {"legacy", true},
+                          {"mode", type.isEmpty() ? "automatic" : "direct"},
+                          {"directType", type},
+                          {"directValue", m_systems->keyValueForUid(uid)},
+                          {"keySource", "csv"},
+                          {"legacyCsvPath", csv},
+                          {"legacyCsvHex", system.value("keyCsvHex")},
+                          {"force", oldForce == 2   ? 0x21
+                                    : oldForce == 1 ? 1
+                                                    : -1}};
+        bool made = false;
+        const QString profile = migratedProfile(uid, draft, &made);
+        draft.insert("uid", profile);
+        if (!made) {
+            const auto result = saveDraft(draft, &admissions);
             if (!result.value("ok").toBool()) {
                 LOG_WARN("Saved system %s keeps its legacy keys; they could not be moved to a decryption profile: %s\n",
                          qUtf8Printable(uid), qUtf8Printable(result.value("error").toString()));
@@ -1541,7 +1575,7 @@ DecryptionProfilesModel::migrateLegacySystems() {
                 continue;
             }
         }
-        if (!m_systems->update(i, {{"decryptionProfileUid", uid}, {"encKeyValue", ""}})) {
+        if (!m_systems->update(i, {{"decryptionProfileUid", profile}, {"encKeyValue", ""}})) {
             migrated = false;
         }
     }

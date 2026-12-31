@@ -28970,7 +28970,8 @@ Qt Quick frontend (`src/ui/qt`):
     a header-only or mixed file is taken. Judging a file reads all of it, so a batch (`compileLoadedRows()`, the
     legacy migration) judges each file and format once (`keyFileAdmitted()`'s `KeyFileAdmissions`); a save judges it
     afresh. The check runs on the editor's (GUI) thread, at save and at restore: a very large attached CSV can pause
-    the editor briefly (documented limit; no worker thread). `migrateLegacySystems()` leaves a system whose profile cannot be made (such a CSV) as it was, logs its
+    the editor briefly (documented limit; no worker thread). `migrateLegacySystems()` takes a profile that is there only when it holds the system's own keys (`migratedProfile()`): one
+    with the system's id can come from elsewhere, and the system gets a new one beside it then. It leaves a system whose profile cannot be made (such a CSV) as it was, logs its
     reference and the reason, migrates the others and returns false; the next start tries it again.
   - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `dsd_session::profile_compatible()` and the
     legacy migration's `protocolFor()`.
