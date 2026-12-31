@@ -23,6 +23,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -79,6 +80,19 @@ slot_is_free(int number) {
     dsd_file_lock_release(lock);
     assert(status == DSD_FILE_LOCK_OK || status == DSD_FILE_LOCK_BUSY);
     return status == DSD_FILE_LOCK_OK;
+}
+
+/* Wait until the slots of the programs that have ended are free: Windows lets go of them only some time after. */
+static void
+await_slots(void) {
+    const uint64_t limit_ns = dsd_realtime_mono_ns() + UINT64_C(60000000000);
+    for (int number = 1; number <= 2; number++) {
+        char name[64];
+        dsd_file_lock* lock = NULL;
+        DSD_SNPRINTF(name, sizeof name, "library.sessions" SEP "%02d.lock", number);
+        assert(dsd_file_lock_take(in_dir(name), 0, limit_ns, &lock) == DSD_FILE_LOCK_OK);
+        dsd_file_lock_release(lock);
+    }
 }
 
 static dsd_managed_status
@@ -160,6 +174,36 @@ second_uses(const char* word) {
     return 0;
 }
 
+/* Whether anybody uses anything, asked as it has to be. */
+static int
+anybody_uses(void) {
+    dsd_file_lock* lock = NULL;
+    assert(dsd_managed_lock(0, dsd_time_monotonic_ns() + 60000000000ULL, &lock) == DSD_MANAGED_OK);
+    const int uses = dsd_managed_anybody_uses();
+    dsd_file_lock_release(lock);
+    assert(uses == (dsd_managed_refusal()[0] != '\0'));
+    return uses;
+}
+
+static int
+second_asks(void) {
+    assert(dsd_managed_share(g_dir, "desktop window") == DSD_MANAGED_SHARED && anybody_uses());
+    assert(strncmp(dsd_managed_refusal(), "in use by the terminal program", 30U) == 0 && !dsd_managed_refused_by_own());
+    return 0;
+}
+
+/* A session with a decryption profile and no file. */
+static int
+second_uses_profile(void) {
+    assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_SHARED);
+    dsd_managed_session_begin();
+    assert(dsd_managed_use_profile("prof_2") == 1 && dsd_managed_session_narrow() == 0);
+    assert(dsd_test_mark_set(g_marks, "uses") == 0);
+    assert(dsd_test_mark_await(g_marks, "let-go") == 0);
+    dsd_managed_session_end();
+    return 0;
+}
+
 static int
 second_starts(void) {
     assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_SHARED);
@@ -232,6 +276,12 @@ second_main(const char* part, const char* word) {
     if (strcmp(part, "use-later") == 0) {
         assert(dsd_test_mark_await(g_marks, "use") == 0);
         return second_uses(word);
+    }
+    if (strcmp(part, "use-profile") == 0) {
+        return second_uses_profile();
+    }
+    if (strcmp(part, "ask") == 0) {
+        return second_asks();
     }
     if (strcmp(part, "start") == 0) {
         return second_starts();
@@ -420,6 +470,39 @@ case_in_use(void) {
     assert(claim(in_dir("imports" SEP "b.csv")) == DSD_MANAGED_OK);
     let_go(second);
     assert(claim(in_dir("imports" SEP "sub" SEP "a.csv")) == DSD_MANAGED_OK);
+    return 0;
+}
+
+/* A program that runs and uses nothing is not in the way; a session of either with one file, a profile alone, or a
+   start is. */
+static int
+case_anybody_uses(void) {
+    static const char* const k_parts[] = {"use", "use-profile", "start"};
+    assert(dsd_managed_anybody_uses() == 1); /* nobody can tell yet */
+    for (size_t i = 0; i < 3U; i++) {
+        dsd_test_mark_clear(g_marks, "uses");
+        dsd_test_process* second = start_second(k_parts[i], "imports" SEP "a.csv");
+        assert(dsd_test_mark_await(g_marks, "uses") == 0);
+        dsd_test_process* asks = start_second("ask", "");
+        assert(dsd_test_process_wait(asks) == 0);
+        let_go(second);
+    }
+    await_slots();
+    dsd_test_process* idle = start_second("run", "up-1");
+    assert(dsd_test_mark_await(g_marks, "up-1") == 0);
+    assert(dsd_managed_share(g_dir, "desktop window") == DSD_MANAGED_SHARED && !anybody_uses());
+    assert(dsd_test_mark_set(g_marks, "first-may-end") == 0 && dsd_test_process_wait(idle) == 0);
+    dsd_test_mark_clear(g_marks, "first-may-end");
+    dsd_managed_session_begin();
+    assert(anybody_uses() && dsd_managed_refused_by_own());
+    assert(dsd_managed_session_narrow() == 0 && !anybody_uses());
+    assert(dsd_managed_use_profile("prof_1") == 1 && anybody_uses());
+    assert(strcmp(dsd_managed_refusal(), "in use by the desktop window") == 0);
+    dsd_managed_session_end();
+    assert(!anybody_uses());
+    dsd_managed_session_begin();
+    assert(dsd_managed_session_narrow() == 0 && dsd_managed_use(in_dir("imports" SEP "a.csv")) == 1 && anybody_uses());
+    dsd_managed_session_end();
     return 0;
 }
 
@@ -1067,6 +1150,7 @@ static const named_case k_cases[] = {
     {"links", case_links},
     {"link_to_file", case_link_to_file},
     {"in_use", case_in_use},
+    {"anybody_uses", case_anybody_uses},
     {"starting", case_starting},
     {"generated", case_generated},
     {"many", case_many},
