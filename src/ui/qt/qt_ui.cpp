@@ -417,7 +417,8 @@ recover_settings_and_apply_restore(const DecoderHost* host) {
 void
 prune_missing_csv_paths(ImportedFilesModel* importedFiles, SavedSystemsModel* systems, ScanListsModel* scanLists) {
     if (importedFiles->shared()) {
-        return; // another program has the files too: a missing one alone says nothing
+        importedFiles->cleanUpShared();
+        return;
     }
     // The library drops rows whose stored copy vanished behind the app's back;
     // saved systems that still point at one would build a `-G <missing>` argv and

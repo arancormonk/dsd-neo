@@ -1374,6 +1374,12 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
     return result;
 }
 
+QString
+ImportedFilesModel::sitesKeptText() {
+    return tr("The systems that use it could not be saved. Any that still show a RadioReference site keep it until you "
+              "change their frequency or files, or add them again.");
+}
+
 bool
 ImportedFilesModel::letGoOfSite(int row) const {
     return !m_afterUserReplace || m_afterUserReplace(m_rows[row].path);
@@ -1390,9 +1396,7 @@ ImportedFilesModel::replacementFailed(int row, QList<Row> next, const QStringLis
         QVariantMap result = untold(m_rows[row].path);
         if (endsSite && !letGoOfSite(row)) {
             result.insert(QStringLiteral("detail"),
-                          result.value(QStringLiteral("detail")).toString() + QLatin1Char(' ')
-                              + tr("The systems that use it could not be saved. Any that still show a RadioReference "
-                                   "site keep it until you change their frequency or files, or add them again."));
+                          result.value(QStringLiteral("detail")).toString() + QLatin1Char(' ') + sitesKeptText());
         }
         return result;
     }
@@ -1651,7 +1655,7 @@ ImportedFilesModel::channelProfiles(int row) const {
 
 bool
 ImportedFilesModel::canRemove(int row) const {
-    if (m_shared || row < 0 || row >= m_rows.size()) {
+    if (row < 0 || row >= m_rows.size()) {
         return false;
     }
     return (m_rows[row].type != "trunkTargets" || !decoderBusy()) && !usedBySession(row);
@@ -1689,7 +1693,7 @@ ImportedFilesModel::usedBySession(int row) const {
 
 bool
 ImportedFilesModel::remove(int row) {
-    return canRemove(row) && removeRow(row);
+    return !m_shared && canRemove(row) && removeRow(row);
 }
 
 bool

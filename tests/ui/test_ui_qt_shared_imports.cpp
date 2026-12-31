@@ -433,13 +433,11 @@ void
 check_replacing() {
     clean();
     put_import("list.csv", kList, "kind = group\nsid = 7\nsite_ids = 3\nname = Mine.csv\n");
-    int asked = 0;
     Host host;
     ImportedFilesModel model(&host);
     settle(model);
     const QVariantMap seen = row_of(model, "list.csv");
     const QString other_file = source_file("new.csv", kOtherList);
-    model.setAfterUserReplace([&asked](const QString& path) { return path == import_path("list.csv") && ++asked > 1; });
     const QVariantMap result = import_file(model, other_file, "group", seen);
     const QByteArray record = file_at(import_path("list.csv.rr"));
     expect("the file is replaced under its name",
@@ -448,9 +446,6 @@ check_replacing() {
     expect("it is the user's own then",
            record.contains("sid = 0\n") && !record.contains("site_ids = 3") && record.contains("\nname = Mine.csv\n")
                && record.contains("\nrows = 1 0\n") && !model.fromRadioReference(0) && model.count() == 1);
-    expect("what names it was asked to let go of the site, and could not",
-           asked == 1 && result.value("sitesKept").toBool());
-
     expect("the row of before is another file",
            is_refused(import_file(model, other_file, "group", seen), "changed", kChanged));
     QVariantMap no_mark = row_of(model, "list.csv");
@@ -464,8 +459,8 @@ check_replacing() {
     expect("a file that cannot be read does not go over it",
            !import_file(model, in_config("library"), "group", row_of(model, "list.csv")).value("ok").toBool()
                && file_at(import_path("list.csv")) == before);
-    expect("a file of the user's own asks nobody",
-           import_file(model, other_file, "group", row_of(model, "list.csv")).value("ok").toBool() && asked == 1);
+    expect("it can be updated again",
+           import_file(model, other_file, "group", row_of(model, "list.csv")).value("ok").toBool());
 }
 
 /* The other program is faster, or uses the file. */
@@ -565,8 +560,7 @@ check_refused() {
     expect("their refresh", is_refused(model.refreshGeneratedFile(site, keys), "shared", no_radioreference)
                                 && is_refused(model.refreshGeneratedFile(model.refreshSnapshot(site), keys), "shared",
                                               no_radioreference));
-    expect("nothing of today's removal", !model.canRemove(site) && !model.remove(site)
-                                             && !model.takeBackAdopted({import_path("site.csv")})
+    expect("nothing of today's removal", !model.remove(site) && !model.takeBackAdopted({import_path("site.csv")})
                                              && !model.registerTalkgroupList(import_path("site.csv")));
     settle(model);
     expect("the copies are through", wait_for_service(*service));

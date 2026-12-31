@@ -21,6 +21,7 @@
 
 #include <QByteArray>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -123,6 +124,29 @@ class ImportTurn {
     std::atomic<int> m_state{kWaiting};
 };
 
+/** Who names an import that is to go, as the library said it for one question. Only SharedImports looks into it. */
+struct SharedUsers;
+using SharedUsersRef = std::shared_ptr<const SharedUsers>;
+
+/** What came of asking who names an import, or of removing it. */
+struct SharedAnswer {
+    /**
+     * "state" is one of:
+     * - "ask": the question for the user, who has to agree before the import goes: "name", "path", "systems", "lists"
+     *   (that take their targets from it), "fallbackLists" and "profiles", names all, "sites" (how many of the systems
+     *   also stop being a RadioReference site), "places" (how many others lose the place they have from there), "held"
+     *   (sentences about those who cannot let go), and "again" when others name it than those the user agreed to: "new"
+     *   has their names, who also come first in each list. "otherLibrary": the whole library was replaced since.
+     * - "removed".
+     * - "refused": nothing goes now, or not all of it went; "message" says why.
+     */
+    QVariantMap answer;
+    /** With "ask": who has to agree, for remove(). */
+    SharedUsersRef users;
+    /** Whether something went, or may have. */
+    bool changed = false;
+};
+
 /** One file to put in. */
 struct SharedPut {
     QString type;
@@ -146,6 +170,8 @@ class SharedImports : public QObject {
     using Listed = std::function<void(const SharedListing& now)>;
     /** The same, with the import's answer (ImportedFilesModel::beginImport()) and the list as it is after it. */
     using Changed = std::function<void(const QVariantMap& result, const SharedListing& now)>;
+    using Answered = std::function<void(const SharedAnswer& answer)>;
+    using Tidied = std::function<void(bool changed)>;
 
     /** How long the destructor waits for what is under way. A change that is stopped leaves whole files. */
     static constexpr int kStopWaitMs = 2000;
@@ -158,7 +184,9 @@ class SharedImports : public QObject {
     /** @brief Read the list; unless @p always, only when the folders' times are others than at the last read. */
     void read(bool always, Listed done);
 
-    /** @brief Put @p what in with one change, over the import the user saw or under a free name. */
+    /** @brief Put @p what in with one change, over the import the user saw or under a free name. When the user's own
+     * file went over one from RadioReference, or may have, the saved systems that named it before let go of its site;
+     * one that could not be saved, or changed meanwhile, is "sitesKept" in the result. */
     void put(const SharedPut& what, Changed done);
 
     /** @brief Write the record of the talkgroup list that the decoder wrote at @p path. */
@@ -166,6 +194,27 @@ class SharedImports : public QObject {
 
     /** @brief Has the worker do @p job in its turn, for a test: something that takes as long as the test needs. */
     void besideForTest(const std::function<void()>& job);
+
+    /** @brief Ask who names @p import. Nothing is changed. */
+    void ask(const SharedImportRef& import, Answered done);
+
+    /** @brief Remove the import of a question, with those of its users who can let go, if all is as that question said.
+     * Else nothing is changed, and when it is about who names the file the answer is the next question. */
+    void remove(const SharedUsersRef& agreed, Answered done);
+
+    /** @brief Once after the start: the saved systems and scan lists let go of the imports it finds that they name and
+     * whose files are certainly gone, and the records that nobody names go. All of what it finds or nothing until the
+     * next start: when the imports or one of the stores cannot be read whole, when it cannot be told which file
+     * somebody names, or when one that is gone is named by somebody who cannot let go. An import whose bundle is still
+     * there is left alone. */
+    void cleanUp(Tidied done);
+
+    using Held = std::function<void(const QString& refusal)>;
+
+    /** @brief Put @p import on the lease of the session that runs, if it is still what was seen. @p done has "" then,
+     * and sends the command that names it, which finds it there and waits for nobody; else why nothing may be sent. It
+     * is let go of when @p done returns, but for what the command holds by then. */
+    void hold(const SharedImportRef& import, Held done);
 
     /** @brief What the user is told when the list cannot be read. */
     static QString readError();

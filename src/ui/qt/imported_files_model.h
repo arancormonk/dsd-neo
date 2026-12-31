@@ -54,8 +54,10 @@ class ImportTurn;
 class SharedImports;
 struct ImportJob;
 struct ImportProbe;
+struct SharedAnswer;
 struct SharedImport;
 struct SharedListing;
+struct SharedUsers;
 
 class ImportedFilesModel : public QAbstractListModel {
     Q_OBJECT
@@ -122,9 +124,13 @@ class ImportedFilesModel : public QAbstractListModel {
      * file marked as the user's own and what names it as it was, until an edit of its tuning or files. Nothing tries
      * again at a start: a system can name a user's own file and have its site all the same (its key list, a talkgroup
      * list saved from a session), and no store tells the two apart. qt_ui.cpp points it at
-     * SavedSystemsModel::invalidatePathProvenance().
+     * SavedSystemsModel::invalidatePathProvenance(). Not run for shared files, whose systems are the library's:
+     * SharedImports::put() has those let go.
      */
     void setAfterUserReplace(AfterUserReplace hook);
+
+    /** @brief What is added when nobody can tell whether a file was replaced and its systems could not be saved. */
+    static QString sitesKeptText();
 
     /** @brief Every library row type the model can validate; a row of any other type cannot be used. */
     static QStringList knownTypes();
@@ -186,6 +192,8 @@ class ImportedFilesModel : public QAbstractListModel {
      * empty mark is of no file. Always true for files that are not shared.
      */
     Q_INVOKABLE bool isStill(const QString& path, const QString& mark);
+    /** @brief Shared files: the row that has @p path and @p mark if that isStill(); else -1. */
+    Q_INVOKABLE int rowStill(const QString& path, const QString& mark);
     /** @brief isStill() of all that was picked in a form: @p picked has a map with "path" and "mark" for each field
      * that the user chose a file for. */
     Q_INVOKABLE bool arePicked(const QVariantMap& picked);
@@ -362,6 +370,32 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     Q_INVOKABLE bool remove(int row);
     /**
+     * @brief Shared files: ask who names the file at @p path, which had @p mark when the user saw it (get()), before it
+     * is removed. Nothing is changed.
+     *
+     * @return The request id (> 0); removalAnswered() answers it once. The answer has a "state": "ask" with the
+     * question and its "id" for confirmRemoval(), or "refused" with a "message" (SharedAnswer).
+     */
+    Q_INVOKABLE int askRemoval(const QString& path, const QString& mark);
+    /**
+     * @brief Shared files: remove the file of the last question, @p question its id, with exactly what that said: the
+     * systems and scan lists it named let go of the file in the same step.
+     *
+     * @return The request id; removalAnswered() answers it once: "removed", "refused", or "ask" when others name the
+     * file by now, or in another way, and nothing was changed.
+     */
+    Q_INVOKABLE int confirmRemoval(int question);
+    /**
+     * @brief Shared files: have the running session protect the file at @p path, which had @p mark when the user saw
+     * it, for a command that is to name it. That can have to wait for another program, which a command must not do
+     * here.
+     *
+     * @return The request id (> 0); sessionFileHeld() answers it once.
+     */
+    Q_INVOKABLE int holdForSession(const QString& path, const QString& mark);
+    /** @brief Shared files: SharedImports::cleanUp(), once after the start. */
+    void cleanUpShared();
+    /**
      * @brief Take back the rows an import adopted moments ago (@p paths, as it returned them), when the caller's own
      * save then failed (#962). remove() without its guards: no saved system or session names such a file yet. The
      * rows whose files went leave with one index save and one change notice. False when a file would not go (it then
@@ -446,6 +480,11 @@ class ImportedFilesModel : public QAbstractListModel {
     void readStateChanged();
     /** describeTalkgroupList()'s answer, once for each call. */
     void talkgroupListDescribed(const QString& path, bool ok);
+    /** askRemoval()'s or confirmRemoval()'s answer, once for each. */
+    void removalAnswered(int id, const QVariantMap& answer);
+    /** holdForSession()'s answer: with an empty @p refusal the file is protected while this is handled, which is when
+     * the command is sent; else why it is not. */
+    void sessionFileHeld(int id, const QString& refusal);
 
   private:
     /** What a request imports into: a new row of a type, or the row a replace began against (its commit needs that row
@@ -630,6 +669,8 @@ class ImportedFilesModel : public QAbstractListModel {
     /** takeListing() of what was read after a change: @p changed when the folder is, or may be, another one than
      * before. */
     void takeListingAfter(bool changed, const SharedListing& now);
+    /** Has the list read after something that was answered already, @p changed as for takeListingAfter(). */
+    void readAfter(bool changed);
     /** The rows as @p next has them. False when nothing changed. */
     bool mergeRows(const QList<Row>& next);
     void setReadState(bool known, const QString& error);
@@ -648,6 +689,9 @@ class ImportedFilesModel : public QAbstractListModel {
     void commitShared(qint64 id, const QVariantMap& staged, bool cancelled, const ImportTarget& target);
     void answerShared(qint64 id, const QVariantMap& result);
     static QVariantMap radioReferenceRefusal();
+    void answerRemoval(int id, const SharedAnswer& answer);
+    /** Refuses a removal before anybody was asked: the file is another one by now. */
+    int refuseRemoval();
 
     DecoderHost* m_host = nullptr;
     QPointer<ImportService> m_imports;
@@ -674,6 +718,9 @@ class ImportedFilesModel : public QAbstractListModel {
     /* Shared files: the cancel of each import whose commit was begun beside this thread. */
     QHash<qint64, std::shared_ptr<ImportTurn>> m_committing;
     std::unique_ptr<SharedImports> m_shared;
+    /* The last question about a removal, by its request, and who has to agree. */
+    std::shared_ptr<const SharedUsers> m_questionUsers;
+    int m_question = 0;
     QTimer* m_sharedTimer = nullptr;
     QSet<QObject*> m_viewers;
     QString m_readError;
