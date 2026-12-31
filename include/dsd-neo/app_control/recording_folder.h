@@ -22,8 +22,9 @@
  * that is accepted, and whoever has it then gives it back with dsd_app_recording_hold_release(): the start when it is
  * refused, given up or superseded, or when its session gets no thread; the session when its engine is through with
  * everything it writes there, the uploads of its last calls included. Two holds never are for one folder, whichever
- * program or thread has them, so giving one back frees nobody else's. A program that is killed gives back all of its
- * holds.
+ * program or thread has them, so giving one back frees nobody else's. Only who asks for it
+ * (dsd_app_recording_folder_share()) gets a hand on a hold that is there. A program that is killed gives back all of
+ * its holds.
  *
  * Without locks (DSD_APP_RECORDING_UNLOCKED) this holds within one program only, which keeps a list of its holds. A
  * second program is given the same folder and writes into the same journal, as it was before there was a lock. Nobody
@@ -104,12 +105,20 @@ dsd_app_recording_answer dsd_app_recording_folder(const char* root, const char* 
  */
 dsd_app_recording_answer dsd_app_recording_folder_hold(const char* folder, dsd_app_recording_hold** hold);
 
-/** @brief Whether this program has the lock of the folder @p folder (DSD_APP_RECORDING_LOCKED), so that no other one
- *  does. dsd_app_recording_folder_hold() finds the folder busy either way. 0 while a start of this program only asks
- *  for the lock, for a hold without one (DSD_APP_RECORDING_UNLOCKED), and for a folder that is not there. */
-int dsd_app_recording_folder_held_here(const char* folder);
+/**
+ * @brief dsd_app_recording_folder_hold() for one who does not mind a session of this program there: when this program
+ * has the folder with its lock taken, one more hand on that hold.
+ *
+ * Every hand is given back with dsd_app_recording_hold_release(), in any order, and the lock goes with the last one. So
+ * a session that ends meanwhile frees the folder only once this hand is off it too. Not for long, as above.
+ *
+ * @return DSD_APP_RECORDING_LOCKED with a hold. DSD_APP_RECORDING_BUSY: another program has the folder, or a start of
+ *         this one only asks for it, or has it without a lock. DSD_APP_RECORDING_UNLOCKED as above. Else nobody can
+ *         tell, and errno says why; the log does not.
+ */
+dsd_app_recording_answer dsd_app_recording_folder_share(const char* folder, dsd_app_recording_hold** hold);
 
-/** @brief The folder, below the root as it was given; as long as the hold. */
+/** @brief The folder, below the root as it was given; as long as somebody has the hold. */
 const char* dsd_app_recording_hold_path(const dsd_app_recording_hold* hold);
 
 /** @brief Give the folder of @p *hold back, if there is one, and set it to NULL. From any thread. */
