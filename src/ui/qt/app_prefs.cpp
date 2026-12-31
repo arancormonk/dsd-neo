@@ -782,6 +782,13 @@ AppPrefs::sharedKeys() {
     return keys;
 }
 
+/** @brief What a portable key @p name travels as when it is stored as @p stored. R21: the app receiver travels as the one
+ *         text it is stored as; one that is no text travels as "", which reads as damaged again, never as As saved. */
+static QVariant
+portable_value(const QString& name, const QVariant& stored) {
+    return name == key_name(kReceiverChoice) ? QVariant(receiver_choice_text(stored)) : as_scalar(stored);
+}
+
 QVariantMap
 AppPrefs::readPortable() {
     Settings settings;
@@ -789,10 +796,7 @@ AppPrefs::readPortable() {
     for (const KeySpec& spec : kKeyTable) {
         const QString name = QLatin1String(spec.name);
         if (spec.portable && settings.contains(name)) {
-            // R21: the app receiver travels as the one text it is stored as; one that is no text travels as "", which
-            // reads as damaged again, never as As saved.
-            values.insert(name, name == key_name(kReceiverChoice) ? QVariant(receiver_choice_text(settings.value(name)))
-                                                                  : as_scalar(settings.value(name)));
+            values.insert(name, portable_value(name, settings.value(name)));
         }
     }
     return values;
@@ -1521,6 +1525,21 @@ AppPrefs::setAcceptedStartCompanions(const QStringList& value) {
         m_settings.setValue(key_name(kAcceptedStartCompanions), value);
     }
     Q_EMIT acceptedStartChanged();
+}
+
+bool
+AppPrefs::readShared(QVariantMap* values) {
+    const Settings settings;
+    for (const QString& key : sharedKeys()) {
+        if (settings.contains(key)) {
+            values->insert(key, portable_value(key, settings.value(key)));
+        }
+    }
+    const QStringList companions = stored_uids(settings.value(key_name(kLastStartedCompanions)));
+    if (!companions.isEmpty()) {
+        values->insert(key_name(kLastStartedCompanions), companions);
+    }
+    return settings.status() == QSettings::NoError;
 }
 
 QStringList

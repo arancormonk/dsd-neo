@@ -36,6 +36,13 @@ namespace {
 constexpr std::uint64_t kSecondNs = 1000000000;
 constexpr std::uint64_t kPauseNs = 10000000;
 
+/* What stands between two folders of a path. */
+#ifdef _WIN32
+constexpr const char* kSeparators = "/\\";
+#else
+constexpr const char* kSeparators = "/";
+#endif
+
 constexpr const char* kNew = "library.sessions/new";
 constexpr const char* kBefore = "library.sessions/before";
 
@@ -218,6 +225,22 @@ retire_before(const std::string& config_dir) {
 std::string
 beside(const std::string& config_dir, const char* name) {
     return config_dir + "/" + name;
+}
+
+bool
+is_out_of_reach(std::string path) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    int there = dsd_path_type_nofollow(path.c_str(), &type);
+    while (there == 0) {
+        const std::size_t end = path.find_last_of(kSeparators);
+        if (end == std::string::npos || end == 0) {
+            return false;
+        }
+        path.resize(end);
+        there = dsd_path_type_nofollow(path.c_str(), &type);
+    }
+    dsd_file_object_t target;
+    return there < 0 || (type == DSD_PATH_TYPE_LINK && dsd_path_object(path.c_str(), &target) != 0);
 }
 
 Obstacle

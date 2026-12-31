@@ -34,6 +34,8 @@ target_sources(
         stored_settings.cpp
         stored_system.cpp
         terminal_systems.cpp
+        window_index.cpp
+        window_lists.cpp
 )
 
 target_include_directories(dsd-neo_library PUBLIC ${PROJECT_SOURCE_DIR}/include)

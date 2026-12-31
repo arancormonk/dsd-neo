@@ -11390,17 +11390,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         the backup names; one here is used only if it is the same and nobody names it, equal ones before lists that have
         grown. Of a RadioReference pair both halves come in or none (`other_halves()`). `AddPlan` has a `Fate` for each,
         and nothing that differs from one time to the next: two are compared by it.
-      - `backup_reading.cpp`: the index of imported files as records. A file that only a record names is an import too,
-        of the kind of its field (`record_by_field()`), as a file without a record is here. `rrRecipe` of an index row
-        is an object with `protocol` (`dsd_rr_protocol_token()`), `tuneHz`, `trunking`, `scanList`, `simulcast`, `esk`,
-        `systemName` and `siteLabel`. A file whose sites or `rrKind` the phone would not refresh is the user's own. A
-        channel map or a target list that is damaged, or names what is not in the backup, another import of it by a
-        relative path, or a file of it by one with `..` (`names_in()`), comes in as it is, and is the user's own. Of the
-        last two kinds the user is told (`AddPlan::cut_off_lists`), also when an equal one here is used for a record
-        that comes in: it may not find that file any more. The file that a scan list with entries has in
-        `targetsCsvPath` comes in too. `Backup::settings` has the settings that the programs share, by
-        `settings_table()`: **a setting that comes to be shared needs its line there** (`UI_QT_BACKUP_ADDING` compares
-        it with `AppPrefs`).
+      - `backup_reading.cpp`: a staged backup as records and imported files. `window_index.{h,cpp}` makes a record of a
+        row of `imported_files.json` (`read_index_row()`), and tells what becomes of the names in a list, here and for
+        the window's own old lists. A file that only a record names is an import too, of the kind of its field
+        (`record_by_field()`), as a file without a record is here. `rrRecipe` of an index row is an object with
+        `protocol` (`dsd_rr_protocol_token()`), `tuneHz`, `trunking`, `scanList`, `simulcast`, `esk`, `systemName` and
+        `siteLabel`. A file whose sites or `rrKind` the phone would not refresh is the user's own. A channel map or a
+        target list that is damaged, or names what is not in the backup, another import of it by a relative path, or a
+        file of it by one with `..` (`names_in()`), comes in as it is, and is the user's own. Of the last two kinds the
+        user is told (`AddPlan::cut_off_lists`), also when an equal one here is used for a record that comes in: it may
+        not find that file any more. The file that a scan list with entries has in `targetsCsvPath` comes in too.
+        `Backup::settings` has the settings that the programs share, by `settings_table()`: **a setting that comes to be
+        shared needs its line there** (`UI_QT_BACKUP_ADDING` compares it with `AppPrefs`).
       - `library_arrivals.cpp`: `Ours`, the imports here as they were seen and what names them, and `Arrivals`, the
         files of the backup that come in, for the adding and the replacement alike.
       - Each file that comes in and is not RadioReference's gets a bundle of its own with a new id, with companions or
@@ -11432,6 +11433,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         `APP_CONTROL_LIBRARY_REPLACING_*` (two programs, every step),
         `UI_QT_BACKUP_ADDING` (a real archive, before and after a phone's models),
         `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_BACKUP_CXX`.
+    - `window_lists()` (`window_lists.{h,cpp}`) reads the desktop window's own old lists for the first library: the
+      records of its three stores, the ranges of a Signal search among the settings, and the imported files to copy,
+      each with its record and the files of its bundle. `first_stores()` makes the four stores of that, of the paths
+      that the files get (`rename_files()`, also in a profile's compiled form, which stays), and of
+      `terminal_systems()`. **In doubt a file stays where it is and is named there**: one that only a record names, a
+      link, a bundle that has one, a list that is damaged or has a relative name that does not lead down to a file of
+      its bundle, a path with `..` or that `~` or `$` changes, a file outside of `imports`. So does a field that takes a
+      file for another kind than the list of imported files says. A file of the window's `imports` that is gone is named
+      by no system and no scan list afterwards, as after each start of the window. Each file to copy is opened once:
+      what cannot be read now for a reason outside of it is an obstacle; a damaged store gives what can be told of it.
+      Both that and what stays are named in the result. It writes nothing and takes no lock, and **nothing calls it
+      yet.** The settings are the window's to give (`settings_for_library()`, `src/ui/qt/first_library.cpp`, of
+      `AppPrefs::readShared()`), which says when they cannot be read. Tests: `APP_CONTROL_WINDOW_LISTS`,
+      `UI_QT_BACKUP_LIBRARY_SETTINGS_FOR_LIBRARY`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

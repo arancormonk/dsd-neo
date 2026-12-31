@@ -68,23 +68,6 @@ leads_up(const std::string& path) {
     return false;
 }
 
-/* Whether @p path, in which nothing was found, is or lies behind a link that leads nowhere now, or nobody can tell. */
-bool
-is_out_of_reach(std::string path) {
-    dsd_path_type type = DSD_PATH_TYPE_OTHER;
-    int there = dsd_path_type_nofollow(path.c_str(), &type);
-    while (there == 0) {
-        const std::size_t end = path.find_last_of(kSeparators);
-        if (end == std::string::npos || end == 0) {
-            return false;
-        }
-        path.resize(end);
-        there = dsd_path_type_nofollow(path.c_str(), &type);
-    }
-    dsd_file_object_t target;
-    return there < 0 || (type == DSD_PATH_TYPE_LINK && dsd_path_object(path.c_str(), &target) != 0);
-}
-
 /* Nobody can tell whether the window has old lists. */
 Obstacle
 not_told(const std::string& window_dir) {

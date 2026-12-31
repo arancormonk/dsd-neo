@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -298,21 +299,27 @@ add_files(const Fields& fields, const std::vector<const char16_t*>& keys, const 
     }
 }
 
-/* The files among the arguments that a profile's vendor mode adds to a start, behind the option or in one with it. */
+/* Calls @p visit with each of a vendor's @p arguments that names its key file, with what stands before the path in it, and
+   with the path. */
+template <typename Visit>
 void
-add_vendor_file(const std::vector<Json>& arguments, std::vector<NamedFile>* out) {
+visit_vendor_files(std::vector<Json>* arguments, const Visit& visit) {
     const Text option = u"--dmr-vertex-ks-csv";
     bool is_next = false;
-    for (const Json& argument : arguments) {
+    for (Json& argument : *arguments) {
         const Text text = text_of(value_of(argument));
         if (is_next) {
-            out->push_back({u"compiled", text});
+            visit(&argument, Text(), text);
         } else if (text.compare(0, option.size() + 1, option + u"=") == 0) {
-            out->push_back({u"compiled", text.substr(option.size() + 1)});
+            visit(&argument, option + u"=", text.substr(option.size() + 1));
         }
         is_next = !is_next && text == option;
     }
 }
+
+/* The fields of a profile's compiled form that name a file. */
+constexpr const char16_t* kCompiledFiles[] = {u"keyCsvPath", u"keysHexCsvPath", u"keysDecCsvPath", u"dmrTgKeyCsvPath"};
+constexpr const char16_t* kVendorArguments = u"decryptionVendorArgs";
 
 /* @p path as a function that opens a file for the user makes it, links resolved; empty with errno when it is not there. */
 std::string
@@ -398,13 +405,82 @@ files_of(Store store, const Fields& fields) {
         const auto compiled = fields.find(u"compiled");
         if (compiled != fields.end()) {
             const Fields form = members_of(compiled->second);
-            add_files(form, {u"keyCsvPath", u"keysHexCsvPath", u"keysDecCsvPath", u"dmrTgKeyCsvPath"}, u"compiled",
-                      &out);
-            const auto arguments = form.find(u"decryptionVendorArgs");
-            add_vendor_file(arguments != form.end() ? elements_of(arguments->second) : std::vector<Json>(), &out);
+            add_files(form, std::vector<const char16_t*>(std::begin(kCompiledFiles), std::end(kCompiledFiles)),
+                      u"compiled", &out);
+            const auto arguments = form.find(kVendorArguments);
+            std::vector<Json> all = arguments != form.end() ? elements_of(arguments->second) : std::vector<Json>();
+            visit_vendor_files(&all, [&out](Json* /*argument*/, const Text& /*before*/, const Text& path) {
+                out.push_back({u"compiled", path});
+            });
         }
     }
     return out;
+}
+
+void
+rename_files(Store store, const std::function<Text(const NamedFile& file)>& renamed, Fields* fields) {
+    const std::vector<NamedFile> files = files_of(store, *fields);
+    const auto compiled = fields->find(u"compiled");
+    bool in_compiled = false;
+    for (const NamedFile& file : files) {
+        const Text path = renamed(file);
+        if (path != file.path && file.key == u"compiled") {
+            in_compiled = true;
+        } else if (path != file.path) {
+            (*fields)[file.key] = text_json(path);
+        }
+    }
+    if (!in_compiled) {
+        return;
+    }
+    Fields form = members_of(compiled->second);
+    for (const char16_t* const key : kCompiledFiles) {
+        const Text path = text_of(value_in(form, key));
+        if (!path.empty()) {
+            form[key] = text_json(renamed({u"compiled", path}));
+        }
+    }
+    const auto arguments = form.find(kVendorArguments);
+    if (arguments != form.end() && value_of(arguments->second).kind == Kind::List) {
+        std::vector<Json> all = elements_of(arguments->second);
+        visit_vendor_files(&all, [&renamed](Json* argument, const Text& before, const Text& path) {
+            *argument = text_json(before + renamed({u"compiled", path}));
+        });
+        arguments->second = list_json(all);
+    }
+    compiled->second = object_json(form);
+}
+
+void
+end_site(Fields* system) {
+    const std::pair<const char16_t*, Json> ended[] = {
+        {u"rrSid", whole_json(0)},         {u"rrSiteId", whole_json(0)},      {u"avoidSite", flag_json(false)},
+        {u"siteName", text_json(Text())},  {u"siteLat", whole_json(0)},       {u"siteLon", whole_json(0)},
+        {u"hasSitePos", flag_json(false)}, {u"place", object_json(Fields())}, {u"rrSiteFreqsHz", list_json({})}};
+    for (const auto& field : ended) {
+        if (system->count(field.first) != 0) {
+            (*system)[field.first] = field.second;
+        }
+    }
+}
+
+void
+clear_files(Store store, const std::vector<Text>& keys, bool ends_site, Fields* fields) {
+    if (keys.empty()) {
+        return;
+    }
+    Fields next = *fields;
+    for (const Text& key : keys) {
+        next[key] = text_json(Text());
+        if (key == u"targetsCsvPath") {
+            next[u"isDraft"] = flag_json(true);
+        }
+    }
+    if (ends_site) {
+        end_site(&next);
+    }
+    settle(store, *fields, next, &next);
+    *fields = std::move(next);
 }
 
 std::function<bool(Saved*)>

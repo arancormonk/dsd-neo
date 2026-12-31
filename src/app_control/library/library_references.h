@@ -65,6 +65,18 @@ struct Picks {
     std::map<Text, bool> looked;
 };
 
+/** @brief Gives each file that files_of() finds in the record @p fields the path that @p renamed has for it. All else is as
+ * it was, also in a profile's compiled form. */
+void rename_files(Store store, const std::function<Text(const NamedFile& file)>& renamed, Fields* fields);
+
+/** @brief Ends the site of the system @p system, as when its file goes. A place that is no site's stays with it
+ * otherwise. */
+void end_site(Fields* system);
+
+/** @brief Takes the names in the fields @p keys, none of a file any more, out of the record @p fields; with @p ends_site
+ * its site too. A scan list without its targets is a draft. Without keys the record stays as it is. */
+void clear_files(Store store, const std::vector<Text>& keys, bool ends_site, Fields* fields);
+
 /** @brief The condition (Change::condition) that each file in `imports` or `library` that @p next names and @p before does
  * not is there as @p picks says; none when it names no other file. The @p picks are of one try. */
 std::function<bool(Saved*)> files_as_picked(Store store, const Fields& before, const Fields& next,

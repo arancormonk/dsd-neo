@@ -5340,6 +5340,36 @@ target_link_libraries(
 add_test(NAME APP_CONTROL_BACKUP COMMAND dsd-neo_test_app_control_backup)
 set_tests_properties(APP_CONTROL_BACKUP PROPERTIES TIMEOUT 120)
 
+# The window's old lists as the first library has them. Through the private headers.
+add_executable(
+    dsd-neo_test_app_control_window_lists
+    ui/test_app_control_window_lists.cpp
+    test_support/withheld_file.c
+)
+target_include_directories(
+    dsd-neo_test_app_control_window_lists
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app_control/library
+        ${PROJECT_SOURCE_DIR}/src/app_control/session
+)
+target_link_libraries(
+    dsd-neo_test_app_control_window_lists
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_app_control
+        dsd-neo_engine
+        dsd-neo_core
+        dsd-neo_runtime
+        dsd-neo_platform
+        ${LIBS}
+        dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_WINDOW_LISTS
+    COMMAND dsd-neo_test_app_control_window_lists
+)
+set_tests_properties(APP_CONTROL_WINDOW_LISTS PROPERTIES TIMEOUT 120)
+
 # The shared library between two real programs. Compiles the library's own files and import_change.c with their test
 # hooks, which stop, fail or delay each step of a save and of a removal, and managed_share.c, with the lock, a folder's
 # rights, reads and the clock taken through the test. What these sync is not synced: that is most of the time of the
@@ -8264,6 +8294,7 @@ if(DSD_ENABLE_QT_UI)
         ui/recording_folder_host.c
         ui/recording_tidy_host.c
         test_support/second_process.c
+        test_support/withheld_file.c
     )
     target_include_directories(
         dsd-neo_test_ui_qt_backup_library
@@ -8288,6 +8319,8 @@ if(DSD_ENABLE_QT_UI)
         ITEMS
             whole
             shared_keys
+            settings_for_library
+            settings_unread
             older_readers
             linked_imports
             paths
