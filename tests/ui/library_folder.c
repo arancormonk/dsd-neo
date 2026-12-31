@@ -19,7 +19,9 @@
 #include <string.h>
 #include <sys/types.h>
 #if !DSD_PLATFORM_WIN_NATIVE
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "file_system_probe.h"
@@ -317,12 +319,12 @@ library_folder_read_only(const char* path, int on) {
     (void)on;
     return 0;
 #else
-    assert(chmod(path, on ? 0500 : 0700) == 0);
-    if (on && dsd_test_fs_takes_files(path)) {
-        assert(chmod(path, 0700) == 0);
-        return 0;
-    }
-    return on;
+    const int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    assert(fd >= 0 && fchmod(fd, on ? 0500 : 0700) == 0);
+    const int is_writable = on && dsd_test_fs_takes_files(path);
+    assert(!is_writable || fchmod(fd, 0700) == 0);
+    assert(close(fd) == 0);
+    return on && !is_writable;
 #endif
 }
 
