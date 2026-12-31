@@ -28,6 +28,8 @@ Item {
         // it never lands later. An import still copying is cancelled, and what
         // it answers is not this visit's to report.
         generation++;
+        dropQuestion();
+        applied = null;
         csvImport.cancel();
     }
 
@@ -48,6 +50,27 @@ Item {
     property int generation: 0
     // Row the action sheet is open on.
     property int actionRow: -1
+    // Shared files: what the sheets are about, as it was when its row was
+    // pressed. Another program can put rows in above it, or another file in
+    // its place, so its number says nothing later.
+    property var chosen: ({})
+    // Shared files: the question or removal that is under way, 0 for none, the file it is about, and whether the user
+    // has agreed to it: no other removal begins until what came of it was shown.
+    property int removal: 0
+    property var removalFile: ({})
+    property bool removing: false
+    // Its answer until it is shown, which only the screen in front does: null for none.
+    property var removalAnswer: null
+    readonly property bool inFront: visible && Navigation.allows(screen)
+    // After whoever closed what was in front has said what came of that.
+    onInFrontChanged: Qt.callLater(screen.showRemovalAnswer)
+    // Shared files: what is to be sent to the running session once the file is protected for it, one at a time; 0 for
+    // none. Without a file nothing is sent when that is through.
+    property int applying: 0
+    property var applied: null
+    // Shared files: those that were updated while the session started, which can have read them before: the kind of
+    // each, and what was said of the update.
+    property var owed: ({})
     // Transient outcome line under the header; magenta when it reports a problem.
     property string notice: ""
     property bool noticeIsProblem: false
@@ -69,6 +92,41 @@ Item {
         if (type === "src")
             return count === 1 ? qsTr("radio ID") : qsTr("radio IDs");
         return count === 1 ? qsTr("key") : qsTr("keys");
+    }
+
+    // A question that nobody has seen yet ends when something else is begun. What was agreed to goes on, and is
+    // answered.
+    function dropQuestion() {
+        if (removing)
+            return;
+        removal = 0;
+        removalAnswer = null;
+    }
+    function choose(row) {
+        dropQuestion();
+        chosen = importedFiles.get(row);
+        actionRow = row;
+    }
+    // The file the sheets are about, as importedFiles.get() gives it.
+    function chosenFile() {
+        return importedFiles.shared ? chosen : importedFiles.get(actionRow);
+    }
+    // Before something is done to it: whether it is another file by now, or
+    // gone, which is said then, with its sheet closed: nothing behind a sheet
+    // is read out. Else actionRow is its row as it is now.
+    function chosenIsAnother() {
+        if (!importedFiles.shared)
+            return false;
+        var row = importedFiles.rowStill(chosen.path || "", chosen.mark || "");
+        if (row < 0) {
+            actionSheet.visible = false;
+            notice = importedFiles.changedText;
+            noticeIsProblem = true;
+            announceProblem();
+            return true;
+        }
+        actionRow = row;
+        return false;
     }
 
     // Issue #748: a talkgroup list with no rows at all (a header only) is a
@@ -126,10 +184,23 @@ Item {
     // restart or a scan row can each change it after the saved system this
     // session started from. So it is asked whenever a session runs, and it
     // reloads the file only if the file is its own. Call after resultNotice().
-    function reloadIfInUse(verb, result) {
-        if (!decoderHost.running || (result.type !== "group" && result.type !== "chan"))
+    function reloadIfInUse(verb, result, told) {
+        if (result.type !== "group" && result.type !== "chan")
+            return;
+        if (importedFiles.shared && decoderHost.sessionState === 1) {
+            screen.owed = Object.assign({}, screen.owed, {
+                [result.path]: {
+                    type: result.type,
+                    notice: told === false ? "" : screen.notice
+                }
+            });
+            return;
+        }
+        if (!decoderHost.running)
             return;
         var sent = result.type === "chan" ? commands.reloadChannelMap(result.path) : commands.reloadGroupList(result.path);
+        if (told === false)
+            return;
         screen.notice = sent ? qsTr("%1 · sent to the running session").arg(screen.notice) : qsTr("%1, but the decoder is not accepting commands").arg(verb);
         screen.noticeIsProblem = !sent;
     }
@@ -174,6 +245,87 @@ Item {
         }
     }
 
+    // Shared files: one that was updated while the session started is read again once it runs, if it is the session's.
+    Connections {
+        target: importedFiles.shared ? decoderHost : null
+        function onSessionStateChanged() {
+            if (decoderHost.sessionState === 1)
+                return;
+            var later = screen.owed;
+            screen.owed = {};
+            for (var path in decoderHost.sessionState === 2 ? later : {}) {
+                var notice = later[path].notice;
+                screen.reloadIfInUse(qsTr("Updated"), {path: path, type: later[path].type}, notice.length > 0 && notice === screen.notice);
+            }
+        }
+    }
+
+    // Shared files: the file is protected for the session while this runs, so the command that names it waits for
+    // nobody.
+    Connections {
+        target: importedFiles
+        function onSessionFileHeld(id, refusal) {
+            if (id !== screen.applying)
+                return;
+            screen.applying = 0;
+            if (screen.applied === null)
+                return;
+            if (refusal.length === 0) {
+                screen.applyToSession(screen.applied);
+                return;
+            }
+            screen.notice = refusal;
+            screen.noticeIsProblem = true;
+            screen.announceProblem();
+        }
+    }
+    function applyToSession(entry) {
+        if (entry.type === "dmrTgKeys") {
+            var context = commands.decryptionContext("", metrics.keyEpoch || "0");
+            mapApply.begin(commands.applyDmrKeyMap(entry.path, 0, context), context);
+            screen.notice = mapApply.message;
+            return;
+        }
+        var sent = entry.type === "chan" ? commands.importChannelMap(entry.path) : entry.type === "group" ? commands.importGroupList(entry.path) : entry.type === "p25Bandplan" ? commands.importP25Bandplan(entry.path) : entry.type === "src" ? commands.importSrcList(entry.path) : commands.importKeys(entry.path, entry.type === "keysHex");
+        screen.notice = sent ? qsTr("Sent to decoder") : qsTr("The decoder is not accepting commands");
+        screen.noticeIsProblem = !sent;
+    }
+
+    // Shared files: who names the file is for another program to change too, so
+    // it is asked beside the interface, and again when the removal finds
+    // others than the question named.
+    Connections {
+        target: importedFiles
+        function onRemovalAnswered(id, answer) {
+            if (id !== screen.removal)
+                return;
+            screen.removalAnswer = answer;
+            screen.showRemovalAnswer();
+        }
+    }
+    function showRemovalAnswer() {
+        if (removalAnswer === null || !inFront)
+            return;
+        var answer = removalAnswer;
+        removalAnswer = null;
+        removal = 0;
+        removing = false;
+        if (answer.state === "ask") {
+            removeSheet.question = answer;
+            removeSheet.visible = true;
+            return;
+        }
+        var removed = answer.state === "removed";
+        // The notice was empty when this began: what it says now came meanwhile, and stays.
+        noticeIsProblem = !removed || (notice.length > 0 && noticeIsProblem);
+        notice = [notice, removed ? qsTr("Removed") : answer.message].filter(function (line) {
+            return line.length > 0;
+        }).join("\n");
+        if (removed && chosen.path === removalFile.path)
+            actionRow = -1;
+        announceProblem();
+    }
+
     // An update names its row by the stored path, taken when the pick is
     // asked for: rows can move while the picker is up or the copy runs
     // (another import, a removal), and the path stays the row's. A row with
@@ -181,12 +333,13 @@ Item {
     function importContext() {
         return {
             replacing: pendingRow >= 0,
-            replacePath: pendingRow >= 0 ? importedFiles.get(pendingRow).path || "" : "",
+            replacePath: pendingRow < 0 ? "" : (importedFiles.shared ? chosen.path : importedFiles.get(pendingRow).path) || "",
+            replaceMark: pendingRow >= 0 && importedFiles.shared ? chosen.mark || "" : "",
             generation: generation
         };
     }
     function importPickedFile() {
-        var type = pendingRow >= 0 ? importedFiles.get(pendingRow).type : kindPicker.type;
+        var type = pendingRow < 0 ? kindPicker.type : importedFiles.shared ? chosen.type : importedFiles.get(pendingRow).type;
         csvImport.pick(type, importContext());
     }
     // #831: a new import of a file another app opened, its kind already
@@ -196,6 +349,7 @@ Item {
         if (!screen.visible || csvImport.active)
             return false;
         screen.notice = "";
+        dropQuestion();
         pendingRow = -1;
         return csvImport.begin(ref, name, type, importContext());
     }
@@ -205,9 +359,14 @@ Item {
         objectName: "importsCsvImport"
         overlayParent: screen
         onFinished: function (result, context) {
-            if (context.generation !== screen.generation)
-                return;
             var updated = context.replacing === true;
+            if (context.generation !== screen.generation) {
+                // A shared file can have gone in just before the cancel: the
+                // session that uses it is told all the same, the user is not.
+                if (importedFiles.shared && updated && screen.usable(result))
+                    screen.reloadIfInUse(qsTr("Updated"), result, false);
+                return;
+            }
             screen.pendingRow = -1;
             screen.notice = "";
             screen.noticeIsProblem = false;
@@ -386,7 +545,7 @@ Item {
             function activate() {
                 if (!visible || !Navigation.allows(fileRow))
                     return;
-                screen.actionRow = fileRow.index;
+                screen.choose(fileRow.index);
                 actionSheet.visible = true;
             }
             Keys.onPressed: function (event) {
@@ -488,6 +647,11 @@ Item {
             }
 
             GatedTapHandler {
+                // Another program can put another file in this one's place while the button is down.
+                pressKey: importedFiles.shared ? function () {
+                    var file = importedFiles.get(fileRow.index);
+                    return file.path + "\n" + file.mark;
+                } : null
                 onAllowedTap: fileRow.activate()
             }
         }
@@ -533,6 +697,7 @@ Item {
         text: qsTr("Import from RadioReference")
         onClicked: {
             screen.notice = "";
+            screen.dropQuestion();
             screen.openRadioReference();
         }
     }
@@ -551,6 +716,7 @@ Item {
         text: qsTr("Import file")
         onClicked: {
             screen.notice = "";
+            screen.dropQuestion();
             typeSheet.visible = true;
         }
     }
@@ -604,7 +770,7 @@ Item {
         ReadableText {
             id: actionTitle
             width: parent.width
-            text: screen.actionRow >= 0 ? importedFiles.get(screen.actionRow).name : ""
+            text: screen.actionRow >= 0 ? screen.chosenFile().name : ""
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(15)
             font.weight: Font.DemiBold
@@ -613,10 +779,13 @@ Item {
         }
 
         OutlineButton {
+            objectName: "channelProfilesButton"
             width: parent.width
-            visible: screen.actionRow >= 0 && importedFiles.get(screen.actionRow).type === "chan"
+            visible: screen.actionRow >= 0 && screen.chosenFile().type === "chan"
             text: qsTr("Channel decryption profiles")
             onClicked: {
+                if (screen.chosenIsAnother())
+                    return;
                 var result = importedFiles.channelProfiles(screen.actionRow);
                 channelReview.rows = result.rows || [];
                 channelReview.valid = result.ok;
@@ -628,11 +797,14 @@ Item {
             objectName: "updateFromFileButton"
 
             width: parent.width
-            visible: !importedFiles.shared
+            // Of a file whose record cannot be read nobody knows what it is.
+            visible: screen.chosenFile().unreadable !== true
             text: qsTr("Update from file")
             onClicked: {
                 actionSheet.visible = false;
                 screen.notice = "";
+                if (screen.chosenIsAnother())
+                    return;
                 screen.pendingRow = screen.actionRow;
                 screen.importPickedFile();
             }
@@ -645,7 +817,7 @@ Item {
             objectName: "refreshFromRadioReferenceButton"
 
             width: parent.width
-            visible: radioReference.available && screen.actionRow >= 0 && importedFiles.get(screen.actionRow).origin === "radioreference"
+            visible: radioReference.available && screen.actionRow >= 0 && screen.chosenFile().origin === "radioreference"
             // A second refresh retires the first, which then reports nothing
             // useful; there is no busy indicator on this screen to explain it.
             enabled: !radioReference.busy
@@ -654,6 +826,8 @@ Item {
                 actionSheet.visible = false;
                 screen.notice = "";
                 screen.noticeIsProblem = false;
+                if (screen.chosenIsAnother())
+                    return;
                 if (!radioReference.refreshRow(screen.actionRow)) {
                     screen.notice = radioReference.errorText.length > 0 ? radioReference.errorText : qsTr("That file could not be refreshed");
                     screen.noticeIsProblem = true;
@@ -662,30 +836,38 @@ Item {
         }
 
         OutlineButton {
+            objectName: "applyToSessionButton"
             width: parent.width
-            visible: decoderHost.running && importedFiles.get(screen.actionRow).unreadable !== true && importedFiles.get(screen.actionRow).type !== "vertexKeys" && importedFiles.get(screen.actionRow).type !== "trunkTargets"
+            visible: decoderHost.running && screen.chosenFile().unreadable !== true && screen.chosenFile().type !== "vertexKeys" && screen.chosenFile().type !== "trunkTargets"
+            enabled: screen.applying === 0
             text: qsTr("Apply to running session")
             onClicked: {
                 actionSheet.visible = false;
-                var entry = importedFiles.get(screen.actionRow);
-                if (entry.type === "dmrTgKeys") {
-                    var context = commands.decryptionContext("", metrics.keyEpoch || "0");
-                    mapApply.begin(commands.applyDmrKeyMap(entry.path, 0, context), context);
-                    screen.notice = mapApply.message;
+                if (screen.chosenIsAnother())
+                    return;
+                if (importedFiles.shared) {
+                    screen.notice = "";
+                    screen.applied = screen.chosen;
+                    screen.applying = importedFiles.holdForSession(screen.chosen.path || "", screen.chosen.mark || "");
                     return;
                 }
-                var sent = entry.type === "chan" ? commands.importChannelMap(entry.path) : entry.type === "group" ? commands.importGroupList(entry.path) : entry.type === "p25Bandplan" ? commands.importP25Bandplan(entry.path) : entry.type === "src" ? commands.importSrcList(entry.path) : commands.importKeys(entry.path, entry.type === "keysHex");
-                screen.notice = sent ? qsTr("Sent to decoder") : qsTr("The decoder is not accepting commands");
-                screen.noticeIsProblem = !sent;
+                screen.applyToSession(screen.chosenFile());
             }
         }
 
         OutlineButton {
+            objectName: "importsRemoveButton"
             width: parent.width
-            visible: !importedFiles.shared
-            text: qsTr("Remove")
+            enabled: !screen.removing
+            text: screen.removing && screen.removalAnswer === null ? qsTr("Removing %1…").arg(screen.removalFile.name) : qsTr("Remove")
             onClicked: {
                 actionSheet.visible = false;
+                if (importedFiles.shared) {
+                    screen.notice = "";
+                    screen.removalFile = screen.chosen;
+                    screen.removal = importedFiles.askRemoval(screen.chosen.path || "", screen.chosen.mark || "");
+                    return;
+                }
                 removeSheet.visible = true;
             }
         }
@@ -742,10 +924,14 @@ Item {
         objectName: "importsRemoveSheet"
         accessibleName: removeTitle.text
 
-        readonly property var profilesUsingFile: visible && screen.actionRow >= 0 && typeof decryptionProfiles !== "undefined" ? decryptionProfiles.profilesReferencingPath(importedFiles.get(screen.actionRow).path) : []
-        readonly property var listsUsingFile: visible && screen.actionRow >= 0 ? scanLists.listsTargetingPath(importedFiles.get(screen.actionRow).path) : []
-        readonly property var listsFallingBack: visible && screen.actionRow >= 0 ? scanLists.listsFallingBackOnPath(importedFiles.get(screen.actionRow).path) : []
-        readonly property var usedBy: visible && screen.actionRow >= 0 ? savedSystems.systemsReferencingPath(importedFiles.get(screen.actionRow).path) : []
+        // Shared files: the question as the library answered it (removalAnswered()). What it says is what is removed,
+        // and nothing here is about the file of the other sheet.
+        property var question: ({})
+        readonly property var heldBy: importedFiles.shared ? question.held || [] : []
+        readonly property var profilesUsingFile: importedFiles.shared ? question.profiles || [] : visible && screen.actionRow >= 0 && typeof decryptionProfiles !== "undefined" ? decryptionProfiles.profilesReferencingPath(importedFiles.get(screen.actionRow).path) : []
+        readonly property var listsUsingFile: importedFiles.shared ? question.lists || [] : visible && screen.actionRow >= 0 ? scanLists.listsTargetingPath(importedFiles.get(screen.actionRow).path) : []
+        readonly property var listsFallingBack: importedFiles.shared ? question.fallbackLists || [] : visible && screen.actionRow >= 0 ? scanLists.listsFallingBackOnPath(importedFiles.get(screen.actionRow).path) : []
+        readonly property var usedBy: importedFiles.shared ? question.systems || [] : visible && screen.actionRow >= 0 ? savedSystems.systemsReferencingPath(importedFiles.get(screen.actionRow).path) : []
         // The saved systems using the file that are RadioReference sites and lose that on removal (#962): the ones it
         // takes off a card. SavedSystemsModel::clearPathProvenance()'s rule: any field naming a RadioReference file, and
         // any field but the talkgroup list naming one of the user's own.
@@ -753,6 +939,8 @@ Item {
             // Only while the sheet shows the warning: the scan reads every saved system.
             if (!removeSheet.visible || removeSheet.usedBy.length === 0)
                 return 0;
+            if (importedFiles.shared)
+                return removeSheet.question.sites || 0;
             var path = importedFiles.get(screen.actionRow).path;
             var count = 0;
             for (var i = 0; i < savedSystems.count; i++) {
@@ -772,6 +960,8 @@ Item {
             void decoderHost.sessionState;
             void decoderHost.sessionStateKnown;
             void sessionRecheck.ticks;
+            if (importedFiles.shared)
+                return visible && importedFiles.usedBySession(importedFiles.rowForPath(question.path || ""));
             return visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow);
         }
         // A service still stopping behind a screen that already reads Failed (Android) says nothing when it ends: the
@@ -788,12 +978,32 @@ Item {
         ReadableText {
             id: removeTitle
             width: parent.width
-            text: screen.actionRow >= 0 ? qsTr("Remove %1?").arg(importedFiles.get(screen.actionRow).name) : ""
+            text: importedFiles.shared ? qsTr("Remove %1?").arg(removeSheet.question.name || "") : screen.actionRow >= 0 ? qsTr("Remove %1?").arg(importedFiles.get(screen.actionRow).name) : ""
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(15)
             font.weight: Font.DemiBold
             color: Theme.textPrimary
             wrapMode: Text.Wrap
+        }
+
+        ReadableText {
+            objectName: "importsRemoveAgain"
+            width: parent.width
+            visible: removeSheet.question.again === true || removeSheet.question.otherLibrary === true
+            text: {
+                if (removeSheet.question.otherLibrary === true)
+                    return qsTr("The saved systems, scan lists and decryption profiles are others than before, so nothing was removed. Look at who uses this file now.");
+                var added = removeSheet.question["new"] || [];
+                if (added.length === 0)
+                    return qsTr("Who uses this file changed meanwhile, so nothing was removed. Look at the names again.");
+                var names = added.slice(0, 3).join(", ");
+                return qsTr("Nothing was removed, since the file is used by others by now: %1.").arg(added.length > 3 ? Util.fill(qsTr("%1 and %2 more"), [names, added.length - 3]) : names);
+            }
+            wrapMode: Text.Wrap
+            color: Theme.magenta
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(13)
+            Accessible.role: Accessible.AlertMessage
         }
 
         ReadableText {
@@ -808,9 +1018,12 @@ Item {
                 var count = removeSheet.usedBy.length;
                 var line = count === 1 ? qsTr("Used by %1 — removing clears it from that system.").arg(removeSheet.usedBy[0]) : count <= 3 ? qsTr("Used by %1 — removing clears it from those systems.").arg(removeSheet.usedBy.join(", ")) : qsTr("Used by %1 saved systems — removing clears it from them.").arg(count);
                 // The removal's own test of a RadioReference file (an origin, or a system id).
-                var fromRadioReference = screen.actionRow >= 0 && importedFiles.fromRadioReference(screen.actionRow);
+                var fromRadioReference = !importedFiles.shared && screen.actionRow >= 0 && importedFiles.fromRadioReference(screen.actionRow);
                 // Only the systems that are RadioReference sites leave a card; a manual one just loses the file.
                 var sites = removeSheet.sitesUsingFile(fromRadioReference);
+                // A system can have its place from there and be no site.
+                if (importedFiles.shared && removeSheet.question.places > 0)
+                    line += " " + (removeSheet.question.places === 1 ? qsTr("One system also loses its place from RadioReference.") : qsTr("%1 systems also lose their place from RadioReference.").arg(removeSheet.question.places));
                 if (sites === 0)
                     return line;
                 if (sites === count)
@@ -824,6 +1037,17 @@ Item {
         }
 
         ReadableText {
+            objectName: "importsRemoveHeldBy"
+            width: parent.width
+            visible: removeSheet.heldBy.length > 0
+            text: removeSheet.heldBy.join("\n")
+            wrapMode: Text.Wrap
+            color: Theme.textSubdued
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(13)
+        }
+        ReadableText {
+            objectName: "importsRemoveProfiles"
             width: parent.width
             visible: removeSheet.profilesUsingFile.length > 0
             text: qsTr("Used by decryption profiles: %1. Choose another file in those profiles before removing it.").arg(removeSheet.profilesUsingFile.join(", "))
@@ -860,10 +1084,23 @@ Item {
         OutlineButton {
             width: parent.width
             objectName: "importsRemoveFileButton"
-            enabled: removeSheet.profilesUsingFile.length === 0 && !removeSheet.sessionFile
+            enabled: removeSheet.profilesUsingFile.length === 0 && removeSheet.heldBy.length === 0 && !removeSheet.sessionFile
             text: qsTr("Remove file")
             onClicked: {
                 removeSheet.visible = false;
+                if (importedFiles.shared) {
+                    var row = importedFiles.rowForPath(removeSheet.question.path || "");
+                    if (row >= 0 && !importedFiles.canRemove(row)) {
+                        screen.notice = importedFiles.usedBySession(row) ? qsTr("Stop listening to remove this file.") : qsTr("Stop the decoder before removing target CSVs.");
+                        screen.noticeIsProblem = true;
+                        screen.announceProblem();
+                        return;
+                    }
+                    screen.removalFile = removeSheet.question;
+                    screen.removing = true;
+                    screen.removal = importedFiles.confirmRemoval(removeSheet.question.id || 0);
+                    return;
+                }
                 var path = importedFiles.get(screen.actionRow).path;
                 if (!importedFiles.canRemove(screen.actionRow)) {
                     screen.notice = importedFiles.usedBySession(screen.actionRow) ? qsTr("Stop listening to remove this file.") : qsTr("Stop the decoder before removing target CSVs.");

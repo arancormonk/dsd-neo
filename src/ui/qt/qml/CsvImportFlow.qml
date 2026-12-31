@@ -23,6 +23,8 @@ Item {
     // path is refused like one whose row went.
     property bool replacing: false
     property string replacePath: ""
+    // Shared files: what that row was when the user saw it (importedFiles.get().mark).
+    property string replaceMark: ""
     // The host's, from start() to finished(), unchanged.
     property var context: ({})
     property var companions: ({})
@@ -86,6 +88,7 @@ Item {
         type = kind;
         flow.context = context || ({});
         replacePath = flow.context.replacePath || "";
+        replaceMark = flow.context.replaceMark || "";
         replacing = flow.context.replacing === true || replacePath.length > 0;
         companions = ({});
         companionNames = ({});
@@ -126,6 +129,7 @@ Item {
         fileName = "";
         replacing = false;
         replacePath = "";
+        replaceMark = "";
         flow.context = ({});
         choosing = "";
         companions = ({});
@@ -267,7 +271,7 @@ Item {
             complete({ok: false, error: "changed", detail: qsTr("That file changed while you were picking. Try again."), name: displayName, type: type});
             return;
         }
-        request = importedFiles.beginImport(reference, fileName, type, companions, replacePath);
+        request = importedFiles.beginImport(reference, fileName, type, companions, replacePath, replaceMark);
         sheet.visible = true;
     }
     // The import's answer. One that needs companions keeps the flow on the

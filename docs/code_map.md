@@ -28330,6 +28330,14 @@ Qt Quick frontend (`src/ui/qt`):
     library is another one. The systems, lists, file, record and bundle go in that one call, so `ImportsScreen.qml`
     clears nothing itself. Whose session uses a file is what `dsd_managed_refused_by_own()` says right after the
     refusal. The answer goes out as soon as it is known, and the list is read after it (`readAfter()`).
+  - The sheets of `ImportsScreen.qml` keep what `get()` gave when the row was pressed (`chosen`), never a row number:
+    another program puts rows in above. A press that began on another file is none (`GatedTapHandler.pressKey`), and
+    `chosenIsAnother()` asks `rowStill()`, which also looks at the disk, before each action does something. The question
+    is about its own file (`removeSheet.question`): opening another one ends a question that has not come yet. What came
+    of a removal that was agreed to, or its next question, is shown once the screen is in front (`removalAnswer`,
+    `inFront`), beside what other work said meanwhile, and no other one begins before (`removing`), nor another "Apply"
+    before the file of the first is protected (`applying`). "Update from file" carries the mark through `CsvImportFlow`
+    (`replaceMark`) to the commit. What was updated while the session was starting is read again once it runs (`owed`).
   - "Update from file" of a RadioReference file: who names it is asked before the change goes in (`sites_of()`, with a
     copy of each system), and once the user's bytes are in, or may be, each lets go of its site with `Library::save()`
     on that copy (`end_site()`), with which a site or a file that changed since clashes. Nobody is asked about the path
