@@ -8272,6 +8272,19 @@ suite runs under this compiler.
     nothing is left it returns 0 with no text. Every caller passes the system's protocol;
     the terminal wizard's group cache copies the writer's warnings into the plan even when there is no text, and
     a refresh (terminal and Qt) that would leave a talkgroup list empty keeps the stored file and says why.
+    `include/dsd-neo/runtime/import_record.h` (`dsd_import_record`, in `radioreference/rr_provenance.c` with the
+    sidecar below) is the record of an import of any kind: the keys of that sidecar plus `encryption_policy`, `name`,
+    `rows`, `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key, and whose
+    list of site ids was not left out, has the text of the sidecar, byte for byte (which has CR LF on Windows, where
+    this always has LF; both readers take both),
+    and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. **Nothing calls the new reader
+    and writer yet.** A kind or a list of site ids that is too long reads as none, never cut; a line that does not fit
+    is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
+    about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*` (against a copy of the former writer and
+    reader, `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`,
+    `HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD[_CXX]`.
+    `include/dsd-neo/runtime/import_name.h` has the rules for names that the record, `import_change.c` and
+    `import_naming.c` share: a bundle's `<id>`, the endings no import can have, and the names of devices.
     The frontend-agnostic import policy — system classification, the import-plan builder, tune-frequency
     selection, Hz-to-MHz text, the baked-key rule and the output filename stem — lives in
     `radioreference/rr_import.c` behind `include/dsd-neo/runtime/radioreference_import.h` and compiles with
@@ -10674,7 +10687,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `imports/bundles/<id>/<rev>`, and nowhere else. All paths are made anew from the name below the config folder, and
     each folder on the way is looked at when an import is added and right before its moves: a link there is refused. No
     two entries of a change may be in one another's place. A record names the `<id>`; one that replaces another has to
-    keep it, which is not checked here.
+    keep it, which `dsd_app_import_put_record()` (below) checks, not this.
   - Order: `dsd_app_import_put()` writes and syncs in the change's folder; the commit makes a second name (a copy on
     Windows and where there are no hard links) of what is replaced, takes the lock between the programs, compares
     everything, the bundle too, with what the caller saw, and then goes import by import with the mutex: a look at all
@@ -10698,6 +10711,37 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     reading it.
   - Tests: `APP_CONTROL_IMPORT_CHANGE_*` (two real programs, each step stopped, failed and failed again while it is
     undone), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_CHANGE[_CXX]`.
+  `include/dsd-neo/app_control/import_list.h` and `src/app_control/import_list.c` list the imports of the programs that
+  share their files. **Nothing calls it yet.** An import is found by its record (`<dsd-neo/runtime/import_record.h>`),
+  in `imports` and in the real folders of `imports/bundles`, under the shared lock (without one where the file system has
+  none) and never on the thread that decodes.
+  - Four outcomes (`dsd_app_import_state`). The record is told by its own open, the file by one look: only ENOENT or
+    ENOTDIR says that one is not there. A record without a known kind, one that cannot be opened, one beside a link, a
+    folder or something that cannot be looked at, and one in a bundle that it does not name are UNREADABLE: shown, never
+    replaced, and removed only when the user asks.
+  - A folder that cannot be listed, also half way through, fails the whole list; nobody may clear or save anything then.
+    A list is empty only when the folders were walked and nothing was in them, or when `imports` is certainly not there
+    and the config folder is.
+  - Nothing is changed by listing. An import whose file is gone (FILE_GONE, so its record was understood) comes after
+    the others. It is the library's removal that takes its record away, since that holds the lock and knows who names a
+    file and which bundle belongs to whom. Until then a new import can go over it with a record of its own, unless it
+    names a bundle. A file that somebody puts there by hand meanwhile cannot be told from an edit of the old one, and is
+    taken for it.
+  - `dsd_app_import_put_record()` and `dsd_app_import_take_away_entry()` are the change's two functions with a record in
+    place of a text. They hold what the change leaves to its caller: a replacement keeps the `<id>` of its bundle, a
+    bundle goes with its import, and an import is put only where the list finds it. A record that was not understood is
+    read again before its import goes, since it can name a bundle; and an import that cannot be read takes a bundle along
+    only when it lies in it.
+  - Tests: `APP_CONTROL_IMPORT_LIST_*` (two real programs), `HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST[_CXX]`.
+  `include/dsd-neo/app_control/import_naming.h` and `src/app_control/import_naming.c` find free names in `imports`: not
+  a file, a record, a name that a saved system or scan list has (`dsd_app_import_names_add()`), nor one given out before.
+  **Nothing calls it yet.** Numbers go to 9999, for a RadioReference pair one for both halves. A name is made fit for
+  every system on each of them (`name_clean()`, at most 237 bytes, cut between two letters). Whether two names are one is
+  asked of the file system for what lies in `imports`. The names without a file (a saved system's, those given out,
+  `bundles`) are in memory: one is taken when it differs in the case of A to Z alone, and, for a saved system's, when both
+  have letters outside of ASCII and the same digits (`can_be_one()`), which a number changes.
+  Nothing is reserved: a change that is refused as TAKEN reads the names again. Tests: `APP_CONTROL_IMPORT_LIST_NAMES_*`,
+  `HEADERS_PUBLIC_APP_CONTROL_IMPORT_NAMING[_CXX]`.
 
   `include/dsd-neo/app_control/crc_policy_view.h` and `src/app_control/crc_policy_view.c` report Relaxed CRC (`-F`) as
   one setting: `dsd_app_crc_policy_view()` gives the configured value (`dsd_scan_mode_configured_relaxed_crc()`: the
