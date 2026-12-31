@@ -420,6 +420,103 @@ case_threads() {
     return 0;
 }
 
+/* Whether another program could have the folder @p name now. */
+bool
+is_free(const std::string& name) {
+    dsd_file_lock* lock = nullptr;
+    const dsd_file_lock_status status = dsd_file_lock_take(at(name + "/recordings.lock").c_str(), 0, 0, &lock);
+    dsd_file_lock_release(lock);
+    CHECK(status == DSD_FILE_LOCK_OK || status == DSD_FILE_LOCK_BUSY);
+    return status == DSD_FILE_LOCK_OK;
+}
+
+Answer
+share(const std::string& name, dsd_app_recording_hold** hold) {
+    return dsd_app_recording_folder_share(at(name).c_str(), hold);
+}
+
+/* Several hands on one hold: the folder is free when the last one is off it, whoever began. */
+int
+case_shared() {
+    dsd_app_recording_hold* one = nullptr;
+    dsd_app_recording_hold* two = nullptr;
+    {
+        Start session;
+        CHECK(session.folder == kFirst && share(kFirst, &one) == DSD_APP_RECORDING_LOCKED);
+        CHECK(share(kFirst, &two) == DSD_APP_RECORDING_LOCKED);
+        dsd_app_recording_hold_release(&two);
+        session.end();
+        CHECK(!is_free(kFirst) && std::string(dsd_app_recording_hold_path(one)) == at(kFirst));
+        CHECK(Start().folder == "Site A (0a0b0c0d) 2");
+        CHECK(share(kFirst, &two) == DSD_APP_RECORDING_LOCKED);
+        dsd_app_recording_hold_release(&one);
+        CHECK(!is_free(kFirst));
+        dsd_app_recording_hold_release(&two);
+        CHECK(is_free(kFirst) && Start().folder == kFirst);
+    }
+    /* Without a session it is a hold of its own. */
+    CHECK(share(kFirst, &one) == DSD_APP_RECORDING_LOCKED && !is_free(kFirst));
+    dsd_app_recording_hold_release(&one);
+    CHECK(is_free(kFirst));
+    /* A start only asks for the lock, which another program has. */
+    dsd_file_lock* other = nullptr;
+    CHECK(dsd_file_lock_take(at(std::string(kFirst) + "/recordings.lock").c_str(), 0, 0, &other) == DSD_FILE_LOCK_OK);
+    static Answer answer;
+    host_before_lock([]() {
+        dsd_app_recording_hold* hold = nullptr;
+        answer = share(kFirst, &hold);
+        CHECK(hold == nullptr);
+    });
+    CHECK(dsd_app_recording_folder_hold(at(kFirst).c_str(), &one) == DSD_APP_RECORDING_BUSY);
+    CHECK(answer == DSD_APP_RECORDING_BUSY && share(kFirst, &one) == DSD_APP_RECORDING_BUSY && one == nullptr);
+    dsd_file_lock_release(other);
+    /* A session has it without a lock, and there is none for anybody else either. */
+    host_fail_locks(ENOTSUP);
+    {
+        const Start session;
+        CHECK(session.answer == DSD_APP_RECORDING_UNLOCKED && share(kFirst, &one) == DSD_APP_RECORDING_BUSY);
+    }
+    CHECK(share(kFirst, &one) == DSD_APP_RECORDING_UNLOCKED && one == nullptr);
+    host_fail_locks(EIO);
+    CHECK(share(kFirst, &one) == DSD_APP_RECORDING_LOCK_BROKEN && errno == EIO && one == nullptr);
+    host_fail_locks(0);
+    CHECK(share("none", &one) == DSD_APP_RECORDING_FAILED && errno == ENOENT && one == nullptr);
+    CHECK(dsd_app_recording_folder_share(nullptr, &one) == DSD_APP_RECORDING_FAILED && errno == EINVAL);
+    CHECK(dsd_app_recording_folder_share(at(kFirst).c_str(), nullptr) == DSD_APP_RECORDING_FAILED && errno == EINVAL);
+    CHECK(is_free(kFirst));
+    return 0;
+}
+
+/* Threads that take and give back a hand while sessions come and go: nobody else has it while one is on it. */
+int
+case_shared_threads() {
+    make(kFirst, marker("Site A"));
+    std::vector<std::thread> threads;
+    threads.reserve(4);
+    for (int i = 0; i < 4; ++i) {
+        threads.emplace_back([]() {
+            for (int round = 0; round < 300; ++round) {
+                dsd_app_recording_hold* hold = nullptr;
+                const Answer answer = share(kFirst, &hold);
+                CHECK(answer == DSD_APP_RECORDING_LOCKED || answer == DSD_APP_RECORDING_BUSY);
+                CHECK((hold != nullptr) == (answer == DSD_APP_RECORDING_LOCKED));
+                CHECK(hold == nullptr || (!is_free(kFirst) && dsd_app_recording_hold_path(hold) == at(kFirst)));
+                dsd_app_recording_hold_release(&hold);
+            }
+        });
+    }
+    for (int round = 0; round < 300; ++round) {
+        dsd_app_recording_hold* session = nullptr;
+        (void)dsd_app_recording_folder_hold(at(kFirst).c_str(), &session);
+        dsd_app_recording_hold_release(&session);
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    CHECK(is_free(kFirst) && Start().folder == kFirst);
+    return 0;
+}
+
 int
 case_other_program() {
     dsd_test_process* const second = start_second("hold");
@@ -984,12 +1081,26 @@ struct Named {
 };
 
 const Named kCases[] = {
-    {"names", case_names},           {"order", case_order},           {"many", case_many},
-    {"attempts", case_attempts},     {"threads", case_threads},       {"other_program", case_other_program},
-    {"given_back", case_given_back}, {"killed", case_killed},         {"killed_making", case_killed_making},
-    {"at_once", case_at_once},       {"in_between", case_in_between}, {"no_locks", case_no_locks},
-    {"failures", case_failures},     {"markers", case_markers},       {"links", case_links},
-    {"moved", case_moved},           {"taken_back", case_taken_back}, {"texts", case_texts},
+    {"names", case_names},
+    {"order", case_order},
+    {"many", case_many},
+    {"attempts", case_attempts},
+    {"threads", case_threads},
+    {"shared", case_shared},
+    {"shared_threads", case_shared_threads},
+    {"other_program", case_other_program},
+    {"given_back", case_given_back},
+    {"killed", case_killed},
+    {"killed_making", case_killed_making},
+    {"at_once", case_at_once},
+    {"in_between", case_in_between},
+    {"no_locks", case_no_locks},
+    {"failures", case_failures},
+    {"markers", case_markers},
+    {"links", case_links},
+    {"moved", case_moved},
+    {"taken_back", case_taken_back},
+    {"texts", case_texts},
     {"arguments", case_arguments},
 };
 

@@ -5452,6 +5452,8 @@ foreach(
         many
         attempts
         threads
+        shared
+        shared_threads
         other_program
         given_back
         killed
@@ -5540,6 +5542,7 @@ foreach(
         other_tidies
         other_records
         only_asked_for
+        session_ends
         taken_meanwhile
         published_meanwhile
         killed
