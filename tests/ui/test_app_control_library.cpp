@@ -405,6 +405,159 @@ broken_locks() {
     return 0;
 }
 
+/* Where this user may not write it is read-only, and so are the imports. */
+int
+no_right() {
+    library_folder_break_locks(3);
+    check_reads_only();
+    CHECK(dsd_managed_current_mode() == DSD_MANAGED_NO_LOCKS);
+    const std::string import = at("imports" SEP "a.csv");
+    const char* const path = import.c_str();
+    dsd_file_lock* claim = nullptr;
+    CHECK(dsd_managed_claim(&path, 1, &claim) == DSD_MANAGED_REFUSED && claim == nullptr);
+    return 0;
+}
+
+/* ---- The folder goes ---- */
+
+void
+move_folder(const char* from, const char* to) {
+    CHECK(dsd_move_to_free(at(from).c_str(), at(to).c_str(), DSD_PATH_TYPE_DIR) == 0);
+}
+
+/* The library goes right before a save or a load looks at its folder: nobody makes an empty one in its place. */
+int
+never_made() {
+    make_library();
+    put_text(store_file(Store::Systems), kPlain);
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    const Row opened = *library.find(Store::Systems, wide(kSystem));
+    const auto goes = []() { move_folder("library", "before"); };
+    const auto is_whole = [](const std::string& text) {
+        CHECK(!is_there(at("library")));
+        move_folder("before", "library");
+        CHECK(text_at(store_file(Store::Systems)) == text && files_named(".tmp.") == 0);
+    };
+    library_folder_before_check(goes);
+    CHECK(library.save(Store::Systems, opened, fields(R"({"name":"x"})")).status == Status::Absent);
+    is_whole(kPlain);
+    CHECK(library.load() == Status::Ok);
+    library_folder_before_check(goes);
+    CHECK(library.load() == Status::Ok); /* it was read before */
+    is_whole(kPlain);
+    /* Between the check and the new file. */
+    CHECK(library.load() == Status::Ok);
+    {
+        const Steps steps([&goes](FileStep step, int /*number*/) {
+            if (step == FileStep::Stage) {
+                goes();
+            }
+            return StepFate::Go;
+        });
+        CHECK(library.save(Store::Systems, opened, fields(R"({"name":"x"})")).status == Status::Absent);
+    }
+    is_whole(kPlain);
+    CHECK(library.save(Store::Systems, opened, fields(R"({"name":"x"})")).status == Status::Ok);
+    return 0;
+}
+
+/* The other program: puts "other" in the place of the library, and stops between the two renames until this one
+   has looked for the folder and waits for the lock. */
+int
+swap() {
+    CHECK(dsd_test_mark_await(marks(), "swap") == 0);
+    CHECK(dsd_managed_share(library_folder_config(), "desktop window") == DSD_MANAGED_SHARED);
+    dsd_file_lock* lock = nullptr;
+    CHECK(dsd_managed_lock(0, 0, &lock) == DSD_MANAGED_OK);
+    move_folder("library", "before");
+    CHECK(dsd_test_mark_set(marks(), "away") == 0);
+    CHECK(dsd_test_mark_await(marks(), "waits") == 0);
+    move_folder("other", "library");
+    dsd_file_lock_release(lock);
+    return 0;
+}
+
+/* The library, another one beside it, and a program that puts that in its place once it is told to. */
+dsd_test_process*
+start_swap() {
+    make_library();
+    put_text(store_file(Store::Systems), kPlain);
+    CHECK(dsd_mkdir(at("other").c_str(), 0700) == 0);
+    put_text(at("other" SEP "mark"), kOtherMark);
+    return start("swap", "");
+}
+
+/* Has it begin, and end once this program waits for the lock. */
+void
+swap_begins() {
+    CHECK(dsd_test_mark_set(marks(), "swap") == 0);
+    CHECK(dsd_test_mark_await(marks(), "away") == 0);
+    library_folder_before_lock([]() { CHECK(dsd_test_mark_set(marks(), "waits") == 0); });
+}
+
+/* The change was made for the library before: it is refused, and both are as they were. */
+void
+check_swapped(const Library& library, const Saved& saved, dsd_test_process* other) {
+    CHECK(saved.status == Status::OtherLibrary && dsd_test_process_wait(other) == 0);
+    CHECK(library.mark() == kOtherMark && files_named("") == 1);
+    CHECK(text_at(at("before" SEP "saved_systems.json")) == kPlain);
+}
+
+/* A save that is under way while another program puts another library in the place of this one. */
+int
+replaced_beside() {
+    dsd_test_process* const other = start_swap();
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    library_folder_before_check(swap_begins);
+    check_swapped(library,
+                  library.save(Store::Systems, *library.find(Store::Systems, wide(kSystem)), fields(R"({"name":"x"})")),
+                  other);
+    return 0;
+}
+
+/* The same with a change that is the first thing a program does, so that it has just read the old one. */
+int
+replaced_at_first() {
+    dsd_test_process* const other = start_swap();
+    share();
+    Library library(kPatientMs);
+    library_folder_before_check([]() { library_folder_before_check(swap_begins); });
+    check_swapped(library, library.add(Store::Systems, record(kMark, kSecond, "{}")), other);
+    return 0;
+}
+
+/* And with the folder gone for the moment in which the new file was to be made: the other library is there before
+   anybody can look again. */
+int
+replaced_while_staged() {
+    make_library();
+    CHECK(dsd_mkdir(at("other").c_str(), 0700) == 0);
+    put_text(at("other" SEP "mark"), kOtherMark);
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    dsd_neo_log_set_tap(
+        [](dsd_neo_log_level_t, const char* text, void*) {
+            if (std::strstr(text, "could be written") != nullptr) {
+                move_folder("other", "library");
+            }
+        },
+        nullptr);
+    const Steps steps([](FileStep step, int /*number*/) {
+        if (step == FileStep::Stage) {
+            move_folder("library", "before");
+        }
+        return StepFate::Go;
+    });
+    CHECK(library.add(Store::Systems, record(kMark, kSecond, "{}")).status == Status::OtherLibrary);
+    CHECK(library.mark() == kOtherMark && files_named("") == 1);
+    return 0;
+}
+
 /* Nobody else can look into the library once it was loaded. */
 int
 private_folder() {
@@ -472,6 +625,25 @@ not_private() {
     CHECK(library.remove(Store::Systems, *library.find(Store::Systems, wide(kSecond))).status == Status::ReadOnly);
     library_folder_private_answer(0);
     CHECK(library.remove(Store::Systems, *library.find(Store::Systems, wide(kSecond))).status == Status::Ok);
+    /* One that is private and takes no new file. */
+    const auto save = [&library]() {
+        return library.save(Store::Systems, *library.find(Store::Systems, wide(kSystem)), fields(R"({"name":"x"})"))
+            .status;
+    };
+    for (const int error : {EACCES, EPERM, EROFS, EIO}) {
+        const Steps steps([error](FileStep step, int /*number*/) {
+            errno = error;
+            return step == FileStep::Stage ? StepFate::Fail : StepFate::Go;
+        });
+        CHECK(save() == (error == EIO ? Status::Failed : Status::ReadOnly));
+    }
+    const std::string dir = at("library");
+    if (library_folder_read_only(dir.c_str(), 1) != 0) {
+        const Status status = save();
+        (void)library_folder_read_only(dir.c_str(), 0);
+        CHECK(status == Status::ReadOnly);
+    }
+    CHECK(text_at(store_file(Store::Systems)) == kPlain && save() == Status::Ok);
     return 0;
 }
 
@@ -1478,6 +1650,11 @@ const Named kCases[] = {{"unshared", unshared},
                         {"no_rights", no_rights},
                         {"not_private", not_private},
                         {"no_library", no_library},
+                        {"no_right", no_right},
+                        {"never_made", never_made},
+                        {"replaced_beside", replaced_beside},
+                        {"replaced_at_first", replaced_at_first},
+                        {"replaced_while_staged", replaced_while_staged},
                         {"states", states},
                         {"damaged", damaged},
                         {"missing_ids", missing_ids},
@@ -1531,15 +1708,16 @@ const Named kCases[] = {{"unshared", unshared},
                         {"removed_times", removed_times},
                         {"names_handed", names_handed}};
 
-const Named kParts[] = {{"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}};
+const Named kParts[] = {
+    {"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}, {"swap", swap}};
 
 /* Removes the library's files, the marks and the folders. */
 void
 clean_up() {
-    for (const char* const folder : {"imports" SEP ".staging", "imports" SEP "bundles"}) {
+    for (const char* const folder : {"imports" SEP ".staging", "imports" SEP "bundles", "before", "other"}) {
         (void)dsd_remove_tree(at(folder).c_str());
     }
-    for (const char* const mark : {"go", "done", "order", "answer", "stays"}) {
+    for (const char* const mark : {"go", "done", "order", "answer", "stays", "swap", "away", "waits"}) {
         dsd_test_mark_clear(marks(), mark);
     }
     library_folder_wipe();

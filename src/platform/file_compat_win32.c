@@ -522,6 +522,7 @@ dsd_win32_file_errno(unsigned long err) {
         {ERROR_OUTOFMEMORY, ENOMEM},         {ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG},
         {ERROR_INVALID_NAME, EINVAL},        {ERROR_INVALID_PARAMETER, EINVAL},
         {ERROR_DIRECTORY, ENOTDIR},          {ERROR_NOT_SAME_DEVICE, EXDEV},
+        {ERROR_WRITE_PROTECT, EROFS},
     };
 
     for (size_t i = 0; i < sizeof errors / sizeof errors[0]; ++i) {

@@ -18,6 +18,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/types.h>
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
 
 #include "file_system_probe.h"
 #include "managed_folder.h"
@@ -33,7 +36,9 @@ void test_lock_release(dsd_file_lock* lock);
 
 /* What managed_share.c calls for dsd_private_dir() in this test (tests/CMakeLists.txt). */
 #undef dsd_private_dir
+#undef dsd_private_dir_there
 int dsd_private_dir(const char* path);
+int dsd_private_dir_there(const char* path);
 
 #undef dsd_read
 #undef dsd_realtime_mono_ns
@@ -59,6 +64,29 @@ static int g_deadlines;
 static const dsd_file_lock* g_alone; /* the lock between the programs, not shared */
 static uint64_t g_alone_since;
 static uint64_t g_held_ns;
+
+static void (*g_before_check)(void);
+static void (*g_before_lock)(void);
+
+/* What is to happen once at @p at. */
+static void
+happens(void (**at)(void)) {
+    void (*const then)(void) = *at;
+    *at = NULL;
+    if (then != NULL) {
+        then();
+    }
+}
+
+void
+library_folder_before_check(void (*then)(void)) {
+    g_before_check = then;
+}
+
+void
+library_folder_before_lock(void (*then)(void)) {
+    g_before_lock = then;
+}
 
 static int
 ends_in(const char* path, const char* end) {
@@ -142,6 +170,9 @@ library_folder_waited_once(void) {
 dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
     g_waits += deadline_ns != 0U ? 1 : 0;
+    if (ends_in(path, "library.lock")) {
+        happens(&g_before_lock);
+    }
     if (deadline_ns != 0U && ends_in(path, "library.lock")) {
         g_first_deadline = g_first_deadline != 0U ? g_first_deadline : deadline_ns;
         g_other_deadlines += deadline_ns != g_first_deadline ? 1 : 0;
@@ -149,7 +180,7 @@ test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock
     }
     if (g_broken_locks != 0) {
         *out = NULL;
-        errno = g_broken_locks == 1 ? ENOTSUP : EACCES;
+        errno = g_broken_locks == 1 ? ENOTSUP : g_broken_locks == 2 ? EIO : EACCES;
         return g_broken_locks == 1 ? DSD_FILE_LOCK_UNSUPPORTED : DSD_FILE_LOCK_FAILED;
     }
     const dsd_file_lock_status status = dsd_file_lock_take(path, shared, deadline_ns, out);
@@ -201,14 +232,25 @@ library_folder_sleeps(uint64_t* total_ns) {
     return g_sleeps;
 }
 
-int
-test_private_dir(const char* path) {
-    const int rc = dsd_private_dir(path); /* which also makes it */
+/* The answer @p rc, or the one that the test gives instead. */
+static int
+private_answer(int rc) {
     if (g_private_answer != 0) {
         errno = EPERM;
         return g_private_answer;
     }
     return rc;
+}
+
+int
+test_private_dir(const char* path) {
+    return private_answer(dsd_private_dir(path)); /* which also makes it */
+}
+
+int
+test_private_dir_there(const char* path) {
+    happens(&g_before_check);
+    return private_answer(dsd_private_dir_there(path));
 }
 
 void
@@ -265,6 +307,22 @@ library_folder_keeps_modes(void) {
     return 0;
 #else
     return dsd_test_fs_keeps_modes(library_folder_marks());
+#endif
+}
+
+int
+library_folder_read_only(const char* path, int on) {
+#if DSD_PLATFORM_WIN_NATIVE
+    (void)path;
+    (void)on;
+    return 0;
+#else
+    assert(chmod(path, on ? 0500 : 0700) == 0);
+    if (on && dsd_test_fs_takes_files(path)) {
+        assert(chmod(path, 0700) == 0);
+        return 0;
+    }
+    return on;
 #endif
 }
 

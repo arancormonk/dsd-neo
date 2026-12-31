@@ -94,6 +94,17 @@ case_wide_folder(void) {
     return 0;
 }
 
+/* The form for a folder that is there makes none, and is the same for one that is. */
+static int
+case_there(void) {
+    assert(dsd_private_dir_there(g_home) == -1 && errno == ENOENT);
+    assert(dsd_path_exists_nofollow(g_home) == 0);
+    make_folder(g_home, 0755);
+    assert(dsd_private_dir_there(g_home) == 0);
+    assert(mode_of(g_home) == 0700);
+    return 0;
+}
+
 static int
 case_contents_untouched(void) {
     char file[DSD_TEST_PATH_MAX];
@@ -281,6 +292,7 @@ typedef struct {
 static const dir_case k_cases[] = {
     {"new_folder", case_new_folder},
     {"wide_folder", case_wide_folder},
+    {"there", case_there},
     {"contents_untouched", case_contents_untouched},
     {"other_owner", case_other_owner},
     {"not_a_folder", case_not_a_folder},

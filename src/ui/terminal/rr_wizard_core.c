@@ -2908,6 +2908,12 @@ rr_import_resolve_dir(RrWizardCore* w, char* out, size_t out_sz) {
         rr_core_fail(w, k_rr_err_no_imports_dir);
         return -1;
     }
+    if (dsd_managed_forbids(out)) {
+        char text[sizeof w->error_text];
+        (void)DSD_SNPRINTF(text, sizeof text, "%s The imports folder is %s.", k_rr_err_write, dsd_managed_refusal());
+        rr_core_fail(w, text);
+        return -1;
+    }
     if (dsd_app_imports_dir_create() != 0) {
         rr_core_fail(w, k_rr_err_mkdir);
         return -1;

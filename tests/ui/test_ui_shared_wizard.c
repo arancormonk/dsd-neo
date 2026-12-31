@@ -16,6 +16,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/import_change.h>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_pairs.h>
 #include <dsd-neo/core/managed_share.h>
@@ -1153,34 +1154,40 @@ case_import_stopped_over(void) {
     return 0;
 }
 
-/* Where files cannot be locked the wizard is the one of before: no job, and the terminal's own answer. */
+/* Where files cannot be locked nothing of the imports is changed: the wizard says so before it makes a folder or a file,
+   and so do an install and a refresh by themselves. */
 static int
 case_no_locks(void) {
+    static const char text_new[] = "no list";
     assert(dsd_test_isolate_env(g_marks) == 0);
     g_no_locks = 1;
     COLS = 80;
     LINES = 24;
     session_open();
-    assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_NO_LOCKS);
+    char config[DSD_TEST_PATH_MAX];
+    char list[DSD_TEST_PATH_MAX];
+    assert(dsd_test_path_join(config, sizeof config, g_marks, "dsd-neo") == 0 && dsd_mkdir(config, 0700) == 0);
+    assert(dsd_test_path_join(list, sizeof list, dsd_user_imports_dir(), "a.csv") == 0);
+    assert(dsd_managed_share(config, "terminal program") == DSD_MANAGED_NO_LOCKS);
     dsd_app_frontend_runtime_start(g_opts, g_state);
     sign_in();
     open_system("6673");
     assert(rr_wizard_core_options(g_core)->encrypted_tg_policy == DSD_RR_TG_POLICY_LEGACY);
     assert(rr_panel_handle_key('\n') == 1);
-    assert(!ui_job_active() && rr_wizard_core_step(g_core) == RR_STEP_SYSTEM);
-    expect_status("Imported Johnson Co Simulcast.");
-    char list[DSD_TEST_PATH_MAX];
-    assert(
-        dsd_test_path_join(list, sizeof list, dsd_user_imports_dir(), "SARA Network - Johnson Co Simulcast group.csv")
-        == 0);
-    assert(is_there(list) && !is_there(in_dir("imports" SEP ".staging")));
-    leave_wizard();
+    assert(!ui_job_active());
+    expect_error("The import files could not be written. The imports folder is read-only: its file system has no locks "
+                 "between programs.");
+    assert(!is_there(dsd_user_imports_dir()));
+    dsd_rr_provenance prov;
+    DSD_MEMSET(&prov, 0, sizeof prov);
+    const dsd_app_import_file file = {list, text_new, sizeof text_new - 1U, &prov, NULL};
+    assert(dsd_app_import_install(&file, 1U, NULL) == DSD_APP_IMPORT_NOT_NOW);
+    assert(dsd_app_import_replace_checked(list, text_new, sizeof text_new - 1U, 0, NULL) == DSD_APP_IMPORT_NOT_NOW);
+    assert(!is_there(dsd_user_imports_dir()));
     rr_panel_shutdown();
     ui_overlays_shutdown();
     dsd_app_frontend_runtime_stop();
     session_close();
-    char config[DSD_TEST_PATH_MAX];
-    assert(dsd_test_path_join(config, sizeof config, g_marks, "dsd-neo") == 0);
     (void)dsd_remove_tree(config);
     return 0;
 }

@@ -152,16 +152,21 @@ load_store(Store store, const FileText& text, const std::string& mark) {
     return out;
 }
 
-/* Why the library in @p dir is not changed by this program, in the log; Ok when it can be. A folder that is gone is not
-   made again. */
+/* Why the library in @p dir is not changed by this program, in the log; Ok when it can be. The lock between the
+   programs is not held here, so the folder can go at any moment, and another program can be about to put a library
+   there: it is never made. Gone is Absent. */
 Status
 may_change(const std::string& dir) {
     if (dsd_managed_forbids(dir.c_str()) != 0 || dsd_managed_has_slot() == 0) {
         LOG_ERROR("Library: nothing in %s is changed: it is %s\n", dir.c_str(), dsd_managed_refusal());
         return Status::ReadOnly;
     }
-    if (dsd_path_exists_nofollow(dir.c_str()) != 1 || dsd_managed_private_dir(dir.c_str()) != 0) {
-        LOG_ERROR("Library: nothing in %s is changed: it is not private (%s)\n", dir.c_str(), std::strerror(errno));
+    if (dsd_managed_private_dir_there(dir.c_str()) != 0) {
+        const int error = errno;
+        if (error == ENOENT) {
+            return Status::Absent;
+        }
+        LOG_ERROR("Library: nothing in %s is changed: it is not private (%s)\n", dir.c_str(), std::strerror(error));
         return Status::ReadOnly;
     }
     return Status::Ok;
@@ -244,7 +249,20 @@ same_ids(const StoredRows& stored, const std::vector<Row>& rows) {
                          [](const Row& a, const Row& b) { return a.uid == b.uid; });
 }
 
-/* Writes the new files. Failed when one could not be, or is not read again as what it was to be; then none stays. */
+/* What the errno @p error of a new file says of the library: the folder went, or takes no files from this user. */
+Status
+unwritten(int error) {
+    switch (error) {
+        case ENOENT:
+        case ENOTDIR: return Status::Absent;
+        case EACCES:
+        case EPERM:
+        case EROFS: return Status::ReadOnly;
+        default: return Status::Failed;
+    }
+}
+
+/* Writes the new files. When one could not be, or is not read again as what it was to be, none stays. */
 Status
 stage(const Loaded& loaded, std::vector<Change::Write> writes, std::vector<StagedStore>* staged) {
     if (!forget_companions(loaded, &writes)) {
@@ -261,7 +279,7 @@ stage(const Loaded& loaded, std::vector<Change::Write> writes, std::vector<Stage
         }
         staged->push_back({write.store, std::move(content), StagedFile(path, text)});
         if (!staged->back().file.written()) {
-            return Status::Failed;
+            return unwritten(staged->back().file.cause());
         }
     }
     return Status::Ok;
@@ -302,19 +320,21 @@ enum class Attempt {
     /* Change::saved is what became of it. */
     Answered,
     /* The rows are not what is stored. They are now. */
-    Outdated
+    Outdated,
+    /* The folder was not there, for one who has no lock. */
+    Gone
 };
 
 /* Writes what @p change comes to, and puts it in place if all stores still hold what it was worked out on. */
 Attempt
 try_once(Loaded* loaded, std::uint64_t deadline_ns, Change* change) {
     (void)dsd_managed_take_slot(deadline_ns);
-    if (may_change(loaded->dir) != Status::Ok) {
-        change->saved = answer(Status::ReadOnly);
-        return Attempt::Answered;
-    }
     std::vector<StagedStore> staged;
-    const Status ready = stage(*loaded, std::move(change->writes), &staged);
+    const Status may = may_change(loaded->dir);
+    const Status ready = may == Status::Ok ? stage(*loaded, std::move(change->writes), &staged) : may;
+    if (ready == Status::Absent) {
+        return Attempt::Gone;
+    }
     if (ready != Status::Ok) {
         change->saved = answer(ready);
         return Attempt::Answered;
@@ -426,8 +446,14 @@ commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const
             change.saved.status = Status::OtherLibrary;
         }
         if (!change.writes.empty() || change.finish) {
-            if (try_once(loaded, deadline_ns, &change) == Attempt::Outdated) {
-                status = after_outdated(*loaded, deadline_ns);
+            const Attempt attempt = try_once(loaded, deadline_ns, &change);
+            if (attempt == Attempt::Gone) {
+                /* With the lock nobody is in the middle of putting another library there. */
+                status = refresh(loaded, deadline_ns);
+                fresh = true;
+            }
+            if (attempt != Attempt::Answered) {
+                status = status == Status::Ok ? after_outdated(*loaded, deadline_ns) : status;
                 continue;
             }
             if (change.saved.status != Status::CannotRead) {

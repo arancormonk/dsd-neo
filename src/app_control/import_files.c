@@ -112,6 +112,20 @@ import_claim(const char* const* paths, size_t count, dsd_file_lock** claim) {
     return -1;
 }
 
+/* Whether nobody may change one of @p paths, however the leases are (dsd_managed_forbids()), with the log saying why: asked
+   before anything is written beside them. */
+static int
+import_forbidden(const char* const* paths, size_t count) {
+    size_t i = 0;
+    while (i < count && !dsd_managed_forbids(paths[i])) {
+        i++;
+    }
+    if (i < count) {
+        LOG_ERROR("Imports: %s is %s\n", paths[i], dsd_managed_refusal());
+    }
+    return i < count;
+}
+
 /* dsd_app_import_remove() of a path that is one, claimed. */
 static dsd_app_import_removal
 import_remove_claimed(const char* csv_path) {
@@ -811,14 +825,19 @@ dsd_app_import_install(const dsd_app_import_file* files, size_t count, dsd_app_i
     if (!import_files_complete(files, count)) {
         return -1;
     }
+    const char* paths[DSD_APP_IMPORT_INSTALL_MAX] = {NULL};
+    for (size_t i = 0; i < count && i < DSD_APP_IMPORT_INSTALL_MAX; i++) {
+        paths[i] = files[i].path;
+    }
+    if (import_forbidden(paths, count)) {
+        return DSD_APP_IMPORT_NOT_NOW;
+    }
     import_slot* slots = (import_slot*)calloc(IMPORT_SLOTS_MAX, sizeof *slots);
     if (slots == NULL) {
         return -1;
     }
     int rc = 0;
-    const char* paths[DSD_APP_IMPORT_INSTALL_MAX] = {NULL};
     for (size_t i = 0; rc == 0 && i < count; i++) {
-        paths[i] = files[i].path;
         /* The sidecar's slot first: it is moved in before its CSV and taken out after it. A program killed in between
            leaves a sidecar alone, which takes no name, never a CSV that no list shows. */
         rc = import_stage_file(&files[i], &slots[(2U * i) + 1U], &slots[2U * i]);
@@ -938,6 +957,9 @@ dsd_app_import_replace_checked(const char* path, const char* text, size_t len, i
                                const dsd_app_import_identity* expected) {
     if (path == NULL || text == NULL) {
         return -1;
+    }
+    if (import_forbidden(&path, 1U)) {
+        return DSD_APP_IMPORT_NOT_NOW;
     }
     char tmp[DSD_APP_IMPORT_PATH_MAX];
     if (import_write_staging(path, text, len, tmp, sizeof tmp) != 0) {

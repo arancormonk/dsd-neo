@@ -20,13 +20,14 @@
 /* How often one try opens the file again because its name was given to another one meanwhile. */
 #define DSD_FILE_LOCK_REOPENS 8
 
-/* A failed flock(): the file system has no such locks, or this one failed. EWOULDBLOCK is a holder. */
+/* A failed flock(): the file system has no such locks, or this one failed. EWOULDBLOCK is a holder. A network file system
+   whose server has no lock service says ENOLCK, each time. */
 static dsd_file_lock_status
 dsd_flock_errno_status(int err) {
     if (err == EWOULDBLOCK) {
         return DSD_FILE_LOCK_BUSY;
     }
-    if (err == ENOTSUP || err == ENOSYS) {
+    if (err == ENOTSUP || err == ENOSYS || err == ENOLCK) {
         return DSD_FILE_LOCK_UNSUPPORTED;
     }
 #if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP

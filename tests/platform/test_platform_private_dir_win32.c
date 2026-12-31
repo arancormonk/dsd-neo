@@ -371,10 +371,23 @@ typedef struct {
     int (*run)(void);
 } dir_case;
 
+/* The form for a folder that is there makes none, and is the same for one that is. */
+static int
+case_there(void) {
+    assert(dsd_private_dir_there(g_home) == -1 && errno == ENOENT);
+    assert(dsd_path_exists_nofollow(g_home) == 0);
+    assert(CreateDirectoryA(g_home, NULL));
+    open_to_everyone(g_home, 1);
+    assert(dsd_private_dir_there(g_home) == 0);
+    expect_folder_private(g_home);
+    return 0;
+}
+
 static const dir_case k_cases[] = {
     {"new_folder", 1, case_new_folder},
     {"open_folder", 1, case_open_folder},
     {"other_lists", 1, case_other_lists},
+    {"there", 1, case_there},
     {"contents_untouched", 1, case_contents_untouched},
     {"link", 1, case_link},
     {"other_computer", 0, case_other_computer},

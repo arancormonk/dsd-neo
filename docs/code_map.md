@@ -2607,7 +2607,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     GUID path, so any network share, where a list naming this computer's user could shut that user out), -1 not private.
     What is set is read back: owner, no rights for others and on macOS no access list; on Windows a protected list of
     exactly two grants, this user and the system, set with `SetKernelObjectSecurity()`, since `SetSecurityInfo()` would
-    rewrite the lists of everything below. Core's `managed_share.c` uses it. Tests: `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
+    rewrite the lists of everything below. `dsd_private_dir_there()` is the same for a folder that is there and makes
+    none. Core's `managed_share.c` uses both. Tests: `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
     their own source), `PLATFORM_SHARED_FILE_SEAMS`
   - A replacement that reports: `dsd_replace_file_with_temp_report()` renames as `dsd_replace_file_with_temp()` does
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
@@ -5550,7 +5551,11 @@ suite runs under this compiler.
       what a stopped import left, the clean-up of a bundle's revisions; an update asks before it changes the index or
       what names the file) and the band plan export. An append and a plain read take the mutex alone.
     - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
-      asks no lease. Without a lock that works, reading goes without and changing is refused. `dsd_managed_in_use()` asks
+      asks no lease. Without a lock that works, reading goes without and changing is refused, for the imports as for the
+      library: where the file system has no locks or this user may not write (`DSD_MANAGED_NO_LOCKS`) the programs read
+      all of it and change nothing, a learned name included (`dsd_managed_forbids()`, which the terminal's import and
+      refresh ask before they make a folder or a file); after any other failure of the lock (`DSD_MANAGED_BROKEN`) no
+      session uses a managed file either. `dsd_managed_in_use()` asks
       all leases, this program's own included (`dsd_managed_refused_by_own()` tells it from another program of that
       name), for one who holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()`
       removes the half-written stores of a stopped program when no other one runs.
@@ -11159,7 +11164,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
-    library, no line end) is the caller's; a folder without a readable mark is never taken for a first use.
+    library, no line end) is the caller's; a folder without a readable mark is never taken for a first use. **No load
+    and no save makes the folder**: they look at it without the lock, and another program can be putting a library
+    there (`dsd_managed_private_dir_there()`). A save that finds none reads again with the lock and says what is there
+    then, by the errno of its own file and not by another look. A folder that takes no new file from this user is
+    `ReadOnly`.
     - A save works on three records: the one that was opened, that with the edit, and the stored one
       (`library_merge.cpp`). `differing_fields()` says what each side changed and `fields_clash()` what does not go
       together; a clash writes nothing and names the fields the other side changed. The edit is settled against the opened

@@ -56,12 +56,16 @@ extern "C" {
 typedef enum {
     DSD_MANAGED_UNSHARED = 0, /**< dsd_managed_share() was not called */
     DSD_MANAGED_SHARED,       /**< with the lock and a lease */
-    DSD_MANAGED_NO_LOCKS, /**< the file system has no such locks: the library is read-only, imports are as unshared */
+    DSD_MANAGED_NO_LOCKS, /**< the file system has no such locks, or this user may not write there: managed files are
+                               read, without a lock, and none is changed */
     DSD_MANAGED_BROKEN,   /**< the lock fails otherwise: managed files are neither changed nor used */
 } dsd_managed_mode;
 
 /**
  * @brief Share the managed files of @p config_dir, a folder that is there, with the other programs of this user.
+ *
+ * A folder that this user may not write is shared all the same if the lock file and the folders in it are there and can
+ * be written: locks and changes work then.
  *
  * Once, before the program starts threads. Takes a slot and publishes an empty lease; without a free slot (64 programs
  * run) managed files cannot be used, and the rest of the program runs on. When no other program runs, what a stopped one
@@ -85,6 +89,10 @@ const char* dsd_managed_config_dir(void);
 /** @brief dsd_private_dir(), saying in the log, once in the life of the program, that a file system keeps no rights.
  * @return 0, that included; -1 when the folder is not private. */
 int dsd_managed_private_dir(const char* path);
+
+/** @brief The same with dsd_private_dir_there(), which makes no folder: for `library`, which appears whole or not at
+ * all. */
+int dsd_managed_private_dir_there(const char* path);
 
 /** What became of dsd_managed_claim(). */
 typedef enum {
@@ -270,8 +278,8 @@ int dsd_managed_hold_written(const char* path, dsd_managed_command** held);
 /** @brief The session goes on with the file: it stays on the lease. */
 void dsd_managed_keep(dsd_managed_command* held);
 
-/** @brief Whether the mode alone forbids to add to the file at @p path: 1, with dsd_managed_refusal() saying why, in the
- * library without locks and for every managed file with a broken lock. */
+/** @brief Whether the mode alone forbids to add to the file at @p path: 1, with dsd_managed_refusal() saying why, for
+ * every managed file unless the lock works. */
 int dsd_managed_forbids(const char* path);
 
 /** @brief Publish what dsd_managed_unreserve() let go of, if there is something: one try, on any thread. A lease that
