@@ -90,7 +90,8 @@ typedef struct {
 static dsd_managed_mode s_mode;
 static char s_config_dir[MANAGED_PATH_MAX];
 static char s_program[64];
-static int s_broken_errno;
+static int s_lock_errno; /* why the lock does not work */
+static int s_no_right;   /* DSD_MANAGED_NO_LOCKS: because this user may not write there */
 
 static dsd_mutex_t s_mu; /* made by dsd_managed_share() */
 
@@ -150,11 +151,14 @@ static dsd_managed_status
 managed_refuse(dsd_managed_status status) {
     if (status == DSD_MANAGED_BUSY) {
         DSD_SNPRINTF(t_refusal, sizeof t_refusal, "locked by another program; try again");
+    } else if (s_mode == DSD_MANAGED_NO_LOCKS && s_no_right) {
+        DSD_SNPRINTF(t_refusal, sizeof t_refusal, "read-only: this user may not write there (%s)",
+                     strerror(s_lock_errno));
     } else if (s_mode == DSD_MANAGED_NO_LOCKS) {
         DSD_SNPRINTF(t_refusal, sizeof t_refusal, "read-only: its file system has no locks between programs");
     } else {
         DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not to be changed: the lock between programs failed (%s)",
-                     strerror(s_mode == DSD_MANAGED_BROKEN ? s_broken_errno : errno));
+                     strerror(s_mode == DSD_MANAGED_BROKEN ? s_lock_errno : errno));
     }
     return status;
 }
@@ -641,7 +645,7 @@ managed_forbidden(const managed_target* targets, size_t count) {
             DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not to be changed: programs that run keep their files there");
             return 1;
         }
-        if (s_mode == DSD_MANAGED_BROKEN || (s_mode == DSD_MANAGED_NO_LOCKS && root == ROOT_LIBRARY)) {
+        if (s_mode != DSD_MANAGED_SHARED) {
             (void)managed_refuse(DSD_MANAGED_REFUSED);
             return 1;
         }
@@ -1226,7 +1230,7 @@ managed_leftovers_clean(void) {
     char dir[MANAGED_PATH_MAX];
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
     if (managed_path(dir, k_roots[ROOT_LIBRARY]) == 0 && dsd_path_type_nofollow(dir, &type) == 1
-        && type == DSD_PATH_TYPE_DIR && dsd_managed_private_dir(dir) == 0 && !managed_used_by_others(NULL, 0U)) {
+        && type == DSD_PATH_TYPE_DIR && dsd_managed_private_dir_there(dir) == 0 && !managed_used_by_others(NULL, 0U)) {
         (void)dsd_dir_list(dir, managed_leftover_remove, dir);
     }
 }
@@ -1319,15 +1323,25 @@ managed_dirs_clean(int number) {
     managed_refusal_forget();
 }
 
-int
-dsd_managed_private_dir(const char* path) {
+/* The answer @p rc of dsd_private_dir() on @p path as the functions here give it. */
+static int
+managed_private_answer(const char* path, int rc) {
     static atomic_int s_said;
-    const int rc = dsd_private_dir(path);
     if (rc == 1 && atomic_exchange(&s_said, 1) == 0) {
         LOG_WARN("WARNING: %s: this file system keeps no rights, so other users may be able to read what is in it.\n",
                  path);
     }
     return rc < 0 ? -1 : 0;
+}
+
+int
+dsd_managed_private_dir(const char* path) {
+    return managed_private_answer(path, dsd_private_dir(path));
+}
+
+int
+dsd_managed_private_dir_there(const char* path) {
+    return managed_private_answer(path, dsd_private_dir_there(path));
 }
 
 /* Take the first free slot, publish the lease as it stands and clear what the last owner left, with the lock between the
@@ -1389,6 +1403,15 @@ managed_config_refused(const char* path, int written) {
     return written ? managed_target_of(path, AS_WRITTEN, &target) : dsd_managed_is_session_file(path);
 }
 
+/* Whether the lock file at @p path failed with @p error because this user may not write there. Windows says the same of
+   a folder in its place, which is something else. */
+static int
+managed_is_no_right(const char* path, int error) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    return (error == EACCES || error == EPERM || error == EROFS)
+           && (dsd_path_type_nofollow(path, &type) != 1 || type == DSD_PATH_TYPE_FILE);
+}
+
 dsd_managed_mode
 dsd_managed_share(const char* config_dir, const char* program) {
     if (s_mode != DSD_MANAGED_UNSHARED || config_dir == NULL || program == NULL || program[0] == '\0') {
@@ -1403,18 +1426,22 @@ dsd_managed_share(const char* config_dir, const char* program) {
     if (dsd_path_canonical(config_dir, s_config_dir, sizeof s_config_dir) == 0
         && managed_path(path, "library.lock") == 0) {
         status = dsd_file_lock_take(path, 0, dsd_realtime_mono_ns() + MANAGED_WAIT_NS, &lock);
+        s_lock_errno = errno;
+        s_no_right = status == DSD_FILE_LOCK_FAILED && managed_is_no_right(path, s_lock_errno);
+    } else {
+        s_lock_errno = errno; /* without a folder nothing is told apart, so nothing is read either */
     }
-    s_broken_errno = errno;
     dsd_user_config_refuse_paths(managed_config_refused);
     if (status == DSD_FILE_LOCK_OK || status == DSD_FILE_LOCK_BUSY) {
         s_mode = DSD_MANAGED_SHARED;
-    } else if (status == DSD_FILE_LOCK_UNSUPPORTED) {
+    } else if (status == DSD_FILE_LOCK_UNSUPPORTED || s_no_right) {
         s_mode = DSD_MANAGED_NO_LOCKS;
-        LOG_WARN("WARNING: %s has no locks between programs: the library in it is read-only.\n", config_dir);
+        LOG_WARN("WARNING: %s %s: the library and the imports in it are read-only.\n", config_dir,
+                 s_no_right ? "may not be written by this user" : "has no locks between programs");
     } else {
         s_mode = DSD_MANAGED_BROKEN;
         LOG_ERROR("The lock between programs failed in %s (%s): managed files are neither changed nor used.\n",
-                  config_dir, strerror(s_broken_errno));
+                  config_dir, strerror(s_lock_errno));
     }
     if (status == DSD_FILE_LOCK_OK) {
         (void)managed_slot_take(); /* busy: a session tries again when it begins */

@@ -32,6 +32,9 @@ const char* library_folder_config(void);
 
 /** Whether files there can be locked against other programs. */
 int library_folder_has_locks(void);
+/** Takes the right to write from the folder @p path, or gives it back. Whether it takes no new file now: 0 on Windows, for
+    root and where an access list or the file system goes past the mode, and then it is as before. */
+int library_folder_read_only(const char* path, int on);
 /** Whether folders there keep the mode they are given. */
 int library_folder_keeps_modes(void);
 /** Makes the link @p name to @p target; 0 when there can be none. */
@@ -41,10 +44,16 @@ void library_folder_await_slots(void);
 /** Says what is left out. @return CTest's code for that. */
 int library_folder_not_checked(const char* what);
 
-/** Has the lock between programs fail as on a file system without locks (1) or otherwise (2). */
+/** Has the lock between programs fail as on a file system without locks (1), where this user may not write (3) or
+    otherwise (2). */
 void library_folder_break_locks(int how);
 /** Has the check of a private folder answer @p rc instead of what is true (dsd_private_dir()); 0 ends that. */
 void library_folder_private_answer(int rc);
+/** Has @p then happen once, right before a folder that has to be there is checked (dsd_private_dir_there()); NULL for
+    nothing. */
+void library_folder_before_check(void (*then)(void));
+/** Has @p then happen once, right before the lock between the programs is asked for. */
+void library_folder_before_lock(void (*then)(void));
 /** Has the @p nth read from now on fail, the first being 1; 0 for none. */
 void library_folder_fail_read(int nth);
 /** Has nobody be able to tell which file a path whose end is @p end leads to; "" for none. */

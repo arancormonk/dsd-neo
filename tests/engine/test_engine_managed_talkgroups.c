@@ -607,7 +607,7 @@ case_other_place(void) {
     return 0;
 }
 
-/* Without locks the library is read-only: no learned name goes into it. The imports are as ever. */
+/* Without locks managed files are read-only: no learned name goes into one. */
 static int
 case_no_locks(void) {
     static const char* const k_lists[] = {"library" SEP "group.csv", LIST};
@@ -617,10 +617,8 @@ case_no_locks(void) {
         begin_on(in_dir(k_lists[i]), DSD_MANAGED_NO_LOCKS);
         g_state->ui_msg[0] = '\0';
         assert(learn(9001, "Unit 1") == DSD_TG_POLICY_LEARN_ADDED);
-        if (i == 0U) {
-            assert(told("Learned names kept for this session only; group list cannot be written, reload it"));
-        }
-        assert(holds(in_dir(k_lists[i]), i == 0U ? BEFORE : BEFORE "9001,D,Unit 1\n"));
+        assert(told("Learned names kept for this session only; group list cannot be written, reload it"));
+        assert(holds(in_dir(k_lists[i]), BEFORE));
         end();
         assert(dsd_remove_file(in_dir(k_lists[i])) == 0);
     }

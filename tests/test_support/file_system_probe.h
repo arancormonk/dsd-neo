@@ -35,6 +35,21 @@
 #endif
 #endif
 
+/** @brief Whether the folder @p dir takes a new file from this user now, whatever its mode says: root and an access list
+ * go past that. */
+static inline int
+dsd_test_fs_takes_files(const char* dir) {
+    char path[DSD_TEST_PATH_MAX];
+    assert(dsd_test_path_join(path, sizeof path, dir, "probe") == 0);
+    FILE* fp = dsd_fopen_private(path, "wbx");
+    if (fp == NULL) {
+        assert(errno == EACCES || errno == EPERM || errno == EROFS);
+        return 0;
+    }
+    assert(fclose(fp) == 0 && dsd_remove_file(path) == 0);
+    return 1;
+}
+
 /* CTest's code for a test that is reported as skipped. */
 #define DSD_TEST_NOT_CHECKED 77
 

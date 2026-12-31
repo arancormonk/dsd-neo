@@ -75,8 +75,8 @@ enum class Status {
     NotShared,
     /** There is no library folder. */
     Absent,
-    /** The library can be read, but not changed: no lock between programs, no slot (dsd_managed_has_slot()), or a folder
-        that others can enter. The log says which. */
+    /** The library can be read, but not changed: no lock between programs, no right to write there, no slot
+        (dsd_managed_has_slot()), or a folder that others can enter. The log says which. */
     ReadOnly,
     /** The library has no mark that can be read, or the store cannot be read now. Neither is ever taken for empty. */
     CannotRead,

@@ -173,9 +173,9 @@ static void
 test_lock_answers(void) {
     const int free_fd = next_descriptor();
     expect_flock_failure(ENOTSUP, DSD_FILE_LOCK_UNSUPPORTED);
+    expect_flock_failure(ENOLCK, DSD_FILE_LOCK_UNSUPPORTED); /* a network file system without a lock service */
     expect_flock_failure(EOPNOTSUPP, DSD_FILE_LOCK_UNSUPPORTED);
     expect_flock_failure(ENOSYS, DSD_FILE_LOCK_UNSUPPORTED);
-    expect_flock_failure(ENOLCK, DSD_FILE_LOCK_FAILED);
     expect_flock_failure(EIO, DSD_FILE_LOCK_FAILED);
 
     dsd_file_lock* lock = NULL;

@@ -5325,6 +5325,7 @@ target_compile_definitions(
         dsd_file_lock_take=test_lock_take
         dsd_file_lock_release=test_lock_release
         dsd_private_dir=test_private_dir
+        dsd_private_dir_there=test_private_dir_there
         dsd_read=test_read
         dsd_realtime_mono_ns=test_mono_ns
         dsd_sleep_ns=test_sleep_ns
@@ -5365,6 +5366,11 @@ foreach(
         no_rights
         not_private
         no_library
+        no_right
+        never_made
+        replaced_beside
+        replaced_at_first
+        replaced_while_staged
         states
         damaged
         missing_ids
@@ -24455,6 +24461,8 @@ foreach(
         chosen_by_command
         broken
         no_locks
+        no_right
+        read_only_folder
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(
@@ -24482,6 +24490,7 @@ if(WIN32)
         new_folder
         open_folder
         other_lists
+        there
         contents_untouched
         link
         other_computer
@@ -24495,6 +24504,7 @@ else()
     set(_private_dir_cases
         new_folder
         wide_folder
+        there
         contents_untouched
         other_owner
         not_a_folder

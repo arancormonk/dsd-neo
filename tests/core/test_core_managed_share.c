@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
 
 #include "file_system_probe.h"
 #include "managed_folder.h"
@@ -46,6 +49,7 @@ enum { k_slots = 64 };
 
 static atomic_int g_waits; /* how often a lock was asked for with a deadline */
 static int g_no_locks;     /* the file system has none */
+static int g_lock_error;   /* a lock fails with this */
 
 dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
@@ -56,6 +60,11 @@ test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock
         *out = NULL;
         errno = ENOTSUP;
         return DSD_FILE_LOCK_UNSUPPORTED;
+    }
+    if (g_lock_error != 0) {
+        *out = NULL;
+        errno = g_lock_error;
+        return DSD_FILE_LOCK_FAILED;
     }
     return dsd_file_lock_take(path, shared, deadline_ns, out);
 }
@@ -190,6 +199,28 @@ second_generates(void) {
     return 1;
 }
 
+static void check_read_only(const char* why);
+
+/* A program whose lock fails with the error @p word. */
+static int
+second_has_no_right(const char* word) {
+    static const struct {
+        const char* name;
+        int error;
+    } k_errors[] = {{"EACCES", EACCES}, {"EPERM", EPERM}, {"EROFS", EROFS}};
+
+    g_lock_error = EIO;
+    for (size_t i = 0; i < sizeof k_errors / sizeof k_errors[0]; i++) {
+        g_lock_error = strcmp(word, k_errors[i].name) == 0 ? k_errors[i].error : g_lock_error;
+    }
+    if (g_lock_error == EIO) {
+        assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_BROKEN);
+    } else {
+        check_read_only("read-only: this user may not write there (");
+    }
+    return 0;
+}
+
 static int
 second_main(const char* part, const char* word) {
     if (strcmp(part, "hold-lock") == 0) {
@@ -207,6 +238,9 @@ second_main(const char* part, const char* word) {
     }
     if (strcmp(part, "run") == 0) {
         return second_runs(word);
+    }
+    if (strcmp(part, "no-right") == 0) {
+        return second_has_no_right(word);
     }
     return strcmp(part, "generate") == 0 ? second_generates() : 2;
 }
@@ -969,19 +1003,57 @@ case_broken(void) {
     return 0;
 }
 
-/* No locks here: the imports are as they are unshared, the library is read-only. */
-static int
-case_no_locks(void) {
-    const char* a = in_dir("imports" SEP "a.csv");
-    g_no_locks = 1;
+/* Shared without a lock that works: the managed files are read, none is changed, and each refusal says @p why. */
+static void
+check_read_only(const char* why) {
+    static const char* const k_files[] = {"imports" SEP "a.csv", "library" SEP "decryption" SEP "k.csv"};
     assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_NO_LOCKS);
     assert(dsd_path_exists_nofollow(in_dir("library.sessions")) == 0);
-    assert(claim(a) == DSD_MANAGED_OK);
-    assert(claim(in_dir("library" SEP "decryption" SEP "k.csv")) == DSD_MANAGED_REFUSED);
-    assert(strcmp(dsd_managed_refusal(), "read-only: its file system has no locks between programs") == 0);
     dsd_managed_session_begin();
-    assert(dsd_managed_use(a) == 0 && dsd_managed_use(in_dir("library" SEP "decryption" SEP "k.csv")) == 0);
+    for (size_t i = 0; i < sizeof k_files / sizeof k_files[0]; i++) {
+        const char* path = in_dir(k_files[i]);
+        assert(claim(path) == DSD_MANAGED_REFUSED && strstr(dsd_managed_refusal(), why) == dsd_managed_refusal());
+        assert(dsd_managed_forbids(path) == 1 && strstr(dsd_managed_refusal(), why) == dsd_managed_refusal());
+        assert(dsd_managed_use(path) == 0);
+    }
+    dsd_file_lock* lock = NULL;
+    assert(dsd_managed_lock(1, 0U, &lock) == DSD_MANAGED_OK && lock == NULL);
+    assert(dsd_managed_lock(0, 0U, &lock) == DSD_MANAGED_REFUSED && lock == NULL);
+    assert(claim(in_dir("outside.csv")) == DSD_MANAGED_OK && dsd_managed_forbids(in_dir("outside.csv")) == 0);
+}
+
+static int
+case_no_locks(void) {
+    g_no_locks = 1;
+    check_read_only("read-only: its file system has no locks between programs");
     return 0;
+}
+
+/* What a system says where this user may not write is the same; any other failure is a broken lock. */
+static int
+case_no_right(void) {
+    static const char* const k_errors[] = {"EACCES", "EPERM", "EROFS", "EIO"};
+    for (size_t i = 0; i < sizeof k_errors / sizeof k_errors[0]; i++) {
+        assert(dsd_test_process_wait(start_second("no-right", k_errors[i])) == 0);
+    }
+    return 0;
+}
+
+/* The same by a folder that really takes no new file. */
+static int
+case_read_only_folder(void) {
+#if DSD_PLATFORM_WIN_NATIVE
+    return dsd_test_not_checked("a read-only folder: Windows takes new files in one");
+#else
+    assert(chmod(g_dir, 0500) == 0);
+    if (dsd_test_fs_takes_files(g_dir)) {
+        assert(chmod(g_dir, 0700) == 0);
+        return dsd_test_not_checked("a read-only folder: this one takes files whatever its mode");
+    }
+    check_read_only("read-only: this user may not write there (");
+    assert(chmod(g_dir, 0700) == 0);
+    return 0;
+#endif
 }
 
 typedef struct {
@@ -1015,6 +1087,8 @@ static const named_case k_cases[] = {
     {"chosen_by_command", case_chosen_by_command},
     {"broken", case_broken},
     {"no_locks", case_no_locks},
+    {"no_right", case_no_right},
+    {"read_only_folder", case_read_only_folder},
 };
 
 /* main(), and what a second process comes to. */

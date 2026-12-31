@@ -80,7 +80,7 @@ dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
     if (g_broken_locks != 0) {
         *out = NULL;
-        errno = g_broken_locks == 1 ? ENOTSUP : EACCES;
+        errno = g_broken_locks == 1 ? ENOTSUP : EIO;
         return g_broken_locks == 1 ? DSD_FILE_LOCK_UNSUPPORTED : DSD_FILE_LOCK_FAILED;
     }
     return dsd_file_lock_take(path, shared, deadline_ns, out);

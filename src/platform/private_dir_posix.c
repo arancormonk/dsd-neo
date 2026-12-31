@@ -146,10 +146,10 @@ dsd_private_folder_answer(int fd) {
     return is_private > 0 ? 0 : -1;
 }
 
-/* The folder @p path, made if it is missing and never followed if it is a link, open for reading. A separator at the
-   end would make the system follow a link before it, so there it is dropped. */
+/* The folder @p path, with @p make made if it is missing, and never followed if it is a link, open for reading. A
+   separator at the end would make the system follow a link before it, so there it is dropped. */
 static int
-dsd_private_folder_open(const char* path) {
+dsd_private_folder_open(const char* path, int make) {
     if (!path || path[0] == '\0') {
         errno = EINVAL;
         return -1;
@@ -166,7 +166,7 @@ dsd_private_folder_open(const char* path) {
     DSD_MEMCPY(name, path, len);
     name[len] = '\0';
     int fd = -1;
-    if (mkdir(name, S_IRWXU) == 0 || errno == EEXIST) {
+    if (!make || mkdir(name, S_IRWXU) == 0 || errno == EEXIST) {
         fd = dsd_open_folder_nofollow_internal(name);
     }
     const int saved_errno = errno;
@@ -175,9 +175,9 @@ dsd_private_folder_open(const char* path) {
     return fd;
 }
 
-int
-dsd_private_dir(const char* path) {
-    const int fd = dsd_private_folder_open(path);
+static int
+dsd_private_dir_answer(const char* path, int make) {
+    const int fd = dsd_private_folder_open(path, make);
     if (fd < 0) {
         return -1;
     }
@@ -186,6 +186,16 @@ dsd_private_dir(const char* path) {
     (void)close(fd);
     errno = saved_errno;
     return answer;
+}
+
+int
+dsd_private_dir(const char* path) {
+    return dsd_private_dir_answer(path, 1);
+}
+
+int
+dsd_private_dir_there(const char* path) {
+    return dsd_private_dir_answer(path, 0);
 }
 
 #endif /* !DSD_PLATFORM_WIN_NATIVE */

@@ -42,6 +42,10 @@ extern "C" {
  */
 int dsd_private_dir(const char* path);
 
+/** @brief dsd_private_dir() for a folder that is there: it is checked and corrected in the same way. One that is not
+ * there is not made (-1, ENOENT). */
+int dsd_private_dir_there(const char* path);
+
 #ifdef __cplusplus
 }
 #endif

@@ -258,14 +258,15 @@ dsd_private_path_wide(const char* path) {
     return wide;
 }
 
-/* Make the folder, with its list from the start where that is right, or find one there, and give its answer. */
+/* With @p make make the folder, with its list from the start where that is right, or find one there, and give its
+   answer. */
 static int
-dsd_private_dir_wide(const wchar_t* path, const dsd_private_sids* sids) {
+dsd_private_dir_wide(const wchar_t* path, int make, const dsd_private_sids* sids) {
     dsd_private_list list;
     if (dsd_private_list_make(sids, &list) != 0) {
         return -1;
     }
-    if (!CreateDirectoryW(path, dsd_private_parent_is_local(path) ? &list.attributes : NULL)) {
+    if (make && !CreateDirectoryW(path, dsd_private_parent_is_local(path) ? &list.attributes : NULL)) {
         const DWORD err = GetLastError();
         if (err != ERROR_ALREADY_EXISTS) {
             return dsd_win32_fail(err);
@@ -287,18 +288,28 @@ dsd_private_dir_wide(const wchar_t* path, const dsd_private_sids* sids) {
     return answer;
 }
 
-int
-dsd_private_dir(const char* path) {
+static int
+dsd_private_dir_answer(const char* path, int make) {
     wchar_t* wide = dsd_private_path_wide(path);
     if (!wide) {
         return -1;
     }
     dsd_private_sids sids;
-    const int answer = dsd_private_sids_load(&sids) == 0 ? dsd_private_dir_wide(wide, &sids) : -1;
+    const int answer = dsd_private_sids_load(&sids) == 0 ? dsd_private_dir_wide(wide, make, &sids) : -1;
     const int saved_errno = errno;
     free(wide);
     errno = saved_errno;
     return answer;
+}
+
+int
+dsd_private_dir(const char* path) {
+    return dsd_private_dir_answer(path, 1);
+}
+
+int
+dsd_private_dir_there(const char* path) {
+    return dsd_private_dir_answer(path, 0);
 }
 
 #endif /* DSD_PLATFORM_WIN_NATIVE */
