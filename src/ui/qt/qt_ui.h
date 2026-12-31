@@ -51,6 +51,9 @@ bool ui_load(QQmlApplicationEngine& engine, DecoderHost* host);
  * load_listen_pins() runs it, from ui_load(), once the models have loaded and the pins are built: the paths the
  * library pruned this load, and every path into ImportedFilesModel::libraryRoot() whose file no longer exists, so a
  * clear whose save failed at one launch is done at a later one. A path outside the library is left as it is.
+ *
+ * While the terminal program has the same files this only asks for ImportedFilesModel::cleanUpShared(), which does the
+ * same to the records of the shared library, and leaves both models alone.
  */
 void prune_missing_csv_paths(ImportedFilesModel* importedFiles, SavedSystemsModel* systems, ScanListsModel* scanLists);
 

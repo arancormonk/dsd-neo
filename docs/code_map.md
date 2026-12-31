@@ -11265,10 +11265,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `add()` of several records goes in with one save, each held to what one is. Its `Check` is asked whenever the
       change is worked out, on the rows it is worked out on, so it holds when they go in.
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
-      records and bundles. The terminal calls it through `library_imports.cpp` when the files are shared. Order: all is
-      worked out on the rows and the new stores are written; the lock; each import, each list that was read and the
-      leases are looked at, and the imports are added to one change (`import_change.h`); the systems are put in place,
-      then the scan lists; `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for
+      records and bundles. When the files are shared the terminal calls it through `library_imports.cpp`, and the
+      window's removal is this (`shared_imports.cpp`). Order: all is worked out on the rows and the new stores are
+      written; the lock; each import, each list that was read and the leases are looked at, and the imports are added to
+      one change (`import_change.h`); the systems are put in place, then the scan lists;
+      `dsd_app_import_commit_locked()`. The mutex of `managed_file.h` is taken by that alone, for
       one import at a time. Stopped or failed anywhere, no record names a file that is gone, and doing it again with
       what is there then finishes it. The list of all imports is read before the lock, since
       `dsd_app_import_list_read()` takes it itself: only for whose a bundle is, which no program changes.
@@ -28367,6 +28368,40 @@ Qt Quick frontend (`src/ui/qt`):
     could not be put back is said first, whatever ended the change.
   - An import is answered once: at its cancel, which holds until the change begins (`ImportTurn`), else with what came
     of it. It is out of `m_inFlight` before anybody hears of the new list.
+  - Removal: the question and the removal are two requests, since who names a file is for another program to change too.
+    `askRemoval(path, mark)` is answered (`removalAnswered()`) with a question made of `Library::users_of()`: names of
+    systems, scan lists and profiles, how many sites end and how many others lose a stored place, and a sentence for
+    each who cannot let go (`held_by()`: through a list, a file nobody can place, an import that cannot be read).
+    `confirmRemoval(id)` hands exactly that answer (`SharedUsers`) to `Library::remove_files()`, once, and only for the
+    last question. Others by now: the next question, with `again` and who is `new`; `otherLibrary` when the whole
+    library is another one. The systems, lists, file, record and bundle go in that one call, so `ImportsScreen.qml`
+    clears nothing itself. Whose session uses a file is what `dsd_managed_refused_by_own()` says right after the
+    refusal. The answer goes out as soon as it is known, and the list is read after it (`readAfter()`).
+  - The sheets of `ImportsScreen.qml` keep what `get()` gave when the row was pressed (`chosen`), never a row number:
+    another program puts rows in above. A press that began on another file is none (`GatedTapHandler.pressKey`), and
+    `chosenIsAnother()` asks `rowStill()`, which also looks at the disk, before each action does something. The question
+    is about its own file (`removeSheet.question`): opening another one ends a question that has not come yet. What came
+    of a removal that was agreed to, or its next question, is shown once the screen is in front (`removalAnswer`,
+    `inFront`), beside what other work said meanwhile, and no other one begins before (`removing`), nor another "Apply"
+    before the file of the first is protected (`applying`). "Update from file" carries the mark through `CsvImportFlow`
+    (`replaceMark`) to the commit. What was updated while the session was starting is read again once it runs (`owed`).
+  - "Update from file" of a RadioReference file: who names it is asked before the change goes in (`sites_of()`, with a
+    copy of each system), and once the user's bytes are in, or may be, each lets go of its site with `Library::save()`
+    on that copy (`end_site()`), with which a site or a file that changed since clashes. Nobody is asked about the path
+    afterwards: another import can be there by then. A system that cannot be saved, or whose file cannot be told, is
+    `sitesKept`. When the record alone could not be put back the file is the old one and no site ends.
+    `setAfterUserReplace()`'s hook is not run.
+  - "Apply to running session" (`holdForSession()`): the worker puts the file on the session's lease and compares it
+    (`dsd_app_import_hold()`), `sessionFileHeld()` sends the command, which finds it there and waits for nobody, and the
+    worker lets go of it again.
+  - After a start (`prune_missing_csv_paths()` calls `cleanUpShared()`): systems and scan lists let go of the imports
+    that their fields name and whose files are certainly gone, with one `remove_files()`, and then
+    `remove_left_records()` takes the records that nobody names. It clears what it finds: a file that is named only in
+    another list, or in the compiled form of a profile, is not looked for. `users_of()` and `remove_files()` refuse all
+    of it when the list or a store cannot be read whole, when it cannot be told which file somebody names, or when one
+    that is gone is named by somebody who cannot let go (a profile, a list); then it is for the next start. An import
+    whose bundle is still there is left out of it. The window's own models are not touched by this: they read their
+    stores in the data folder until they are moved to the library.
   - `describeTalkgroupList()` writes the record beside a list that the decoder exported, if that is still there with the
     claim and the mutex; `TalkgroupSaveFlow.qml` waits for `talkgroupListDescribed()`.
   - Not yet, and refused with a sentence (`error` "shared"): a CSV that needs companion files, an update of an import

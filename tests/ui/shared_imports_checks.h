@@ -101,6 +101,8 @@ class Gate {
  * while the worker has nothing to do. */
 using Before = std::function<dsd_app_import_fate(dsd_app_import_step step)>;
 void before_steps(Before before);
+/** @brief The file that the step is about for which @p before is asked. */
+const std::string& file_of_step();
 
 /* ---- The other program ---- */
 
@@ -137,6 +139,7 @@ QVariantMap row_of(const dsd_qt::ImportedFilesModel& model, const QString& name)
 /* The cases, in the order they run. */
 void check_list();
 void check_changes();
+void check_actions();
 
 } // namespace shared_imports_checks
 

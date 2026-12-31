@@ -336,13 +336,20 @@ Gate::open() {
 namespace {
 
 Before g_before;
+std::string g_file;
 
 dsd_app_import_fate
-at_step(dsd_app_import_step step, const char* /*from*/, const char* /*to*/) {
+at_step(dsd_app_import_step step, const char* from, const char* /*to*/) {
+    g_file = from;
     return g_before(step);
 }
 
 } // namespace
+
+const std::string&
+file_of_step() {
+    return g_file;
+}
 
 void
 before_steps(Before before) {
@@ -460,6 +467,8 @@ wait_for(dsd_qt::ImportedFilesModel& model, const std::function<bool()>& done) {
     QObject::connect(&model, &Model::readStateChanged, &loop, look);
     QObject::connect(&model, &Model::importFinished, &loop, look);
     QObject::connect(&model, &Model::talkgroupListDescribed, &loop, look);
+    QObject::connect(&model, &Model::removalAnswered, &loop, look);
+    QObject::connect(&model, &Model::sessionFileHeld, &loop, look);
     QObject::connect(&again, &QTimer::timeout, &loop, look);
     QObject::connect(&limit, &QTimer::timeout, &loop, &QEventLoop::quit);
     again.start(200);
@@ -594,6 +603,7 @@ run_tests(int argc, char** argv) {
                == DSD_MANAGED_SHARED);
     check_list();
     check_changes();
+    check_actions();
     expect("the window's own index, its journal and their files are as they were",
            own.size() > 3 && data_texts() == own);
     ask({"end"});

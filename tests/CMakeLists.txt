@@ -8101,6 +8101,7 @@ if(DSD_ENABLE_QT_UI)
         ui/shared_imports_checks.cpp
         ui/shared_imports_probe.c
         ui/test_ui_qt_shared_imports.cpp
+        ui/test_ui_qt_shared_imports_actions.cpp
         test_support/second_process.c
         # With its hooks, by which a test holds a change right before a file moves.
         ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c

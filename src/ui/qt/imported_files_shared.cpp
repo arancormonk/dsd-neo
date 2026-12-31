@@ -153,6 +153,12 @@ ImportedFilesModel::takeListingAfter(bool changed, const SharedListing& now) {
 }
 
 void
+ImportedFilesModel::readAfter(bool changed) {
+    m_outdated = m_outdated || changed;
+    readShared(true);
+}
+
+void
 ImportedFilesModel::setReadState(bool known, const QString& error) {
     if (known != m_listed || error != m_readError) {
         m_listed = known;
@@ -247,6 +253,11 @@ ImportedFilesModel::isStill(const QString& path, const QString& mark) {
     }
     readShared(true);
     return false;
+}
+
+int
+ImportedFilesModel::rowStill(const QString& path, const QString& mark) {
+    return isStill(path, mark) ? rowSeen(path, mark) : -1;
 }
 
 bool
@@ -405,19 +416,14 @@ ImportedFilesModel::commitShared(qint64 id, const QVariantMap& staged, bool canc
     what.reserved = QStringList(taken.cbegin(), taken.cend());
     what.turn = std::make_shared<ImportTurn>();
     m_committing.insert(id, what.turn);
-    const bool endsSite = target.seen && target.seen->entry.record.rr.sid > 0;
-    m_shared->put(what, [this, id, endsSite](const QVariantMap& put, const SharedListing& now) {
-        QVariantMap result = put;
+    m_shared->put(what, [this, id](const QVariantMap& put, const SharedListing& now) {
         const bool before = importing();
+        QVariantMap result = put;
         const bool may_be_there = result.take(QStringLiteral("mayBeNew")).toBool();
         // Through for whoever hears of the list, so that a cancel from there finds nothing to answer.
         m_committing.remove(id);
         const bool answered = !m_inFlight.remove(id); // at its cancel
         takeListingAfter(may_be_there, now);
-        if (endsSite && may_be_there && m_afterUserReplace
-            && !m_afterUserReplace(put.value(QStringLiteral("path")).toString())) {
-            result.insert(QStringLiteral("sitesKept"), true);
-        }
         if (!answered) {
             Q_EMIT importFinished(static_cast<int>(id), result);
         }
@@ -449,6 +455,74 @@ ImportedFilesModel::describeTalkgroupList(const QString& path) {
         }
         Q_EMIT talkgroupListDescribed(path, ok);
     });
+}
+
+int
+ImportedFilesModel::refuseRemoval() {
+    const auto id = static_cast<int>(ImportService::newRequestId());
+    const QVariantMap answer{{QStringLiteral("state"), QStringLiteral("refused")},
+                             {QStringLiteral("message"), SharedImports::changedText()}};
+    QMetaObject::invokeMethod(this, [this, id, answer]() { Q_EMIT removalAnswered(id, answer); }, Qt::QueuedConnection);
+    return id;
+}
+
+void
+ImportedFilesModel::answerRemoval(int id, const SharedAnswer& answer) {
+    QVariantMap told = answer.answer;
+    told.insert(QStringLiteral("id"), id);
+    m_question = id;
+    m_questionUsers = answer.users;
+    Q_EMIT removalAnswered(id, told);
+    // Not before the answer: a folder can take long to be read, or for ever.
+    readAfter(answer.changed);
+}
+
+int
+ImportedFilesModel::askRemoval(const QString& path, const QString& mark) {
+    const int row = m_shared ? rowSeen(path, mark) : -1;
+    if (row < 0) {
+        return refuseRemoval();
+    }
+    const auto id = static_cast<int>(ImportService::newRequestId());
+    m_shared->ask(m_rows.at(row).seen, [this, id](const SharedAnswer& answer) { answerRemoval(id, answer); });
+    return id;
+}
+
+int
+ImportedFilesModel::confirmRemoval(int question) {
+    // An agreement is good once, and only for the question that was asked last.
+    const SharedUsersRef agreed = std::exchange(m_questionUsers, nullptr);
+    if (question != m_question || !agreed) {
+        return refuseRemoval();
+    }
+    const auto id = static_cast<int>(ImportService::newRequestId());
+    m_shared->remove(agreed, [this, id](const SharedAnswer& answer) { answerRemoval(id, answer); });
+    return id;
+}
+
+int
+ImportedFilesModel::holdForSession(const QString& path, const QString& mark) {
+    const auto id = static_cast<int>(ImportService::newRequestId());
+    const auto answer = [this, id](const QString& refusal) {
+        if (!refusal.isEmpty()) {
+            readShared(true);
+        }
+        Q_EMIT sessionFileHeld(id, refusal);
+    };
+    const int row = m_shared ? rowSeen(path, mark) : -1;
+    if (row < 0) {
+        QMetaObject::invokeMethod(this, [answer]() { answer(SharedImports::changedText()); }, Qt::QueuedConnection);
+    } else {
+        m_shared->hold(m_rows.at(row).seen, answer);
+    }
+    return id;
+}
+
+void
+ImportedFilesModel::cleanUpShared() {
+    if (m_shared) {
+        m_shared->cleanUp([this](bool changed) { readAfter(changed); });
+    }
 }
 
 QVariantMap
