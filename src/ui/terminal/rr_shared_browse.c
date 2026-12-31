@@ -29,12 +29,13 @@
 #include "rr_browse.h"
 #include "rr_library.h"
 #include "rr_shared_library.h"
+#include "rr_wizard_core.h"
 #include "ui_job.h"
 #include "ui_refusal.h"
 
 enum { ROW_MAX = 256, NAME_BYTES = 28, CHOOSER_CHROME = 6, TITLE_ROWS = 16, QUESTION_ROWS = 8 };
 
-typedef enum { ACT_USE, ACT_DELETE, ACT_COUNT } BrowseAction;
+typedef enum { ACT_USE, ACT_REFRESH, ACT_DELETE, ACT_COUNT } BrowseAction;
 
 typedef struct {
     RrSharedLibrary lib;
@@ -166,6 +167,28 @@ browse_use(void) {
     browse_start(&kind, b, "Loading the files...");
 }
 
+/* ---- Refreshing one ---- */
+
+/* The wizard fetches the system once and hands the new files to a job of its own; what the user saw goes with it. */
+static void
+browse_refresh(const SharedBrowse* b) {
+    const dsd_app_import_entry* files[RR_SHARED_ROW_FILES];
+    const size_t count = rr_shared_row_files(b->row, files);
+    RrWizardCore* core = rr_panel_seeded_core();
+    dsd_app_import_entry* there = (dsd_app_import_entry*)calloc(RR_SHARED_ROW_FILES, sizeof *there);
+    if (core == NULL || there == NULL) {
+        ui_statusf("Out of memory");
+        free(there);
+        return;
+    }
+    for (size_t i = 0; i < count && i < RR_SHARED_ROW_FILES; i++) {
+        there[i] = *files[i];
+    }
+    rr_panel_activate(); /* before the start, which can end in an error at once */
+    (void)rr_wizard_core_begin_shared_refresh(core, there, count, b->named);
+    free(there);
+}
+
 /* ---- Deleting one ---- */
 
 static void browse_ask(SharedBrowse* b);
@@ -274,6 +297,8 @@ action_done(void* user, int sel) {
     }
     if (b->actions[sel] == ACT_USE) {
         browse_use();
+    } else if (b->actions[sel] == ACT_REFRESH) {
+        browse_refresh(b);
     } else {
         browse_delete();
     }
@@ -301,6 +326,8 @@ system_done(void* user, int sel) {
     if (b->row->unreadable == NULL) {
         b->actions[count] = ACT_USE;
         items[count++] = b->row->system.recipe.present ? "Use this system" : "Load these files";
+        b->actions[count] = ACT_REFRESH;
+        items[count++] = "Refresh from RadioReference";
     }
     b->actions[count] = ACT_DELETE;
     items[count++] = "Delete imported files";

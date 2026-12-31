@@ -2006,6 +2006,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_pairs
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS
+  dsd-neo/app_control/library_pairs.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_pairs_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS_CXX
+  dsd-neo/app_control/library_pairs.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX
   dsd-neo/app_control/session_scan_protocols.h
@@ -9979,6 +9991,7 @@ if(DSD_HAS_EXPAT)
     add_executable(
         dsd-neo_test_ui_rr_wizard
         ui/test_ui_rr_wizard.c
+        test_support/shared_wizard_stub.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/rr_wizard_core.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/rr_library.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rr_import_apply.c
@@ -36520,9 +36533,9 @@ target_compile_definitions(
 )
 unset(_dsd_neo_api_test_deps)
 
-# The terminal's browser and picker of imports with files that are shared, beside another real program: a session that
-# takes commands, and the panel, choosers and jobs of the terminal compiled here with their test hooks, on a screen that
-# shows nothing. One case per process: a program shares the managed files until it ends.
+# The terminal's browser, picker and wizard of imports with files that are shared, beside another real program: a
+# session that takes commands, and the panel, choosers and jobs of the terminal compiled here with their test hooks, on
+# a screen that shows nothing. One case per process: a program shares the managed files until it ends.
 if(DSD_ENABLE_TERMINAL_UI)
     set(_shared_imports_ui
         rr_panel.c
@@ -36531,6 +36544,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         rr_library.c
         rr_shared_browse.c
         rr_shared_library.c
+        rr_shared_wizard.c
         csv_picker.c
         csv_shared_picker.c
         ui_job.c
@@ -36554,86 +36568,130 @@ if(DSD_ENABLE_TERMINAL_UI)
         PRIVATE dsd_file_lock_take=test_lock_take
     )
     target_link_libraries(dsd-neo_test_managed_share_locks PRIVATE dsd-neo_core)
-    add_executable(
-        dsd-neo_test_ui_shared_imports
-        ui/test_ui_shared_imports.c
-        test_support/second_process.c
-        ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
-        ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
-        ${PROJECT_SOURCE_DIR}/src/app_control/import_hold.c
-        $<TARGET_OBJECTS:dsd-neo_test_managed_share_locks>
-        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_imports.cpp
-        ${_shared_imports_ui}
+    set(_shared_imports_cases
+        list
+        list_of_many
+        names_alike
+        narrow
+        cuts
+        no_list
+        picker
+        picker_of_many
+        picker_no_list
+        use
+        use_late_change
+        use_answered
+        picker_late_change
+        picker_refused
+        no_locks
+        delete
+        delete_named
+        delete_asks_again
+        delete_in_session
+        delete_held
+        delete_unreadable
+        delete_changed
+        delete_other_library
+        delete_busy_once
+        delete_not_now
+        delete_unfinished
+        delete_leaves_record
+        sentences
+        questions
+        keys_wait
+        end_with_job
+        unshared
     )
-    target_compile_definitions(
-        dsd-neo_test_ui_shared_imports
-        PRIVATE DSD_NEO_TEST_HOOKS dsd_managed_reserve=test_managed_reserve
+    set(_shared_wizard_cases
+        import
+        answers
+        import_again
+        names
+        names_many
+        import_keeps
+        import_keeps_large
+        import_races
+        import_in_use
+        import_late_change
+        import_no_session
+        import_stopped
+        import_stopped_over
+        import_not_told
+        import_answered
+        import_refused
+        no_locks
+        refresh
+        refresh_reloads
+        refresh_reloads_unshared
+        refresh_without_sites
+        refresh_stays
+        refresh_changed
+        refresh_not_now
+        sentences
     )
-    target_include_directories(
-        dsd-neo_test_ui_shared_imports
-        PRIVATE
-            ${PROJECT_SOURCE_DIR}/include
-            ${PROJECT_SOURCE_DIR}/src/ui/terminal
-            ${PROJECT_SOURCE_DIR}/src/app_control
-            ${CURSES_INCLUDE_DIRS}
+    # What puts a pair in place reads and looks up through the test, and nothing else does.
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_pairs.cpp
+        PROPERTIES
+            COMPILE_DEFINITIONS
+                "dsd_app_import_installed=test_import_installed;dsd_fopen_existing_regular_file=test_open_for_copy"
     )
-    target_link_libraries(
-        dsd-neo_test_ui_shared_imports
-        PRIVATE
-            dsd-neo_library
-            dsd-neo_app_control
-            dsd-neo_engine
-            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
-            ${LIBS}
-            ${CURSES_LIBRARIES}
-            dsd-neo_test_support
-    )
-    foreach(
-        _case
-        IN
-        ITEMS
-            list
-            list_of_many
-            names_alike
-            narrow
-            cuts
-            no_list
-            picker
-            picker_of_many
-            picker_no_list
-            use
-            use_late_change
-            use_answered
-            picker_late_change
-            picker_refused
-            no_locks
-            delete
-            delete_named
-            delete_asks_again
-            delete_in_session
-            delete_held
-            delete_unreadable
-            delete_changed
-            delete_other_library
-            delete_busy_once
-            delete_not_now
-            delete_unfinished
-            delete_leaves_record
-            sentences
-            questions
-            keys_wait
-            end_with_job
-            unshared
-    )
-        string(TOUPPER "${_case}" _case_upper)
-        add_test(
-            NAME UI_SHARED_IMPORTS_${_case_upper}
-            COMMAND dsd-neo_test_ui_shared_imports ${_case}
+    # The wizard reads the recorded answers of RadioReference, which takes expat.
+    set(_shared_tests imports)
+    if(DSD_HAS_EXPAT)
+        list(APPEND _shared_tests wizard)
+    endif()
+    foreach(_shared IN LISTS _shared_tests)
+        set(_shared_target dsd-neo_test_ui_shared_${_shared})
+        add_executable(
+            ${_shared_target}
+            ui/test_ui_shared_${_shared}.c
+            test_support/second_process.c
+            ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
+            ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
+            ${PROJECT_SOURCE_DIR}/src/app_control/import_hold.c
+            $<TARGET_OBJECTS:dsd-neo_test_managed_share_locks>
+            ${PROJECT_SOURCE_DIR}/src/app_control/library/library_imports.cpp
+            ${PROJECT_SOURCE_DIR}/src/app_control/library/library_pairs.cpp
+            ${_shared_imports_ui}
         )
-        set_tests_properties(
-            UI_SHARED_IMPORTS_${_case_upper}
-            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        target_compile_definitions(
+            ${_shared_target}
+            PRIVATE
+                DSD_NEO_TEST_HOOKS
+                dsd_managed_reserve=test_managed_reserve
+                "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
         )
+        target_include_directories(
+            ${_shared_target}
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/ui/terminal
+                ${PROJECT_SOURCE_DIR}/src/app_control
+                ${CURSES_INCLUDE_DIRS}
+        )
+        target_link_libraries(
+            ${_shared_target}
+            PRIVATE
+                dsd-neo_library
+                dsd-neo_app_control
+                dsd-neo_engine
+                ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+                ${LIBS}
+                ${CURSES_LIBRARIES}
+                dsd-neo_test_support
+        )
+        foreach(_case IN LISTS _shared_${_shared}_cases)
+            string(TOUPPER "${_shared}_${_case}" _case_upper)
+            add_test(
+                NAME UI_SHARED_${_case_upper}
+                COMMAND ${_shared_target} ${_case}
+            )
+            set_tests_properties(
+                UI_SHARED_${_case_upper}
+                PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+            )
+        endforeach()
     endforeach()
     # This one ends at once, or never.
     set_tests_properties(UI_SHARED_IMPORTS_NARROW PROPERTIES TIMEOUT 60)

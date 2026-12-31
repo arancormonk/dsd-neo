@@ -29,8 +29,8 @@
 #endif
 
 #define NAMING_NUMBERS    9999
-#define NAMING_ENDING_MAX 32   /* bytes of an ending after its dot */
-#define NAMING_ROOM       1024 /* of a name that is asked for */
+#define NAMING_ENDING_MAX 32                      /* bytes of an ending after its dot */
+#define NAMING_ROOM       DSD_APP_IMPORT_PATH_MAX /* of a name that is asked for */
 
 /* The names that are taken without a file. What lies in `imports` is asked of the file system. */
 struct dsd_app_import_names {
@@ -258,17 +258,17 @@ names_pick(dsd_app_import_names* names, const char* stem, const char* const* end
         }
         if (fits < 0) {
             LOG_ERROR("Imports: the path of %s is too long\n", stem);
-            return -1;
+            return DSD_APP_IMPORT_NAMES_TOO_LONG;
         }
         for (size_t i = 0; fits == 1 && i < count; i++) {
             DSD_SNPRINTF(name, sizeof name, "%.*s%s%s", (int)kept, stem, tail, endings[i]);
             taken_note(names, GIVEN, name);
         }
         if (fits == 1) {
-            return names->broken ? -1 : 0;
+            return names->broken ? DSD_APP_IMPORT_NAMES_NO_MEMORY : 0;
         }
     }
-    return -1;
+    return names->broken ? DSD_APP_IMPORT_NAMES_NO_MEMORY : DSD_APP_IMPORT_NAMES_TAKEN;
 }
 
 int
@@ -294,12 +294,17 @@ dsd_app_import_names_file(dsd_app_import_names* names, const char* wanted, int f
     return names_pick(names, stem, endings, 1U, file_first, paths);
 }
 
+void
+dsd_app_import_names_clean(const char* stem, char* clean) {
+    stem += strspn(stem, " ");
+    name_clean(stem, strlen(stem), clean);
+}
+
 int
 dsd_app_import_names_pair(dsd_app_import_names* names, const char* stem, char* group_path, char* chan_path) {
     static const char* const k_endings[] = {" group.csv", " chan.csv"};
     char clean[NAMING_ROOM] = "";
     char* const paths[] = {group_path, chan_path};
-    stem += strspn(stem, " ");
-    name_clean(stem, strlen(stem), clean);
+    dsd_app_import_names_clean(stem, clean);
     return names_pick(names, clean, k_endings, 2U, 0, paths);
 }

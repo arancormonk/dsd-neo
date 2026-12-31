@@ -29,6 +29,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/radioreference.h>
+#include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/ui/keymap.h>
 #include <dsd-neo/ui/ui_prims.h>
@@ -356,6 +357,23 @@ rr_browse_ctx_dispose(void* u) {
     }
 #endif
     free(u);
+}
+
+RrWizardCore*
+rr_panel_seeded_core(void) {
+    RrWizardCore* core = rr_panel_ensure_core();
+    const dsd_opts* opts = g_rr_panel.frame_opts;
+    if (core != NULL && opts != NULL) {
+        rr_wizard_core_set_username(core, opts->rr_username);
+        rr_wizard_core_set_stored_app_key(core, opts->rr_app_key);
+    }
+    return core;
+}
+
+void
+rr_panel_activate(void) {
+    rr_panel_refresh_queue_clear();
+    g_rr_panel.active = 1;
 }
 
 const dsd_opts*
@@ -1024,6 +1042,10 @@ rr_panel_draw_options(WINDOW* win, int h, int body_w, const dsd_rr_import_option
     char s[16];
     char e[16];
     char line[160];
+    if (rr_panel_shared_options_line(options, plan, line, sizeof line)) {
+        mvwaddnstr(win, h - 9, 2, line, body_w);
+        return;
+    }
     (void)DSD_SNPRINTF(line, sizeof line, "Options:  p partial-enc=%s   s simulcast=%s   e ESK=%s",
                        rr_panel_toggle_text(options->partial_enc_as_de, p, sizeof p),
                        rr_panel_tri_text(options->simulcast, (plan != NULL) ? plan->simulcast : 0, s, sizeof s),
@@ -1158,8 +1180,12 @@ rr_panel_draw_status(WINDOW* win, int h, int body_w) {
 }
 
 static void
-rr_panel_draw_footer(WINDOW* win, int h, int body_w) {
-    mvwaddnstr(win, h - 3, 2, "Space=Select  p=partial-enc  s=simulcast  e=ESK", body_w);
+rr_panel_draw_footer(WINDOW* win, int h, int body_w, const dsd_rr_import_options* options) {
+    const int answers = options != NULL && options->encrypted_tg_policy != DSD_RR_TG_POLICY_LEGACY;
+    mvwaddnstr(win, h - 3, 2,
+               answers ? "Space=Select  p=encrypted  s=simulcast  e=ESK"
+                       : "Space=Select  p=partial-enc  s=simulcast  e=ESK",
+               body_w);
     mvwaddnstr(win, h - 2, 2, "Up/Down/PgUp/PgDn/Home/End  Enter=Import  Esc/Left=Back", body_w);
 }
 
@@ -1206,14 +1232,14 @@ rr_panel_render_system(void) {
     rr_panel_draw_options(win, h, body_w, rr_wizard_core_options(g_rr_panel.core), plan);
     rr_panel_draw_warnings(win, h, body_w, plan);
     rr_panel_draw_plan(win, h, body_w, plan);
-    rr_panel_draw_footer(win, h, body_w);
+    rr_panel_draw_footer(win, h, body_w, rr_wizard_core_options(g_rr_panel.core));
     rr_panel_draw_status(win, h, body_w); /* after the footer: may borrow its first row */
     wnoutrefresh(win);
 }
 
+/* @p line2: what a key does meanwhile. */
 static void
-rr_panel_render_fetching(void) {
-    static const char* const k_line2 = "Esc/Left cancels";
+rr_panel_render_fetching(const char* line2) {
     /* The core names each stage ("Checking your RadioReference account...",
        "Loading counties..."); the generic line is only for a fetch that did not. */
     const char* line1 = (g_rr_panel.stage[0] != '\0') ? g_rr_panel.stage : "Fetching from RadioReference...";
@@ -1238,7 +1264,7 @@ rr_panel_render_fetching(void) {
     werase(win);
     box(win, 0, 0);
     mvwaddnstr(win, 2, 2, line1, w - 4);
-    mvwaddnstr(win, 3, 2, k_line2, w - 4);
+    mvwaddnstr(win, 3, 2, line2, w - 4);
     wnoutrefresh(win);
 }
 
@@ -1302,14 +1328,18 @@ rr_panel_render(void) {
         return;
     }
     if (rr_wizard_core_fetch_in_flight(g_rr_panel.core)) {
-        rr_panel_render_fetching();
+        rr_panel_render_fetching("Esc/Left cancels");
+        return;
+    }
+    if (rr_wizard_core_step(g_rr_panel.core) == RR_STEP_SAVING) {
+        rr_panel_render_fetching("");
         return;
     }
     if (rr_wizard_core_step(g_rr_panel.core) == RR_STEP_REFRESHING) {
         /* Keeps the box up in the gap between the last reply landing and the
            assembly finishing, which the fetch_in_flight branch above no longer
            covers. */
-        rr_panel_render_fetching();
+        rr_panel_render_fetching("Esc/Left cancels");
         return;
     }
     if (rr_wizard_core_step(g_rr_panel.core) == RR_STEP_SYSTEM) {

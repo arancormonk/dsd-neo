@@ -13,8 +13,13 @@
 
 #include "rr_wizard_core.h"
 
+#include "rr_shared_wizard.h"
+
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/app_control/import_hold.h>
+#include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_pairs.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -26,9 +31,11 @@
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
+#include <dsd-neo/runtime/radioreference_refresh.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -323,6 +330,7 @@ struct RrWizardCore {
     dsd_rr_warning_list group_warnings;
     int group_cache_valid;
     int group_cache_partial;
+    dsd_rr_encrypted_tg_policy group_cache_policy;
 
     dsd_rr_import_plan plan;
     int plan_valid;
@@ -337,6 +345,8 @@ struct RrWizardCore {
 
     /* Stage 11: the refresh in flight, if any. */
     RrRefreshState refresh;
+    /* The same for files that are shared between programs, while they are fetched; then it is a job's. */
+    RrSharedRefresh* shared_refresh;
 #ifdef DSD_NEO_TEST_HOOKS
     char imports_dir_override[RR_WIZ_PATH_MAX];
 #endif
@@ -487,6 +497,8 @@ rr_core_release_search(RrWizardCore* w) {
  */
 static void
 rr_refresh_abandon(RrWizardCore* w) {
+    rr_shared_refresh_free(w->shared_refresh);
+    w->shared_refresh = NULL;
     if (w->refresh.active == 0) {
         return;
     }
@@ -1753,7 +1765,8 @@ rr_core_apply_session_gate(RrWizardCore* w) {
  * @brief Regenerate the group CSV only when the answer that shapes it changed.
  *
  * dsd_rr_generate_group_csv() takes no sites and the protocol is fixed for the
- * loaded system, so only partial_enc_as_de can change its bytes; without this
+ * loaded system, so only the answer about encrypted talkgroups can change its
+ * bytes: partial_enc_as_de, or one of three (encrypted_tg_policy); without this
  * cache every Space press would re-sort and re-format the whole talkgroup list.
  *
  * @return 0, also when no talkgroup could be written; -1 when the list could not
@@ -1761,7 +1774,9 @@ rr_core_apply_session_gate(RrWizardCore* w) {
  */
 static int
 rr_group_cache_sync(RrWizardCore* w) {
-    if (w->group_cache_valid && w->group_cache_partial == w->options.partial_enc_as_de) {
+    const dsd_rr_encrypted_tg_policy policy = w->options.encrypted_tg_policy;
+    if (w->group_cache_valid && w->group_cache_partial == w->options.partial_enc_as_de
+        && w->group_cache_policy == policy) {
         return 0;
     }
     int rc = 0;
@@ -1769,11 +1784,15 @@ rr_group_cache_sync(RrWizardCore* w) {
     w->group_text = NULL;
     w->group_len = 0;
     dsd_rr_warning_list_free(&w->group_warnings);
-    if (w->talkgroups.count > 0U) {
+    if (w->talkgroups.count > 0U && policy != DSD_RR_TG_POLICY_LEGACY) {
+        rc = dsd_rr_generate_group_csv_with_policy(w->info.protocol, w->talkgroups.items, w->talkgroups.count, policy,
+                                                   &w->group_text, &w->group_len, &w->group_warnings);
+    } else if (w->talkgroups.count > 0U) {
         rc = dsd_rr_generate_group_csv(w->info.protocol, w->talkgroups.items, w->talkgroups.count,
                                        w->options.partial_enc_as_de, &w->group_text, &w->group_len, &w->group_warnings);
     }
     w->group_cache_partial = w->options.partial_enc_as_de;
+    w->group_cache_policy = policy;
     w->group_cache_valid = rc == 0;
     return rc;
 }
@@ -1841,6 +1860,14 @@ rr_plan_rebuild(RrWizardCore* w) {
     rr_core_panel_changed(w);
 }
 
+/* Whether imports are put in place with those of other programs: by the library, on a job. */
+static int
+rr_core_is_shared(void) {
+    return dsd_managed_current_mode() == DSD_MANAGED_SHARED;
+}
+
+static void rr_shared_refresh_complete(RrWizardCore* w);
+
 /** @brief Turn the four landed slots into the loaded system. UI thread. */
 static void
 rr_system_assemble(RrWizardCore* w) {
@@ -1871,6 +1898,10 @@ rr_system_assemble(RrWizardCore* w) {
         rr_refresh_complete(w);
         return;
     }
+    if (w->shared_refresh != NULL) {
+        rr_shared_refresh_complete(w);
+        return;
+    }
     if (!rr_selection_alloc(w)) {
         rr_core_release_system(w);
         rr_core_fail(w, k_msg_out_of_memory);
@@ -1882,6 +1913,7 @@ rr_system_assemble(RrWizardCore* w) {
     w->options.simulcast = -1;
     w->options.esk = -1;
     w->options.partial_enc_as_de = 1;
+    w->options.encrypted_tg_policy = rr_core_is_shared() ? DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL : DSD_RR_TG_POLICY_LEGACY;
     w->group_cache_valid = 0;
     w->system_valid = 1;
     w->step = RR_STEP_SYSTEM;
@@ -2518,7 +2550,10 @@ rr_wizard_core_cycle_option(RrWizardCore* w, int which) {
     if (w == NULL || w->step != RR_STEP_SYSTEM) {
         return;
     }
-    if (which == 0) {
+    if (which == 0 && w->options.encrypted_tg_policy != DSD_RR_TG_POLICY_LEGACY) {
+        w->options.encrypted_tg_policy = rr_shared_next_policy(w->options.encrypted_tg_policy);
+        w->options.partial_enc_as_de = w->options.encrypted_tg_policy == DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
+    } else if (which == 0) {
         w->options.partial_enc_as_de = (w->options.partial_enc_as_de != 0) ? 0 : 1;
     } else if (which == 1) {
         w->options.simulcast = rr_cycle_tristate(w->options.simulcast);
@@ -2945,7 +2980,7 @@ rr_import_reset_write_state(RrWizardCore* w) {
  * rebuild - any toggle or option change - restores the planner's own wording.
  */
 static void
-rr_import_land_back_on_the_site_list(RrWizardCore* w) {
+rr_import_land_back_on_the_site_list(RrWizardCore* w, int says) {
     /* Snapshot first: the rebuild below frees the plan the label lives in. */
     char label[sizeof(w->plan.site_label)];
     (void)DSD_SNPRINTF(label, sizeof(label), "%s", (w->plan.site_label[0] != '\0') ? w->plan.site_label : w->info.name);
@@ -2960,6 +2995,10 @@ rr_import_land_back_on_the_site_list(RrWizardCore* w) {
     if (w->plan.awaiting_selection) {
         (void)DSD_SNPRINTF(w->plan.blocked_reason, sizeof w->plan.blocked_reason, "%s",
                            conventional ? k_rr_next_repeaters : k_rr_next_site);
+    }
+
+    if (!says) {
+        return; /* the decoder has said what became of it, which is more */
     }
 
     /* Posted once the apply is queued, before the decoder has run it, so it
@@ -3006,6 +3045,127 @@ rr_import_write_files(RrWizardCore* w) {
     return rr_import_install_pair(w, group_path, chan_path);
 }
 
+/* ---- Stage 8 with files that are shared between programs ---- */
+
+/** @brief Fail with @p text, and take back what the status line said while the job ran. */
+static void
+rr_shared_job_fail(RrWizardCore* w, int answered, const char* text) {
+    if (!answered) {
+        rr_core_status_notify(w, "");
+    }
+    rr_core_fail(w, text);
+}
+
+/** @brief What became of the import, back on the UI thread. */
+static void
+rr_shared_import_landed(RrWizardCore* w, const RrSharedImport* job) {
+    const dsd_app_library_pair_result* result = &job->result;
+    char text[sizeof w->error_text];
+    if (w->step != RR_STEP_SAVING) {
+        return; /* the wizard was closed: what was saved is in the browser */
+    }
+    if (result->outcome == DSD_APP_LIBRARY_PAIR_KEEP_REFUSED) {
+        w->step = RR_STEP_SYSTEM;
+        rr_import_refused_by_session(w, job->keep_refusal);
+        return;
+    }
+    rr_shared_import_error(job, text, sizeof text);
+    if (result->outcome != DSD_APP_LIBRARY_PAIR_DONE) {
+        rr_shared_job_fail(w, job->answered, text);
+        return;
+    }
+    (void)DSD_SNPRINTF(w->last_group_path, sizeof w->last_group_path, "%s", result->group_path);
+    (void)DSD_SNPRINTF(w->last_chan_path, sizeof w->last_chan_path, "%s", result->chan_path);
+    w->kept_half = result->group_stays ? "talkgroup list" : (result->chan_stays ? "channel map" : NULL);
+    if (job->held == DSD_APP_IMPORT_HOLD_REFUSED) {
+        rr_shared_job_fail(w, job->answered, text);
+        return;
+    }
+    if (job->held == DSD_APP_IMPORT_HELD && !job->applied) {
+        const int has_files = job->group_text != NULL || job->chan_text != NULL;
+        rr_shared_job_fail(w, job->answered, has_files ? k_rr_err_apply : k_rr_err_apply_unsaved);
+        return;
+    }
+    w->step = RR_STEP_SYSTEM;
+    /* A half that stays is said after the decoder's own message, which knows nothing of it. */
+    rr_import_land_back_on_the_site_list(w,
+                                         job->held == DSD_APP_IMPORT_HELD && (!job->answered || w->kept_half != NULL));
+    if (job->held == DSD_APP_IMPORT_HOLD_CHANGED) {
+        rr_core_status_notify(w, text);
+    }
+}
+
+/** @brief The record of one half of the plan, with the whole answer about encrypted talkgroups. */
+static int
+rr_shared_import_record(const RrWizardCore* w, const char* kind, dsd_import_record* record) {
+    rr_import_fill_provenance(w, kind, &record->rr);
+    record->policy = (int)w->plan.encrypted_tg_policy;
+    return dsd_import_record_set_sites(record, w->plan.site_ids);
+}
+
+/** @brief Give @p job the plan: its texts, and all that its records and the session need. @return 0, or -1. */
+static int
+rr_shared_import_fill(RrWizardCore* w, RrSharedImport* job) {
+    const dsd_rr_import_plan* plan = &w->plan;
+    char site[RR_STEM_SITE_BUDGET + 1];
+    if (rr_import_compose_stem(w->info.name, plan->site_label, job->stem, sizeof job->stem) == 0U
+        || dsd_app_rr_fill_apply_payload(plan, NULL, NULL, &job->payload) != 0
+        || rr_shared_import_record(w, "group", &job->group_record) != 0
+        || rr_shared_import_record(w, "chan", &job->chan_record) != 0) {
+        return -1;
+    }
+    job->may_replace = dsd_rr_sanitize_file_part(plan->site_label, site, sizeof site) > 0U;
+    job->may_keep = !w->info.conventional;
+    job->protocol = plan->protocol;
+    /* The session has taken the plan's own files. One that stays from an earlier import is known only to the job. */
+    (void)rr_wizard_core_apply_block_reason(rr_core_session_opts(w), rr_core_session_state(w), plan, 1, 1,
+                                            job->keep_refusal, sizeof job->keep_refusal);
+    if (plan->group_csv_text != NULL) {
+        job->group_text = (char*)malloc(plan->group_csv_len + 1U);
+        job->group_len = plan->group_csv_len;
+    }
+    if (plan->chan_csv_text != NULL) {
+        job->chan_text = (char*)malloc(plan->chan_csv_len + 1U);
+        job->chan_len = plan->chan_csv_len;
+    }
+    if ((plan->group_csv_text != NULL && job->group_text == NULL)
+        || (plan->chan_csv_text != NULL && job->chan_text == NULL)) {
+        return -1;
+    }
+    if (job->group_text != NULL) {
+        DSD_MEMCPY(job->group_text, plan->group_csv_text, plan->group_csv_len + 1U);
+    }
+    if (job->chan_text != NULL) {
+        DSD_MEMCPY(job->chan_text, plan->chan_csv_text, plan->chan_csv_len + 1U);
+    }
+    (void)DSD_SNPRINTF(job->name, sizeof job->name, "%s",
+                       (plan->site_label[0] != '\0') ? plan->site_label : w->info.name);
+    job->hooks = w->hooks;
+    job->hook_user = w->hook_user;
+    job->core = w;
+    job->done = rr_shared_import_landed;
+    return 0;
+}
+
+/** @brief Hand the plan to a job. */
+static int
+rr_shared_import_now(RrWizardCore* w) {
+    RrSharedImport* job = rr_shared_import_new();
+    if (job == NULL || rr_shared_import_fill(w, job) != 0) {
+        rr_shared_import_free(job);
+        rr_core_fail(w, k_rr_err_write);
+        return -1;
+    }
+    w->step = RR_STEP_SAVING;
+    rr_core_status_notify(w, "Saving the import...");
+    rr_core_panel_changed(w);
+    if (rr_shared_import_start(job) != 0) {
+        rr_shared_job_fail(w, 0, k_msg_out_of_memory);
+        return -1;
+    }
+    return 0;
+}
+
 int
 rr_wizard_core_import_now(RrWizardCore* w) {
     if (w == NULL || w->step != RR_STEP_SYSTEM) {
@@ -3016,6 +3176,9 @@ rr_wizard_core_import_now(RrWizardCore* w) {
     }
 
     rr_import_reset_write_state(w);
+    if (rr_core_is_shared()) {
+        return rr_shared_import_now(w);
+    }
     /* A plan with nothing to write needs no folder and no name: resolving them
      * could only refuse an import that saves nothing (no config directory, a
      * stem another system holds). */
@@ -3031,7 +3194,7 @@ rr_wizard_core_import_now(RrWizardCore* w) {
         rr_core_fail(w, has_files ? k_rr_err_apply : k_rr_err_apply_unsaved);
         return -1;
     }
-    rr_import_land_back_on_the_site_list(w);
+    rr_import_land_back_on_the_site_list(w, 1);
     return 0;
 }
 
@@ -3165,6 +3328,94 @@ rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_ap
     /* Assigned directly rather than through rr_core_enter_step(): no widget
      * belongs to this step, and the deferral machinery exists only for the ones
      * that open one. */
+    w->step = RR_STEP_REFRESHING;
+    rr_core_panel_changed(w);
+    return 0;
+}
+
+/* ---- Stage 11 with files that are shared between programs ---- */
+
+/** @brief What became of the new files, back on the UI thread. */
+static void
+rr_shared_refresh_landed(RrWizardCore* w, const RrSharedRefresh* job) {
+    char text[sizeof w->error_text];
+    if (w->step != RR_STEP_SAVING) {
+        return; /* the panel was closed */
+    }
+    if (rr_shared_refresh_text(job, text, sizeof text) == 0) {
+        rr_shared_job_fail(w, job->answered, text);
+        return;
+    }
+    w->step = RR_STEP_IDLE;
+    if (!job->answered || job->stays) {
+        rr_core_status_notify(w, text);
+    }
+    rr_core_panel_changed(w);
+}
+
+/** @brief The system has arrived: work out the new files, and hand them to a job. */
+static void
+rr_shared_refresh_complete(RrWizardCore* w) {
+    RrSharedRefresh* job = w->shared_refresh;
+    char text[sizeof w->error_text];
+    const dsd_rr_refresh_system system = {.sid = w->sid,
+                                          .info = &w->info,
+                                          .sites = w->sites.items,
+                                          .site_count = w->sites.count,
+                                          .talkgroups = w->talkgroups.items,
+                                          .talkgroup_count = w->talkgroups.count,
+                                          .refreshed_at = (long long)dsd_realtime_time()};
+    const size_t made = rr_shared_refresh_build(job, &system, text, sizeof text);
+    if (made == 0U) {
+        rr_refresh_fail(w, text);
+        return;
+    }
+    w->shared_refresh = NULL; /* the job's now */
+    rr_core_release_system(w);
+    w->step = RR_STEP_SAVING;
+    rr_core_status_notify(w, "Saving the files...");
+    rr_core_panel_changed(w);
+    if (rr_shared_refresh_start(job) != 0) {
+        rr_shared_job_fail(w, 0, k_msg_out_of_memory);
+    }
+}
+
+int
+rr_wizard_core_begin_shared_refresh(RrWizardCore* w, const dsd_app_import_entry* there, size_t count,
+                                    const char* name) {
+    if (w == NULL || there == NULL || count == 0U || count > 2U) {
+        return -1;
+    }
+    RrSharedRefresh* job = rr_shared_refresh_new();
+    if (job == NULL) {
+        rr_core_fail(w, k_msg_out_of_memory);
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        job->there[i] = there[i];
+    }
+    job->count = count;
+    (void)DSD_SNPRINTF(job->name, sizeof job->name, "%s", name);
+    job->hooks = w->hooks;
+    job->hook_user = w->hook_user;
+    job->core = w;
+    job->done = rr_shared_refresh_landed;
+    char stays[sizeof w->error_text];
+    const char* refusal = rr_shared_refresh_allowed(job, stays, sizeof stays) ? NULL : stays;
+    if (refusal == NULL && !rr_refresh_creds_ready(w)) {
+        refusal = w->app_key_is_baked ? k_msg_need_creds_keyed : k_msg_need_creds_keyless;
+    }
+    if (refusal != NULL) {
+        rr_shared_refresh_free(job);
+        rr_core_fail(w, refusal);
+        return -1;
+    }
+    rr_load_system(w, there[0].record.rr.sid);
+    if (w->system_pending == 0) {
+        rr_shared_refresh_free(job); /* rr_core_started() has already reported why */
+        return -1;
+    }
+    w->shared_refresh = job; /* after the load, which drops an earlier one */
     w->step = RR_STEP_REFRESHING;
     rr_core_panel_changed(w);
     return 0;

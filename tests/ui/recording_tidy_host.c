@@ -10,7 +10,6 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
-#include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>

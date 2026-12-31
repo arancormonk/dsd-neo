@@ -19,11 +19,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <utility>
+
+#include "platform_path.h"
 
 #if DSD_PLATFORM_WIN_NATIVE
 #ifndef WIN32_LEAN_AND_MEAN
@@ -84,6 +87,14 @@ noted_name(const QString& lockPath, const QString& otherwise) {
     const bool readable = QFileInfo(note).isFile() && note.open(QIODevice::ReadOnly);
     const QString name = readable ? QString::fromUtf8(note.read(kLongestNote)) : QString();
     return name.isEmpty() ? otherwise : name;
+}
+
+/* Whether something is at @p path that is no file. One look: a holder makes its lock and takes it away meanwhile, and
+   QFileInfo asks the system more than once, whatever it is asked. */
+bool
+is_no_file(const QString& path) {
+    dsd_stat_t st = {};
+    return dsd_stat_path(dsd_qt::platform_path(path).constData(), &st) == 0 && !dsd_stat_is_regular(&st);
 }
 
 /* A process killed as it made its lock leaves one that names nobody. Only such a one goes by its age: Qt takes it away once
@@ -183,11 +194,7 @@ SingleInstance::findPlaces() {
         Place place;
         place.name = server_name(QString::fromLatin1(digest(path.toUtf8())));
         const QString lock = path + QStringLiteral("/window.lock");
-        // One look for both answers, since a holder can make it or take it away in between. Where it was missing Qt looks
-        // again on Windows, and what is found then has both answers too.
-        QFileInfo there(lock);
-        there.stat();
-        if (there.exists() && !there.isFile()) {
+        if (is_no_file(lock)) {
             return false; // Qt reads who holds it, which for a pipe never ends
         }
         place.lock = std::make_unique<QLockFile>(lock);

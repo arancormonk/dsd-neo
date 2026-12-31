@@ -280,6 +280,10 @@ case_names_cleaned(void) {
     char chan[DSD_APP_IMPORT_PATH_MAX];
     assert(dsd_app_import_names_pair(names, "Site 1/2: \"North\".", group, chan) == 0);
     assert(strcmp(name_in(group), "Site 1_2_ _North_. group.csv") == 0);
+    /* The part that the names of such a pair have in common, to look for one that is there. */
+    char clean[DSD_APP_IMPORT_PATH_MAX];
+    dsd_app_import_names_clean("  Site 1/2: \"North\".", clean);
+    assert(strcmp(clean, "Site 1_2_ _North_.") == 0);
     dsd_app_import_names_free(names);
     return 0;
 }
@@ -384,7 +388,7 @@ case_names_all_taken(void) {
         assert(dsd_app_import_names_add(names, here(name)) == 0);
     }
     assert(gives(names, "a.csv", "a (9999).csv"));
-    assert(dsd_app_import_names_file(names, "a.csv", 0, path) == -1);
+    assert(dsd_app_import_names_file(names, "a.csv", 0, path) == DSD_APP_IMPORT_NAMES_TAKEN);
     assert(gives(names, "b.csv", "b.csv"));
     dsd_app_import_names_free(names);
     return 0;

@@ -39,6 +39,7 @@ target_sources(
         rr_library.c
         rr_shared_browse.c
         rr_shared_library.c
+        rr_shared_wizard.c
         scan_list_modal.c
         csv_picker.c
         csv_shared_picker.c

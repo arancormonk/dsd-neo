@@ -17,6 +17,7 @@
 #include <dsd-neo/core/opts_fwd.h>
 
 #include "rr_library.h"
+#include "rr_wizard_core.h"
 
 /** What "Use this system" or "Load these files" sends to the decoder. */
 typedef struct {
@@ -34,6 +35,12 @@ int rr_browse_send(const RrBrowseUse* use, int* sent);
 
 /** @brief The frame's published options, NULL before the first; read them on the UI thread, in the call that asks. */
 const dsd_opts* rr_panel_frame_opts(void);
+
+/** @brief The wizard with the account the frame's options have, made when there is none yet; NULL without memory. */
+RrWizardCore* rr_panel_seeded_core(void);
+
+/** @brief Show the panel, which draws what the wizard is at from here on. */
+void rr_panel_activate(void);
 
 /** @brief rr_panel_open_library() when the files are shared between programs. */
 void rr_shared_browse_open(void);
