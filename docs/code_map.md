@@ -112,7 +112,8 @@ Generated (do not edit/commit):
   `find(field)` for Ctrl+F (`PlexTextField.takesFind`), `wheel()` (`SpectrumWheel.qml`: it moves the view alone, never
   the receiver) and `shortcutsFor()` (`DesktopShortcuts.qml`; `shortcuts` is the list Settings shows). A list with no
   margin on its right leaves `barRoom` free. Shortcuts wait while `openDialogs` counts one of Qt's own file dialogs.
-- Extra decoder options may not take what the window decides (`session_args_window_extra_error()`).
+- Extra decoder options may not take what the window decides (`session_args_window_extra_error()`). For an entry of the
+  shared library no program lets them (`StartPrefs::library_start`; `HostOption` is the terminal's sentence).
 
 ## Engine
 

@@ -257,7 +257,11 @@ app_owned_error(const Text& options, const StartPrefs& prefs) {
     if (error == SessionArgsError::None) {
         error = recording_extra_error(options, prefs.record_calls, prefs.recording_unavailable);
     }
-    return error == SessionArgsError::None && prefs.desktop_window ? window_extra_error(options) : error;
+    if (error != SessionArgsError::None || !(prefs.desktop_window || prefs.library_start)
+        || window_extra_error(options) == SessionArgsError::None) {
+        return error;
+    }
+    return prefs.desktop_window ? SessionArgsError::WindowOption : SessionArgsError::HostOption;
 }
 
 SessionArgsError

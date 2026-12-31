@@ -121,12 +121,15 @@ enum class SessionArgsError {
     IqCaptureFile,
     /* Issue #940: a Record start's capture request the app itself got wrong (SessionArgPrefs::iqCapturePath with no
        positive limit); never a user's to mend. */
-    IqCaptureRequest
+    IqCaptureRequest,
+    /* Extra options of an entry of the shared library that take what the program it starts in decides, or read or list
+       a config (StartPrefs::library_start). In a desktop window that is WindowOption. */
+    HostOption
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here and needs its row in session_message.cpp,
  * whose table a static_assert holds to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::IqCaptureRequest;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::HostOption;
 
 /** @brief The field a refused argv's fault lies in (issue #1044): what the user typed, or the source's other settings. */
 enum class SessionArgsField {
@@ -190,6 +193,7 @@ enum class MessageId {
     IqCaptureOption,
     IqCaptureFile,
     IqCaptureRequest,
+    HostOption,
     EndpointHost,
     EndpointPort,
     CheckAirspySettings,

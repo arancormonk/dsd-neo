@@ -37,8 +37,8 @@ bool selects_mode(const Text& decode_flag, char16_t mode);
  * read; else None. */
 SessionArgsError receiver_words_error(const std::vector<Text>& given, SessionArgsError input, SessionArgsError hides);
 
-/** @brief IqCaptureOption, a CallRecording* refusal or WindowOption when @p options take what the app decides; else
- * None. */
+/** @brief IqCaptureOption, a CallRecording* refusal, WindowOption or HostOption when @p options take what the app
+ * decides; else None. */
 SessionArgsError app_owned_error(const Text& options, const StartPrefs& prefs);
 
 /** @brief The DSP bandwidth in kHz an input spec asks for, which the radio may round: effective_bandwidth_khz(). */
