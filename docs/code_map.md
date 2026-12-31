@@ -83,7 +83,8 @@ Generated (do not edit/commit):
     only saves; one that comes about waits 2 s for the session and 1 s for the saves.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
-    another desktop session, or with another `DSD_NEO_CONFIG`, is told so.
+    another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
+    folders and look at a lock that appears meanwhile, which Qt on Windows answers wrongly without the care taken there.
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
   - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
     command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
