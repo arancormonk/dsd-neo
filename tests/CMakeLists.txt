@@ -5343,8 +5343,9 @@ set_tests_properties(APP_CONTROL_BACKUP PROPERTIES TIMEOUT 120)
 # The shared library between two real programs. Compiles the library's own files and import_change.c with their test
 # hooks, which stop, fail or delay each step of a save and of a removal, and managed_share.c, with the lock, a folder's
 # rights, reads and the clock taken through the test. What these sync is not synced: that is most of the time of the
-# cases that do all at every step, and no case ends in a power cut. The folder of a store that is replaced still is, by
-# the platform's own code.
+# cases that do all at every step, and no case ends in a power cut. dsd_move_over() is the rename of
+# dsd_replace_file_with_temp() alone. The folder of a store that is put in place still is synced, by the platform's own
+# code.
 # One case per process: a program shares the managed files until it ends.
 add_executable(
     dsd-neo_test_app_control_library
@@ -5369,6 +5370,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_operations.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_removal.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_replacing.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_terminal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
@@ -5388,6 +5390,7 @@ target_compile_definitions(
         dsd_fsync=test_fsync
         dsd_fsync_parent_dir=test_fsync_parent_dir
         dsd_sync_tree=test_sync_tree
+        dsd_replace_file_with_temp=dsd_move_over
 )
 # Only this asks through the test where a path leads.
 set_source_files_properties(
@@ -5502,6 +5505,14 @@ foreach(
         adding_told_failed
         adding_refused
         adding_memory
+        replacing_all
+        replacing_refused
+        replacing_no_slot
+        replacing_beside
+        replacing_stops
+        replacing_failures
+        replacing_told_failed
+        replacing_memory
         start_first
         start_config_folder
         start_reasons

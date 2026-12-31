@@ -5,22 +5,28 @@
 
 /** @file
  * @brief APP_CONTROL_LIBRARY_ADDING_*: a staged backup added to the library with its files, again, beside another
- * program that changes something at each step, and stopped or failing at each step. */
+ * program that changes something at each step, and stopped or failing at each step. And REPLACING_*: the same backup in
+ * the place of the library. */
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_backup.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <map>
 #include <memory>
@@ -32,6 +38,7 @@
 #include "library_files.h"
 #include "library_folder.h"
 #include "library_references.h"
+#include "library_start_steps.h"
 #include "stored_json.h"
 #include "stored_record_checks.h"
 #include "text_rules.h"
@@ -1016,11 +1023,6 @@ adding_told_failed() {
     return 0;
 }
 
-int
-adding_part(const std::string& name, const std::string& word) {
-    return name == "add-until" ? add_until(word) : -1;
-}
-
 /* ---- What is not added ---- */
 
 int
@@ -1161,6 +1163,601 @@ adding_memory() {
     }
     CHECK(refused > 8);
     return 0;
+}
+
+/* ---- In the place of everything ---- */
+
+using dsd_library::ReplacedAll;
+using dsd_library::ReplacePlan;
+
+namespace {
+
+constexpr const char* kOldSystem = "0a0b0c0d-0000-4000-8000-00000000000a";
+constexpr const char* kOldSystems = R"([{"name":"old","uid":"0a0b0c0d-0000-4000-8000-00000000000a"}])";
+constexpr const char* kOldSettings = R"({"decode/skipEncrypted":false,"newer/thing":7,"tuner/ppm":3})";
+
+/* The folder @p name of those that are on their way in or out. */
+std::string
+on_its_way(const char* name) {
+    return at(std::string("library.sessions") + kSeparator + name);
+}
+
+/* As before a replacement: a library with a system and settings, and no import. */
+void
+begin_again() {
+    dsd_library::start_forget_for_test();
+    for (const std::string& folder : {at("library"), on_its_way("new"), on_its_way("before"), on_its_way("old-1")}) {
+        CHECK(!is_there(folder) || dsd_remove_tree(folder.c_str()) == 0);
+    }
+    CHECK(!is_there(at("imports")) || dsd_remove_tree(at("imports").c_str()) == 0);
+    CHECK(dsd_mkdir(at("library").c_str(), 0700) == 0 && dsd_mkdir(at("imports").c_str(), 0700) == 0);
+    const auto put = [](const std::string& path, const std::string& text) {
+        std::FILE* const fp = dsd_fopen_private(path.c_str(), "wbx");
+        CHECK(fp != nullptr && std::fputs(text.c_str(), fp) >= 0 && std::fclose(fp) == 0);
+    };
+    put(at(std::string("library") + kSeparator + "mark"), kMark);
+    put(store_file(Store::Systems), kOldSystems);
+    put(store_file(Store::Settings), kOldSettings);
+}
+
+/* @p parts with settings and a search range. */
+Parts
+with_settings(Parts parts) {
+    parts["prefs.json"] = R"({"ui/appearance":"dark","tuner/gainDb":12,"rr/username":"tester"})";
+    parts["stores/signal-search-ranges.json"] = "[{'name':'r'}]";
+    return parts;
+}
+
+/* Each store is what begin_again() has put there. */
+bool
+is_old() {
+    return text_at(at(std::string("library") + kSeparator + "mark")) == kMark
+           && text_at(store_file(Store::Systems)) == kOldSystems && text_at(store_file(Store::Settings)) == kOldSettings
+           && !is_there(store_file(Store::ScanLists)) && !is_there(store_file(Store::Profiles));
+}
+
+/* Whether the store @p store has one record, @p expected once each path in it is the text of the file there. */
+bool
+has_only(const Library& library, Store store, const std::string& expected) {
+    if (library.rows(store).size() != 1) {
+        return false;
+    }
+    dsd_library::Fields fields = library.rows(store).front().fields;
+    for (const dsd_library::NamedFile& file : dsd_library::files_of(store, fields)) {
+        fields[file.key] = dsd_library::text_json(wide(text_at(dsd_session::c_text(file.path))));
+    }
+    return object(fields) == expected;
+}
+
+/* Each store is that of small_backup() with settings. */
+bool
+is_new(const Library& library) {
+    return library.mark() != kMark
+           && has_only(library, Store::Systems,
+                       R"({"decryptionProfileUid":"p","groupCsvPath":"id,mode,name\n100,A,Dispatch\n","name":"one",)"
+                       R"("uid":"0a0b0c0d-0000-4000-8000-000000000001"})")
+           && has_only(library, Store::ScanLists,
+                       R"({"entries":[],"name":"l","targetSource":"csv","targetsCsvPath":")" + std::string(kTargets)
+                           + R"(\na,p25-trunk,851012500,r1/0.csv,,,\n","uid":"l"})")
+           && has_only(library, Store::Profiles,
+                       R"({"keySource":"csv","label":"p","legacyCsvPath":"1,2\n","protocol":"p25","uid":"p"})")
+           && object(library.rows(Store::Settings).front().fields)
+                  == R"({"newer/thing":7,"rr/username":"tester","search/ranges":[{"name":"r"}],"tuner/gainDb":12})";
+}
+
+/* The library is whole, the old one or the backup's, and names nothing that is not there. @return Whether it is new. */
+bool
+check_old_or_new(Library* library) {
+    check_nothing_dangles(library);
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        CHECK(library->state(store) == State::Whole);
+    }
+    CHECK(is_old() != is_new(*library));
+    return is_new(*library);
+}
+
+void
+check_nothing_on_its_way() {
+    CHECK(!is_there(on_its_way("new")) && !is_there(on_its_way("before")) && !is_there(on_its_way("old-1")));
+}
+
+ReplacedAll
+replace_now(Library* library, const Backup& backup) {
+    const ReplacePlan plan = library->plan_replace(backup);
+    CHECK(plan.status == Status::Ok);
+    return library->replace_all(backup, plan);
+}
+
+/* What replacing comes to when @p meanwhile happens once, after all is made ready and before the lock is asked for. */
+ReplacedAll
+replace_while(Library* library, const Backup& backup, const std::function<void()>& meanwhile) {
+    const ReplacePlan plan = library->plan_replace(backup);
+    CHECK(plan.status == Status::Ok);
+    ReplacedAll out;
+    (void)change_while(
+        [&]() {
+            out = library->replace_all(backup, plan);
+            return Saved();
+        },
+        meanwhile);
+    return out;
+}
+
+} // namespace
+
+int
+replacing_all() {
+    begin_again();
+    share();
+    Library library(kPatientMs);
+    const std::shared_ptr<const Backup> backup = stage(with_settings(whole_backup()));
+    CHECK(backup != nullptr && library.load() == Status::Ok);
+    const Row old = *library.find(Store::Systems, wide(kOldSystem));
+    /* One import is here already, one was made longer, and one has a name that the backup has. */
+    put_text(imported("mine.csv"), "own");
+    put_text(imported("mine.csv") + ".rr", "name = own.csv\nkind = group\nsid = 0\npartial_enc_as_de = 1\n");
+    put_text(imported("County group.csv"), std::string(kGroups) + kLearned);
+    put_text(imported("County group.csv") + ".rr",
+             "kind = group\nsid = 7\nsite_ids = 1\npartial_enc_as_de = 0\npolicy = 2\n");
+    put_text(imported("County chan.csv"), kMap);
+    put_text(imported("County chan.csv") + ".rr",
+             "kind = chan\nsid = 7\nsite_ids = 1\npartial_enc_as_de = 0\npolicy = 2\n");
+    const ReplacePlan plan = library.plan_replace(*backup);
+    CHECK(plan.status == Status::Ok && plan.systems == 1 && plan.scan_lists == 0 && plan.profiles == 0);
+    CHECK(plan.mark == kMark && library.rows(Store::Systems).size() == 1 && count_imports() == 3);
+    CHECK(library.replace_all(*backup, plan).status == Status::Ok);
+    CHECK(library.mark() == text_at(at(std::string("library") + kSeparator + "mark")));
+
+    check_nothing_dangles(&library);
+    CHECK(library.mark() != kMark && library.find(Store::Systems, wide(kOldSystem)) == nullptr);
+    CHECK(library.rows(Store::Systems).size() == 2 && library.rows(Store::ScanLists).size() == 2);
+    CHECK(library.find(Store::Systems, wide(kSystem)) != nullptr && library.find(Store::Profiles, u"p") != nullptr);
+    CHECK(object(library.rows(Store::Settings).front().fields)
+          == R"({"newer/thing":7,"rr/username":"tester","search/ranges":[{"name":"r"}],"tuner/gainDb":12})");
+    check_nothing_on_its_way();
+    /* What was here stays; what is the same is used. */
+    CHECK(count_imports() == kImports + 2 && left_staged() == 0);
+    CHECK(text_at(imported("County group.csv")) == std::string(kGroups) + kLearned);
+    CHECK(text_at(path_in(library, Store::Systems, kSystem, u"groupCsvPath")) == kGroups);
+    CHECK(library.save(Store::Systems, old, fields(R"({"name":"later"})")).status == Status::OtherLibrary);
+
+    /* The same once more is a library of its own, and no file comes twice. */
+    const std::string mark = library.mark();
+    CHECK(replace_now(&library, *backup).status == Status::Ok && library.mark() != mark);
+    CHECK(count_imports() == kImports + 2 && library.rows(Store::Systems).size() == 2);
+
+    /* An import that is used is another one by the time the lock is held: the backup's comes in then. */
+    const std::string used = path_in(library, Store::Systems, kSecond, u"chanCsvPath");
+    CHECK(replace_while(&library, *backup, [&]() { put_text(used, "another one\n"); }).status == Status::Ok);
+    CHECK(text_at(path_in(library, Store::Systems, kSecond, u"chanCsvPath")) == kMap
+          && text_at(used) == "another one\n");
+    CHECK(count_imports() == kImports + 3);
+
+    /* A list that names a file of another import: it comes in, and the user is told. */
+    Parts parts = with_settings(whole_backup());
+    change(&parts["files/imports/bundles/b1/targets.csv"], "r1/0.csv", "../b2/r2/0.csv");
+    const std::shared_ptr<const Backup> cut_off = stage(parts);
+    ReplacePlan told = library.plan_replace(*cut_off);
+    CHECK(told.status == Status::Ok && told.cut_off_lists == std::vector<std::string>({"My targets.csv"}));
+    /* Another question, since something was saved meanwhile, tells it too. */
+    const Row changed = *library.find(Store::Systems, wide(kSecond));
+    CHECK(library.save(Store::Systems, changed, fields(R"({"name":"later"})")).status == Status::Ok);
+    const ReplacedAll clash = library.replace_all(*cut_off, told);
+    CHECK(clash.status == Status::Clash && clash.plan.cut_off_lists == told.cut_off_lists);
+    told = clash.plan;
+    CHECK(library.replace_all(*cut_off, told).plan.cut_off_lists == told.cut_off_lists);
+    CHECK(count_imports() == kImports + 4);
+
+    /* A file here without a record would have none that names it: the backup's comes in. */
+    put_text(imported("hand.csv"), kGroups);
+    put_stores(
+        object(naming(u"groupCsvPath", imported("hand.csv"))).insert(1, "\"uid\":\"" + std::string(kOldSystem) + "\","),
+        "", "");
+    parts = Parts();
+    parts["prefs.json"] = "{}";
+    parts["files/imports/hand.csv"] = kGroups;
+    parts["stores/imported_files.json"] = "[{'path':'/r/imports/hand.csv','name':'hand.csv','type':'group'}]";
+    CHECK(replace_now(&library, *stage(parts)).status == Status::Ok && count_imports() == kImports + 5);
+
+    /* What was started last and what is pinned are told by ids, of which one can be another here. */
+    parts = Parts();
+    parts["prefs.json"] =
+        R"({"listen/lastStartedKind":"scan","listen/lastStartedUid":"a","listen/pinned":)"
+        R"("[{\"kind\":\"scan\",\"uid\":\"a\"},{\"kind\":\"scan\",\"uid\":\"A\"},{\"kind\":\"search\"}]"})";
+    parts["stores/scan_lists.json"] = "[{'uid':'A','name':'first'},{'uid':'a','name':'second'}]";
+    CHECK(replace_now(&library, *stage(parts)).status == Status::Ok);
+    const dsd_library::StoredSettings settings =
+        dsd_library::read_settings(library.rows(Store::Settings).front().fields);
+    const auto list_called = [&library](const Text& uid) {
+        const Row* const list = library.find(Store::ScanLists, uid);
+        return list != nullptr ? dsd_library::text_of(dsd_library::value_in(list->fields, u"name")) : Text();
+    };
+    CHECK(settings.last_started_uid != u"a" && list_called(settings.last_started_uid) == u"second");
+    CHECK(settings.pinned.size() == 3 && list_called(settings.pinned[0].uid) == u"second");
+    CHECK(list_called(settings.pinned[1].uid) == u"first" && settings.pinned[2].kind == u"search");
+
+    /* A backup without anything. */
+    const std::shared_ptr<const Backup> empty = stage({{"prefs.json", "{}"}});
+    CHECK(replace_now(&library, *empty).status == Status::Ok && library.rows(Store::Systems).empty());
+    CHECK(object(library.rows(Store::Settings).front().fields) == R"({"newer/thing":7})");
+    CHECK(count_imports() == kImports + 5);
+    return 0;
+}
+
+int
+replacing_refused() {
+    begin_again();
+    const std::shared_ptr<const Backup> backup = stage(with_settings(small_backup()));
+    Library library(kPatientMs);
+    CHECK(library.plan_replace(*backup).status == Status::NotShared);
+    CHECK(library.replace_all(*backup, ReplacePlan()).status == Status::NotShared);
+    const Peer peer;
+    share();
+
+    /* A session of either program, a decryption profile alone too. */
+    library_folder_stop_clock(1);
+    for (const char* const what : {"//profile/p", "file", "start"}) {
+        const std::string used = std::string(what) == "file" ? imported("a.csv") : what;
+        const ReplacePlan plan = library.plan_replace(*backup);
+        (void)peer.ask(std::string(what) == "start" ? "begin-session" : "use", Store::Systems, used, "");
+        Library hasty(0);
+        ReplacedAll out = hasty.replace_all(*backup, plan);
+        CHECK(out.status == Status::InUse && out.used_by.find("in use by the desktop window") == 0 && is_old());
+        (void)peer.ask("end-session", Store::Systems, "", "");
+        /* It begins while the library is made. */
+        out = replace_while(&library, *backup, [&]() { (void)peer.ask("use", Store::Systems, "//profile/p", ""); });
+        CHECK(out.status == Status::InUse && check_old_or_new(&library) == false);
+        (void)peer.ask("end-session", Store::Systems, "", "");
+        check_nothing_on_its_way();
+        CHECK(count_imports() == 0 && left_staged() == 0);
+    }
+    dsd_managed_session_begin();
+    CHECK(dsd_managed_use_profile("p") == 1 && dsd_managed_session_narrow() == 0);
+    Library own(0);
+    CHECK(own.replace_all(*backup, own.plan_replace(*backup)).used_by == "in use by the terminal program");
+    dsd_managed_session_end();
+
+    /* A program that works on old lists, or makes a library, holds this lock. */
+    dsd_file_lock* lock = nullptr;
+    CHECK(dsd_file_lock_take(at("library.takeover.lock").c_str(), 1, 0, &lock) == DSD_FILE_LOCK_OK);
+    const ReplacePlan plan = own.plan_replace(*backup);
+    library_folder_limit_waits(1);
+    CHECK(plan.status == Status::Ok && own.replace_all(*backup, plan).status == Status::Busy && is_old());
+    library_folder_limit_waits(0);
+    dsd_file_lock_release(lock);
+    library_folder_stop_clock(0);
+
+    /* Another library, or none. */
+    put_text(at(std::string("library") + kSeparator + "mark"), kOtherMark);
+    const ReplacedAll other = library.replace_all(*backup, plan);
+    CHECK(other.status == Status::Clash && other.plan.mark == kOtherMark && library.mark() == kOtherMark);
+    CHECK(dsd_remove_tree(at("library").c_str()) == 0);
+    CHECK(library.replace_all(*backup, plan).status == Status::Absent && !is_there(at("library")));
+
+    /* A store that cannot be read now can have what nobody was told of. A damaged one goes like any other, also beside
+       what an earlier replacement left. */
+    begin_again();
+    put_text(store_file(Store::ScanLists), std::string(std::size_t{17} * 1024 * 1024, ' '));
+    CHECK(library.plan_replace(*backup).status == Status::CannotRead);
+    CHECK(library.replace_all(*backup, plan).status == Status::CannotRead);
+    begin_again();
+    CHECK(dsd_move_to_free(at("library").c_str(), on_its_way("before").c_str(), DSD_PATH_TYPE_DIR) == 0);
+    CHECK(dsd_mkdir(at("library").c_str(), 0700) == 0);
+    make_library();
+    put_text(store_file(Store::Systems), "no store");
+    put_text(store_file(Store::Settings), R"({"newer/thing":7})");
+    CHECK(replace_now(&library, *backup).status == Status::Ok && check_old_or_new(&library));
+    check_nothing_on_its_way();
+
+    /* One that nobody can read once the lock is there: it was not there when the user was asked. */
+    begin_again();
+    const ReplacedAll late = replace_while(&library, *backup, []() {
+        put_text(store_file(Store::ScanLists), std::string(std::size_t{17} * 1024 * 1024, ' '));
+    });
+    CHECK(late.status == Status::CannotRead && is_there(store_file(Store::ScanLists)));
+    CHECK(text_at(store_file(Store::Systems)) == kOldSystems);
+
+    /* What is refused writes nothing, the ids that records lack neither. */
+    begin_again();
+    const std::string no_id = R"([{"name":"no id"}])";
+    put_text(store_file(Store::ScanLists), no_id);
+    dsd_managed_session_begin();
+    CHECK(own.replace_all(*backup, own.plan_replace(*backup)).status == Status::InUse);
+    dsd_managed_session_end();
+    CHECK(text_at(store_file(Store::ScanLists)) == no_id);
+
+    /* The imports would go with the library. Elsewhere they can lie. */
+    for (const std::string& target :
+         {at(std::string("library") + kSeparator + "imports"), on_its_way("imports"), in_temporary("imports")}) {
+        begin_again();
+        CHECK(dsd_rmdir(at("imports").c_str()) == 0 && dsd_mkdir(target.c_str(), 0700) == 0);
+        if (library_folder_link(target.c_str(), at("imports").c_str()) == 0) {
+            (void)library_folder_not_checked("a link for the imports: there can be none here");
+        } else {
+#ifdef _WIN32
+            const Status wanted = Status::ReadOnly;
+#else
+            const Status wanted = target == in_temporary("imports") ? Status::Ok : Status::ReadOnly;
+#endif
+            const ReplacePlan linked = library.plan_replace(*backup);
+            CHECK(linked.status == wanted && library.replace_all(*backup, linked).status == wanted);
+            library_folder_empty(at("imports").c_str());
+        }
+        CHECK(!is_there(target) || dsd_remove_tree(target.c_str()) == 0);
+    }
+
+    /* What is staged is damaged, or gone. */
+    begin_again();
+    (void)dsd_remove_tree(staged_folder().c_str());
+    CHECK(replace_now(&library, *backup).status == Status::Failed && is_old() && count_imports() == 0);
+    Parts parts = small_backup();
+    CHECK(library.plan_replace(*stage(parts)).status == Status::Failed); /* no settings are not the defaults */
+    parts["prefs.json"] = "{";
+    CHECK(stage(parts) == nullptr);
+    return 0;
+}
+
+/* As many programs run as can: one more has no slot, so nobody would see it at work. */
+int
+replacing_no_slot() {
+    begin_again();
+    CHECK(dsd_mkdir(at("library.sessions").c_str(), 0700) == 0);
+    std::vector<dsd_file_lock*> slots(64, nullptr);
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        char name[16];
+        (void)DSD_SNPRINTF(name, sizeof name, "%02d.lock", static_cast<int>(i) + 1);
+        CHECK(dsd_file_lock_take(on_its_way(name).c_str(), 0, 0, &slots[i]) == DSD_FILE_LOCK_OK);
+        name[2] = '\0';
+        CHECK(dsd_mkdir(on_its_way(name).c_str(), 0700) == 0);
+        put_text(on_its_way(name) + kSeparator + "files",
+                 std::string("terminal program") + '\0' + '\0'); /* and uses nothing */
+    }
+    share();
+    Library library(kPatientMs);
+    const std::shared_ptr<const Backup> backup = stage({{"prefs.json", "{}"}});
+    ReplacePlan plan = library.plan_replace(*backup);
+    CHECK(plan.status == Status::ReadOnly && plan.mark == kMark);
+    CHECK(library.replace_all(*backup, plan).status == Status::ReadOnly && is_old());
+    std::for_each(slots.begin(), slots.end(), dsd_file_lock_release);
+    CHECK(replace_now(&library, *backup).status == Status::Ok);
+
+    /* A session that ends while its lease cannot be written lets the slot go, also after all is made ready. */
+    const std::string mark = library.mark();
+    const auto lose_slot = []() {
+        dsd_file_lock* lock = nullptr;
+        dsd_managed_session_begin();
+        CHECK(dsd_file_lock_take(at("library.lock").c_str(), 0, 0, &lock) == DSD_FILE_LOCK_OK);
+        dsd_managed_session_end();
+        dsd_file_lock_release(lock);
+        CHECK(dsd_managed_has_slot() == 0);
+    };
+    CHECK(replace_while(&library, *backup, lose_slot).status == Status::ReadOnly);
+    CHECK(library.load() == Status::Ok && library.mark() == mark);
+    return 0;
+}
+
+/* Another program saves before each step up to the lock: what it saved is not thrown away without a question. */
+int
+replacing_beside() {
+    begin_again();
+    const std::shared_ptr<const Backup> backup = stage(with_settings(small_backup()));
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    /* It begins with reading the library, which holds the lock for each of its steps. */
+    int number = 0;
+    {
+        const AllSteps steps([](int /*step*/, bool /*changes*/) { return StepFate::Go; });
+        CHECK(library.load() == Status::Ok);
+        number = AllSteps::count();
+    }
+    int clashes = 0;
+    bool happened = true;
+    for (; happened; ++number) {
+        begin_again();
+        peer.let_go(); /* it waits for a word only so long */
+        const ReplacePlan plan = library.plan_replace(*backup);
+        CHECK(plan.status == Status::Ok);
+        happened = false;
+        ReplacedAll out;
+        {
+            const AllSteps steps([&](int step, bool /*changes*/) {
+                number += step == number && AllSteps::is_repeated() ? 1 : 0;
+                if (step == number && !AllSteps::is_locked()) {
+                    happened = true;
+                    CHECK(peer.save(Store::Systems, kOldSystem, R"({"name":"saved"})") == Status::Ok);
+                }
+                return StepFate::Go;
+            });
+            out = library.replace_all(*backup, plan);
+        }
+        CHECK(library.load() == Status::Ok && out.status == (happened ? Status::Clash : Status::Ok));
+        if (happened) {
+            CHECK(stored_value(Store::Systems, kOldSystem, "name") == "\"saved\"" && out.plan.systems == 1);
+            clashes++;
+        }
+        /* The new question is one that can be agreed to: seen now and then, for it takes as long as all the rest. */
+        const bool is_replaced = !happened || clashes % 5 == 1;
+        CHECK(!happened || !is_replaced || library.replace_all(*backup, out.plan).status == Status::Ok);
+        CHECK(is_new(library) == is_replaced && count_imports() == (is_replaced ? 3 : 0));
+        check_nothing_on_its_way();
+        CHECK(!is_replaced || peer.save(Store::Systems, kSystem, R"({"name":"after"})") == Status::Ok);
+    }
+    CHECK(clashes > 20);
+    return 0;
+}
+
+namespace {
+
+/* The next program after one that was stopped: its start finds the old library or the new one, whole, and it can go on.
+   Then it begins anew, and is stopped before the step with the number @p word. */
+int
+replace_until(const std::string& word) {
+    const int last = std::stoi(word);
+    const std::shared_ptr<const Backup> backup = dsd_library::read_backup(staged_folder(), kRoot);
+    CHECK(backup != nullptr);
+    dsd_library::StartRequest asked;
+    asked.config_dir = library_folder_config();
+    asked.program = "terminal program";
+    Library library(kPatientMs);
+    const dsd_library::Started started = dsd_library::start(asked, &library);
+    CHECK(started.source == DSD_APP_LISTS_LIBRARY && started.made == DSD_APP_LISTS_NOT_MADE);
+    const bool is_replaced = check_old_or_new(&library);
+    CHECK(!is_there(on_its_way("before")) && !is_there(on_its_way("old-1")));
+    CHECK(!is_replaced || count_whole_files() == 3);
+    put_text(in_temporary(is_replaced ? "was-new" : "was-old"), "");
+    CHECK(replace_now(&library, *backup).status == Status::Ok && check_old_or_new(&library));
+    CHECK(count_whole_files() == 3); /* those that nobody named are used */
+    begin_again();
+    CHECK(library.load() == Status::Ok);
+    const ReplacePlan plan = library.plan_replace(*backup);
+    int number = 0;
+    const AllSteps steps([last, &number](int /*number*/, bool /*changes*/) {
+        if (!AllSteps::is_repeated() && number++ == last) {
+            std::_Exit(kStopped);
+        }
+        return StepFate::Go;
+    });
+    CHECK(library.replace_all(*backup, plan).status == Status::Ok);
+    return 0;
+}
+
+} // namespace
+
+int
+replacing_stops() {
+    begin_again();
+    CHECK(stage(with_settings(small_backup())) != nullptr);
+    int number = 0;
+    int stopped = 0;
+    do {
+        stopped = run_part("replace-until", std::to_string(number++));
+        CHECK(stopped == 0 || stopped == kStopped);
+        library_folder_await_slots();
+    } while (stopped != 0);
+    CHECK(number > 40 && is_there(in_temporary("was-new")) && is_there(in_temporary("was-old")));
+    CHECK(dsd_remove_file(in_temporary("was-new").c_str()) == 0
+          && dsd_remove_file(in_temporary("was-old").c_str()) == 0);
+    return 0;
+}
+
+namespace {
+
+/* What is left when each step in turn ends as @p fate, and that replacing again finishes it. A step that changes
+   nothing for others and is done after all is left out: it is as if it was not. @return How many times it was not
+   replaced. */
+int
+count_not_replaced(StepFate fate) {
+    begin_again();
+    const std::shared_ptr<const Backup> backup = stage(with_settings(small_backup()));
+    share();
+    int failed = 0;
+    bool more = true;
+    for (int number = 0; more; ++number) {
+        begin_again();
+        Library library(kPatientMs);
+        const ReplacePlan plan = library.plan_replace(*backup);
+        ReplacedAll out;
+        {
+            int at = 0;
+            const AllSteps steps([&](int /*number*/, bool changes) {
+                const bool counts = !AllSteps::is_repeated() && (changes || fate == StepFate::Fail);
+                return counts && at++ == number ? fate : StepFate::Go;
+            });
+            out = library.replace_all(*backup, plan);
+            more = number < at;
+        }
+        CHECK(files_named(".tmp.") == 0);
+        const bool is_replaced = check_old_or_new(&library);
+        CHECK(out.status == Status::MaybeSaved || is_replaced == (out.status == Status::Ok));
+        CHECK(more || out.status == Status::Ok);
+        failed += is_replaced ? 0 : 1;
+        const int files = count_whole_files();
+        CHECK(files == 3 || (files == 0 && !is_replaced));
+        (void)dsd_remove_tree(imported(".staging").c_str()); /* the step that failed can be that */
+        CHECK(is_replaced || replace_now(&library, *backup).status == Status::Ok);
+        CHECK(check_old_or_new(&library) && count_whole_files() == 3);
+        CHECK(!is_there(on_its_way("before")) || is_replaced); /* what could not be removed waits for the next one */
+    }
+    return failed;
+}
+
+} // namespace
+
+/* Each step fails with an I/O error, of the stores those of the first and of the mark. */
+int
+replacing_failures() {
+    CHECK(count_not_replaced(StepFate::Fail) > 25);
+    return 0;
+}
+
+/* The step is done, and the system says that it is not. */
+int
+replacing_told_failed() {
+    CHECK(count_not_replaced(StepFate::DoneButFails) > 3);
+    return 0;
+}
+
+namespace {
+
+int g_said_unsaved = 0;
+
+/* Counts how often the log says that nothing was saved; without memory, of which there can be too little. */
+void
+count_unsaved(dsd_neo_log_level_t /*level*/, const char* text, void* /*ctx*/) {
+    g_said_unsaved += std::strstr(text, "nothing was saved") != nullptr ? 1 : 0;
+}
+
+} // namespace
+
+/* With too little memory it is the old library or the new one, and the answer says which; the log agrees. */
+int
+replacing_memory() {
+    if (!can_be_short_of_memory()) {
+        return library_folder_not_checked("too little memory: operator new cannot be replaced here");
+    }
+    begin_again();
+    share();
+    const std::shared_ptr<const Backup> backup = stage(with_settings(small_backup()));
+    Library library(kPatientMs);
+    int refused = 0;
+    int short_after = 0; /* the new library was in its place */
+    const auto replace_with = [&](long nth) {
+        begin_again();
+        const ReplacePlan plan = library.plan_replace(*backup);
+        CHECK(plan.status == Status::Ok);
+        ReplacedAll out;
+        g_said_unsaved = 0;
+        const bool failed = short_of_memory(nth, [&]() { out = library.replace_all(*backup, plan); });
+        CHECK(out.status != Status::Ok || g_said_unsaved == 0);
+        short_after += failed && out.status == Status::Ok ? 1 : 0;
+        CHECK(out.status != Status::Ok || library.mark() != kMark); /* never the old one */
+        const bool is_replaced = check_old_or_new(&library);
+        CHECK(out.status == Status::MaybeSaved || is_replaced == (out.status == Status::Ok));
+        refused += out.status != Status::Ok ? 1 : 0;
+        CHECK(failed || out.status == Status::Ok);
+        CHECK(replace_now(&library, *backup).status == Status::Ok && count_whole_files() == 3);
+        check_nothing_on_its_way();
+        return failed;
+    };
+    dsd_neo_log_set_tap(count_unsaved, nullptr);
+    long enough = 0; /* and then the last ones that are asked for: after the library is in its place */
+    long too_few = 0;
+    for (; replace_with(enough); enough += 1 + enough / 8) {
+        too_few = enough;
+    }
+    while (enough - too_few > 1) {
+        const long middle = too_few + (enough - too_few) / 2;
+        (replace_with(middle) ? too_few : enough) = middle;
+    }
+    dsd_neo_log_set_tap(nullptr, nullptr);
+    CHECK(refused > 30 && short_after > 3);
+    return 0;
+}
+
+int
+adding_part(const std::string& name, const std::string& word) {
+    return name == "add-until" ? add_until(word) : name == "replace-until" ? replace_until(word) : -1;
 }
 
 } // namespace library_checks

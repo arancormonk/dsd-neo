@@ -179,20 +179,13 @@ replaced_in(const std::string& sessions) {
     return out;
 }
 
-/* `before` beside a library that can be read whole is what a finished replacement left: it gets the first free name of
-   those. Beside any other library it stays, and may be all there is. */
-void
-retire_before(const std::string& config_dir) {
+/* Gives `before`, if it is there, the first free name of those. False when it is still there. */
+bool
+put_away_before(const std::string& config_dir) {
     constexpr int kMostNames = 99;
     const std::string before = beside(config_dir, kBefore);
-    if (dsd_path_exists_nofollow(before.c_str()) != 1) {
-        return;
-    }
-    const Loaded now = read_folder(beside(config_dir, "library"));
-    if (now.status != Status::Ok || !std::all_of(now.stores.begin(), now.stores.end(), [](const LoadedStore& store) {
-            return store.stored.state == StoredRows::State::Whole;
-        })) {
-        return;
+    if (dsd_path_exists_nofollow(before.c_str()) == 0) {
+        return true;
     }
     int n = 1;
     while (n < kMostNames && dsd_path_exists_nofollow(replaced_name(config_dir, n).c_str()) != 0) {
@@ -201,6 +194,22 @@ retire_before(const std::string& config_dir) {
     const int error = move_folder(before, replaced_name(config_dir, n));
     if (error != 0) {
         LOG_WARN("WARNING: Library: %s could not be put away: %s\n", before.c_str(), std::strerror(error));
+    }
+    return error == 0;
+}
+
+/* `before` beside a library that can be read whole is what a finished replacement left, and is put away. Beside any
+   other library it stays, and may be all there is. */
+void
+retire_before(const std::string& config_dir) {
+    if (dsd_path_exists_nofollow(beside(config_dir, kBefore).c_str()) != 1) {
+        return;
+    }
+    const Loaded now = read_folder(beside(config_dir, "library"));
+    if (now.status == Status::Ok && std::all_of(now.stores.begin(), now.stores.end(), [](const LoadedStore& store) {
+            return store.stored.state == StoredRows::State::Whole;
+        })) {
+        (void)put_away_before(config_dir);
     }
 }
 
@@ -355,6 +364,28 @@ bring_back(const std::string& config_dir, std::uint64_t until_ns) {
     }
     LOG_WARN("WARNING: Library: a replacement was not finished, so the library before it is back\n");
     return check_mark(library);
+}
+
+Swapped
+swap_new(const std::string& config_dir) {
+    const std::string library = beside(config_dir, "library");
+    const std::string before = beside(config_dir, kBefore);
+    const std::string mark = library + "/mark"; /* made now: later there can be too little memory for it */
+    const std::string made = beside(config_dir, kNew);
+    const FileText wanted = read_file(made + "/mark");
+    if (wanted.state != FileText::State::Read || !put_away_before(config_dir)) {
+        return Swapped::Old;
+    }
+    int error = move_folder(library, before);
+    error = error == 0 ? move_folder(made, library) : error;
+    if (error != 0) {
+        LOG_ERROR("Library: the new library cannot take the place of the old one: %s\n", std::strerror(error));
+        if (dsd_path_exists_nofollow(library.c_str()) == 0) {
+            (void)move_folder(before, library);
+        }
+    }
+    const FileText now = read_file(mark); /* Unreadable also with too little memory: the answer is Untold then */
+    return now.state != FileText::State::Read ? Swapped::Untold : now.text == wanted.text ? Swapped::New : Swapped::Old;
 }
 
 void

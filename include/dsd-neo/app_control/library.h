@@ -13,21 +13,21 @@
  *     <config dir>/library/<store>.unreadable-1      a damaged store as it was before a save replaced it
  *
  * A program calls dsd_managed_share() (<dsd-neo/core/managed_share.h>) first: that says which folder it is, and without
- * it everything here is refused. This class makes neither the folder nor the mark:
- * <dsd-neo/app_control/library_start.h> does.
+ * it everything here is refused. <dsd-neo/app_control/library_start.h> makes the folder and the mark, and
+ * Library::replace_all() new ones in the place of those that are there; nothing else here does.
  *
  * A change is made of three records: the one that was opened, the edit, and the one that is stored now. What only one
  * side changed is kept from both. What both changed is a clash: nothing is written, and the user edits again on the
  * present record. The mark in each record tells whether it is still the same library.
  *
- * A change waits for the lock between the programs for a quarter of a second, all its tries together, and never on the
- * thread that decodes. The lock is held while the stores are read again and one is renamed into place, not while the new
- * one is written.
+ * A change of records waits for the lock between the programs for a quarter of a second, all its tries together, and
+ * never on the thread that decodes; one with a whole backup tries for about five seconds. The lock is held while the
+ * stores are read again and what is new is renamed into place, not while that is written.
  *
- * Nothing here throws but the constructor and pick_file(). With too little memory a change is Failed with nothing
- * written, but for Library::remove_files(), which says what is left; and a store CannotRead: never empty. Records hold
- * keys and passwords (stored_record.h); no message or log line made here has a value in it, but for the name of an
- * imported file.
+ * Nothing here throws but the constructor and pick_file(). With too little memory a change of records is Failed with
+ * nothing written, and a store CannotRead: never empty. What is there after Library::remove_files(), Library::add_all()
+ * and Library::replace_all(), their answers say, as far as anybody can tell. Records hold keys and passwords
+ * (stored_record.h); no message or log line made here has a value in it, but for the name of an imported file.
  *
  * C++ only.
  */
@@ -178,6 +178,8 @@ struct Loaded;
 struct Backup;
 struct AddPlan;
 struct AddedAll;
+struct ReplacePlan;
+struct ReplacedAll;
 
 /** One for a program, used by one thread at a time. References and pointers to rows are good until the next call that
  * is not const. */
@@ -299,6 +301,21 @@ class Library {
      * window makes that when it loads the library.
      */
     AddedAll add_all(const Backup& backup, const AddPlan& agreed);
+
+    /** @brief What goes when @p backup takes the place of everything, for the question before replace_all(). Nothing is
+     * changed. */
+    ReplacePlan plan_replace(const Backup& backup);
+
+    /**
+     * @brief Puts the records and the shared settings of @p backup in the place of all that are here, if that is still
+     * what @p shown says, and while no session of any program uses a managed file or a decryption profile.
+     *
+     * It is another library then, with a mark of its own: what another program is about to save for the old one is told
+     * OtherLibrary. All imports stay. What the backup brings of them comes in, unless an equal one is here, which is
+     * used. After Ok the new library is what this one has, or it has none when that could not be read right then:
+     * load(). After anything but Ok and MaybeSaved nothing of the old one was written.
+     */
+    ReplacedAll replace_all(const Backup& backup, const ReplacePlan& shown);
 
     /* Imports (<dsd-neo/app_control/import_list.h>). Not for the thread that decodes. Where the list of all is needed
        it is read with a wait of its own (dsd_app_import_list_read()). */

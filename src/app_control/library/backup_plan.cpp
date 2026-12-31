@@ -69,7 +69,8 @@ other_halves(const std::vector<ImportCopy>& imports) {
 
 class Planner {
   public:
-    Planner(const Holding& backup, const Holding& here) : m_backup(backup), m_here(here), m_same(backup, here) {}
+    Planner(const Holding& backup, const Holding& here, bool replaces)
+        : m_backup(backup), m_here(here), m_same(backup, here), m_replaces(replaces) {}
 
     Adding
     run() {
@@ -104,6 +105,7 @@ class Planner {
     const Holding& m_backup;
     const Holding& m_here;
     SameContent m_same;
+    bool m_replaces;
     std::set<std::size_t> m_used; /* the imports here that stand for one of the backup */
     Adding m_out;
 };
@@ -214,6 +216,9 @@ void
 Planner::take_imports(const std::set<std::size_t>& wanted, bool unnamed) {
     std::set<std::size_t> left = wanted;
     for (const auto how : {SameContent::Match::Equal, SameContent::Match::Grown}) {
+        if (m_replaces && how == SameContent::Match::Grown) {
+            break;
+        }
         for (auto theirs = left.begin(); theirs != left.end();) {
             std::size_t ours = 0;
             while (ours < m_here.imports.size()
@@ -316,8 +321,35 @@ class Translator {
 } // namespace
 
 Adding
-work_out(const Holding& backup, const Holding& here) {
-    return Planner(backup, here).run();
+work_out(const Holding& backup, const Holding& here, bool replaces) {
+    return Planner(backup, here, replaces).run();
+}
+
+Fields
+added_settings(const Backup& backup, const Adding& adding) {
+    Fields out = backup.settings;
+    const auto translate = [&adding](const Text& kind, const char16_t* key, Fields* fields) {
+        const Store store = kind == u"scan" ? Store::ScanLists : Store::Systems; /* no other kind has an id */
+        const std::map<Text, Text>& ids = adding.ids[static_cast<std::size_t>(store)];
+        const auto known = ids.find(text_of(value_in(*fields, key)));
+        if (known != ids.end()) {
+            (*fields)[key] = text_json(known->second);
+        }
+    };
+    translate(text_of(value_in(out, u"listen/lastStartedKind")), u"listen/lastStartedUid", &out);
+    const Text key = u"listen/pinned"; /* a text that holds a list */
+    const std::string text = dsd_session::c_text(text_of(value_in(out, key.c_str())));
+    std::vector<Json> pins;
+    if (parse_list(text.data(), text.size(), &pins) && !pins.empty()) {
+        for (Json& pin : pins) {
+            Fields members = members_of(pin);
+            translate(text_of(value_in(members, u"kind")), u"uid", &members);
+            pin = object_json(members);
+        }
+        const Json all = list_json(pins);
+        out[key] = text_json(dsd_session::from_c_text(std::string(all.begin(), all.end())));
+    }
+    return out;
 }
 
 std::vector<Row>

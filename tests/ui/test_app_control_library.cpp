@@ -304,9 +304,14 @@ be_peer() {
 static Steps::Before g_before;
 static int g_steps;
 
+static bool g_repeated;
+
 static StepFate
-before_step(FileStep step, const char* /*path*/) {
+before_step(FileStep step, const char* path) {
+    static const char* const kLater[] = {"scan_lists.json", "decryption_profiles.json", "settings.json"};
     const int number = g_steps++;
+    g_repeated = std::any_of(std::begin(kLater), std::end(kLater),
+                             [path](const char* name) { return std::strstr(path, name) != nullptr; });
     return g_before ? g_before(step, number) : StepFate::Go;
 }
 
@@ -332,6 +337,7 @@ static AllSteps::Before g_before_all;
 
 static dsd_app_import_fate
 before_import_step(dsd_app_import_step /*step*/, const char* /*from*/, const char* /*to*/) {
+    g_repeated = false;
     const StepFate fate = g_before_all(g_all_steps++, true);
     errno = EIO;
     return fate == StepFate::Go     ? DSD_APP_IMPORT_STEP_GO
@@ -361,6 +367,11 @@ AllSteps::~AllSteps() {
 int
 AllSteps::count() {
     return g_all_steps;
+}
+
+bool
+AllSteps::is_repeated() {
+    return g_repeated;
 }
 
 bool
@@ -1762,6 +1773,14 @@ const Named kCases[] = {{"unshared", unshared},
                         {"adding_told_failed", adding_told_failed},
                         {"adding_refused", adding_refused},
                         {"adding_memory", adding_memory},
+                        {"replacing_all", replacing_all},
+                        {"replacing_refused", replacing_refused},
+                        {"replacing_no_slot", replacing_no_slot},
+                        {"replacing_beside", replacing_beside},
+                        {"replacing_stops", replacing_stops},
+                        {"replacing_failures", replacing_failures},
+                        {"replacing_told_failed", replacing_told_failed},
+                        {"replacing_memory", replacing_memory},
                         {"start_first", start_first},
                         {"start_config_folder", start_config_folder},
                         {"start_reasons", start_reasons},

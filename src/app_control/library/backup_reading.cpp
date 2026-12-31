@@ -35,6 +35,7 @@
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_references.h"
+#include "record_table.h"
 #include "stored_json.h"
 
 namespace dsd_library {
@@ -42,6 +43,7 @@ namespace dsd_library {
 namespace {
 
 constexpr const char* kIndex = "imported_files.json";
+constexpr const char* kRanges = "signal-search-ranges.json";
 constexpr const char* kFiles = "/files/";
 
 /* ---- A row of the index ---- */
@@ -254,6 +256,35 @@ class Reader {
         return true;
     }
 
+    /* Its settings that the programs share, and the ranges of a Signal search, which a backup has as a store. */
+    bool
+    read_settings(Backup* backup) const {
+        Fields* const out = &backup->settings;
+        const FileText file = read_file(m_folder + "/prefs.json");
+        Json ranges;
+        if (file.state == FileText::State::Unreadable || !read_text(kRanges, &ranges)) {
+            return refuse("its settings cannot be read");
+        }
+        backup->has_settings = file.state == FileText::State::Read;
+        const StoredRows read = split_rows(Store::Settings, file.text.data(), file.text.size(), std::string());
+        if (backup->has_settings && read.state != StoredRows::State::Whole) {
+            return refuse("its settings are damaged");
+        }
+        for (const auto& field : read.rows.empty() ? Fields() : read.rows.front().fields) {
+            if (find_row(settings_table(), field.first) != nullptr) {
+                out->insert(field);
+            }
+        }
+        std::vector<Json> all;
+        if (!ranges.empty() && !parse_list(ranges.data(), ranges.size(), &all)) {
+            return refuse("its search ranges are damaged");
+        }
+        if (!all.empty()) {
+            (*out)[u"search/ranges"] = list_json(all);
+        }
+        return true;
+    }
+
   private:
     static bool
     refuse(const char* why) {
@@ -403,7 +434,8 @@ std::shared_ptr<const Backup>
 read_backup(const std::string& folder, const std::string& root) {
     try {
         const std::shared_ptr<Backup> out = std::make_shared<Backup>();
-        return Reader(folder, root).run(&out->holding) ? out : nullptr;
+        Reader reader(folder, root);
+        return reader.run(&out->holding) && reader.read_settings(out.get()) ? out : nullptr;
     } catch (const std::exception& error) {
         LOG_ERROR("Library: the staged backup cannot be read now: %s\n", error.what());
     }

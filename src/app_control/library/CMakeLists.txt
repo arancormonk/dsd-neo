@@ -21,6 +21,7 @@ target_sources(
         library_pairs.cpp
         library_references.cpp
         library_removal.cpp
+        library_replacing.cpp
         library_start.cpp
         library_terminal.cpp
         library_whole.cpp

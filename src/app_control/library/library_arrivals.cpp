@@ -262,6 +262,17 @@ Ours::read(const Loaded& now) {
     return Status::Ok;
 }
 
+void
+Ours::forget_records() {
+    std::vector<ImportCopy> imports = std::move(m_holding.imports);
+    while (!imports.empty() && m_entries[imports.size() - 1].entry.state != DSD_APP_IMPORT_VALID) { /* place() */
+        imports.pop_back();
+    }
+    std::for_each(imports.begin(), imports.end(), [](ImportCopy& copy) { copy.named = false; });
+    m_holding = Holding();
+    m_holding.imports = std::move(imports);
+}
+
 /* Whether the imports @p relied_on with all in their bundles, and the lists that name files, are what they were. */
 bool
 Ours::is_as_seen(const std::set<std::size_t>& relied_on) const {

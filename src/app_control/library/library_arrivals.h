@@ -66,6 +66,11 @@ class Ours {
     }
 
     Status read(const Loaded& now);
+
+    /** @brief Leaves the imports that have a record alone, for records that take the place of all that are here: nobody
+     * names one then. What is missing stays: the records are there until they are replaced. */
+    void forget_records();
+
     bool is_as_seen(const std::set<std::size_t>& relied_on) const;
 
   private:
