@@ -1237,7 +1237,7 @@ static int
 case_refresh_reloads(void) {
     char list[DSD_TEST_PATH_MAX];
     char map[DSD_TEST_PATH_MAX];
-    dsd_tg_policy_lookup found;
+    dsd_tg_policy_lookup found = {0};
     char real[64];
     begin();
     import_first("6673");
@@ -1281,7 +1281,7 @@ case_refresh_reloads(void) {
 /* With files that are not shared a frontend posts the session's own text of the path, and nothing else is reloaded. */
 static int
 case_refresh_reloads_unshared(void) {
-    dsd_tg_policy_lookup found;
+    dsd_tg_policy_lookup found = {0};
     char list[DSD_TEST_PATH_MAX];
     char map[DSD_TEST_PATH_MAX];
     session_open();
