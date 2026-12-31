@@ -375,6 +375,24 @@ is_led(const WindowLists& window, Store store, const Fields& fields, const Named
                           : kind != "targets";
 }
 
+/* Adds the systems @p terminals to the window's @p rows, but for one of whose files one of the window's names too: that
+   system would be there twice. */
+void
+add_terminals(const std::vector<Row>& terminals, std::vector<Row>* rows) {
+    std::set<std::string> named;
+    for (const Row& row : *rows) {
+        const std::vector<NamedFile> files = files_of(Store::Systems, row.fields);
+        std::transform(files.begin(), files.end(), std::inserter(named, named.end()),
+                       [](const NamedFile& file) { return plain_path(file.path); });
+    }
+    named.erase(std::string());
+    std::copy_if(terminals.begin(), terminals.end(), std::back_inserter(*rows), [&named](const Row& row) {
+        const std::vector<NamedFile> files = files_of(Store::Systems, row.fields);
+        return std::none_of(files.begin(), files.end(),
+                            [&named](const NamedFile& file) { return named.count(plain_path(file.path)) != 0; });
+    });
+}
+
 } // namespace
 
 WindowLists
@@ -410,7 +428,7 @@ first_stores(const WindowLists& window, const TerminalSystems& terminal,
                 &row.fields);
         }
         if (store == Store::Systems) {
-            rows.insert(rows.end(), terminal.systems.begin(), terminal.systems.end());
+            add_terminals(terminal.systems, &rows);
         }
         const IdsGiven given = give_ids(store, &rows, rows.size());
         if (store == Store::ScanLists && given.records) { /* they may name another one now */

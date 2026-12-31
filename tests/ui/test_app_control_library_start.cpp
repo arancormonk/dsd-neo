@@ -19,6 +19,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>

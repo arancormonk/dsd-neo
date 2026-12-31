@@ -6,7 +6,8 @@
 /**
  * @file
  * @brief What is here, for a backup that is compared with it, and the imported files of the backup that come in: for an
- * adding (library_adding.cpp) and for a replacement (library_replacing.cpp).
+ * adding (library_adding.cpp) and for a replacement (library_replacing.cpp); and the same for the window's own old lists
+ * (library_window.cpp).
  *
  * Both are made ready before the lock between the programs is asked for. With it what this was worked out on is looked
  * at again, and then the files go in, in one change of <dsd-neo/app_control/import_change.h>.
@@ -36,6 +37,7 @@
 
 namespace dsd_library {
 
+class ImportList;
 struct Loaded;
 struct NamedPlace;
 
@@ -66,6 +68,8 @@ class Ours {
     }
 
     Status read(const Loaded& now);
+    /** @brief The same of the list @p all. */
+    void read(const ImportList& all, const Loaded& now);
 
     /** @brief Leaves the imports that have a record alone, for records that take the place of all that are here: nobody
      * names one then. What is missing stays: the records are there until they are replaced. */

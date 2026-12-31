@@ -25,6 +25,7 @@ target_sources(
         library_start.cpp
         library_terminal.cpp
         library_whole.cpp
+        library_window.cpp
         record_compare.cpp
         recording_folder.cpp
         recording_tidy.cpp

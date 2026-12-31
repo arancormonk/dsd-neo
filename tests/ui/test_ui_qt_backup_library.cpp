@@ -37,6 +37,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
@@ -721,6 +722,42 @@ case_settings_unread() {
     return 0;
 }
 
+/* The window's own lists become the first library when no restore waits, with its settings, and stay as they are. */
+int
+case_first_library() {
+    start();
+    const QString stored = dsd_qt::json_store_path(QStringLiteral("imports/groups.csv"));
+    const QString store = dsd_qt::json_store_path(QStringLiteral("saved_systems.json"));
+    const QByteArray systems =
+        QJsonDocument(QJsonArray{QJsonObject{{"name", "Old"}, {"uid", kSystem}, {"groupCsvPath", stored}}}).toJson();
+    write(stored, kGroups);
+    write(store, systems);
+    write(dsd_qt::json_store_path(QStringLiteral("imported_files.json")),
+          QJsonDocument(QJsonArray{QJsonObject{{"path", stored}, {"name", "groups.csv"}, {"type", "group"}}}).toJson());
+    dsd_qt::AppPrefs prefs;
+    prefs.setGainDb(17);
+    dsd_library::WindowBrought brought;
+    const std::string folder = platform_path(config()).toStdString();
+    for (const auto waits : {dsd_qt::backup::ApplyOutcome::Deferred, dsd_qt::backup::ApplyOutcome::Stuck}) {
+        CHECK(dsd_qt::first_library_request(folder, waits, &brought).may_make().reason == DSD_APP_LISTS_RESTORE_WAITS);
+    }
+    const auto request = dsd_qt::first_library_request(folder, dsd_qt::backup::ApplyOutcome::Applied, &brought);
+    dsd_library::Library library;
+    const dsd_library::Started started = dsd_library::start(request, &library);
+    CHECK(started.source == DSD_APP_LISTS_LIBRARY && started.made == DSD_APP_LISTS_MADE);
+    CHECK(brought.systems == 1 && brought.files == 1
+          && dsd_library::read_settings(library.rows(dsd_library::Store::Settings).at(0).fields).gain_db == 17);
+    const auto rows = library.rows(dsd_library::Store::Systems);
+    const QString path = QString::fromStdU16String(dsd_library::read_system(rows.at(0).fields).group_csv);
+    /* macOS names a file with the marks of its letters on their own, where Qt puts both in one. */
+    const QString imports = QFileInfo(config()).canonicalFilePath() + QStringLiteral("/imports/");
+    CHECK(
+        rows.size() == 1
+        && path.normalized(QString::NormalizationForm_C).startsWith(imports.normalized(QString::NormalizationForm_C)));
+    CHECK(bytes_of(path) == kGroups && bytes_of(stored) == kGroups && bytes_of(store) == systems);
+    return 0;
+}
+
 /* What older versions refuse is not in the backup, and is named. */
 int
 case_older_readers() {
@@ -1156,6 +1193,7 @@ const Named kCases[] = {
     {"shared_keys", case_shared_keys},
     {"settings_for_library", case_settings_for_library},
     {"settings_unread", case_settings_unread},
+    {"first_library", case_first_library},
     {"older_readers", case_older_readers},
     {"linked_imports", case_linked_imports},
     {"paths", case_paths},

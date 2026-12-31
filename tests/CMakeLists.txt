@@ -1999,6 +1999,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library_backup.h
   CXX
 )
+# The first one, as the window makes it. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_window_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_WINDOW_CXX
+  dsd-neo/app_control/library_window.h
+  CXX
+)
 # What of it the terminal needs, in C.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_imports
@@ -5385,6 +5392,7 @@ add_executable(
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
     ui/test_app_control_library_start.cpp
+    ui/test_app_control_library_window.cpp
     ui/library_folder.c
     test_support/second_process.c
     test_support/withheld_file.c
@@ -5404,6 +5412,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_terminal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_window.cpp
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
 )
 target_compile_definitions(
@@ -5428,6 +5437,11 @@ set_source_files_properties(
     PROPERTIES
         COMPILE_DEFINITIONS
             "dsd_path_canonical=test_path_canonical;dsd_path_object=test_path_object"
+)
+# This asks through the test for the room on the disk.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_window.cpp
+    PROPERTIES COMPILE_DEFINITIONS "dsd_path_free_bytes=test_path_free_bytes"
 )
 # These look for the library and its folders through the test, and move them.
 set_source_files_properties(
@@ -5577,6 +5591,14 @@ foreach(
         start_terminal_memory
         start_terminal_killed
         start_terminal_both_at_once
+        window_made
+        window_nothing
+        window_again
+        window_same_imports
+        window_reasons
+        window_memory
+        window_killed
+        window_both_at_once
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(
@@ -8323,6 +8345,7 @@ if(DSD_ENABLE_QT_UI)
             shared_keys
             settings_for_library
             settings_unread
+            first_library
             older_readers
             linked_imports
             paths

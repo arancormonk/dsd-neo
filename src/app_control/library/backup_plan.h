@@ -73,6 +73,9 @@ struct Adding {
     }
 };
 
+/** @brief For each of @p imports the number of the other half of its RadioReference pair, or its own when it is in none. */
+std::vector<std::size_t> other_halves(const std::vector<ImportCopy>& imports);
+
 /**
  * @brief What becomes of the records and the files of @p backup.
  * @param replaces It takes the place of all records, and @p here has only imports: every record comes in, and an import

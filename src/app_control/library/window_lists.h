@@ -76,7 +76,8 @@ struct WindowLists {
 WindowLists window_lists(const std::string& data_dir, Fields settings);
 
 /**
- * @brief The four stores of the first library: @p window, and after it the systems of @p terminal. Of the settings in
+ * @brief The four stores of the first library: @p window, and after it the systems of @p terminal, but for one
+ * that names a file which a system of the window names then too. Of the settings in
  * config.ini those that the window has none for, or an empty one.
  *
  * Systems, scan lists and their entries without an id, or with one that came before, get a new one; when a scan list

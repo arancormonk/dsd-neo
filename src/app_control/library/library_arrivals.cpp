@@ -243,10 +243,15 @@ Ours::note_named(const Loaded& now) {
 Status
 Ours::read(const Loaded& now) {
     ImportList all;
-    const Status read = all.read();
-    if (read != Status::Ok) {
-        return read;
+    const Status status = all.read();
+    if (status == Status::Ok) {
+        read(all, now);
     }
+    return status;
+}
+
+void
+Ours::read(const ImportList& all, const Loaded& now) {
     std::for_each(all.begin(), all.gone(), [this](const dsd_app_import_entry& entry) {
         if (entry.state == DSD_APP_IMPORT_VALID) {
             add(entry);
@@ -259,7 +264,6 @@ Ours::read(const Loaded& now) {
         }
     }
     note_named(now);
-    return Status::Ok;
 }
 
 void

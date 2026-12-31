@@ -13,13 +13,18 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <cstddef>
+#include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
+#include <functional>
 #include <new>
 #include <string>
 #include <utility>
 #include <vector>
 #include "app_prefs.h"
+#include "backup_apply.h"
+#include "json_store.h"
 #include "settings_recovery.h"
 
 namespace dsd_qt {
@@ -40,6 +45,27 @@ settings_for_library(dsd_library::Fields* fields) {
     }
     *fields = std::move(read.rows.front().fields);
     return true;
+}
+
+dsd_library::StartRequest
+first_library_request(const std::string& config_dir, backup::ApplyOutcome restore,
+                      dsd_library::WindowBrought* brought) {
+    const std::string program = "desktop window";
+    dsd_library::StartRequest out;
+    out.config_dir = config_dir;
+    out.program = program;
+    out.may_make = [restore]() {
+        return dsd_library::Obstacle{
+            backup::restore_settled(restore) ? DSD_APP_LISTS_NO_REASON : DSD_APP_LISTS_RESTORE_WAITS, ""};
+    };
+    out.make = [config_dir, program, brought]() {
+        dsd_library::WindowSource lists;
+        lists.data_dir = json_store_root().toStdString();
+        return settings_for_library(&lists.settings)
+                   ? dsd_library::make_of_window(config_dir, program, lists, brought)
+                   : dsd_library::Obstacle{DSD_APP_LISTS_UNREADABLE, settings_recovery_prefs_file_name().toStdString()};
+    };
+    return out;
 }
 
 } // namespace dsd_qt
