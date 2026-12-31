@@ -21,7 +21,6 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
-#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -35,7 +34,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1385,17 +1383,7 @@ class DecoderHost : public QObject {
 
     /** @brief start() with @p hold offered for it. False also when what heard of the start deleted this host: the
      * caller asks it for nothing more unless this is true, or it knows that the host is there. */
-    bool
-    startHolding(const QStringList& argv, RecordingHold hold) {
-        const QPointer<DecoderHost> self(this);
-        offerSessionHold(std::move(hold));
-        const bool started = start(argv);
-        if (self.isNull()) {
-            return false; // and what it was offered went with it
-        }
-        offerSessionHold({});
-        return started;
-    }
+    bool startHolding(const QStringList& argv, RecordingHold hold);
 
     /** @brief Request a graceful stop. Returns immediately; watch @c running. */
     virtual void stop() = 0;

@@ -9,6 +9,7 @@
 #include <QVariant>
 #include <QVariantList>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include "decoder_host.h"
 
@@ -20,6 +21,7 @@
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QLatin1Char>
+#include <QPointer>
 #include <QSaveFile>
 #include <QString>
 #include <QStringList>
@@ -199,6 +201,18 @@ DecoderHost::DecoderHost(QObject* parent) : QObject(parent) {
 }
 
 DecoderHost::~DecoderHost() = default;
+
+bool
+DecoderHost::startHolding(const QStringList& argv, RecordingHold hold) {
+    const QPointer<DecoderHost> self(this);
+    offerSessionHold(std::move(hold));
+    const bool started = start(argv);
+    if (self.isNull()) {
+        return false; // and what it was offered went with it
+    }
+    offerSessionHold({});
+    return started;
+}
 
 bool
 DecoderHost::copyFileToDocument(const QString& sourcePath, const QString& reference) const {
