@@ -123,6 +123,8 @@ struct Removal {
     std::vector<Goner> goners;
     Namings namings;
     std::shared_ptr<dsd_app_import_change> change;
+    /* It is known who names them: Removed::users. */
+    bool asked = false;
     /* All was as it was to be, and the stores were about to be put in place. */
     bool begun = false;
     Removed out;
@@ -178,17 +180,18 @@ is_goner(const dsd_app_import_entry& entry, const Goner& goner) {
    no bundle may have any. */
 bool
 may_have_bundle(const dsd_app_import_entry& entry, const Goner& goner) {
-    if (goner.bundle == entry.record.bundle) {
+    if (dsd_strcasecmp(goner.bundle.c_str(), entry.record.bundle) == 0) {
         return true;
     }
     return entry.seen.bundle.kind != 0 ? dsd_file_object_same(&entry.seen.bundle, &goner.entry.seen.bundle) != 0
                                        : entry.state == DSD_APP_IMPORT_UNREADABLE && entry.record.rr.kind[0] == '\0';
 }
 
-/* Whether the bundle of @p goner is there and no other record of @p all has it, not even one that goes as well. */
+/* Whether @p goner has a bundle that is there, and no other record of @p all has it, not even one that goes as well. */
 bool
 takes_bundle(const ImportList& all, const Goner& goner) {
-    return has_bundle(goner) && std::none_of(all.begin(), all.end(), [&goner](const dsd_app_import_entry& entry) {
+    const bool has_one = goner.entry.state != DSD_APP_IMPORT_NO_RECORD && has_bundle(goner);
+    return has_one && std::none_of(all.begin(), all.end(), [&goner](const dsd_app_import_entry& entry) {
                return may_have_bundle(entry, goner) && !is_goner(entry, goner);
            });
 }
@@ -437,13 +440,14 @@ is_used(const Goner& goner) {
     return are_used(std::vector<Goner>(1, goner));
 }
 
-/* Has the change take @p goner away, which there is something of. */
+/* Has the change take @p goner away, if there is something of it. A bundle that stays or is not there is not named: two
+   that have it would be in each other's way. */
 dsd_app_import_outcome
 add_goner(const Goner& goner, dsd_app_import_change* change) {
     if (goner.entry.state == DSD_APP_IMPORT_NO_RECORD) {
         return DSD_APP_IMPORT_CHANGE_DONE;
     }
-    if (goner.with_bundle || !has_bundle(goner)) {
+    if (goner.with_bundle || goner.bundle.empty()) {
         return dsd_app_import_take_away_entry(change, &goner.entry);
     }
     dsd_app_import_seen alone = goner.entry.seen;
@@ -564,6 +568,8 @@ look_at_picked(Removal* removal) {
 Change
 picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     removal->goners.clear();
+    removal->asked = false;
+    removal->begun = false;
     removal->namings = Namings();
     removal->out = Removed();
     if (!all_whole(now)) {
@@ -575,6 +581,7 @@ picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     }
     std::vector<FileUser>& users = removal->out.users;
     users = find_users(now, removal.get());
+    removal->asked = true;
     const std::vector<FileUser>& may_lose = removal->may_lose;
     const bool agreed = std::all_of(users.begin(), users.end(), [&may_lose](const FileUser& user) {
         return user.can_let_go && std::any_of(may_lose.begin(), may_lose.end(), [&user](const FileUser& known) {
@@ -615,7 +622,7 @@ take_left(const std::vector<Goner>& left, dsd_app_import_change* change) {
         if (!gone || !same_seen(now.seen, goner.entry.seen) || (used && is_used(goner))) {
             continue;
         }
-        if (dsd_app_import_take_away_entry(change, &now) != DSD_APP_IMPORT_CHANGE_DONE) {
+        if (add_goner(goner, change) != DSD_APP_IMPORT_CHANGE_DONE) {
             return false;
         }
     }
@@ -686,7 +693,7 @@ remove_left(std::uint64_t deadline_ns) {
 Removed
 left_at_most(Removal* removal) {
     Removed out = std::move(removal->out);
-    if (out.users.empty() && !removal->begun) {
+    if (!removal->asked) {
         out.users = std::move(removal->may_lose); /* it was not found out who else */
     }
     out.let_go = removal->begun && !out.users.empty();
@@ -708,13 +715,28 @@ say_what_is_left(const std::vector<dsd_app_import_entry>& picked, const Removed&
             files.push_back(path);
         }
     }
-    out->let_go = std::any_of(out->users.begin(), out->users.end(), [&now](const FileUser& user) {
+    const auto is_gone = [&now](const FileUser& user) {
         return std::none_of(now.users.begin(), now.users.end(), [&user](const FileUser& u) {
             return u.store == user.store && u.uid == user.uid && u.key == user.key;
         });
-    });
+    };
+    out->let_go = out->let_go && std::any_of(out->users.begin(), out->users.end(), is_gone);
     out->files = std::move(files);
     out->users = now.users;
+}
+
+/* Library::users_of(), with the time that is left. */
+Removed
+ask_users(Loaded* loaded, const std::vector<dsd_app_import_entry>& files, std::uint64_t deadline_ns) {
+    const std::shared_ptr<Removal> removal = std::make_shared<Removal>();
+    removal->picked = files;
+    removal->only_asked = true;
+    const Saved asked =
+        commit(loaded, deadline_ns, nullptr, [&removal](const Loaded& now) { return picked_removed(now, removal); });
+    Removed out = std::move(removal->out);
+    out.status = asked.status;
+    out.mark = loaded->mark;
+    return out;
 }
 
 } // namespace
@@ -729,21 +751,19 @@ Library::users_of(const std::vector<dsd_app_import_entry>& files) {
     if (out.status != Status::Ok) {
         return out;
     }
-    const Saved saved = guarded([&]() {
-        const std::shared_ptr<Removal> removal = std::make_shared<Removal>();
-        removal->picked = files;
-        removal->only_asked = true;
-        const Saved asked = commit(m_loaded.get(), deadline_in(m_wait_ms), nullptr,
-                                   [&removal](const Loaded& now) { return picked_removed(now, removal); });
-        out = std::move(removal->out);
-        return asked;
+    const Saved asked = guarded([&]() {
+        Saved done;
+        out = ask_users(m_loaded.get(), files, deadline_in(m_wait_ms));
+        done.status = out.status;
+        return done;
     });
-    out.status = saved.status;
+    out.status = asked.status;
     return out;
 }
 
 Removed
-Library::remove_files(const std::vector<dsd_app_import_entry>& files, const std::vector<FileUser>& may_lose) {
+Library::remove_files(const std::string& from, const std::vector<dsd_app_import_entry>& files,
+                      const std::vector<FileUser>& may_lose) {
     Removed out;
     out.status = may_remove();
     if (out.status != Status::Ok) {
@@ -751,14 +771,18 @@ Library::remove_files(const std::vector<dsd_app_import_entry>& files, const std:
     }
     const std::uint64_t until = deadline_in(m_wait_ms);
     std::shared_ptr<Removal> removal;
+    std::string asked;
     const Saved done = guarded([&]() {
+        asked = from; /* it can be mark(), which is replaced here */
         removal = std::make_shared<Removal>();
         removal->picked = files;
         removal->may_lose = may_lose;
-        std::transform(files.begin(), files.end(), std::back_inserter(removal->paths),
+        std::vector<std::string> paths;
+        std::transform(files.begin(), files.end(), std::back_inserter(paths),
                        [](const dsd_app_import_entry& entry) { return std::string(entry.path); });
+        removal->paths = std::move(paths); /* all or none */
         removal->deadline_ns = until;
-        return commit(m_loaded.get(), until, nullptr,
+        return commit(m_loaded.get(), until, &asked,
                       [&removal](const Loaded& now) { return picked_removed(now, removal); });
     });
     const Status status = done.status;
@@ -773,8 +797,8 @@ Library::remove_files(const std::vector<dsd_app_import_entry>& files, const std:
                 const std::string path = entry.path;
                 (void)dsd_app_import_read(path.c_str(), &entry);
             }
-            const Removed now = users_of(picked);
-            if (now.status == Status::Ok) {
+            const Removed now = ask_users(m_loaded.get(), picked, until);
+            if (now.status == Status::Ok && now.mark == asked) {
                 say_what_is_left(picked, now, &out);
             }
             return Saved();
@@ -783,6 +807,7 @@ Library::remove_files(const std::vector<dsd_app_import_entry>& files, const std:
         out.users.clear();
     }
     out.status = status;
+    out.mark = std::move(asked);
     if (status == Status::Ok) {
         (void)remove_left_records();
     }

@@ -51,8 +51,16 @@ void library_folder_fail_read(int nth);
 void library_folder_fail_object(const char* end);
 /** How many paths of records were resolved so far. */
 int library_folder_resolved(void);
-/** How long the lock between the programs was held alone the last time, by this program. */
+/** Has @p then happen once, right after nothing was found at a path whose end is @p end; NULL for nothing. */
+void library_folder_after_absence(const char* end, void (*then)(void));
+/** How long the lock between the programs was held alone the last time, by this program, and how often it was so far.
+    */
 uint64_t library_folder_held_ns(void);
+int library_folder_holds(void);
+/** Forgets until when was waited for that lock so far. */
+void library_folder_forget_waits(void);
+/** Whether all waits for it since then were to end at one time. */
+int library_folder_waited_once(void);
 /** Stops the clock of the code under test, which then moves by what is slept alone; 0 lets it go on. */
 void library_folder_stop_clock(int on);
 /** How often was slept on the stopped clock, and how long in all. */

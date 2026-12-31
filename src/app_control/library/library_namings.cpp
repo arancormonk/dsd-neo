@@ -9,6 +9,7 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/managed_share.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <map>
 #include <set>
 #include <string>
@@ -38,6 +39,14 @@ is_kept_here(const std::string& path) {
     return where != DSD_MANAGED_ELSEWHERE && where != DSD_MANAGED_OWN;
 }
 
+/* Whether a function that opens a file for the user takes @p path as it stands. */
+bool
+is_plain(const std::string& path) {
+    char opened[4096];
+    return path.find('$') == std::string::npos && dsd_path_expand_user(path.c_str(), opened, sizeof opened) == 0
+           && path == opened;
+}
+
 } // namespace
 
 const NamedPlace&
@@ -48,19 +57,24 @@ Namings::place(const std::string& path, bool expanded) {
 }
 
 /* What the list @p path, which leads to @p where, names, as the decoder reads it. Looked at before it is read, so that
-   a change in between shows, and noted too when it is not there: it can come. */
+   a change in between shows. One that was not there is noted as that, whatever is there by now: it has come since. The
+   reader expands the path, so one that is @p resolved already is not understood when that could make another of it. */
 const Namings::List&
-Namings::list(const std::string& path, const NamedPlace& where, bool channel_map) {
-    const auto key = std::make_pair(path, channel_map);
+Namings::list(const std::string& path, const NamedPlace& where, bool channel_map, bool resolved) {
+    const auto key = std::make_pair(std::make_pair(path, resolved), channel_map);
     const auto known = m_lists.find(key);
     if (known != m_lists.end()) {
         return known->second;
     }
     List content;
     content.path = where.path;
-    content.look = look_at(where.path);
     content.understood = where.there == NamedPlace::There::No;
-    if (!content.understood) {
+    if (content.understood) {
+        content.look.there = FileLook::There::No;
+    } else {
+        content.look = look_at(where.path);
+    }
+    if (!content.understood && (!resolved || is_plain(path))) {
         const dsd_app_scan_csv_callbacks callbacks = {nullptr, note_reference, &content.names, nullptr};
         content.understood =
             dsd_app_scan_csv_inspect(path.c_str(), nullptr, channel_map ? 1 : 0, &callbacks, nullptr, 0) == 0;
@@ -69,14 +83,13 @@ Namings::list(const std::string& path, const NamedPlace& where, bool channel_map
 }
 
 /* Hands over what the list has in it that @p by names as @p path, and what the channel maps in that have. The path is
-   as it is written, since the reader expands it as the decoder does; one with a '$' from a list, which the decoder
-   takes as it stands, is not understood then. */
+   as it is written there. */
 void
 Namings::follow(const Naming& by, const std::string& path, bool channel_map, const Goes& goes, const Each& each) {
     if (by.place->there == NamedPlace::There::Unknown || !is_kept_here(by.place->path) || goes(*by.place)) {
         return;
     }
-    const List& content = list(path, *by.place, channel_map);
+    const List& content = list(path, *by.place, channel_map, !by.through.empty());
     Naming named = by;
     named.through = by.place->path;
     if (!content.understood) {

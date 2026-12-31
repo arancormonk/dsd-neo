@@ -61,7 +61,7 @@ import_file(const std::string& name) {
 Text
 path_text(const std::string& path) {
     const std::string home = library_folder_marks();
-    const bool expands = home.find('$') != std::string::npos && path.compare(0, home.size(), home) == 0;
+    const bool expands = home.find_first_of("$~") != std::string::npos && path.compare(0, home.size(), home) == 0;
     return dsd_session::from_c_text(expands ? "~" + path.substr(home.size()) : path);
 }
 
@@ -553,7 +553,7 @@ added_together() {
     int saves = 0;
     {
         const Steps steps([&saves](FileStep step, int /*number*/) {
-            saves += step == FileStep::Replace ? 1 : 0;
+            saves += step == FileStep::Done ? 1 : 0;
             return StepFate::Go;
         });
         CHECK(library.add(Store::Systems, drafts(R"({"name":"two"})"), picked(), nullptr, &uids).status == Status::Ok);
@@ -593,6 +593,16 @@ added_together() {
         CHECK(library.add(Store::Systems, drafts(names_it), picked(), nullptr, nullptr).status == Status::Ok);
     }
     CHECK(library_folder_resolved() == resolved + 1);
+    /* Another file since it was picked, which the second one alone names. */
+    const std::string other = import_file("b.csv");
+    put_text(other, "one");
+    std::vector<PickedFile> files = picked();
+    files.push_back(pick(other));
+    put_text(other, "other");
+    const Saved second =
+        library.add(Store::Systems, drafts(object(naming(u"srcCsvPath", other))), files, nullptr, &uids);
+    CHECK(second.uid == uids[1] && says_changed(second, std::vector<std::string>(1, "srcCsvPath")));
+    CHECK(on_disk(Store::Systems, narrow(uids[0])).empty() && on_disk(Store::Systems, narrow(uids[1])).empty());
     /* The entries of two new lists with the same ids. */
     const std::vector<Row> lists =
         two(record(kMark, "l1", R"({"entries":[{"uid":"e"}]})"), record(kMark, "l2", R"({"entries":[{"uid":"e"}]})"));

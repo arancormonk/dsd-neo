@@ -11206,7 +11206,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `imports` or `library` that a field names has in it, as `dsd_app_scan_csv_inspect()` reads it. A list elsewhere
       is not read; one that cannot be understood may name anything; one that is not there is noted, and one that came
       or changed by the time the lock is held is `Busy`. A map that a target list names is not understood when its
-      path has a `$`: the inspector expands it and the decoder does not.
+      path could be expanded once more (a `$`, a `~`). The decoder does expand it a second time; not to follow that is
+      a choice here, on the safe side.
     - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
       ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
       A to Z. What nobody can place counts as naming the file.
@@ -11214,6 +11215,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       with all who name the files. A profile, who names a file through a list, and who names an import that cannot be
       read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only when its
       record has a system id, or when there is no record any more: nobody knows then.
+    - The checks of a removal hold against every program that takes the lock. What a hand does to links, folders,
+      records or files in its moments is not excluded: a link that is turned, a second hard link of a record, a link
+      to a folder inside a bundle, two records that name one bundle in two spellings. An agreement belongs to the
+      library it was given for (`Removed::mark`).
     - A bundle goes only with an import that is the only one whose record has it (`takes_bundle()`), picked or not; a
       record that nobody understands may have it. Else the import goes alone and the folder stays. What is in a bundle
       that goes is told by the files in it, read once, so a link into it or another case of its path names it too.

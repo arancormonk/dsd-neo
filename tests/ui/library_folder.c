@@ -50,6 +50,11 @@ static int g_broken_locks;
 static int g_waits;
 static int g_resolved;
 static char g_failing_object[64];
+static char g_absent[64];
+static void (*g_then)(void);
+static int g_holds;
+static uint64_t g_first_deadline;
+static uint64_t g_last_deadline;
 static const dsd_file_lock* g_alone; /* the lock between the programs, not shared */
 static uint64_t g_alone_since;
 static uint64_t g_held_ns;
@@ -68,7 +73,21 @@ test_path_object(const char* path, dsd_file_object_t* out) {
         errno = EACCES;
         return -1;
     }
-    return dsd_path_object(path, out);
+    const int rc = dsd_path_object(path, out);
+    if (rc != 0 && ends_in(path, g_absent)) {
+        void (*const then)(void) = g_then;
+        const int error = errno;
+        library_folder_after_absence("", NULL);
+        then();
+        errno = error;
+    }
+    return rc;
+}
+
+void
+library_folder_after_absence(const char* end, void (*then)(void)) {
+    DSD_SNPRINTF(g_absent, sizeof g_absent, "%s", end);
+    g_then = then;
 }
 
 int
@@ -91,6 +110,7 @@ void
 test_lock_release(dsd_file_lock* lock) {
     if (lock != NULL && lock == g_alone) {
         g_held_ns = dsd_realtime_mono_ns() - g_alone_since;
+        g_holds++;
         g_alone = NULL;
     }
     dsd_file_lock_release(lock);
@@ -101,9 +121,29 @@ library_folder_held_ns(void) {
     return g_held_ns;
 }
 
+int
+library_folder_holds(void) {
+    return g_holds;
+}
+
+void
+library_folder_forget_waits(void) {
+    g_first_deadline = 0U;
+    g_last_deadline = 0U;
+}
+
+int
+library_folder_waited_once(void) {
+    return g_first_deadline != 0U && g_first_deadline == g_last_deadline;
+}
+
 dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
     g_waits += deadline_ns != 0U ? 1 : 0;
+    if (deadline_ns != 0U && ends_in(path, "library.lock")) {
+        g_first_deadline = g_first_deadline != 0U ? g_first_deadline : deadline_ns;
+        g_last_deadline = deadline_ns;
+    }
     if (g_broken_locks != 0) {
         *out = NULL;
         errno = g_broken_locks == 1 ? ENOTSUP : EACCES;

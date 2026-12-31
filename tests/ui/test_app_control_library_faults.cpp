@@ -395,29 +395,36 @@ check_change_memory(Library* library, const char* before, std::size_t count, con
 void
 check_removal_memory(Library* library) {
     const std::string path = import_file("a.csv");
-    std::vector<dsd_app_import_entry> files(1);
+    const std::string from = kMark; /* made while there is memory */
+    const std::string second = import_file("b.csv");
+    std::vector<dsd_app_import_entry> files(2);
     std::vector<dsd_library::FileUser> users;
     dsd_library::Removed removed;
     with_each_failure(
         [&] {
             put_text(path, "one");
             put_text(path + ".rr", kOwnRecord);
+            put_text(second, "one");
+            put_text(second + ".rr", kOwnRecord);
             put_stores(object(naming(u"groupCsvPath", path)).insert(1, std::string(R"("uid":")") + kSystem + "\","), "",
                        "");
             (void)dsd_app_import_read(path.c_str(), &files[0]);
+            (void)dsd_app_import_read(second.c_str(), &files[1]);
             users = library->users_of(files).users;
             CHECK(users.size() == 1);
         },
-        [&] { removed = library->remove_files(files, users); },
+        [&] { removed = library->remove_files(from, files, users); },
         [&](bool failed) {
             const bool done = removed.status == Status::Ok;
             const bool named = stored_value(Store::Systems, kSystem, "groupCsvPath") != "\"\"";
             CHECK(failed || done);
             CHECK(done == !is_there(path) && done == !is_there(path + ".rr"));
+            CHECK(done == !is_there(second) && done == !is_there(second + ".rr"));
             CHECK(!done || !named);
             if (removed.status == Status::Failed && !removed.files.empty()) {
                 /* No memory comes back here, so once the stores were begun with nobody can tell. */
-                CHECK(removed.files.size() == 1 && removed.files[0] == path && removed.users.size() == 1);
+                CHECK(removed.files.size() == 2 && removed.files[0] == path && removed.files[1] == second);
+                CHECK(removed.users.size() == 1);
                 CHECK(removed.let_go || named);
             } else {
                 CHECK(!removed.let_go && (done || named));

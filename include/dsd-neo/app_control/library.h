@@ -143,11 +143,15 @@ struct FileUser {
 
 /** What became of Library::remove_files(). */
 struct Removed {
-    /** Ok: all of them are gone. Busy, FileChanged, InUse, CannotRead, ReadOnly, NotShared: nothing was changed. */
+    /** Ok: all of them are gone. Busy, FileChanged, InUse, OtherLibrary, CannotRead, ReadOnly, NotShared: nothing was
+        changed. */
     Status status = Status::Failed;
-    /** InUse: all who name one of the files, also those who may lose it, to ask again; none when a session uses one
-        (dsd_managed_refusal()). Failed, MaybeSaved: those who name one now, as the stores were read again after it.
-        When they could not be, all who named one before: then load() has to come before anybody is asked again. */
+    /** The library that was asked, for remove_files(). */
+    std::string mark;
+    /** InUse: all who name one of the files, also those who may lose it, to ask again. None when a session uses one
+        (dsd_managed_refusal()), which is asked only once all who name one have agreed. Failed, MaybeSaved: those who
+        name one now, as the stores were read again after it. When they could not be, all who named one before: then
+        load() has to come before anybody is asked again. */
     std::vector<FileUser> users;
     /** FileChanged: the imports that are not as they were picked. InUse: one that a session uses. Failed, MaybeSaved:
         those of which something is still there or that somebody still names; all, when the stores could not be read. To
@@ -213,7 +217,7 @@ class Library {
     Saved add(Store store, const Row& draft, const std::vector<PickedFile>& files = {});
 
     /** Asked whenever a change is worked out, on the records it is worked out on, which are those that are stored when
-     * it goes in: false, and it is a Clash without fields. It only reads. */
+     * it goes in: false, and it is a Clash without fields. It only reads, and must not throw. */
     using Check = std::function<bool(const Library& now)>;
 
     /**
@@ -290,10 +294,17 @@ class Library {
      * file that is not its talkgroup list. Then all files go in one change. Stopped half way, or failed, no record
      * names a file that is gone, and doing it again with what is there then finishes it.
      *
+     * All of this holds against every program that takes the lock. What a hand does to links, folders, records or files
+     * in the moments of a removal is not excluded: a link that is turned, a second hard link of a record, a link to a
+     * folder inside a bundle, two records that name one bundle in two spellings.
+     *
      * Then the records without a file go (remove_left_records(), with a wait of its own); that this fails is not said.
+     * @param from The mark of the library that was asked (Removed::mark), or mark() of a caller who asks nobody. When
+     *             it is another one by now the answer is OtherLibrary, and nothing is changed.
      * @param may_lose What the user agreed to (users_of()). Who is in it and names none of the files does no harm.
      */
-    Removed remove_files(const std::vector<dsd_app_import_entry>& files, const std::vector<FileUser>& may_lose);
+    Removed remove_files(const std::string& from, const std::vector<dsd_app_import_entry>& files,
+                         const std::vector<FileUser>& may_lose);
 
     /**
      * @brief Takes away the records of imports whose file is gone. To be called once after a program has started.

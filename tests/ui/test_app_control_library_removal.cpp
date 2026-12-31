@@ -26,6 +26,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -38,6 +39,7 @@
 #include "library_folder.h"
 #include "stored_json.h"
 #include "stored_record_checks.h"
+#include "test_env.h"
 #include "text_rules.h"
 
 namespace library_checks {
@@ -234,7 +236,7 @@ users_now(Library* library, Few names) {
 /* Removes @p names, which whoever names them now has agreed to. */
 Removed
 remove_agreed(Library* library, const Names& names) {
-    return library->remove_files(entries(names), users_now(library, names));
+    return library->remove_files(kMark, entries(names), users_now(library, names));
 }
 
 Removed
@@ -389,11 +391,23 @@ still_naming() {
     return out;
 }
 
-/* The files that @p removed says are left, to ask again. */
+/* The paths of @p names. */
 Names
-left_by(const Removed& removed) {
+paths_of(const Names& names) {
     Names out;
-    std::transform(removed.files.begin(), removed.files.end(), std::back_inserter(out), leaf);
+    std::transform(names.begin(), names.end(), std::back_inserter(out), here);
+    return out;
+}
+
+/* The files that @p removed says are left, as they are now: to ask again. */
+Entries
+left_by(const Removed& removed) {
+    Entries out;
+    for (const std::string& path : removed.files) {
+        dsd_app_import_entry entry;
+        (void)dsd_app_import_read(path.c_str(), &entry);
+        out.push_back(entry);
+    }
     return out;
 }
 
@@ -414,7 +428,7 @@ remove_until(const std::string& word) {
         }
         return StepFate::Go;
     });
-    CHECK(library.remove_files(files, users).status == Status::Ok);
+    CHECK(library.remove_files(kMark, files, users).status == Status::Ok);
     return 0;
 }
 
@@ -468,7 +482,7 @@ removed_files() {
     CHECK(says(users, {"one chanCsvPath a.csv site", "one groupCsvPath b.csv site", "two groupCsvPath b.csv",
                        "list groupCsvPath b.csv", "list srcCsvPath b.csv"}));
     CHECK(users[0].file == here("a.csv") && users[4].store == Store::ScanLists);
-    const Removed removed = library.remove_files(entries({"a.csv", "b.csv"}), users);
+    const Removed removed = library.remove_files(kMark, entries({"a.csv", "b.csv"}), users);
     CHECK(removed.status == Status::Ok && removed.users.empty() && removed.files.empty() && !removed.let_go);
     CHECK(removed.left.count == 0 && is_gone("a.csv") && is_gone("b.csv") && is_whole("stays.csv") && staged() == 0);
     CHECK(
@@ -502,7 +516,7 @@ removed_files() {
     put_import("a.csv", "one", kTargetsRecord);
     const std::string idle = naming_record("list", "", {{u"targetsCsvPath", "a.csv"}});
     put_stores("", idle, "");
-    CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
     CHECK(is_stored(Store::ScanLists, "list", idle));
 
     /* One that is not there at all any more is let go of, with its site: nobody knows what it was. */
@@ -511,7 +525,7 @@ removed_files() {
     CHECK(remove_agreed(&library, {"a.csv"}).status == Status::Ok);
     CHECK(is_stored(Store::Systems, kSystem, system_naming({{u"groupCsvPath", ""}}, kSiteEnded)));
     /* None at all is nothing to do. */
-    CHECK(library.remove_files({}, {}).status == Status::Ok && library.users_of({}).users.empty());
+    CHECK(library.remove_files(kMark, {}, {}).status == Status::Ok && library.users_of({}).users.empty());
     return 0;
 }
 
@@ -523,7 +537,7 @@ removed_agreed() {
     Library library(kPatientMs);
     const auto refused = [&](const std::vector<FileUser>& agreed, Few expected) {
         const std::string before = everything();
-        const Removed removed = library.remove_files(entries({"a.csv"}), agreed);
+        const Removed removed = library.remove_files(kMark, entries({"a.csv"}), agreed);
         const bool kept = everything() == before && staged() == 0 && !removed.let_go && removed.files.empty();
         return removed.status == Status::InUse && says(removed.users, expected) && kept
                && std::string(dsd_managed_refusal()).empty();
@@ -597,9 +611,24 @@ removed_agreed() {
     indirect[0].through.clear();
     indirect[0].can_let_go = false;
     CHECK(refused(indirect, {"list targetsCsvPath a.csv"}));
-    /* Who agreed and names it no more does no harm. */
+    /* Another library by now, whose records are the same: nobody was asked about those. */
+    put_import("a.csv", "one", kSiteRecord);
+    put_stores(one, "", "");
+    const Removed asked = library.users_of(entries({"a.csv"}));
+    CHECK(asked.mark == kMark && asked.users.size() == 1);
+    put_text(at(std::string("library") + kSeparator + "mark"), kOtherMark);
+    CHECK(library.remove_files(asked.mark, entries({"a.csv"}), asked.users).status == Status::OtherLibrary);
+    CHECK(is_whole("a.csv") && is_stored(Store::Systems, kSystem, one));
+    CHECK(library.users_of(entries({"a.csv"})).mark == kOtherMark);
+    put_text(at(std::string("library") + kSeparator + "mark"), kMark);
+    /* Who agreed and names it no more does no harm. Nor has he let go of it when nothing was begun with. */
     put_stores("", "", "");
-    CHECK(library.remove_files(entries({"a.csv"}), agreed).status == Status::Ok && is_gone("a.csv"));
+    CHECK(dsd_remove_tree(here(".staging").c_str()) == 0);
+    put_text(here(".staging"), "no folder");
+    const Removed failed = library.remove_files(kMark, entries({"a.csv"}), agreed);
+    CHECK(failed.status == Status::Failed && !failed.let_go && failed.users.empty() && is_about(failed, "a.csv"));
+    CHECK(dsd_remove_file(here(".staging").c_str()) == 0);
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), agreed).status == Status::Ok && is_gone("a.csv"));
     return 0;
 }
 
@@ -628,7 +657,7 @@ removed_spellings() {
     for (const std::string& path : spellings) {
         put_import("a.csv", "one", kSiteRecord);
         put_stores(system_naming({{u"groupCsvPath", path}}), "", "");
-        CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::InUse && is_whole("a.csv"));
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::InUse && is_whole("a.csv"));
         CHECK(says(users_now(&library, {"a.csv"}), {"one groupCsvPath a.csv"}));
         CHECK(remove_agreed(&library, {"a.csv"}).status == Status::Ok && is_gone("a.csv"));
         CHECK(stored_value(Store::Systems, kSystem, "groupCsvPath") == "\"\"");
@@ -647,14 +676,14 @@ removed_spellings() {
     put_stores(system_naming({{u"srcCsvPath", "/" + std::string(6000, 'x')}}), "", "");
     const std::vector<FileUser> users = users_now(&library, {"a.csv"});
     CHECK(says(users, {"one srcCsvPath  stays"}));
-    CHECK(library.remove_files(entries({"a.csv"}), users).status == Status::InUse && is_whole("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), users).status == Status::InUse && is_whole("a.csv"));
     /* So is one that is there, or may be, and that nobody can look at. */
     put_text(here("b.csv"), "one");
     put_stores(system_naming({{u"srcCsvPath", "b.csv"}}), "", "");
     CHECK(users_now(&library, {"a.csv"}).empty());
     library_folder_fail_object("b.csv");
     CHECK(says(users_now(&library, {"a.csv"}), {"one srcCsvPath  stays"}));
-    CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::InUse && is_whole("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::InUse && is_whole("a.csv"));
     library_folder_fail_object("");
     if (linked) {
         library_folder_empty(link.c_str());
@@ -673,7 +702,7 @@ removed_lists() {
     const auto stays = [&](Few expected) {
         const std::string before = everything();
         const std::vector<FileUser> users = users_now(&library, {"a.csv"});
-        const Removed removed = library.remove_files(entries({"a.csv"}), users);
+        const Removed removed = library.remove_files(kMark, entries({"a.csv"}), users);
         return says(users, expected) && removed.status == Status::InUse && says(removed.users, expected)
                && everything() == before;
     };
@@ -684,8 +713,8 @@ removed_lists() {
     CHECK(stays({"one chanCsvPath a.csv stays through map.csv"}));
     /* A target list, whose channel map it is that names the file, and an option of a list. */
     put_stores("", list_naming({{u"targetsCsvPath", "targets.csv"}}), "");
-    /* The path of a map in a list is taken as it stands, and no reader does that: with a '$' in it nobody can tell. */
-    const bool plain = std::string(library_folder_marks()).find('$') == std::string::npos;
+    /* The path of a map in a list is resolved already. When it could be expanded again nobody can tell. */
+    const bool plain = std::string(library_folder_marks()).find_first_of("$~") == std::string::npos;
     CHECK(stays(
         {plain ? "list targetsCsvPath a.csv stays through map.csv" : "list targetsCsvPath  stays through map.csv"}));
     put_text(here("targets.csv"), "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
@@ -714,13 +743,27 @@ removed_lists() {
         Removed removed;
         (void)change_while(
             [&]() {
-                removed = library.remove_files(entries({"a.csv"}), {});
+                removed = library.remove_files(kMark, entries({"a.csv"}), {});
                 return Saved();
             },
             [&]() { put_text(here("map.csv"), keyed); });
         CHECK(removed.status == Status::Busy && is_whole("a.csv") && staged() == 0);
         CHECK(stays({"one chanCsvPath a.csv stays through map.csv"}));
     }
+    /* One that comes right after it was found missing. */
+    CHECK(dsd_remove_file(here("map.csv").c_str()) == 0);
+    library_folder_after_absence(
+        "map.csv", []() { put_text(here("map.csv"), "channel,frequency,keys_hex_csv\n1,450000000,a.csv\n"); });
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Busy && is_whole("a.csv"));
+    CHECK(stays({"one chanCsvPath a.csv stays through map.csv"}));
+    /* Of two maps the one that a target list names, whose path would make the other's when it is expanded again. */
+    CHECK(dsd_test_setenv("DSD_TEST_MAP", "m$DSD_TEST_REST.csv", 1) == 0
+          && dsd_test_setenv("DSD_TEST_REST", "ap", 1) == 0);
+    put_text(here("map.csv"), kMap);
+    put_text(here("m$DSD_TEST_REST.csv"), keyed);
+    put_text(here("targets.csv"), std::string(kTargets) + "t,dmr-trunk,456318750,$DSD_TEST_MAP,,,\n");
+    put_stores("", list_naming({{u"targetsCsvPath", "targets.csv"}}), "");
+    CHECK(stays({"list targetsCsvPath  stays through m$DSD_TEST_REST.csv"}));
     return 0;
 }
 
@@ -745,7 +788,7 @@ removed_bundles() {
         /* Somebody names a file in it: by a field, which can let go, and through a list, which cannot. */
         fresh(name);
         put_stores(system_naming({{u"keyCsvPath", here("bundles/b1/keys.csv")}}), "", "");
-        CHECK(library.remove_files(entries({name}), {}).status == Status::InUse && is_whole(name));
+        CHECK(library.remove_files(kMark, entries({name}), {}).status == Status::InUse && is_whole(name));
         CHECK(says(users_now(&library, {name}), {"one keyCsvPath a.csv"}));
         CHECK(remove_agreed(&library, {name}).status == Status::Ok && !is_there(here("bundles/b1")));
         CHECK(stored_value(Store::Systems, kSystem, "keyCsvPath") == "\"\"");
@@ -761,9 +804,11 @@ removed_bundles() {
             put_import("b.csv", kMap, kBundleRecord);
             put_stores(system_naming({{u"keyCsvPath", here("bundles/b1/keys.csv")}}), "", "");
             CHECK(users_now(&library, {name}).empty());
-            const Removed removed =
-                both ? library.remove_files(entries({"b.csv", name}), {}) : library.remove_files(entries({name}), {});
-            CHECK(removed.status == Status::Ok && is_gone(name) && both == is_gone("b.csv"));
+            const Removed removed = both ? library.remove_files(kMark, entries({"b.csv", name}), {})
+                                         : library.remove_files(kMark, entries({name}), {});
+            CHECK(removed.status == Status::Ok && is_gone(name));
+            CHECK(both ? is_gone("b.csv") : is_whole("b.csv"));
+            CHECK(is_stored(Store::Systems, kSystem, system_naming({{u"keyCsvPath", here("bundles/b1/keys.csv")}})));
             CHECK(is_there(here("bundles/b1/keys.csv")) && staged() == 0);
         }
         /* So does it when the second record is the same file, or one that nobody understands. */
@@ -798,26 +843,37 @@ removed_bundles() {
         put_text(here("bundles/b1/r1/deep.csv"), "one");
         put_stores(system_naming({{u"srcCsvPath", path}}), "", "");
         CHECK(says(users_now(&library, {"a.csv"}), {"one srcCsvPath a.csv"}));
-        CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::InUse && is_whole("a.csv"));
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::InUse && is_whole("a.csv"));
         CHECK(remove_agreed(&library, {"a.csv"}).status == Status::Ok && !is_there(here("bundles/b1")));
         CHECK(stored_value(Store::Systems, kSystem, "srcCsvPath") == "\"\"");
     }
     library_folder_empty(link.c_str());
-    /* Two folders whose names differ in case are two, where they can be. */
+    /* Two ids that differ in case can be one bundle, also when the folder of one is not found. */
     fresh("a.csv");
-    if (dsd_mkdir(here("bundles/B1").c_str(), 0700) == 0) {
-        put_import("b.csv", kMap, "kind = chan\nsid = 0\nbundle = B1\n");
-        CHECK(remove_agreed(&library, {"a.csv"}).status == Status::Ok && !is_there(here("bundles/b1")));
-        CHECK(is_there(here("bundles/B1")) && library.remove_files(entries({"b.csv"}), {}).status == Status::Ok);
-        CHECK(!is_there(here("bundles/B1")));
-    }
+    put_import("b.csv", kMap, "kind = chan\nsid = 0\nbundle = B1\n");
+    CHECK(remove_agreed(&library, {"a.csv"}).status == Status::Ok && is_gone("a.csv") && is_whole("b.csv"));
+    CHECK(is_there(here("bundles/b1/keys.csv")));
+    CHECK(library.remove_files(kMark, entries({"b.csv"}), {}).status == Status::Ok && is_gone("b.csv"));
+    /* An import that is gone with its record has no bundle, though its folder is there. */
+    put_bundle();
+    const std::string names_key = system_naming({{u"keyCsvPath", here("bundles/b1/keys.csv")}});
+    put_stores(names_key, "", "");
+    CHECK(is_gone("bundles/b1/a.csv") && users_now(&library, {"bundles/b1/a.csv"}).empty());
+    CHECK(library.remove_files(kMark, entries({"bundles/b1/a.csv"}), {}).status == Status::Ok);
+    CHECK(is_there(here("bundles/b1/keys.csv")) && is_stored(Store::Systems, kSystem, names_key));
+    /* Two whose bundle is not there are not in each other's way. */
+    CHECK(dsd_remove_tree(here("bundles/b1").c_str()) == 0);
+    put_import("a.csv", kMap, kBundleRecord);
+    put_import("b.csv", kMap, kBundleRecord);
+    CHECK(library.remove_files(kMark, entries({"a.csv", "b.csv"}), {}).status == Status::Ok);
+    CHECK(is_gone("a.csv") && is_gone("b.csv"));
     /* Another folder there since it was picked. */
     fresh("a.csv");
     const Entries picked = entries({"a.csv"});
     const std::vector<FileUser> users = users_now(&library, {"a.csv"});
     CHECK(dsd_move_to_free(here("bundles/b1").c_str(), here("bundles/away").c_str(), DSD_PATH_TYPE_DIR) == 0);
     put_bundle();
-    const Removed removed = library.remove_files(picked, users);
+    const Removed removed = library.remove_files(kMark, picked, users);
     CHECK(removed.status == Status::FileChanged && is_about(removed, "a.csv") && removed.users.empty());
     CHECK(is_whole("a.csv") && is_there(here("bundles/b1/keys.csv")));
     return 0;
@@ -834,13 +890,13 @@ removed_unreadable() {
     put_stores(system_naming({{u"groupCsvPath", "a.csv"}}), "", "");
     const std::vector<FileUser> users = users_now(&library, {"a.csv"});
     CHECK(says(users, {"one groupCsvPath a.csv stays"}));
-    CHECK(library.remove_files(entries({"a.csv"}), users).status == Status::InUse && is_whole("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), users).status == Status::InUse && is_whole("a.csv"));
     put_stores("", "", "");
-    CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
     /* In a bundle it takes that along. */
     put_bundle();
     put_import("bundles/b1/a.csv", "one", "no record");
-    CHECK(library.remove_files(entries({"bundles/b1/a.csv"}), {}).status == Status::Ok);
+    CHECK(library.remove_files(kMark, entries({"bundles/b1/a.csv"}), {}).status == Status::Ok);
     CHECK(!is_there(here("bundles/b1")));
     return 0;
 }
@@ -871,7 +927,7 @@ removed_changed() {
             const std::string stores = text_at(store_file(Store::Systems));
             Removed removed;
             const auto remove = [&]() {
-                removed = library.remove_files(picked, users);
+                removed = library.remove_files(kMark, picked, users);
                 return Saved();
             };
             if (late) {
@@ -888,7 +944,7 @@ removed_changed() {
     /* A file without a record is the user's own, and nothing else than an import is removed. */
     fresh();
     CHECK(dsd_remove_file((here("a.csv") + ".rr").c_str()) == 0);
-    Removed removed = library.remove_files(entries({"a.csv"}), users);
+    Removed removed = library.remove_files(kMark, entries({"a.csv"}), users);
     CHECK(removed.status == Status::Failed && is_there(here("a.csv")) && !removed.let_go);
     CHECK(library.users_of(entries({"a.csv"})).status == Status::Failed);
     static std::string said_in_log; /* the tap keeps it */
@@ -899,13 +955,13 @@ removed_changed() {
          {store_file(Store::Systems), at("library.lock"), at("imports"), std::string(), elsewhere("nowhere.csv")}) {
         dsd_app_import_entry entry;
         (void)dsd_app_import_read(other.c_str(), &entry);
-        CHECK(library.remove_files(Entries(1, entry), users).status == Status::Failed);
+        CHECK(library.remove_files(kMark, Entries(1, entry), users).status == Status::Failed);
     }
     dsd_neo_log_set_tap([](dsd_neo_log_level_t, const char*, void*) {}, nullptr);
     CHECK(!said_in_log.empty() && said_in_log.find("nowhere") == std::string::npos);
     CHECK(is_there(store_file(Store::Systems)) && is_whole("b.csv"));
     /* The same one twice, which a change cannot take. */
-    removed = library.remove_files(entries({"b.csv", "b.csv"}), users_now(&library, {"b.csv"}));
+    removed = library.remove_files(kMark, entries({"b.csv", "b.csv"}), users_now(&library, {"b.csv"}));
     CHECK(removed.status == Status::Failed && is_whole("b.csv") && !removed.let_go);
     CHECK(says(removed.users, {"one srcCsvPath b.csv", "one srcCsvPath b.csv"})
           || says(removed.users, {"one srcCsvPath b.csv"}));
@@ -938,11 +994,22 @@ removed_in_use() {
         used("in use by the terminal program");
         dsd_managed_session_end();
     }
+    /* Who names a file is said before a session is asked. */
+    Fields profile_of = fields(profile("p", "p25"));
+    profile_of[u"mappingCsvPath"] = dsd_library::text_json(path_text(here("b.csv")));
+    const std::string profiles = text_at(store_file(Store::Profiles));
+    put_text(store_file(Store::Profiles), "[" + object(profile_of) + "]");
+    (void)peer.ask("use", Store::Systems, expanding(here("b.csv")), "");
+    const Removed both = remove_agreed(&library, {"b.csv"});
+    CHECK(both.status == Status::InUse && both.files.empty());
+    CHECK(says(both.users, {"one groupCsvPath b.csv", "p mappingCsvPath b.csv stays"}));
+    (void)peer.ask("end-session", Store::Systems, "", "");
+    put_text(store_file(Store::Profiles), profiles);
     /* The thread that decodes changes nothing here, whoever uses what. */
     dsd_managed_session_begin();
     CHECK(dsd_managed_session_narrow() == 0);
     dsd_managed_session_running(1);
-    CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::Failed && is_whole("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Failed && is_whole("a.csv"));
     CHECK(library.users_of(entries({"a.csv"})).status == Status::Failed);
     CHECK(library.remove_left_records() == Status::Failed);
     dsd_managed_session_running(0);
@@ -966,7 +1033,8 @@ removed_damaged() {
         put_stores("", "", "");
         for (const char* const text : {"[1]", "{", ""}) {
             put_text(store_file(store), text);
-            CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::CannotRead && is_whole("a.csv"));
+            CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::CannotRead
+                  && is_whole("a.csv"));
             CHECK(library.users_of(entries({"a.csv"})).status == Status::CannotRead);
             CHECK(text_at(store_file(store)) == text && staged() == 0);
         }
@@ -974,7 +1042,7 @@ removed_damaged() {
     /* The settings name none. */
     put_stores("", "", "");
     put_text(store_file(Store::Settings), "{");
-    CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
     CHECK(text_at(store_file(Store::Settings)) == "{");
     return 0;
 }
@@ -988,7 +1056,7 @@ removed_modes() {
     put_text(here("gone.csv") + ".rr", kSiteRecord);
     Library library(kPatientMs);
     const Entries unread(1);
-    CHECK(library.remove_files(unread, {}).status == Status::NotShared);
+    CHECK(library.remove_files(kMark, unread, {}).status == Status::NotShared);
     CHECK(library.users_of(unread).status == Status::NotShared);
     CHECK(library.remove_left_records() == Status::NotShared);
     library_folder_break_locks(1);
@@ -996,7 +1064,7 @@ removed_modes() {
     CHECK(dsd_managed_current_mode() == DSD_MANAGED_NO_LOCKS);
     const std::vector<FileUser> users = users_now(&library, {"a.csv"});
     CHECK(says(users, {"one groupCsvPath a.csv"}));
-    CHECK(library.remove_files(entries({"a.csv"}), users).status == Status::ReadOnly);
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), users).status == Status::ReadOnly);
     CHECK(library.remove_left_records() == Status::ReadOnly);
     CHECK(is_whole("a.csv") && is_there(here("gone.csv") + ".rr") && !is_there(here(".staging")));
     CHECK(stored_value(Store::Systems, kSystem, "groupCsvPath") != "\"\"");
@@ -1019,8 +1087,8 @@ removed_left() {
     put_import("a.csv", "one", kSiteRecord);
     Entries picked = entries({"a.csv"});
     put_text(here("a.csv"), "two");
-    CHECK(library.remove_files(picked, {}).status == Status::FileChanged && is_there(here("gone.csv") + ".rr"));
-    CHECK(library.remove_files(entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
+    CHECK(library.remove_files(kMark, picked, {}).status == Status::FileChanged && is_there(here("gone.csv") + ".rr"));
+    CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Ok && is_gone("a.csv"));
     CHECK(is_gone("gone.csv") && is_gone("other.csv") && staged() == 0);
     put_left("gone.csv");
     put_import("b.csv", "one", kSiteRecord);
@@ -1068,12 +1136,13 @@ removed_left_bundles() {
         put_text(here("gone.csv") + ".rr", kSiteRecord);
         CHECK(library.remove_left_records() == Status::Ok && is_gone("gone.csv") && staged() == 0);
         CHECK(is_there(here(name) + ".rr") && is_there(here("bundles/b1/keys.csv")));
-        CHECK(library.remove_files(entries({name}), {}).status == Status::Ok && is_gone(name));
+        CHECK(library.remove_files(kMark, entries({name}), {}).status == Status::Ok && is_gone(name));
         CHECK(!is_there(here("bundles/b1")));
     }
     /* Without the folder it is a record like the others. */
     put_text(here("a.csv") + ".rr", kBundleRecord);
-    CHECK(library.remove_left_records() == Status::Ok && is_gone("a.csv"));
+    put_text(here("b.csv") + ".rr", kBundleRecord);
+    CHECK(library.remove_left_records() == Status::Ok && is_gone("a.csv") && is_gone("b.csv"));
     /* The folder that comes meanwhile keeps it. */
     put_text(here("a.csv") + ".rr", kBundleRecord);
     put_text(here("gone.csv") + ".rr", kSiteRecord);
@@ -1131,7 +1200,7 @@ removed_races() {
         Removed removed;
         (void)change_while(
             [&]() {
-                removed = library.remove_files(picked, agreed);
+                removed = library.remove_files(kMark, picked, agreed);
                 return Saved();
             },
             meanwhile);
@@ -1142,11 +1211,11 @@ removed_races() {
     const auto save_it = [&]() { CHECK(peer.ask("name-file", Store::Systems, kSystem, name_it) == Status::Ok); };
     Removed removed = remove_while(picked, {}, save_it);
     CHECK(removed.status == Status::InUse && says(removed.users, {"one groupCsvPath a.csv"}) && is_whole("a.csv"));
-    CHECK(library.remove_files(picked, removed.users).status == Status::Ok && is_gone("a.csv"));
+    CHECK(library.remove_files(kMark, picked, removed.users).status == Status::Ok && is_gone("a.csv"));
     CHECK(stored_value(Store::Systems, kSystem, "groupCsvPath") == "\"\"");
     /* The removal first: the save finds another file, or none. */
     picked = fresh();
-    CHECK(library.remove_files(picked, {}).status == Status::Ok);
+    CHECK(library.remove_files(kMark, picked, {}).status == Status::Ok);
     CHECK(peer.ask("name-file", Store::Systems, kSystem, name_it) == Status::FileChanged);
     CHECK(stored_value(Store::Systems, kSystem, "groupCsvPath").empty());
     /* A start that takes it. */
@@ -1154,17 +1223,16 @@ removed_races() {
     removed = remove_while(picked, {}, [&]() { (void)peer.ask("use", Store::Systems, expanding(here("a.csv")), ""); });
     CHECK(removed.status == Status::InUse && is_about(removed, "a.csv") && is_whole("a.csv"));
     (void)peer.ask("end-session", Store::Systems, "", "");
-    CHECK(library.remove_files(picked, {}).status == Status::Ok && is_gone("a.csv"));
-    (void)peer.ask("use", Store::Systems, expanding(here("a.csv")), ""); /* it finds nothing to open */
-    (void)peer.ask("end-session", Store::Systems, "", "");
+    CHECK(library.remove_files(kMark, picked, {}).status == Status::Ok && is_gone("a.csv"));
+    CHECK(peer.ask("open", Store::Systems, expanding(here("a.csv")), "") == Status::FileChanged);
     /* An import over it. */
     picked = fresh();
     removed = remove_while(picked, {}, [&]() { CHECK(peer.ask("import", Store::Systems, "a.csv", "") == Status::Ok); });
     CHECK(removed.status == Status::FileChanged && text_at(here("a.csv")) == "imported" && is_whole("a.csv"));
     picked = fresh();
-    CHECK(library.remove_files(picked, {}).status == Status::Ok && is_gone("a.csv"));
+    CHECK(library.remove_files(kMark, picked, {}).status == Status::Ok && is_gone("a.csv"));
     CHECK(peer.ask("import", Store::Systems, "a.csv", "") == Status::Ok && is_whole("a.csv"));
-    CHECK(library.remove_files(picked, {}).status == Status::FileChanged && is_whole("a.csv"));
+    CHECK(library.remove_files(kMark, picked, {}).status == Status::FileChanged && is_whole("a.csv"));
     /* A removal of the same file. */
     picked = fresh();
     removed =
@@ -1174,7 +1242,7 @@ removed_races() {
     picked = fresh();
     peer.hold_lock();
     Library hasty(0);
-    CHECK(hasty.remove_files(picked, {}).status == Status::Busy && is_whole("a.csv"));
+    CHECK(hasty.remove_files(kMark, picked, {}).status == Status::Busy && is_whole("a.csv"));
     CHECK(hasty.remove_left_records() == Status::Busy);
     peer.let_go();
     return 0;
@@ -1218,7 +1286,7 @@ removed_failures() {
             {
                 const AllSteps steps(
                     [number, fate](int at, bool /*changes*/) { return at == number ? fate : StepFate::Go; });
-                removed = library.remove_files(files, users);
+                removed = library.remove_files(kMark, files, users);
                 count = AllSteps::count();
             }
             check_nothing_dangles();
@@ -1232,11 +1300,11 @@ removed_failures() {
             } else {
                 /* All files came back, and the answer has who still names them; with that alone it is finished. */
                 CHECK(removed.status == Status::Failed && are_as_put());
-                CHECK(said(removed.users) == naming && left_by(removed) == going());
+                CHECK(said(removed.users) == naming && removed.files == paths_of(going()));
                 CHECK(removed.let_go == (naming.size() < users.size()));
                 refused += 1;
                 let_go += removed.let_go ? 1 : 0;
-                CHECK(library.remove_files(entries(left_by(removed)), removed.users).status == Status::Ok);
+                CHECK(library.remove_files(kMark, left_by(removed), removed.users).status == Status::Ok);
             }
             check_all_gone();
             (void)dsd_remove_tree(here(".staging").c_str()); /* the step that failed can be that */
@@ -1250,14 +1318,37 @@ removed_failures() {
     const std::vector<FileUser> users = users_now(&library, going());
     g_moves = 0;
     dsd_app_import_change_steps_for_test(no_way_back);
-    const Removed removed = library.remove_files(entries(going()), users);
+    const Removed removed = library.remove_files(kMark, entries(going()), users);
     dsd_app_import_change_steps_for_test(nullptr);
     CHECK(removed.status == Status::Failed && removed.let_go && removed.users.empty());
     CHECK(removed.files.size() == 3 && !is_there(here("map.csv")) && is_whole("group.csv") && is_whole("targets.csv"));
     CHECK(removed.left.count == 1 && leaf(removed.left.path) == "map.csv" && is_there(removed.left.kept));
     check_nothing_dangles();
-    CHECK(remove_agreed(&library, going()).status == Status::Ok);
+    CHECK(library.remove_files(kMark, left_by(removed), removed.users).status == Status::Ok);
     check_all_gone();
+    /* One inside a bundle is told by its whole path. All waits of a removal that fails end together. */
+    put_bundle();
+    put_import("bundles/b1/a.csv", kMap, kBundleRecord);
+    put_stores(system_naming({{u"chanCsvPath", "bundles/b1/a.csv"}}), "", "");
+    g_moves = 1;
+    dsd_app_import_change_steps_for_test(no_way_back);
+    const Removed inside = remove_agreed(&library, {"bundles/b1/a.csv"});
+    dsd_app_import_change_steps_for_test(nullptr);
+    CHECK(inside.status == Status::Failed && inside.let_go && is_about(inside, "bundles/b1/a.csv"));
+    CHECK(library.remove_files(kMark, left_by(inside), inside.users).status == Status::Ok);
+    CHECK(!is_there(here("bundles/b1")));
+    put_import("a.csv", "one", kSiteRecord);
+    put_stores(system_naming({{u"groupCsvPath", "a.csv"}}), "", "");
+    const std::vector<FileUser> namers = users_now(&library, {"a.csv"});
+    library_folder_forget_waits();
+    {
+        const Steps steps([](FileStep step, int /*number*/) {
+            errno = EIO;
+            return step == FileStep::Replace ? StepFate::Fail : StepFate::Go;
+        });
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), namers).status == Status::Failed);
+    }
+    CHECK(library_folder_waited_once() != 0 && is_whole("a.csv"));
     return 0;
 }
 
@@ -1284,14 +1375,14 @@ removed_uncertain() {
                 const bool fails = step == FileStep::Read && (readable ? reads == 1 : reads > 0);
                 return fails ? StepFate::Fail : StepFate::Go;
             });
-            removed = library.remove_files(files, users);
+            removed = library.remove_files(kMark, files, users);
         }
-        CHECK(removed.status == Status::MaybeSaved && removed.let_go && left_by(removed) == going());
+        CHECK(removed.status == Status::MaybeSaved && removed.let_go && removed.files == paths_of(going()));
         /* The systems were put in place. Who cannot be read again is still said to name them. */
         CHECK(still_naming().size() == 2 && are_as_put());
         CHECK(said(removed.users) == (readable ? still_naming() : said(users)));
         CHECK(library.load() == Status::Ok);
-        CHECK(library.remove_files(entries(left_by(removed)), removed.users).status == Status::Ok);
+        CHECK(library.remove_files(kMark, left_by(removed), removed.users).status == Status::Ok);
         check_all_gone();
     }
     /* Of one that is not there at all it is enough that somebody still names it. */
@@ -1308,7 +1399,7 @@ removed_uncertain() {
     }
     CHECK(removed.status == Status::Failed && removed.let_go && says(removed.users, {"list groupCsvPath a.csv"}));
     CHECK(is_about(removed, "a.csv"));
-    CHECK(library.remove_files(entries(left_by(removed)), removed.users).status == Status::Ok);
+    CHECK(library.remove_files(kMark, left_by(removed), removed.users).status == Status::Ok);
     CHECK(stored_value(Store::ScanLists, "list", "groupCsvPath") == "\"\"");
     return 0;
 }
@@ -1343,6 +1434,7 @@ removed_times() {
     const std::vector<FileUser> users = library.users_of(picked).users;
     CHECK(users.size() == static_cast<std::size_t>(systems + files));
     const std::uint64_t start = dsd_realtime_mono_ns();
+    const int holds = library_folder_holds();
     std::uint64_t locked = 0;
     std::uint64_t moved = 0;
     {
@@ -1351,9 +1443,10 @@ removed_times() {
             moved = step == FileStep::Remove ? dsd_realtime_mono_ns() : moved;
             return StepFate::Go;
         });
-        CHECK(library.remove_files(picked, users).status == Status::Ok);
+        CHECK(library.remove_files(kMark, picked, users).status == Status::Ok);
     }
     const std::uint64_t end = dsd_realtime_mono_ns();
+    CHECK(library_folder_holds() == holds + 1 && locked != 0 && moved != 0);
     const double held = static_cast<double>(library_folder_held_ns()) / 1e6; /* nothing is left: it was taken once */
     const auto ms = [](std::uint64_t from, std::uint64_t to) { return static_cast<double>(to - from) / 1e6; };
     DSD_FPRINTF(
@@ -1403,11 +1496,21 @@ removal_part(const std::string& name, const std::string& word) {
     return name == "remove-until" ? remove_until(word) : name == "remove-again" ? remove_again(word) : -1;
 }
 
-/* "remove-files" removes an import, which whoever names it has agreed to; "import" puts one there. */
+/* "open" is a session that opens a file, FileChanged when it is not there; "remove-files" removes an import, which
+   whoever names it has agreed to; "import" puts one there. */
 bool
 obey_removal(Library* library, const std::vector<std::string>& order, Status* answer) {
     if (order[0] == "remove-files") {
         *answer = remove_agreed(library, Names(1, order[2])).status;
+    } else if (order[0] == "open") {
+        dsd_managed_session_begin();
+        CHECK(dsd_managed_use(order[2].c_str()) == 1);
+        std::FILE* const fp = dsd_path_fopen_user_read_file(order[2].c_str(), nullptr, 0);
+        *answer = fp != nullptr ? Status::Ok : Status::FileChanged;
+        if (fp != nullptr) {
+            (void)std::fclose(fp);
+        }
+        dsd_managed_session_end();
     } else if (order[0] == "import") {
         const dsd_app_import_entry there = entries(Names(1, order[2]))[0];
         dsd_app_import_change* const change = dsd_app_import_change_new();
