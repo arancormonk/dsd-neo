@@ -623,6 +623,27 @@ assemble(const Parts& parts) {
     return assemble(parts.manifest, parts.files);
 }
 
+/**
+ * @p archive as a system whose data root is @p root wrote it before exports wrote one neutral root: @p root is its
+ * source root, and every path below the old source root lies below @p rowsRoot (@p root when empty) instead.
+ */
+QByteArray
+from_root(const QByteArray& archive, const QString& root, const QString& rowsRoot = QString()) {
+    Parts parts = split(archive);
+    const QString prefix = parts.manifest.value("sourceRoots").toArray().at(0).toString() + '/';
+    const QString rows = (rowsRoot.isEmpty() ? root : rowsRoot) + '/';
+    QJsonObject stores = parts.manifest.value("stores").toObject();
+    for (const QString& store : stores.keys()) {
+        const auto moved = [&](const dsd_qt::backup::TypedPathValue& v) {
+            return v.value.startsWith(prefix) ? rows + v.value.mid(prefix.size()) : v.value;
+        };
+        stores.insert(store, dsd_qt::backup::map_typed_path_values(store, stores.value(store).toArray(), moved));
+    }
+    parts.manifest.insert("stores", stores);
+    parts.manifest.insert("sourceRoots", QJsonArray{root});
+    return assemble(parts);
+}
+
 void
 add_file(Parts& parts, const QString& path, const QByteArray& bytes = QByteArray()) {
     QJsonArray files = parts.manifest.value("files").toArray();
@@ -959,6 +980,101 @@ test_foreign_root() {
     expect("all thirteen non-recording fields are exercised", fields == 13);
     const QString text = all_stores_json(parsed.stores);
     expect("no store names the source root", !text.contains(snapshot.root) && !text.contains(snapshot.canonicalRoot));
+}
+
+/* A backup made on one system restores on every other: the data root it names is judged and stripped as the text it is,
+ * whatever system reads it. A Windows root counts whatever the case of its letters, as Windows itself takes it. */
+void
+test_source_roots_of_other_systems(const QByteArray& archive) {
+    const QString target = QStringLiteral("/restore/elsewhere/files");
+    const auto want = dsd_qt::backup::backup_parse_archive(archive, target);
+    expect("source roots: the archive itself parses", want.error == BackupError::None && !want.files.isEmpty());
+
+    const QString windows = QStringLiteral("C:/Users/a/AppData/Roaming/dsd-neo/DSD-neo");
+    const QString share = QStringLiteral("//server/profiles/a/AppData/Roaming/dsd-neo/DSD-neo");
+    const QString home = QStringLiteral("/home/a/.local/share/dsd-neo/DSD-neo");
+    const QList<QPair<QString, QString>> accepted{
+        {windows, windows},
+        {windows, "c:/users/A/appdata/roaming/dsd-neo/dsd-neo"},
+        {"d:/x", "D:/x"},
+        {share, share},
+        {share, "//SERVER/Profiles/A/AppData/Roaming/dsd-neo/DSD-neo"},
+        {home, home},
+        {"/data/user/0/app/files", "/data/user/0/app/files"},
+    };
+    for (const auto& roots : accepted) {
+        const auto parsed = dsd_qt::backup::backup_parse_archive(from_root(archive, roots.first, roots.second), target);
+        expect(QStringLiteral("source root %1 with rows below %2: accepted").arg(roots.first, roots.second),
+               parsed.error == BackupError::None && parsed.files.size() == want.files.size());
+        expect(QStringLiteral("source root %1 with rows below %2: rebased").arg(roots.first, roots.second),
+               !want.stores.isEmpty() && parsed.stores == want.stores);
+    }
+
+    // A root that is a link was written with its real path. Letters as they are written count first, for a folder on
+    // Windows can tell them apart: here the second root lies below the first in other letters.
+    Parts linked = split(from_root(archive, "C:/d/App"));
+    linked.manifest.insert("sourceRoots", QJsonArray{"C:/d/App", "C:/d/app/imports"});
+    const auto both = dsd_qt::backup::backup_parse_archive(assemble(linked), target);
+    expect("source roots: the root as it is written goes before one in other letters",
+           both.error == BackupError::None && both.stores == want.stores);
+
+    // The case of a name tells two folders apart everywhere else, and a folder's name is never cut short.
+    const char* outside = "typed:";
+    refuse("a Linux root in other letters is another folder", from_root(archive, home, home.toUpper()),
+           BackupError::Damaged, outside);
+    refuse("a folder that starts like the Windows root", from_root(archive, windows, windows + "-old"),
+           BackupError::Damaged, outside);
+    refuse("another drive", from_root(archive, windows, "D" + windows.mid(1)), BackupError::Damaged, outside);
+
+    for (const char* root :
+         {"",       "x",         "C:",        "C:/",         "C:x",         "C:x/y",       "C:/x/",         "C://x",
+          "C:/./x", "C:/x/../y", "C:/../x",   "C:/x/..",     "C:\\x",       "C:/x\\y",     "C:/x\ny",       "CC:/x",
+          "1:/x",   "x/C:/y",    "/",         "//",          "/x/",         "/x//y",       "/x/./y",        "/x/../y",
+          "/..",    "//server",  "//server/", "///server/x", "//server//x", "//server/x/", "//server/../x", "/x\ty"}) {
+        refuse(qPrintable(QStringLiteral("source root \"%1\"").arg(QLatin1String(root))),
+               from_root(archive, QLatin1String(root)), BackupError::Damaged, "manifest: malformed source roots");
+    }
+}
+
+/** Whether a version from before the neutral root takes @p root: its validSourceRoot() condition, kept as it was. */
+bool
+older_reader_takes(const QString& root) {
+    return QDir::isAbsolutePath(root) && QDir::cleanPath(root) == root && !root.endsWith(QLatin1Char('/'))
+           && !dsd_qt::backup::detail::unsafe_text(root);
+}
+
+/* The export names no folder of this computer: its paths lie below one neutral root, which every older version takes
+ * on every system (a Windows root is one such a version refuses elsewhere). */
+void
+test_export_writes_a_neutral_root() {
+    auto snapshot = dsd_qt::backup::backup_take_snapshot();
+    const QString dataRoot = snapshot.root;
+    for (const QString& root : {dataRoot, QStringLiteral("/data/alias")}) {
+        snapshot.root = root; // the second as a data root reached through a link: its real path is another
+        const auto built = build(snapshot);
+        expect("neutral root: the export passes its own check", built.error == BackupError::None);
+        const Parts parts = split(built.archive);
+        const QJsonArray roots = parts.manifest.value("sourceRoots").toArray();
+        expect("neutral root: it is the only source root", roots == QJsonArray{"/dsd-neo"});
+        expect("neutral root: an older version takes it",
+               !roots.isEmpty() && older_reader_takes(roots.at(0).toString()));
+        for (const QString& folder : {root, dataRoot, snapshot.canonicalRoot}) {
+            expect("neutral root: the backup names no folder of this computer",
+                   !built.archive.contains(folder.toUtf8()));
+        }
+        int values = 0, below = 0;
+        const QJsonObject stores = parts.manifest.value("stores").toObject();
+        for (const QString& store : stores.keys()) {
+            for (const auto& value : dsd_qt::backup::typed_path_values(store, stores.value(store).toArray())) {
+                values++;
+                below += value.value.startsWith("/dsd-neo/imports/") ? 1 : 0;
+            }
+        }
+        expect("neutral root: every path lies below it", values > 10 && below == values);
+    }
+#ifndef _WIN32
+    expect("an older version refuses a Windows root here", !older_reader_takes("C:/Users/a/AppData/Roaming/dsd-neo"));
+#endif
 }
 
 struct SanitizeSetup {
@@ -2526,12 +2642,18 @@ main(int argc, char** argv) {
         expect("base archive builds", base.error == BackupError::None);
         expect("base archive parses",
                dsd_qt::backup::backup_parse_archive(base.archive, dataDir).error == BackupError::None);
+        test_export_writes_a_neutral_root();
+        test_source_roots_of_other_systems(base.archive);
         test_strip_compiled(base.archive);
-        refuse_archive_layout(base.archive);
-        refuse_file_table(base.archive);
-        refuse_store_shapes(base.archive);
-        refuse_prefs_and_avoids(base.archive);
-        refuse_typed_paths(base.archive, fixture);
+        // The cases below forge rows that name files of this data root, which is what an older export wrote.
+        const QByteArray local = from_root(base.archive, dataDir);
+        expect("an older version's archive parses",
+               dsd_qt::backup::backup_parse_archive(local, dataDir).error == BackupError::None);
+        refuse_archive_layout(local);
+        refuse_file_table(local);
+        refuse_store_shapes(local);
+        refuse_prefs_and_avoids(local);
+        refuse_typed_paths(local, fixture);
         test_decode_flag_standard(host);
         test_decode_flag_counts(base.archive);
         test_export_repairs();

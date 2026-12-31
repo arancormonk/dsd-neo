@@ -8,9 +8,10 @@
  * dry run; promote, commit, discard and the staging sweep; a clean apply; the files an apply must keep (recordings,
  * unknown files, external, symlinked and non-owned references) and the free names incoming files take instead, except
  * for a bundle a channel map beside it names, which never moves; two restores in a row, the second owning exactly what
- * the first wrote; the containment check; a crash at every step of the apply and of its rollback; I/O failures that
- * roll back to a byte-identical state; Stuck; Failed before any change; Deferred; and the result file. Registered only
- * when the Qt frontend is enabled (DSD_ENABLE_QT_UI). */
+ * the first wrote; a backup made on another system (Windows, Linux, Android) restored here; the containment check; a
+ * crash at every step of the apply and of its rollback; I/O failures that roll back to a byte-identical state; Stuck;
+ * Failed before any change; Deferred; and the result file. Registered only when the Qt frontend is enabled
+ * (DSD_ENABLE_QT_UI). */
 
 #include <QByteArray>
 #include <QChar>
@@ -2431,6 +2432,84 @@ test_restore_dmr_channels() {
                && restored.get(0).value("chanCsvPath").toString().isEmpty());
 }
 
+/** @p archive as a system whose data root is @p root wrote it before exports wrote one neutral root. */
+QByteArray
+from_root(const QByteArray& archive, const QString& root) {
+    return with_file_bytes(archive, QString(), QByteArray(), [&root](QJsonObject& manifest) {
+        const QString prefix = manifest.value("sourceRoots").toArray().at(0).toString() + '/';
+        QJsonObject stores = manifest.value("stores").toObject();
+        for (const QString& store : stores.keys()) {
+            const auto moved = [&](const dsd_qt::backup::TypedPathValue& v) {
+                return v.value.startsWith(prefix) ? root + '/' + v.value.mid(prefix.size()) : v.value;
+            };
+            stores.insert(store, dsd_qt::backup::map_typed_path_values(store, stores.value(store).toArray(), moved));
+        }
+        manifest.insert("stores", stores);
+        manifest.insert("sourceRoots", QJsonArray{root});
+    });
+}
+
+/** The models load the backup @p b from this data root: systems, scan lists, profiles with their keys, the library. */
+void
+check_restored_here(TestHost& host, const Backup& b) {
+    dsd_qt::ImportedFilesModel library(&host);
+    expect("other system: the library has every row", library.rowCount() == 7 && library.takePrunedPaths().isEmpty());
+    expect("other system: an imported file is here", library.rowForPath(b.groups) >= 0);
+    int accepted = 0, skipped = 0;
+    const int chan = library.rowForPath(b.chan), targets = library.rowForPath(b.targets);
+    expect("other system: the bundles are here", chan >= 0 && library.get(chan).value("bundleRoot") == b.chanRoot
+                                                     && targets >= 0
+                                                     && library.get(targets).value("bundleRoot") == b.targetsRoot);
+    expect("other system: a bundle finds its companions",
+           dsd_qt::ImportedFilesModel::validate(b.targets, "trunkTargets", &accepted, &skipped) && accepted == 1);
+    dsd_qt::SavedSystemsModel systems;
+    expect("other system: the systems name their files here",
+           systems.rowCount() == 2 && systems.get(0).value("chanCsvPath") == b.chan
+               && systems.get(0).value("groupCsvPath") == b.groups && systems.get(0).value("keyCsvPath") == b.keys);
+    dsd_qt::ScanListsModel scans;
+    expect("other system: the scan lists name their files here",
+           scans.rowCount() == 2 && scans.get(0).value("srcCsvPath") == b.src
+               && scans.get(1).value("targetsCsvPath") == b.targets && scans.get(1).value("groupCsvPath") == b.extra);
+    dsd_qt::DecryptionProfilesModel profiles;
+    const QJsonArray rows = dsd_qt::json_store_load_array("decryption_profiles.json");
+    const auto names = [&rows](const char* field, const QString& path) {
+        return std::any_of(rows.cbegin(), rows.cend(), [&](const QJsonValue& row) {
+            return row.toObject().value(QLatin1String(field)).toString() == path;
+        });
+    };
+    expect("other system: the profiles name their key files here",
+           profiles.rowCount() == 3 && names("legacyCsvPath", b.keys) && names("mappingCsvPath", b.mapping));
+}
+
+/**
+ * A backup is restored on another system than the one that made it: from Windows (a drive, and a profile kept on a
+ * share), from Linux and from Android, each leaves the same configuration here as a backup made here.
+ */
+void
+test_restore_from_other_systems(TestHost& host, const Backup& b) {
+    stage_over(b.parsed, b.archive, Tree());
+    expect("a backup made here: applied", apply().outcome == ApplyOutcome::Applied);
+    const Tree want = capture();
+    expect("a backup made here restores files", want.files.size() > b.parsed.files.size());
+    for (const char* from :
+         {"C:/Users/a/AppData/Roaming/dsd-neo/DSD-neo", "//server/profiles/a/AppData/Roaming/dsd-neo/DSD-neo",
+          "/home/a/.local/share/dsd-neo/DSD-neo", "/data/user/0/app/files"}) {
+        const QByteArray archive = from_root(b.archive, QLatin1String(from));
+        const auto parsed = dsd_qt::backup::backup_parse_archive(archive, root());
+        expect(QStringLiteral("a backup made in %1 parses here: %2").arg(QLatin1String(from), parsed.detail),
+               parsed.error == BackupError::None);
+        if (parsed.error != BackupError::None) {
+            continue;
+        }
+        stage_over(parsed, archive, Tree());
+        expect(QStringLiteral("a backup made in %1: applied").arg(QLatin1String(from)),
+               apply().outcome == ApplyOutcome::Applied);
+        expect(QStringLiteral("a backup made in %1 leaves what one made here does").arg(QLatin1String(from)),
+               same_tree(capture(), want, true));
+        check_restored_here(host, b);
+    }
+}
+
 /**
  * Two restores in a row: B, exported from a restored A, is restored over it. The second restore's journal owns
  * exactly what the first restore wrote (the moved "-1" bundle and the files with free names included), the stores and
@@ -2576,6 +2655,7 @@ main(int argc, char** argv) {
         test_restore_keeps_import_named_file(host);
         test_restore_place();
         test_restore_dmr_channels();
+        test_restore_from_other_systems(host, backup);
         expect("the root's alias is removed", remove_entry(external.path() + "/rootalias"));
     }
     dsd_app_signal_search_store_close();

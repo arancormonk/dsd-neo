@@ -28739,7 +28739,11 @@ Qt Quick frontend (`src/ui/qt`):
     `backup_parse_archive()` is pure and treats the archive as untrusted: size caps (64 MiB sealed, 4096 files, 32 MiB
     a file, 4096 rows a store, 4 MiB manifest), a sha256 per file, archive paths under `imports/` with case- and
     NFC-folded duplicates refused, store shapes and identities, settings filtered to `AppPrefs::portableKeys()`; it
-    rebases every typed value from the source root onto the target root. No name is refused (#832, no format bump):
+    rebases every typed value from the source root onto the target root. The export writes one neutral source root,
+    `/dsd-neo`, never this computer's data root, so a version that takes only its own system's full paths reads the file
+    on every system. Older exports wrote the data root, so the parse judges a source root as text, never with `QDir`:
+    `/x`, `X:/x` or `//server/share` on every system, the last two compared without regard to case.
+    No name is refused (#832, no format bump):
     this reader, and the staging reader, accept every older archive; an app from before #832 refuses an archive that
     carries a `.staged-*` or `.import*` name, and an older archive that left such a file out cannot bring it back
     (restoring it over a library that still names the file removes it as old configuration, as before). Every carried

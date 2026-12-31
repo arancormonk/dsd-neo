@@ -25,6 +25,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <Qt>
 #include <QtEndian>
 #include <QtGlobal>
 #include <algorithm>
@@ -39,6 +40,34 @@ namespace backup {
 namespace {
 
 using namespace detail;
+
+/** Whether @p root starts as Windows writes a full path: with a drive ("X:/") or a share ("//"). */
+bool
+windows_root(const QString& root) {
+    const auto letter = [](QChar c) {
+        return (c >= QLatin1Char('A') && c <= QLatin1Char('Z')) || (c >= QLatin1Char('a') && c <= QLatin1Char('z'));
+    };
+    return root.startsWith(QLatin1String("//"))
+           || (root.size() > 2 && letter(root.at(0)) && root.mid(1, 2) == QLatin1String(":/"));
+}
+
+/**
+ * Whether @p root is an absolute, clean directory below the top of its filesystem: "/x", "X:/x" or "//server/share",
+ * deeper ones included. Read as text: the system that wrote it need not be this one, and QDir knows the paths of this
+ * one only.
+ */
+bool
+source_root_ok(const QString& root) {
+    const bool share = root.startsWith(QLatin1String("//"));
+    const qsizetype top = share ? 1 : windows_root(root) ? 2 : 0; // the slash the folders start at
+    if (root.size() <= top || root.at(top) != QLatin1Char('/') || unsafe_text(root)) {
+        return false;
+    }
+    const QStringList parts = root.mid(top + 1).split(QLatin1Char('/'));
+    return parts.size() >= (share ? 2 : 1) && std::none_of(parts.cbegin(), parts.cend(), [](const QString& part) {
+               return part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..");
+           });
+}
 
 class Parser {
   public:
@@ -123,12 +152,10 @@ class Parser {
         return true;
     }
 
-    /** An absolute, clean directory other than the filesystem root: rebasing strips it as a prefix. */
+    /** A directory other than the filesystem root, of whatever system: rebasing strips it as a prefix. */
     static bool
     validSourceRoot(const QJsonValue& value) {
-        const QString root = value.toString();
-        return value.isString() && QDir::isAbsolutePath(root) && QDir::cleanPath(root) == root
-               && !root.endsWith(QLatin1Char('/')) && !unsafe_text(root);
+        return value.isString() && source_root_ok(value.toString());
     }
 
     bool
@@ -222,14 +249,18 @@ class Parser {
         return true;
     }
 
+    /** @p value moved from the source root it lies in to the target root: by its letters as written, else, below a
+     *  Windows root, whatever their case. */
     QString
     rebase(const QString& value) const {
-        for (const QString& root : m_sourceRoots) {
-            if (value == root) {
-                return m_target;
-            }
-            if (value.startsWith(root + QLatin1Char('/'))) {
-                return m_target + value.mid(root.size());
+        // As written first: a folder on Windows can tell letters apart, and one root can be a link to another.
+        for (const Qt::CaseSensitivity cs : {Qt::CaseSensitive, Qt::CaseInsensitive}) {
+            const auto root = std::find_if(m_sourceRoots.cbegin(), m_sourceRoots.cend(), [&](const QString& folder) {
+                return (cs == Qt::CaseSensitive || windows_root(folder)) && value.startsWith(folder, cs)
+                       && (value.size() == folder.size() || value.at(folder.size()) == QLatin1Char('/'));
+            });
+            if (root != m_sourceRoots.cend()) {
+                return m_target + value.mid(root->size());
             }
         }
         return value;

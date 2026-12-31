@@ -9,9 +9,13 @@
  *
  * Layout, inside the sealed envelope and not compressed: ASCII "DNBA", the manifest length as a big-endian u32, the
  * manifest JSON (UTF-8), then the bytes of every carried file concatenated in manifest order. The manifest holds the
- * format and version, the app tag, the creation time, the data roots the paths were exported from, the portable
+ * format and version, the app tag, the creation time, the source roots the stores' paths lie below, the portable
  * settings, the five JSON stores, the signal-search avoid list, the export's "not included" list and the file table
  * (path, size, sha256).
+ *
+ * Source roots: an export writes the one root "/dsd-neo", whatever its data root is. Older exports wrote that data root
+ * (and its real path), so a restore takes the full path of any system: "/x", "X:/x" or "//server/share", the last two
+ * without regard to case.
  *
  * Compatibility (#832, no format bump): a backup carries a stored file whatever it is called, and the restore accepts
  * any such name. This reader accepts every older archive. An app version from before #832 refuses an archive that

@@ -49,6 +49,13 @@ namespace {
 
 using namespace detail;
 
+/**
+ * The source root every backup names, with the stores' paths below it, in place of this computer's data root. A
+ * version whose restore takes only its own system's full paths takes this one on each, and no path of a store
+ * names the user's folder.
+ */
+constexpr char kWrittenRoot[] = "/dsd-neo";
+
 class Builder {
   public:
     Builder(const Snapshot& snapshot, const std::atomic<bool>* cancel)
@@ -466,15 +473,20 @@ class Builder {
         return true;
     }
 
+    /** A typed path value as the manifest holds it: below kWrittenRoot when it lies below the data root. */
+    QString
+    writtenPath(const QString& value) const {
+        return value.startsWith(m_root + QLatin1Char('/')) ? QLatin1String(kWrittenRoot) + value.mid(m_root.size())
+                                                           : value;
+    }
+
     QJsonObject
     manifest() const {
-        QJsonArray roots{m_root};
-        if (!m_canonicalRoot.isEmpty() && m_canonicalRoot != m_root) {
-            roots.append(m_canonicalRoot);
-        }
         QJsonObject stores;
         for (auto it = m_stores.cbegin(); it != m_stores.cend(); ++it) {
-            stores.insert(it.key(), it.value());
+            stores.insert(it.key(), map_typed_path_values(it.key(), it.value(), [this](const TypedPathValue& v) {
+                              return writtenPath(v.value);
+                          }));
         }
         QJsonArray avoids;
         for (const quint32 frequency : m_snapshot.avoids) {
@@ -484,7 +496,7 @@ class Builder {
                            {QStringLiteral("version"), kFormatVersion},
                            {QStringLiteral("app"), m_snapshot.app},
                            {QStringLiteral("createdAt"), m_snapshot.createdAt},
-                           {QStringLiteral("sourceRoots"), roots},
+                           {QStringLiteral("sourceRoots"), QJsonArray{QLatin1String(kWrittenRoot)}},
                            {QStringLiteral("prefs"), m_prefs},
                            {QStringLiteral("stores"), stores},
                            {QStringLiteral("avoids"), avoids},
