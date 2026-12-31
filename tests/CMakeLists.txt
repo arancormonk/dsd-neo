@@ -36907,7 +36907,9 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         GUI_SINGLE_INSTANCE
         GUI_WINDOW_PLACE
         PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+            # On Windows Qt's messages, with which these say what failed, go to a debugger otherwise.
+            ENVIRONMENT
+                "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
             TIMEOUT 120
     )
     # Its stores, where the platform reads these: the home folder of a package builder may not be writable.
