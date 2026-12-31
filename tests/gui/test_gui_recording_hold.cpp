@@ -172,6 +172,18 @@ class Parts {
     QString m_root;
 };
 
+QVariantMap
+local_list() {
+    return {
+        {"name", "Local"},
+        {"sourceType", "rtltcp"},
+        {"host", "127.0.0.1"},
+        {"port", 1234},
+        {"entries",
+         QVariantList{QVariantMap{
+             {"kind", "freq"}, {"name", "Simplex"}, {"protocol", "p25"}, {"freqMhz", "851.5"}, {"enabled", true}}}}};
+}
+
 bool
 is_held(const QString& folder) {
     dsd_file_lock* lock = nullptr;
@@ -286,6 +298,40 @@ case_superseded(const QString& dir) {
     superseded(dir + QStringLiteral("/outer"), false);
 }
 
+/* What hears of an end that a start brings to light deletes the host: the start is over, its folder is given back, and
+ * the host is asked for nothing more. */
+void
+case_host_goes(const QString& dir) {
+    for (const bool scan_list : {false, true}) {
+        Parts parts(dir + (scan_list ? QStringLiteral("/list") : QStringLiteral("/system")));
+        parts.host->input = dir + QStringLiteral("/absent.wav");
+        CHECK(parts.begins());
+        QElapsedTimer timer;
+        timer.start();
+        while (parts.host->runForTest().phase != dsd_gui::RunPhase::Ended) {
+            CHECK(timer.elapsed() < kWaitMs);
+            QThread::msleep(2);
+        }
+        QString named;
+        QObject::connect(parts.host.get(), &Host::runResultChanged, [&parts, &named]() {
+            named = parts.host->recorded;
+            delete parts.host.release();
+        });
+        if (scan_list) {
+            dsd_qt::ScanListsModel lists;
+            lists.add(local_list());
+            dsd_qt::ScanListStarter starter(&parts.prefs, nullptr);
+            starter.setRecordingSessions(parts.store.get());
+            CHECK(!starter.start(lists.get(0), parts.host.get()).value(QStringLiteral("started")).toBool());
+        } else {
+            CHECK(!parts.begins());
+        }
+        CHECK(parts.host == nullptr && !named.isEmpty());
+        is_given_back(named);
+        is_given_back(parts.folder());
+    }
+}
+
 int
 case_no_thread(const QString& dir) {
 #ifdef __linux__
@@ -326,14 +372,7 @@ void
 case_scan_list(const QString& dir) {
     Parts parts(dir);
     dsd_qt::ScanListsModel lists;
-    lists.add(
-        {{"name", "Local"},
-         {"sourceType", "rtltcp"},
-         {"host", "127.0.0.1"},
-         {"port", 1234},
-         {"entries",
-          QVariantList{QVariantMap{
-              {"kind", "freq"}, {"name", "Simplex"}, {"protocol", "p25"}, {"freqMhz", "851.5"}, {"enabled", true}}}}});
+    lists.add(local_list());
     dsd_qt::ScanListStarter starter(&parts.prefs, nullptr);
     starter.setRecordingSessions(parts.store.get());
     CHECK(starter.start(lists.get(0), parts.host.get()).value(QStringLiteral("started")).toBool());
@@ -458,6 +497,7 @@ const Named kCases[] = {
     {"refused", passed<case_refused>},
     {"never_asked", passed<case_never_asked>},
     {"superseded", passed<case_superseded>},
+    {"host_goes", passed<case_host_goes>},
     {"no_thread", case_no_thread},
     {"closing", passed<case_closing>},
     {"scan_list", passed<case_scan_list>},

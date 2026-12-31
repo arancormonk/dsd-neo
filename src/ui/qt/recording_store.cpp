@@ -1187,14 +1187,7 @@ RecordingStore::loadFolder(const QString& path, int root, bool replace, Pass* pa
             m_passRequested = true;
             return;
         }
-        if (replace) {
-            holdCommittedFolderLocked(path);
-            removeFolderEntriesLocked(path, pass);
-        } else {
-            // A first read holds nothing from before, but its rows wait for its last slice all the same: an
-            // early record already carries the identity of a file a later one reused the name of (statPublished()).
-            m_committed.insert(path, CommittedFolder());
-        }
+        clearForReadLocked(folder, unfinished, replace, pass);
         folder.offset = consumed;
         folder.starts = starts;
         folder.lines = lines;
@@ -2268,6 +2261,13 @@ RecordingStore::foldersCopyLocked() const {
 }
 
 bool
+RecordingStore::isCounted(const Entry& entry, const QHash<QString, Folder>& table, const QList<bool>& rootThere) {
+    // A recording whose name cannot be read is neither counted nor a candidate: the limit never removes it.
+    const auto folder = table.constFind(entry.folder);
+    return !entry.unreadable && folder != table.cend() && rootThere.value(folder->root);
+}
+
+bool
 RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
     // Summed outside the lock, as publish() does: the recordings on a shared copy, gone before the first delete, and
     // the folders on a copy of its own (foldersCopyLocked()).
@@ -2303,10 +2303,8 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
             usage->holdsRevision = m_holdsRevision;
         }
     }
-    // A recording whose name cannot be read is neither counted nor a candidate: the limit never removes it.
     const auto counts = [usage, &folderTable](const Entry& entry) {
-        const auto folder = folderTable.constFind(entry.folder);
-        return !entry.unreadable && folder != folderTable.cend() && usage->rootAvailable.value(folder->root);
+        return isCounted(entry, folderTable, usage->rootAvailable);
     };
     for (const Entry& entry : std::as_const(entries)) {
         usage->total += counts(entry) ? entry.bytes : 0;
@@ -2438,9 +2436,9 @@ RecordingStore::removeForLimit(const LimitUsage& usage, size_t going, dsd_app_li
         const DeleteResult result = deleteEntry(id, DeleteCause::Limit, pass, &usage.rootAvailable, nullptr, &found);
         if (result == DeleteResult::Stale) {
             // What it counted may no longer be the whole index: nothing more goes now, and the limit runs again once
-            // the store is settled (countLimitUsage()).
+            // the store is settled (countLimitUsage()), or with the next look at the folders (readFreedFolders()).
             const std::lock_guard<std::mutex> lock(m_mutex);
-            m_limitPending = true;
+            m_limitPending = m_limitPending || m_limitAgainMs == 0U;
             return false;
         }
         if (result == DeleteResult::Held) {
@@ -2592,6 +2590,9 @@ RecordingStore::compactFolders() {
         }
     }
     for (const QString& path : candidates) {
+        if (outOfTime()) {
+            return;
+        }
         compactFolder(path);
     }
 }
@@ -3317,6 +3318,7 @@ RecordingStore::folderLookDue(bool first) {
     const quint64 now = dsd_realtime_mono_ms();
     const std::lock_guard<std::mutex> lock(m_mutex);
     const bool due = first || m_folderLookDue || now - m_lastFolderLookMs >= m_folderLookMs;
+    m_freedRead = m_freedRead && !due;
     m_folderLookDue = false;
     m_lastFolderLookMs = due ? now : m_lastFolderLookMs;
     return due && !first; // the first pass has just listed all, and reads it next
@@ -3383,7 +3385,6 @@ RecordingStore::findNewFolders(int root, const QString& rootPath, Pass* pass) {
         // Not one that a start has taken since: that has a count of its starts to keep.
         if (!m_folders.contains(folder.path)) {
             m_folders.insert(folder.path, folder); // read later in this pass
-            m_limitPending = true;                 // with what is unfinished in it, which nothing else tells of
             pass->dirty = true;
         }
     }
@@ -3428,6 +3429,12 @@ RecordingStore::noteOthersFolder(const QString& path, RecordingUse use, Pass* pa
     }
     m_holdsRevision += folder->use != use ? 1U : 0U;
     folder->use = use;
+    dropUnfinishedLocked(path, pass);
+    return true;
+}
+
+void
+RecordingStore::dropUnfinishedLocked(const QString& path, Pass* pass) {
     QStringList ids;
     for (const Entry& entry : std::as_const(m_entries)) {
         if (entry.unfinished && entry.folder == path) {
@@ -3440,7 +3447,44 @@ RecordingStore::noteOthersFolder(const QString& path, RecordingUse use, Pass* pa
         }
         removeEntryLocked(id, pass);
     }
-    return true;
+}
+
+void
+RecordingStore::clearForReadLocked(const Folder& folder, const QList<Entry>& unfinished, bool replace, Pass* pass) {
+    if (m_locks) {
+        // Whatever had it read again: nothing else tells the limit of a file that nobody published.
+        m_limitPending = m_limitPending
+                         || std::any_of(unfinished.cbegin(), unfinished.cend(),
+                                        [this](const Entry& entry) { return !m_entries.contains(entry.id); });
+        if (!recording_use_ours(folder.use)) {
+            dropUnfinishedLocked(folder.path, pass);
+        }
+    }
+    if (replace) {
+        holdCommittedFolderLocked(folder.path);
+        removeFolderEntriesLocked(folder.path, pass);
+    } else {
+        // A first read holds nothing from before, but its rows wait for its last slice all the same: an early record
+        // already carries the identity of a file a later one reused the name of (statPublished()).
+        m_committed.insert(folder.path, CommittedFolder());
+    }
+}
+
+void
+RecordingStore::readFreedFolders(const QStringList& freed, Pass* pass) {
+    if (freed.isEmpty()) {
+        return;
+    }
+    if (m_freedRead) {
+        m_limitAgainMs = dsd_realtime_mono_ms() + m_folderLookMs;
+        return;
+    }
+    m_freedRead = true;
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    for (const QString& path : freed) {
+        noteFreedFolderLocked(path, pass);
+    }
+    m_passRequested = true;
 }
 
 void
@@ -3497,7 +3541,7 @@ RecordingStore::askForLimit(bool looked, Pass* pass) {
             }
         }
     }
-    bool whole = true;
+    QStringList freed;
     for (auto it = uses.cbegin(); it != uses.cend(); ++it) {
         if (outOfTime()) {
             return false;
@@ -3506,13 +3550,11 @@ RecordingStore::askForLimit(bool looked, Pass* pass) {
         if (!recording_use_ours(now)) {
             (void)noteOthersFolder(it.key(), now, pass); // with its root gone it counts no more
         } else if (!recording_use_ours(it.value())) {
-            const std::lock_guard<std::mutex> lock(m_mutex);
-            noteFreedFolderLocked(it.key(), pass);
-            m_passRequested = true; // read first, and counted again then
-            whole = false;
+            freed.append(it.key());
         }
     }
-    return whole;
+    readFreedFolders(freed, pass);
+    return freed.isEmpty();
 }
 
 RecordingStore::DeleteResult
@@ -3534,9 +3576,7 @@ RecordingStore::lookForRemoval(const Entry& entry, DeleteCause cause, Pass* pass
             return DeleteResult::Failed;
         }
         // Given back since the count: what stayed there may go, and what is unfinished counts.
-        const std::lock_guard<std::mutex> lock(m_mutex);
-        noteFreedFolderLocked(entry.folder, pass);
-        m_passRequested = true;
+        readFreedFolders({entry.folder}, pass);
         return DeleteResult::Stale;
     }
     if (!noteOthersFolder(entry.folder, use, pass)) {
@@ -3619,7 +3659,9 @@ RecordingStore::mayApplyLimit(bool* gained) {
             // One that has nothing in the count, as its drive is away or nothing was recorded there, keeps nobody from
             // applying the limit to the others.
             const std::lock_guard<std::mutex> lock(m_mutex);
-            may = may && !(m_rootAvailable.value(i) && rootHoldsRowsLocked(i));
+            may = may && std::none_of(m_entries.cbegin(), m_entries.cend(), [this, i](const Entry& entry) {
+                      return isCounted(entry, m_folders, m_rootAvailable) && m_folders.value(entry.folder).root == i;
+                  });
         }
     }
     *gained = may && !m_mayApplyLimit;
@@ -3672,7 +3714,6 @@ RecordingStore::adoptSharedFolder(const QString& path, int root, bool made, Reco
         } else if (read) {
             folder.rereading = there && (known->loaded || known->rereading);
             m_folders.insert(path, folder);
-            m_limitPending = true; // with what is unfinished in it
         }
         noteFolderAddedLocked(path, root);
         m_foldersChanged = true;
@@ -4607,6 +4648,11 @@ RecordingStore::setFolderLookForTest(int ms) {
 void
 RecordingStore::setLastPassForTest(int ms) {
     m_lastPassMs = static_cast<quint64>(ms);
+}
+
+void
+RecordingStore::endTimeForTest() {
+    m_stopAtMs = dsd_realtime_mono_ms();
 }
 
 void

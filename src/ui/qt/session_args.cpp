@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <type_traits>
 #include <utility>
 #include "app_receiver.h"
 #include "decoder_host.h"
@@ -24,6 +25,7 @@
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
+#include <QPointer>
 #include <QVariant>
 #include <QtGlobal>
 
@@ -373,8 +375,8 @@ SessionArgsBuilder::buildForStart(const QVariantMap& system, SessionArgPrefs* pr
 
 void
 SessionArgsBuilder::endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const {
-    // A recording begins only for a start that has a host (buildForStart()).
-    if (recording && !started && host != nullptr && !host->sessionActive()) {
+    // A recording begins only for a start that has a host (buildForStart()): one that is not there went in that start.
+    if (recording && !started && (host == nullptr || !host->sessionActive())) {
         m_recordingSessions->endSession();
     }
 }
@@ -497,20 +499,22 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
         note_dmr_channels_passed(channelsUid);
         host->offerSessionHold(std::move(hold));
     }
-    const bool started =
-        asked
-        && (expects ? host->startWithStopExpectation(args, expectedStopGeneration, expectedForegroundEpoch)
-                    : host->start(args));
-    if (asked) {
-        host->offerSessionHold({});
+    const QPointer<DecoderHost> there(host);
+    bool started = asked
+                   && (expects ? host->startWithStopExpectation(args, expectedStopGeneration, expectedForegroundEpoch)
+                               : host->start(args));
+    if (there.isNull()) {
+        started = false; // what heard of the start deleted it, and nothing is asked of it any more
+    } else {
+        there->offerSessionHold({});
     }
-    endUnstartedRecording(recording, started, host);
+    endUnstartedRecording(recording, started, there);
     result.insert(QStringLiteral("started"), started);
     if (expects) {
         // Only the host's answer to this start: a flag left from an earlier one says nothing of a build error.
-        result.insert(QStringLiteral("superseded"), asked && !started && host->startSuperseded());
+        result.insert(QStringLiteral("superseded"), asked && !started && !there.isNull() && there->startSuperseded());
     }
-    retainProfile(system, started, host);
+    retainProfile(system, started, there);
     return result;
 }
 

@@ -428,6 +428,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     void setFolderLookForTest(int ms);
     /** @brief How long the end of the store may take for its last pass (2 s by default). Test hook. */
     void setLastPassForTest(int ms);
+    /** @brief The time that the end of the store may take is over. Test hook. */
+    void endTimeForTest();
     /** @brief Replace dsd_rdio_upload_holds() (called on the worker thread); before start(). Test hook. */
     void setUploadHoldsForTest(std::function<bool(const QString&)> holds);
     /** @brief Replace the free-space read (worker thread; -1 unknown); before start(). Test hook. */
@@ -749,6 +751,15 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* A look found @p path to be another program's, or that it may be (@p use): what is unfinished there is being
      * recorded, and no recording of the index. False, with nothing changed, when its root is gone: that is why. */
     bool noteOthersFolder(const QString& path, RecordingUse use, Pass* pass);
+    /* What is unfinished in @p path leaves the index, and a delete asked for it is told as skipped. Lock held. */
+    void dropUnfinishedLocked(const QString& path, Pass* pass);
+    /* loadFolder()'s step before what it read goes in: what the index held of @p folder makes way (@p replace) or, for
+     * a first read, is nothing. Shared, @p unfinished are what is there now. Lock held. */
+    void clearForReadLocked(const Folder& folder, const QList<Entry>& unfinished, bool replace, Pass* pass);
+    /* The limit found the folders @p freed given back: they are read first, and counted after that. Once until the next
+     * look at the folders, which reads them otherwise: one that keeps changing hands would ask for one pass right after
+     * another. */
+    void readFreedFolders(const QStringList& freed, Pass* pass);
     /* Another program gave @p path back: it is read again as a whole, and the limit is due. Under the store's lock. */
     void noteFreedFolderLocked(const QString& path, Pass* pass);
     RecordingUse folderUse(const QString& path) const;
@@ -941,6 +952,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      * copy would not do: a session start on the GUI thread writes the table, and Qt decides a QHash is no longer shared
      * with a relaxed load, which orders none of the worker's reads of the shared table before that write in place. */
     QHash<QString, Folder> foldersCopyLocked() const;
+    /* Whether @p entry is in the limit's count: one whose name can be read, on storage that is there. */
+    static bool isCounted(const Entry& entry, const QHash<QString, Folder>& table, const QList<bool>& rootThere);
     /* The limit's usage now; false when nothing is to go (no limit the user set, or under it). Once @p looked, the
      * recordings it may remove; before, the ids of the files to look at first. */
     bool countLimitUsage(bool looked, LimitUsage* usage);
@@ -1182,6 +1195,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* The right to apply the limit, one for each root, and whether it was had in all at the last pass. */
     std::vector<RecordingTidyLock> m_tidyLocks;
     bool m_mayApplyLimit = false;
+    /* readFreedFolders() has asked for a read since the last look at the folders. */
+    bool m_freedRead = false;
     quint64 m_lastFolderLookMs = 0U;
     /* When the limit is applied again for what other programs' folders keep over it; 0 for nothing. */
     quint64 m_limitAgainMs = 0U;

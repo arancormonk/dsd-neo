@@ -63,7 +63,8 @@ class RecordingLocks {
 
     /**
      * @brief Have @p find called on the thread of this object, and wait up to @p waitMs for its answer. One that comes
-     * later is dropped, and with it the hold.
+     * later is dropped, and its folder given back before the next question is answered. One that comes in the very
+     * moment the time ends can still be taken.
      */
     Start ask(std::function<Start()> find, int waitMs);
     /** @brief dsd_app_recording_folder(), for @p find. */

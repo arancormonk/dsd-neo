@@ -34159,6 +34159,11 @@ if(DSD_ENABLE_QT_UI)
             root_gone_before_a_look
             untold_journal
             right_to_a_missing_root
+            root_without_a_count
+            delete_ended_by_a_read
+            limit_for_a_read
+            restless_folder
+            late_answer
             no_time_left
             accented_names
             last_pass
@@ -37060,6 +37065,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
             refused
             never_asked
             superseded
+            host_goes
             no_thread
             closing
             scan_list

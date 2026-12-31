@@ -46,6 +46,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdint.h>
@@ -550,8 +551,8 @@ case_taken_before_a_removal() {
     record(first(), "2", kMb, kYoung);
     Second other("record", "other");
     share();
+    std::atomic<int> asked{0}; /* longer than the window, whose last pass asks too */
     Window window(1, false);
-    std::atomic<int> asked{0};
     window.store->setNamedFiles([&](QStringList*) {
         if (++asked == kBeforeARemoval) {
             other.acts();
@@ -673,8 +674,8 @@ case_given_back_before_a_removal() {
     Second other("record", "other");
     share();
     other.acts();
+    std::atomic<int> asked{0}; /* longer than the window, whose last pass asks too */
     Window window(1, false);
-    std::atomic<int> asked{0};
     window.store->setNamedFiles([&](QStringList*) {
         if (++asked == kBeforeARemoval) {
             CHECK(other.ends() == 0); /* and leaves 1 MB, the oldest of all */
@@ -711,10 +712,10 @@ case_root_gone_before_a_look() {
     make(first());
     put(in(first(), kTemp), 1000, kOld);
     share();
+    std::atomic<bool> goes{true}; /* longer than the window, whose last pass looks too */
     Window window;
     const RecordingStore& store = *window.store;
     CHECK(store.unfinishedCount() == 1);
-    std::atomic<bool> goes{true};
     window.store->setRootLookHookForTest([&goes](const QString& path) {
         if (goes.exchange(false)) {
             CHECK(QFile::rename(path, place(QStringLiteral("away"))));
@@ -799,6 +800,104 @@ case_right_to_a_missing_root() {
     }
 }
 
+/* Nor does one that is another program's to tidy, when all it has cannot be read and is in no count. */
+void
+case_root_without_a_count() {
+    const QString other = place(QStringLiteral("other root"));
+    const QString theirs = other + QStringLiteral("/Site B (b)");
+    make(theirs);
+    /* A name that no file system takes. */
+    write(journal_of(theirs), line_of(QStringLiteral("x"), QString(300, QLatin1Char('x')) + QStringLiteral(".wav"), 1));
+    make(first());
+    record(first(), "1", 2 * kMb, kOld);
+    share();
+    dsd_file_lock* tidy = nullptr;
+    CHECK(dsd_file_lock_take(platform_path(in(other, "tidy.lock")).constData(), 0, 0U, &tidy) == DSD_FILE_LOCK_OK);
+    {
+        Window window(1, false);
+        window.store->setRoots({other, root()});
+        window.start();
+        window.pass_until([&]() { return window.store->removedByLimit() == 1; });
+        CHECK(window.store->recordingCount() == 0);
+    }
+    dsd_file_lock_release(tidy);
+}
+
+/* A journal with @p lines in the place of the one in @p folder: another file. */
+void
+replace_journal(const QString& folder, const QByteArray& lines) {
+    write(in(folder, "new"), lines);
+    CHECK(QFile::remove(journal_of(folder)) && QFile::rename(in(folder, "new"), journal_of(folder)));
+}
+
+/* Another program has the folder, and that comes out as the folder is read again, not by a look: a delete on its way is
+ * told as not done all the same. */
+void
+case_delete_ended_by_a_read() {
+    make(first());
+    put(in(first(), kTemp), 1000, kOld);
+    record(first(), "1", 1000, kYoung);
+    Second other("record", "other");
+    share();
+    Window window;
+    const RecordingStore& store = *window.store;
+    window.store->setFolderLookForTest(3600000);
+    CHECK(store.unfinishedCount() == 1);
+    other.acts();
+    replace_journal(first(), bytes_of(journal_of(first())));
+    CHECK(window.store->deleteUnfinished());
+    window.pass();
+    CHECK(there(first(), kTemp) && store.unfinishedCount() == 0 && store.recordingCount() == 1);
+    CHECK(store.deletesSkipped() == 1 && store.deletesWaiting() == 0);
+    CHECK(other.ends() == 0);
+}
+
+/* Unfinished files are under the limit whatever had their folder read. */
+void
+case_limit_for_a_read() {
+    make(first());
+    record(first(), "1", kMb / 2, kOld);
+    share();
+    Window window(1);
+    window.store->setFolderLookForTest(3600000);
+    put(in(first(), kTemp), 2 * kMb, kYoung);
+    replace_journal(first(), bytes_of(journal_of(first())).replace("1.wav", "0.wav")); /* and publishes nothing */
+    window.pass_until([&]() { return window.store->removedByLimit() == 1; });
+    CHECK(!there(first(), kTemp));
+}
+
+/* A folder that another program has as often as it is read, and not when it is asked who has it: it is read again once
+ * for that, and then waits for the next look, instead of one pass right after the other. */
+void
+case_restless_folder() {
+    make(first());
+    record(first(), "1", 2 * kMb, kYoung);
+    share();
+    dsd_file_lock* theirs = nullptr; /* a lock taken past this program's holds is another program's */
+    std::atomic<int> reads{0};
+    std::atomic<bool> restless{true};
+    Window window(1, false);
+    window.store->setFolderLookForTest(3600000);
+    window.store->setFolderLoadHookForTest([&](const QString&) {
+        reads++;
+        if (restless) {
+            const QByteArray path = platform_path(in(first(), "recordings.lock"));
+            CHECK(dsd_file_lock_take(path.constData(), 0, 0U, &theirs) == DSD_FILE_LOCK_OK);
+        }
+    });
+    window.store->setJournalReadHookForTest([&](const QString&) {
+        dsd_file_lock_release(theirs);
+        theirs = nullptr;
+    });
+    window.store->start();
+    const uint64_t began = dsd_realtime_mono_ms();
+    await([&]() { return reads > 10 || dsd_realtime_mono_ms() - began > 1000; });
+    CHECK(reads == 2 && window.store->removedByLimit() == 0);
+    restless = false;
+    window.store->setFolderLookForTest(0);
+    window.pass_until([&]() { return window.store->removedByLimit() == 1; });
+}
+
 /* The end of the store takes no longer than it may, also when it comes among many files. */
 void
 case_no_time_left() {
@@ -807,19 +906,17 @@ case_no_time_left() {
         record(first(), QByteArray::number(i).constData(), kMb / 10, kOld);
     }
     share();
-    Window window(0);
-    constexpr int kBudgetMs = 1000;
     std::atomic<int> checked{0};
-    uint64_t began = 0;
-    window.store->setEntryCheckHookForTest([&](const QString&) {
+    Window window(0);
+    RecordingStore* const store = window.store.get();
+    store->setEntryCheckHookForTest([&checked, store](const QString&) {
         checked++;
-        await([&]() { return dsd_realtime_mono_ms() > began + kBudgetMs; });
+        store->waitForPassCountForTest(std::numeric_limits<quint64>::max()); /* until the end has begun */
+        store->endTimeForTest();
     });
-    window.store->setLastPassForTest(kBudgetMs);
-    began = dsd_realtime_mono_ms();
-    window.store->setLimitMb(1);
+    store->setLimitMb(1);
     window.store.reset();
-    CHECK(checked <= 1 && there(first(), "0.wav") && there(first(), "19.wav"));
+    CHECK(checked == 1 && there(first(), "0.wav") && there(first(), "19.wav"));
 }
 
 /* As it closes the window applies the limit once more, to what the last session recorded, and only then lets go. */
@@ -924,6 +1021,45 @@ case_slow_disk() {
     g_disk_answers.notify_all();
     window.pass_until([]() { return who_has(first()) == DSD_APP_RECORDING_LOCKED; });
     CHECK(window.begin() == first());
+}
+
+/* An answer that came too late is given back before the next start is answered, which was asked for meanwhile. */
+void
+case_late_answer() {
+    make(first());
+    dsd_qt::RecordingLocks locks([](const QString&) {});
+    const auto take = [&locks]() {
+        return locks.take(root(), QStringLiteral("saved"), QLatin1String(kUid), QStringLiteral("Site A"));
+    };
+    g_disk_waits = true;
+    CHECK(locks
+              .ask(
+                  [&take]() {
+                      wait_for_disk();
+                      return take();
+                  },
+                  0)
+              .folder.isEmpty());
+    QString second;
+    std::atomic<bool> answered{false};
+    CHECK(locks
+              .ask(
+                  [&]() {
+                      dsd_qt::RecordingLocks::Start start = take();
+                      second = start.folder;
+                      answered = true;
+                      return start;
+                  },
+                  0)
+              .folder.isEmpty());
+    {
+        const std::lock_guard<std::mutex> lock(g_disk_mutex);
+        g_disk_waits = false;
+    }
+    g_disk_answers.notify_all();
+    await([&answered]() { return answered.load(); });
+    locks.stop();
+    CHECK(second == first() && is_free(in(first(), "recordings.lock")));
 }
 
 /* ---- Locks that do not work ---- */
@@ -1172,6 +1308,11 @@ const Named kCases[] = {
     {"root_gone_before_a_look", case_root_gone_before_a_look},
     {"untold_journal", passed<case_untold_journal>},
     {"right_to_a_missing_root", passed<case_right_to_a_missing_root>},
+    {"root_without_a_count", passed<case_root_without_a_count>},
+    {"delete_ended_by_a_read", passed<case_delete_ended_by_a_read>},
+    {"limit_for_a_read", passed<case_limit_for_a_read>},
+    {"restless_folder", passed<case_restless_folder>},
+    {"late_answer", passed<case_late_answer>},
     {"no_time_left", passed<case_no_time_left>},
     {"accented_names", passed<case_accented_names>},
     {"last_pass", passed<case_last_pass>},

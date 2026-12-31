@@ -48,6 +48,7 @@ struct RecordingLocks::State {
     std::mutex turn;
     /* Of the thread, which goes first. */
     std::atomic<int> waiting{0};
+    std::atomic<std::thread::id> runner{};
     bool stopped = false; // with the mutex
 
     std::unique_lock<std::mutex>
@@ -74,10 +75,12 @@ struct RecordingLocks::State {
 
     void
     run() {
+        runner = std::this_thread::get_id();
         std::unique_lock<std::mutex> lock(mutex);
         for (;;) {
             wake.wait(lock, [this]() { return stopped || !jobs.empty(); });
             if (jobs.empty()) {
+                runner = std::thread::id(); // another thread can get this one's
                 return;
             }
             std::function<void()> job = std::move(jobs.front());
@@ -105,6 +108,13 @@ class RecordingLocks::Hold {
         : m_state(std::move(state)), m_hold(hold), m_folder(std::move(folder)) {}
 
     ~Hold() {
+        // On the thread itself it is an answer that came too late: given back at once, before the next start is
+        // answered.
+        if (std::this_thread::get_id() == m_state->runner.load()) {
+            m_state->giveBack(m_hold, m_folder);
+            m_state->givenBack(m_folder);
+            return;
+        }
         const bool posted = m_state->post([state = m_state, hold = m_hold, folder = m_folder]() {
             state->giveBack(hold, folder);
             state->givenBack(folder);
@@ -172,23 +182,24 @@ RecordingLocks::ask(std::function<Start()> find, int waitMs) {
 RecordingLocks::Start
 RecordingLocks::take(const QString& root, const QString& kind, const QString& uid, const QString& name) {
     dsd_app_recording_hold* hold = nullptr;
-    dsd_app_recording_answer answer = DSD_APP_RECORDING_FAILED;
+    Start start;
     {
         const std::unique_lock<std::mutex> mine = m_state->takeTurn();
-        answer = dsd_app_recording_folder(platform_path(root).constData(), kind.toUtf8().constData(),
-                                          uid.toUtf8().constData(), name.toUtf8().constData(), &hold);
+        const dsd_app_recording_answer answer =
+            dsd_app_recording_folder(platform_path(root).constData(), kind.toUtf8().constData(),
+                                     uid.toUtf8().constData(), name.toUtf8().constData(), &hold);
+        if (hold == nullptr) {
+            return start;
+        }
+        start.folder = from_platform_path(dsd_app_recording_hold_path(hold));
+        if (answer == DSD_APP_RECORDING_UNLOCKED) {
+            // In the same turn: a look finds the folder busy from here on, and not why.
+            start.use = RecordingUse::Unknown;
+            const std::lock_guard<std::mutex> lock(m_state->mutex);
+            m_state->unlocked.insert(start.folder);
+        }
     }
-    Start start;
-    if (hold == nullptr) {
-        return start;
-    }
-    start.folder = from_platform_path(dsd_app_recording_hold_path(hold));
     start.hold = std::make_shared<Hold>(m_state, hold, start.folder);
-    if (answer == DSD_APP_RECORDING_UNLOCKED) {
-        start.use = RecordingUse::Unknown;
-        const std::lock_guard<std::mutex> lock(m_state->mutex);
-        m_state->unlocked.insert(start.folder);
-    }
     return start;
 }
 

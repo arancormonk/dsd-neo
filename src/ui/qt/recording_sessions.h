@@ -24,8 +24,10 @@ namespace dsd_qt {
 /** @brief The journal a session writes in its recording folder (--wav-journal <folder>/recordings.jsonl). */
 constexpr char kRecordingJournalFileName[] = "recordings.jsonl";
 
-/** @brief A session's recording folder, which no other session of any program gets meanwhile (recording_locks.h). The
- * last copy that goes gives it back, on any thread and without waiting for the disk. Null while nothing is shared. */
+/** @brief A session's recording folder, which no other session gets meanwhile: none of any program, or, where the file
+ * system has no working locks, none of this one (recording_locks.h). The last copy that goes gives it back, on any
+ * thread, and does not wait for the disk while the recording store is there; after that it does so itself and can wait.
+ * Null while nothing is shared. */
 using RecordingHold = std::shared_ptr<void>;
 
 class RecordingSessions {

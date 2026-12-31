@@ -25530,13 +25530,16 @@ Qt Quick frontend (`src/ui/qt`):
     and `tidy.lock` are those of `recording_folder.h` and `recording_tidy.h` (App control).
     - A session's folder: `beginSession()` asks for it on a thread of `RecordingLocks` and waits up to two seconds
       (`kFolderWaitMs`), so a disk that does not answer costs a start its recording, not the window its life; an answer
-      that comes later is dropped, and the folder given back. The hold is a `RecordingHold` (`recording_sessions.h`):
-      the last copy that goes gives the folder back, on that thread. It passes from the store to the starter
-      (`takeSessionHold()`), to the host right before the start (`DecoderHost::offerSessionHold()`), and
-      `DecoderHostDesktop::start()` takes it first of all, before `refresh()`, whose slots can start another session. A
-      refused start and one without a thread drop it; the session's `SessionThread` keeps it until `settle()` has joined
-      that thread, uploads included. So each attempt gives back its own folder and no other, and the next start, asked
-      for after that on the same thread, finds it free. A hold that outlives the store gives the folder back itself.
+      that comes later is dropped, and the folder given back before the next start is answered. The hold is a
+      `RecordingHold` (`recording_sessions.h`): the last copy that goes gives the folder back, on that thread. It passes
+      from the store to the starter (`takeSessionHold()`), to the host right before the start
+      (`DecoderHost::offerSessionHold()`), and `DecoderHostDesktop::start()` takes it first of all, before `refresh()`,
+      whose slots can start another session. A refused start and one without a thread drop it; the session's
+      `SessionThread` keeps it until `settle()` has joined that thread, uploads included. So each attempt gives back its
+      own folder and no other, and the next start, asked for after that on the same thread, finds it free. A hold that
+      outlives the store gives the folder back itself, on the thread where it goes, which can wait for the disk. What
+      hears of a start can delete the host: the starters look with a `QPointer` whether it is still there before they
+      ask it for anything more.
     - A look (`RecordingLook`) is the one place where the worker asks who has a folder: held here meanwhile, a session
       of this program, another program (also when the lock fails or the folder cannot be looked at), or nobody can tell
       (no locks). Looks, new holds and holds given back take turns (`State::turn`), so a look never sends a start of
@@ -25552,14 +25555,16 @@ Qt Quick frontend (`src/ui/qt`):
       one that went away is why the folder could not be looked at.
     - The limit: the worker tries for `tidy.lock` at each pass and keeps it (`RecordingTidyLock`, one for each root, for
       the folder that is there now); without it nothing goes, and as soon as it has it the limit is applied. A root that
-      is not there gives no right to it, and does not keep the limit from another root while nothing of it is in the
-      count (`mayApplyLimit()`). Once there is too much, it is asked who has each folder that counts, once for
-      each count (`askForLimit()`), so that what stays is known before the limit chooses. In a folder of another program
-      a recording stays for an hour after its file was written, and one whose line says `rdio` for as long as that
-      program has the folder. Each removal looks at the folder again and holds it until the file is gone; a folder that
-      changed hands since, taken or given back, has everything counted again (`m_holdsRevision`; one that was given back
-      is read first). A folder that is new, and what is found unfinished, make the limit due. What others keep over the
-      limit is tried again after `m_folderLookMs`.
+      is not there gives no right to it. One without that right does not keep the limit from another root while nothing
+      of it is in the count (`mayApplyLimit()`, by the count's own rule, `isCounted()`). Once there is too much, it is
+      asked who has each folder that counts, once for each count (`askForLimit()`), so that what stays is known before
+      the limit chooses. In a folder of another program a recording stays for an hour after its file was written, and
+      one whose line says `rdio` for as long as that program has the folder. Each removal looks at the folder again and
+      holds it until the file is gone; a folder that changed hands since, taken or given back, has everything counted
+      again (`m_holdsRevision`; one that was given back is read first, once until the next look at the folders, so that
+      one which keeps changing hands does not have one pass follow another: `readFreedFolders()`). Unfinished files that
+      a read finds make the limit due, whatever had the folder read. What others keep over the limit is tried again
+      after `m_folderLookMs`.
     - Once a minute, idle passes included, and after a session of this program (`lookAtSharedFolders()`): folders that
       are new in the root, folders that another program left, and unfinished files that nobody has told of (a program
       that came and was killed in between). Such a folder is read again as a whole. One that is free and has nothing
