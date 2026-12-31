@@ -5,6 +5,7 @@
 
 /* Which refusal a start gets when several fit is part of its behaviour: keep the order of the checks. */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <dsd-neo/app_control/session_fields.h>
@@ -304,6 +305,16 @@ app_extras_at_fault(SessionArgsError error, const TypedStart& start) {
 bool
 is_radio(const Text& source) {
     return source == u"usb" || source == u"airspy" || source == u"rtltcp";
+}
+
+std::vector<Text>
+typed_input_files(const SystemInput& system, const StartPrefs& prefs) {
+    const TypedStart start = typed_start(system, prefs);
+    std::vector<Text> out = typed_options(start.system, start.prefs).inputs;
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const Text& input) { return !names_file(from_c_text(input_spec(input))); }),
+              out.end());
+    return out;
 }
 
 Refusal

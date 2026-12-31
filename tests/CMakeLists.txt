@@ -5543,6 +5543,7 @@ foreach(
         added_again
         needed_systems
         start_holding
+        protected_recordings
         sentences
         replacing_all
         replacing_refused
@@ -5852,6 +5853,8 @@ foreach(
         links
         root_gone
         names
+        relative
+        shared_limit
         arguments
         many
 )

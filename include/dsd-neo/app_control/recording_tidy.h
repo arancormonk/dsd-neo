@@ -32,15 +32,16 @@
  *   its own or together with a session of this program. If somebody removes a lock file by hand while a program holds
  *   it, another one can get in all the same;
  * - a file that a saved system plays, in the shared library (<dsd-neo/core/managed_share.h>), or this program's
- *   session;
+ *   session; of one that is named by a path that is not absolute, each with that file name
+ *   (dsd_library::RecordingProtection);
  * - a file this program still writes or uploads.
  *
- * It removes nothing at all while it cannot tell: when a folder or its lock, a folder.json, a journal or the saved
- * systems cannot be read, or what the file system says of a recording (whether the recording itself could be read is
- * not asked), when a file that is played cannot be looked at for another reason than that it is not there, or when the
- * program did not call dsd_managed_share(). A line of a journal over 16 MiB names nothing. A system that is saved, or a
- * start that opens a recording, in the very moment between the last question and the removal finds the file gone, as it
- * would a moment later, and has to say so.
+ * It removes nothing at all while it cannot tell: when a folder or its lock, a folder.json, a journal, the saved
+ * systems or the shared settings cannot be read, or what the file system says of a recording (whether the recording
+ * itself could be read is not asked), when a file that is played cannot be looked at for another reason than that it is
+ * not there, or when the program did not call dsd_managed_share(). A line of a journal over 16 MiB names nothing. No
+ * system is saved between the last look at the library and the removal. One that is saved after it, or a start that
+ * opens a recording in the moment between the last question and the removal, finds the file gone and has to say so.
  */
 
 #include <dsd-neo/platform/file_lock.h>
@@ -81,11 +82,14 @@ typedef enum {
 /** @brief Takes one path from dsd_app_tidy_request::played; @p to is what that was given. */
 typedef void (*dsd_app_tidy_path_fn)(void* to, const char* path);
 
+/** @brief The limit in the shared library, as it is when it is applied. While it cannot be told nothing is removed. */
+#define DSD_APP_TIDY_SHARED_LIMIT INT64_C(-1)
+
 /** @brief One pass. The functions are called on the thread of the pass, which holds `tidy.lock` and maybe one recording
  *  folder then, and no mutex: they must not ask for either. They must not throw. */
 typedef struct {
     const char* root; /**< dsd_app_recording_root(), spelled as for dsd_app_recording_folder() */
-    int64_t limit;    /**< in bytes; 0 or less is none */
+    int64_t limit;    /**< in bytes, 0 for none; DSD_APP_TIDY_SHARED_LIMIT for that of the shared settings */
     /** Gives @p add each file that a session of this program plays or a start of it is about to play, as the user
      *  spells it: from before the start looks at the file until the session has ended. Asked again right before each
      *  removal, so it only copies what it has. Returns 0, or -1 when it cannot tell now. NULL: nothing is played. */

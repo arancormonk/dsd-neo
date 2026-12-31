@@ -450,6 +450,11 @@ int
 no_locks() {
     library_folder_break_locks(1);
     check_reads_only();
+    /* Nobody else could save in between either. */
+    Library library;
+    dsd_library::RecordingProtection told;
+    dsd_file_lock* lock = nullptr;
+    CHECK(library.recording_protection(&told) && library.protection_holds(&lock) && lock == nullptr);
     return 0;
 }
 
@@ -457,6 +462,12 @@ int
 broken_locks() {
     library_folder_break_locks(2);
     check_reads_only();
+    /* Another program may have a lock that works, and save at any moment: no recording is removed. */
+    Library library;
+    CHECK(library.load() == Status::Ok && !library.changed(false));
+    dsd_library::RecordingProtection told;
+    dsd_file_lock* lock = nullptr;
+    CHECK(!library.recording_protection(&told) && !library.protection_holds(&lock) && lock == nullptr);
     return 0;
 }
 
@@ -1781,6 +1792,7 @@ const Named kCases[] = {{"unshared", unshared},
                         {"added_again", added_again},
                         {"needed_systems", needed_systems},
                         {"start_holding", start_holding},
+                        {"protected_recordings", protected_recordings},
                         {"sentences", sentences},
                         {"replacing_all", replacing_all},
                         {"replacing_refused", replacing_refused},

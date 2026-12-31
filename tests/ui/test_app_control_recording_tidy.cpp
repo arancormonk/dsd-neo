@@ -663,6 +663,19 @@ case_asked_again() {
         tidy(3000, DSD_APP_TIDY_DONE, 3);
         CHECK(left("A") == "2 5");
     }
+    /* A system that is saved right before the removal of what it plays, after the library was looked at. */
+    start_empty();
+    save_systems("[]");
+    g_played.clear();
+    make("A");
+    record_five("A");
+    g_when_asked = []() {
+        if (g_asked == 3) {
+            save_systems(system_playing(wav("A/2")));
+        }
+    };
+    tidy(3000, DSD_APP_TIDY_DONE, 3);
+    CHECK(left("A") == "2 5");
     /* A start that comes as late as while the uploads are asked for, right before the removal. */
     g_when_asked = nullptr;
     start_empty();
@@ -1041,13 +1054,22 @@ case_held_shortly() {
     return 0;
 }
 
+/* Logging can take as long as it likes: by then nobody waits for the lock between the programs. */
+void
+keep_log_unlocked(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    dsd_file_lock* lock = nullptr;
+    CHECK(dsd_file_lock_take((config() + "/library.lock").c_str(), 0, 0, &lock) == DSD_FILE_LOCK_OK);
+    dsd_file_lock_release(lock);
+    keep_log(level, text, ctx);
+}
+
 int
 case_refused() {
     begin();
     share();
     make("A");
     record_five("A");
-    dsd_neo_log_set_tap(keep_log, nullptr);
+    dsd_neo_log_set_tap(keep_log_unlocked, nullptr);
     tidy_host_fail_remove("/1.wav", EACCES);
     tidy(4000, DSD_APP_TIDY_DONE, 2);
     CHECK(left("A") == "1 4 5" && times_logged("/A/1.wav: ") == 1);
@@ -1331,8 +1353,8 @@ case_killed() {
     begin();
     record_many();
     dsd_test_process* const second = start_second("stop", "20");
-    share();
     await_mark("stopped");
+    share(); /* that takes the lock for a moment, which would hold back a pass that runs */
     tidy(kManyLimit, DSD_APP_TIDY_SKIPPED, 0);
     CHECK(dsd_test_process_kill(second) == 0);
     await_free(at("tidy.lock"));
@@ -1366,8 +1388,8 @@ case_at_once() {
     begin();
     record_many();
     dsd_test_process* const second = start_second("at-once");
-    share();
     await_mark("inside");
+    share(); /* as above */
     tidy(kManyLimit, DSD_APP_TIDY_SKIPPED, 0);
     set_mark("go");
     std::size_t removed = 0;
@@ -1712,6 +1734,73 @@ case_names() {
     return 0;
 }
 
+/* A played file that is named from the folder another program was started in: all with its name stay. */
+int
+case_relative() {
+    begin();
+    share();
+    make("A");
+    make("B");
+    for (const char* const folder : {"A", "B"}) {
+        record(folder, "1", 9000);
+        record(folder, "2", 8000);
+        record(folder, "3", 7500);
+        record(folder, "Caf\xC3\xA9", 9500);
+    }
+    save_systems(R"([{"uid":")" + std::string(kSystem)
+                 + R"(","name":"Replay","sourceType":"usb","extraArgs":"-i old/1.WAV"}])");
+    tidy(4000, DSD_APP_TIDY_DONE, 5);
+    CHECK(left("A") == "1" && left("B") == "1 3");
+    save_systems(R"([{"uid":")" + std::string(kSystem)
+                 + "\",\"name\":\"Replay\",\"sourceType\":\"file\",\"filePath\":\"CAF\xC3\x89.wav\"}]");
+    record("A", "Caf\xC3\xA9", 9500);
+    tidy(1, DSD_APP_TIDY_DONE, 3);
+    CHECK(left("A") == "Caf\xC3\xA9" && left("B").empty());
+    return 0;
+}
+
+/* The limit of the shared settings, as it is when the pass is made. */
+int
+case_shared_limit() {
+    begin();
+    share();
+    const auto save_settings = [](const std::string& text) {
+        const std::string path = config() + "/library/settings.json";
+        put_text(path + ".put", text);
+        CHECK(dsd_replace_file_with_temp((path + ".put").c_str(), path.c_str()) == 0);
+    };
+    save_systems("[]");
+    make("A");
+    record_five("A");
+    /* One more than 250 MB, of which only the last byte is written. */
+    record("A", "6", 7200);
+    std::FILE* const fp = dsd_fopen_private(wav("A/6").c_str(), "wb");
+    CHECK(fp != nullptr && std::fseek(fp, 251L * 1024 * 1024, SEEK_SET) == 0 && std::fputc('w', fp) == 'w');
+    CHECK(std::fclose(fp) == 0);
+    tidy_host_set_time(wav("A/6").c_str(), kNow - 7200);
+    tidy(DSD_APP_TIDY_SHARED_LIMIT, DSD_APP_TIDY_DONE, 0); /* 1000 MB, where none is stored */
+    save_settings(R"({"recording/limitMb":0})");
+    tidy(DSD_APP_TIDY_SHARED_LIMIT, DSD_APP_TIDY_DONE, 0);
+    for (const char* const damaged : {"no store", "[]"}) {
+        save_settings(damaged);
+        tidy(DSD_APP_TIDY_SHARED_LIMIT, DSD_APP_TIDY_HELD_BACK, 0);
+    }
+    CHECK(left("A") == "1 2 3 4 5 6");
+    /* It is changed to none right before the first removal, and then back. */
+    save_settings(R"({"recording/limitMb":250})");
+    g_when_asked = [&save_settings]() {
+        if (g_asked == 2) {
+            save_settings(R"({"recording/limitMb":0})");
+        }
+    };
+    tidy(DSD_APP_TIDY_SHARED_LIMIT, DSD_APP_TIDY_DONE, 0);
+    g_when_asked = nullptr;
+    save_settings(R"({"recording/limitMb":250})");
+    tidy(DSD_APP_TIDY_SHARED_LIMIT, DSD_APP_TIDY_DONE, 6);
+    CHECK(left("A").empty());
+    return 0;
+}
+
 int
 case_arguments() {
     begin();
@@ -1810,6 +1899,8 @@ const Named kCases[] = {
     {"links", case_links},
     {"root_gone", case_root_gone},
     {"names", case_names},
+    {"relative", case_relative},
+    {"shared_limit", case_shared_limit},
     {"arguments", case_arguments},
     {"many", case_many},
 };

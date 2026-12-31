@@ -10,8 +10,10 @@
 #include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
 #include <functional>
@@ -22,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "../session/start_parts.h"
 #include "../session/text_rules.h"
 #include "library_change.h"
 #include "library_commit.h"
@@ -205,6 +208,14 @@ needed(const Loaded& now, const Text& uid, const std::vector<Text>& agreed) {
         out.users = std::move(users);
     }
     return out;
+}
+
+/* Adds the files that an -i among the typed options of a start of @p system opens. */
+void
+add_typed_inputs(const dsd_session::SystemInput& system, const dsd_session::StartPrefs& prefs,
+                 std::vector<std::string>* played) {
+    const std::vector<Text> files = dsd_session::typed_input_files(system, prefs);
+    std::transform(files.begin(), files.end(), std::back_inserter(*played), dsd_session::c_text);
 }
 
 /* The fields of a record that say how a start of it goes. */
@@ -493,6 +504,50 @@ Library::start_holds(const std::vector<UsedRecord>& used) {
         }
         return out;
     });
+}
+
+bool
+Library::recording_protection(RecordingProtection* out) {
+    try {
+        RecordingProtection next;
+        /* With a lock that is broken for this program others can save all the same. */
+        if (dsd_managed_current_mode() == DSD_MANAGED_BROKEN
+            || refresh(m_loaded.get(), deadline_in(m_wait_ms)) != Status::Ok
+            || state(Store::Systems) != StoredRows::State::Whole
+            || state(Store::Settings) != StoredRows::State::Whole) {
+            return false;
+        }
+        const StoredSettings settings = read_settings(rows(Store::Settings).front().fields);
+        dsd_session::StartPrefs prefs;
+        prefs.extra_args = settings.extra_args;
+        add_typed_inputs(dsd_session::SystemInput(), prefs, &next.played); /* a start of no saved system */
+        for (const Row& row : rows(Store::Systems)) {
+            const StoredSystem system = read_system(row.fields);
+            /* One that was switched to a receiver keeps the path, and does not play it. */
+            if (system.source == u"file" && !system.file_path.empty()) {
+                next.played.push_back(dsd_session::c_text(system.file_path));
+            }
+            add_typed_inputs(system_input(system), prefs, &next.played);
+        }
+        next.limit = std::int64_t{std::max(settings.recording_limit_mb, 0)} * 1024 * 1024;
+        *out = std::move(next);
+        return true;
+    } catch (const std::exception& error) {
+        LOG_ERROR("Library: what the storage limit has to know cannot be told now: %s\n", error.what());
+    }
+    return false;
+}
+
+bool
+Library::protection_holds(dsd_file_lock** lock) const {
+    *lock = nullptr;
+    if (dsd_managed_current_mode() != DSD_MANAGED_BROKEN && dsd_managed_lock(1, 0, lock) == DSD_MANAGED_OK
+        && !changed(false)) {
+        return true;
+    }
+    dsd_file_lock_release(*lock);
+    *lock = nullptr;
+    return false;
 }
 
 } // namespace dsd_library

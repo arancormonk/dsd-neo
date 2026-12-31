@@ -231,6 +231,7 @@ int picked_untold();
 int added_again();
 int needed_systems();
 int start_holding();
+int protected_recordings();
 int sentences();
 int replacing_all();
 int replacing_refused();

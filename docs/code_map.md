@@ -11308,6 +11308,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       told. It takes no picked files, so a new one has to be the user's own.
     - `start_holds()`: whether the records a start was made from are still what they were, byte for byte but for what
       says nothing of the start (`start_fields()`). To be asked once `dsd_managed_session_begin()` answered 0.
+    - `recording_protection()` has what the storage limit needs: the limit, what saved systems play, and each file that
+      a typed `-i` opens, read from a system's options and those for all as a start reads them (`typed_input_files()`).
+      One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
+      `protection_holds()` gives the shared lock with its yes, so that no program saves until the recording is removed.
+      It does not wait, and with a lock that is broken for this program both say no.
     - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in
       `session_message.cpp`. A new `Status` needs its line there (`APP_CONTROL_LIBRARY_SENTENCES`).
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
@@ -11597,7 +11602,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     at for another reason than that it is not there. So does what stays for now when there is still more than the
     limit at the end: another program's folder, an upload, a session's file, one that changed or that does not compare
     with a played one.
-  - Before each removal it asks again: the saved systems (read again when a file of the library changed), whether the
+  - The limit is the caller's, or that of the shared settings as it is at each count (`DSD_APP_TIDY_SHARED_LIMIT`).
+  - Before each removal it asks again: the saved systems (read again when a file of the library changed, and with the
+    lock between the programs held until the recording is gone, `Library::protection_holds()`), whether the
     root is the folder it was, the folder's lock, the uploads (asked for all candidates before the first removal,
     too), what the program's sessions play, and then each folder on the way and the file itself, which has to be the
     same object with the same size and time. When one of these is not as it was counted, or the count is older than

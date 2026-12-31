@@ -40,7 +40,6 @@
 #include <vector>
 
 #include "../session/text_rules.h"
-#include "library_commit.h"
 #include "library_files.h"
 #include "stored_json.h"
 
@@ -51,7 +50,6 @@ namespace {
 constexpr std::size_t kMostMarkerBytes = std::size_t{64} * 1024;
 /* A longer line is none that can be read (parse_object()), and is not kept. */
 constexpr std::size_t kMostLineBytes = std::size_t{16} * 1024 * 1024;
-constexpr std::uint64_t kWaitForLibraryNs = 250000000;
 /* A count that is older is made again before the next removal: somebody can have removed recordings by hand. */
 constexpr std::uint64_t kFreshNs = 2000000000;
 /* How long a folder is held for several removals in it: a start that meets it takes the owner's next one. */
@@ -393,7 +391,36 @@ is_among(const std::vector<dsd_file_object_t>& objects, const dsd_file_mark_t& m
     return among;
 }
 
+/* The file name at the end of @p path so that names which one disk or another takes for the same are: without the case
+   of a letter, and with one sign for letters outside of ASCII, whose case and form nobody can tell here. */
+std::string
+loose_name(const std::string& path) {
+#ifdef _WIN32
+    const std::size_t end = path.find_last_of("/\\");
+#else
+    const std::size_t end = path.rfind('/');
+#endif
+    std::string out;
+    for (const char c : path.substr(end == std::string::npos ? 0 : end + 1)) {
+        if (static_cast<unsigned char>(c) < 0x80U) {
+            out += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        } else if (out.empty() || out.back() != '\x7F') {
+            out += '\x7F';
+        }
+    }
+    return out;
+}
+
 /* ---- The pass ---- */
+
+struct GiveBackLock {
+    void
+    operator()(dsd_file_lock* lock) const {
+        dsd_file_lock_release(lock);
+    }
+};
+
+using HeldLock = std::unique_ptr<dsd_file_lock, GiveBackLock>;
 
 /* How a step ended. */
 enum class Step {
@@ -407,7 +434,8 @@ enum class Step {
 class Pass {
   public:
     Pass(const dsd_app_tidy_request& request, std::string root)
-        : m_request(request), m_root(std::move(root)), m_own_token(own_token()) {}
+        : m_request(request), m_root(std::move(root)), m_own_token(own_token()),
+          m_limit(std::max(request.limit, INT64_C(0))) {}
 
     /* Notes which folder the root is: before the lock in it is taken, which is for that one alone. */
     bool
@@ -464,6 +492,14 @@ class Pass {
     Step
     once() {
         const std::uint64_t began = dsd_realtime_mono_ns();
+        if (m_request.limit < 0) {
+            if (!ask_library()) {
+                return Step::HeldBack;
+            }
+            if (m_limit == 0) {
+                return Step::Through;
+            }
+        }
         Count count;
         Step step = count_all(&count);
         if (step != Step::Through) {
@@ -473,7 +509,7 @@ class Pass {
         const std::int64_t usage = std::accumulate(
             list.begin(), list.end(), std::int64_t{0},
             [](std::int64_t sum, const dsd_app_limit_recording& each) { return sum_of(sum, each.bytes); });
-        if (dsd_app_recording_limit_exceeded(m_request.limit, usage) == 0) {
+        if (dsd_app_recording_limit_exceeded(m_limit, usage) == 0) {
             return Step::Through;
         }
         step = mark_kept(count, &list);
@@ -487,9 +523,9 @@ class Pass {
         };
         dsd_app_limit_walk walk = {};
         const std::size_t going =
-            dsd_app_recording_limit_begin(&walk, m_request.limit, list.data(), list.size(), 0, path_order, &count);
+            dsd_app_recording_limit_begin(&walk, m_limit, list.data(), list.size(), 0, path_order, &count);
         step = remove_oldest(count, list, going, &walk);
-        const bool over = dsd_app_recording_limit_exceeded(m_request.limit, sum_of(walk.others, walk.kept)) != 0;
+        const bool over = dsd_app_recording_limit_exceeded(m_limit, sum_of(walk.others, walk.kept)) != 0;
         const bool later = (over && m_passes) || dsd_app_recording_limit_retry(&walk) != 0;
         return step == Step::Through && later ? Step::HeldBack : step;
     }
@@ -717,21 +753,12 @@ class Pass {
 
     /* ---- What stays ---- */
 
-    /* Reads what the saved systems play. False when nobody can tell. */
+    /* Reads what the saved systems play, and the limit. False when nobody can tell. */
     bool
-    ask_systems(std::vector<std::string>* out) {
-        if (refresh(&m_library, dsd_realtime_mono_ns() + kWaitForLibraryNs) != Status::Ok
-            || m_library.at(Store::Systems).stored.state != StoredRows::State::Whole) {
-            return false;
-        }
-        for (const Row& row : m_library.at(Store::Systems).stored.rows) {
-            const StoredSystem system = read_system(row.fields);
-            /* One that was switched to a receiver keeps the path, and does not play it. */
-            if (system.source == u"file" && !system.file_path.empty()) {
-                out->push_back(dsd_session::c_text(system.file_path));
-            }
-        }
-        return true;
+    ask_library() {
+        const bool told = m_library.recording_protection(&m_protection);
+        m_limit = m_request.limit < 0 ? m_protection.limit : m_request.limit;
+        return told;
     }
 
     /* What this program's sessions play. False when they cannot tell. */
@@ -772,10 +799,23 @@ class Pass {
         return Step::Through;
     }
 
+    /* Notes the files that saved systems name from a folder that only the program which plays them knows. */
+    void
+    note_loose() {
+        m_loose.clear();
+        for (const std::string& path : m_protection.played) {
+            std::array<char, 4096> opened = {};
+            if (dsd_path_expand_user(path.c_str(), opened.data(), opened.size()) == 0
+                && dsd_path_is_absolute(opened.data()) == 0) {
+                m_loose.insert(loose_name(opened.data()));
+            }
+        }
+    }
+
     void
     mark_one(const Recording& recording, const std::string& name, const std::vector<dsd_file_object_t>& systems,
              const std::vector<dsd_file_object_t>& sessions, dsd_app_limit_recording* out) {
-        const int by_system = is_among(systems, recording.mark);
+        const int by_system = m_loose.count(loose_name(recording.file)) != 0 ? 1 : is_among(systems, recording.mark);
         const bool for_now =
             recording.stays || by_system < 0 || is_among(sessions, recording.mark) != 0 || m_left.count(name) != 0;
         const bool stays = by_system != 0 || for_now;
@@ -788,13 +828,13 @@ class Pass {
     /* Marks in @p list what stays: for good, or, as is noted then, for now. */
     Step
     mark_kept(const Count& count, std::vector<dsd_app_limit_recording>* list) {
-        std::vector<std::string> named;
-        if (!ask_systems(&named) || !ask_sessions(&m_playing)) {
+        if (!ask_library() || !ask_sessions(&m_playing)) {
             return Step::HeldBack;
         }
         std::vector<dsd_file_object_t> systems;
         std::vector<dsd_file_object_t> sessions;
-        Step step = look_at_played(named, &systems);
+        note_loose();
+        Step step = look_at_played(m_protection.played, &systems);
         step = step == Step::Through ? look_at_played(m_playing, &sessions) : step;
         if (step != Step::Through) {
             return step;
@@ -813,8 +853,7 @@ class Pass {
     /* Whether what was counted holds for one more removal, as far as all of it goes. */
     bool
     is_current() const {
-        return dsd_realtime_mono_ns() - m_counted_at <= m_fresh_ns && !files_changed(m_library, false)
-               && root_is_there();
+        return dsd_realtime_mono_ns() - m_counted_at <= m_fresh_ns && !m_library.changed(false) && root_is_there();
     }
 
     /* ---- Removing ---- */
@@ -885,10 +924,17 @@ class Pass {
             m_left.insert(name); /* somebody works on it: nothing for this pass */
             return kCountAgain;
         }
-        if (dsd_remove_file(path.c_str()) == 0) {
+        dsd_file_lock* taken = nullptr;
+        const bool holds = m_library.protection_holds(&taken);
+        HeldLock no_save(taken); /* until it is removed, and no longer */
+        if (!holds) {
+            return kCountAgain;
+        }
+        const int error = dsd_remove_file(path.c_str()) == 0 ? 0 : errno;
+        no_save.reset();
+        if (error == 0) {
             return DSD_APP_LIMIT_REMOVED;
         }
-        const int error = errno;
         if (error == ENOENT) {
             return kCountAgain;
         }
@@ -901,8 +947,12 @@ class Pass {
     const std::string m_own_token;
     dsd_file_object_t m_object = {};
     /* As it was read for the last count, and what the sessions played then. */
-    Loaded m_library;
+    Library m_library;
+    RecordingProtection m_protection;
+    std::int64_t m_limit = 0;
     std::vector<std::string> m_playing;
+    /* The names of played files that only another program can find (loose_name()). */
+    std::set<std::string> m_loose;
     /* Files that were not as they were counted. */
     std::set<std::string> m_left;
     std::uint64_t m_counted_at = 0;
@@ -911,14 +961,6 @@ class Pass {
     mutable unsigned m_looked = 0;
     /* Something stays for a reason that can pass. */
     bool m_passes = false;
-};
-
-/* The right to apply the limit, for one pass. */
-struct GiveBackLock {
-    void
-    operator()(dsd_file_lock* lock) const {
-        dsd_file_lock_release(lock);
-    }
 };
 
 dsd_app_tidy_answer
@@ -930,7 +972,7 @@ tidy(const dsd_app_tidy_request& request, std::size_t* removed) {
     }
     dsd_file_lock* taken = nullptr;
     const dsd_file_lock_status status = dsd_app_recording_tidy_lock(request.root, &taken);
-    const std::unique_ptr<dsd_file_lock, GiveBackLock> lock(taken);
+    const HeldLock lock(taken);
     switch (status) {
         case DSD_FILE_LOCK_OK: break;
         case DSD_FILE_LOCK_BUSY: return DSD_APP_TIDY_SKIPPED;
@@ -980,7 +1022,7 @@ dsd_app_recording_tidy(const dsd_app_tidy_request* request, std::size_t* removed
     dsd_app_tidy_answer answer = DSD_APP_TIDY_HELD_BACK;
     if (request == nullptr || request->root == nullptr || request->root[0] == '\0') {
         errno = EINVAL;
-    } else if (request->limit <= 0) {
+    } else if (request->limit == 0) {
         answer = DSD_APP_TIDY_DONE;
     } else {
         try {
