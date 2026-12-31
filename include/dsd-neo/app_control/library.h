@@ -127,8 +127,11 @@ PickedFile pick_file(const Text& path);
  */
 struct FileUser {
     Store store = Store::Systems;
-    /** The record. Empty for a profile without an id. */
+    /** The record. Empty for a profile without an id, and two profiles can have one. */
     Text uid;
+    /** What the user calls it: the name of a system or a scan list, the label of a profile; empty when it has none. For
+        the question alone: remove_files() does not compare it. */
+    std::string name;
     /** Its field that names the file, or the list @c through. */
     Text key;
     /** The import, as dsd_app_import_entry::path has it. Empty when nobody can tell which file is named: any, then. */

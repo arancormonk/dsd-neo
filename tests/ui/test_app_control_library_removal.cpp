@@ -984,6 +984,34 @@ removed_changed() {
     return 0;
 }
 
+/* Each who names a file is called what the user calls that very record: a profile can have no id, and two can have one. */
+int
+removed_names() {
+    make_library();
+    share();
+    Library library(kPatientMs);
+    put_import("a.csv", kMap, kSiteRecord);
+    const auto path = path_text(here("a.csv"));
+    const auto profile_naming = [&path](const std::string& members) {
+        Fields made = fields("{" + members + "}");
+        made[u"legacyCsvPath"] = dsd_library::text_json(path);
+        return object(made);
+    };
+    put_stores(system_naming({{u"groupCsvPath", "a.csv"}}, R"("name":"Kitchen")"), "", "");
+    put_text(store_file(Store::Profiles), "[" + profile_naming(R"("label":"Office","name":"not this")") + ","
+                                              + profile_naming(R"("uid":"p","label":"First")") + ","
+                                              + profile_naming(R"("uid":"p","label":"Second")") + ","
+                                              + profile_naming(R"("uid":"q")") + "]");
+    const Removed asked = library.users_of(entries({"a.csv"}));
+    Names names;
+    std::transform(asked.users.begin(), asked.users.end(), std::back_inserter(names), [](const FileUser& user) {
+        return narrow(user.uid) == kSystem ? "one " + user.name : narrow(user.uid) + " " + user.name;
+    });
+    CHECK(asked.status == Status::Ok);
+    CHECK((names == Names{"one Kitchen", " Office", "p First", "p Second", "q "}));
+    return 0;
+}
+
 /* No session uses one, this program's own included, nor a file in the bundle. */
 int
 removed_in_use() {

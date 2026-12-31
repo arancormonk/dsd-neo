@@ -20,6 +20,7 @@
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_references.h"
+#include "stored_json.h"
 
 namespace dsd_library {
 
@@ -114,6 +115,8 @@ Namings::read(const Loaded& now, const Goes& goes, const Each& each) {
                 Naming named;
                 named.store = store;
                 named.uid = row.uid;
+                named.name =
+                    dsd_session::c_text(text_of(value_in(row.fields, store == Store::Profiles ? u"label" : u"name")));
                 named.key = file.key;
                 named.place = &place(path, true);
                 each(named);

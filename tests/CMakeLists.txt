@@ -5365,6 +5365,7 @@ foreach(
         removed_unreadable
         removed_changed
         removed_in_use
+        removed_names
         removed_damaged
         removed_modes
         removed_left

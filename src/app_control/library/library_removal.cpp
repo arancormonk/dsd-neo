@@ -340,6 +340,7 @@ user_of(const Loaded& now, const Naming& naming, const Goner* goner) {
     FileUser out;
     out.store = naming.store;
     out.uid = naming.uid;
+    out.name = naming.name;
     out.key = naming.key;
     out.through = naming.through;
     if (goner != nullptr) {

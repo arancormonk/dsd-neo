@@ -11216,10 +11216,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - A path is told by the file it leads to (`place_named()`), once for each, so 200 files and 1,000 systems do not
       ask 200,000 times. Only one that is not there is told by its name below the config folder, whatever the case of
       A to Z. What nobody can place counts as naming the file.
-    - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` is compared. Anything else is `InUse`
-      with all who name the files. A profile, who names a file through a list, and who names an import that cannot be
-      read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only when its
-      record has a system id, or when there is no record any more: nobody knows then.
+    - A `FileUser` has the name of the very record that names the file, noted where the reference is found: a profile
+      can have no id, and two can have one (`APP_CONTROL_LIBRARY_REMOVED_NAMES`).
+    - `may_lose` is made of the answer of `users_of()`, and all of a `FileUser` but its name is compared. Anything else
+      is `InUse` with all who name the files. A profile, who names a file through a list, and who names an import that
+      cannot be read never let go. Whether a site ends is what `end_site()` would change; a talkgroup list ends it only
+      when its record has a system id, or when there is no record any more: nobody knows then.
     - The checks of a removal hold against every program that takes the lock. What a hand does to links, folders,
       records or files in its moments is not excluded: a link that is turned, a second hard link of a record, a link
       to a folder inside a bundle, two records that name one bundle in two spellings. An agreement belongs to the
