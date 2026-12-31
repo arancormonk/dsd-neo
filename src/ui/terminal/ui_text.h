@@ -59,6 +59,15 @@ size_t ui_text_cut(int unicode, const char* text, size_t len, int limit);
  */
 size_t ui_text_fit(int unicode, const char* text, size_t len, int budget, const char** marker);
 
+/*
+ * The bytes at the start of @p text that a row of @p width cells takes when it is wrapped: up to the last blank that
+ * fits, or as much as fits where there is none. The blanks before the next row are the caller's to skip.
+ */
+size_t ui_text_row_take(int unicode, const char* text, int width);
+
+/* How many rows of @p width cells @p text takes, wrapped so; 1 for an empty text. */
+int ui_text_rows(int unicode, const char* text, int width);
+
 #ifdef __cplusplus
 }
 #endif

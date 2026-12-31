@@ -62,6 +62,18 @@ rr_library_find(RrLibrary* lib, const char* stem) {
     return NULL;
 }
 
+const char*
+rr_library_leaf(const char* path) {
+    const char* slash = strrchr(path, RR_LIB_PATH_SEP);
+#if defined(_WIN32)
+    const char* fwd = strrchr(path, '/');
+    if (fwd != NULL && (slash == NULL || fwd > slash)) {
+        slash = fwd;
+    }
+#endif
+    return (slash != NULL) ? slash + 1 : path;
+}
+
 /**
  * @brief The grouping key: @p csv_path's leaf minus its " group.csv" /
  *        " chan.csv" half suffix.
@@ -75,14 +87,7 @@ rr_library_find(RrLibrary* lib, const char* stem) {
  */
 static int
 rr_library_stem(const char* csv_path, int is_chan, char* out, size_t out_sz) {
-    const char* slash = strrchr(csv_path, RR_LIB_PATH_SEP);
-#if defined(_WIN32)
-    const char* fwd = strrchr(csv_path, '/');
-    if (fwd != NULL && (slash == NULL || fwd > slash)) {
-        slash = fwd;
-    }
-#endif
-    const char* leaf = (slash != NULL) ? slash + 1 : csv_path;
+    const char* leaf = rr_library_leaf(csv_path);
     const char* suffix = is_chan ? " chan.csv" : " group.csv";
     const size_t leaf_len = strlen(leaf);
     const size_t suffix_len = strlen(suffix);
@@ -120,6 +125,21 @@ rr_library_classify(const dsd_rr_provenance* prov, int* out_is_chan) {
     return 0;
 }
 
+int
+rr_library_half_of(const char* csv_path, const dsd_rr_provenance* prov, int* is_chan, char* stem, size_t stem_sz) {
+    return rr_library_classify(prov, is_chan) == 0 && rr_library_stem(csv_path, *is_chan, stem, stem_sz) == 0 ? 0 : -1;
+}
+
+void
+rr_library_start_row(RrLibrarySystem* sys, const char* stem, const dsd_rr_provenance* prov) {
+    DSD_MEMSET(sys, 0, sizeof(*sys));
+    DSD_STRNCPY(sys->stem, stem, sizeof(sys->stem) - 1);
+    sys->sid = prov->sid;
+    DSD_STRNCPY(sys->name, prov->system_name, sizeof(sys->name) - 1);
+    DSD_STRNCPY(sys->site_label, prov->site_label, sizeof(sys->site_label) - 1);
+    sys->partial_enc_as_de = prov->partial_enc_as_de;
+}
+
 /** @brief Find @p stem's row, or start one. NULL when the library is full. */
 static RrLibrarySystem*
 rr_library_intern(RrLibrary* lib, const char* stem, const dsd_rr_provenance* prov) {
@@ -132,12 +152,7 @@ rr_library_intern(RrLibrary* lib, const char* stem, const dsd_rr_provenance* pro
         return NULL;
     }
     sys = &lib->systems[lib->count++];
-    DSD_MEMSET(sys, 0, sizeof(*sys));
-    DSD_STRNCPY(sys->stem, stem, sizeof(sys->stem) - 1);
-    sys->sid = prov->sid;
-    DSD_STRNCPY(sys->name, prov->system_name, sizeof(sys->name) - 1);
-    DSD_STRNCPY(sys->site_label, prov->site_label, sizeof(sys->site_label) - 1);
-    sys->partial_enc_as_de = prov->partial_enc_as_de;
+    rr_library_start_row(sys, stem, prov);
     return sys;
 }
 
@@ -182,6 +197,12 @@ rr_library_record_half(RrLibrarySystem* sys, const char* csv_path, int is_chan) 
     DSD_STRNCPY(sys->group_path, csv_path, sizeof(sys->group_path) - 1);
 }
 
+void
+rr_library_take_half(RrLibrarySystem* sys, const char* csv_path, const dsd_rr_provenance* prov, int is_chan) {
+    rr_library_merge_meta(sys, prov);
+    rr_library_record_half(sys, csv_path, is_chan);
+}
+
 /** @brief rr_library_add(), with which files @p csv_path and its sidecar were. */
 static int
 rr_library_fold(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* prov,
@@ -198,8 +219,7 @@ rr_library_fold(RrLibrary* lib, const char* csv_path, const dsd_rr_provenance* p
     if (sys == NULL) {
         return -1; /* full; overflow already flagged */
     }
-    rr_library_merge_meta(sys, prov);
-    rr_library_record_half(sys, csv_path, is_chan);
+    rr_library_take_half(sys, csv_path, prov, is_chan);
     *(is_chan ? &sys->chan_seen : &sys->group_seen) = *marks;
     return 0;
 }
@@ -242,8 +262,11 @@ rr_library_scan(RrLibrary* lib, const char* dir) {
 
 static int
 rr_library_cmp(const void* lhs, const void* rhs) {
-    const RrLibrarySystem* a = (const RrLibrarySystem*)lhs;
-    const RrLibrarySystem* b = (const RrLibrarySystem*)rhs;
+    return rr_library_order((const RrLibrarySystem*)lhs, (const RrLibrarySystem*)rhs);
+}
+
+int
+rr_library_order(const RrLibrarySystem* a, const RrLibrarySystem* b) {
     const int by_name = strcmp(a->name, b->name);
     if (by_name != 0) {
         return by_name;
@@ -386,7 +409,12 @@ rr_library_layout(const RrLibrary* lib, int avail_cols, RrLibraryLayout* out) {
     int longest_name = 0;
     int longest_site = 0;
     rr_library_measure(lib, &longest_name, &longest_site);
+    rr_library_layout_for(longest_name, longest_site, avail_cols, out);
+}
 
+void
+rr_library_layout_for(int longest_name, int longest_site, int avail_cols, RrLibraryLayout* out) {
+    out->site = 0;
     /* Nothing names a site: every stored import predates the label, so the
        column would be a column of nothing. Drop it and give the width back. */
     if (longest_site == 0) {
@@ -445,7 +473,7 @@ rr_library_row_format(const RrLibrarySystem* s, const RrLibraryLayout* layout, i
         return 0;
     }
 
-    char name_col[RR_LIB_NAME_MAX + 8];
+    char name_col[RR_LIB_NAME_MAX + 2 + RR_LIB_SITE_MAX + 8]; /* a row without a site can use the room of both */
     char site_col[RR_LIB_SITE_MAX + 8];
     char detail_col[48];
     rr_library_write_cell(s->name, layout->name, name_col, sizeof name_col);

@@ -11,6 +11,7 @@
 #include "csv_picker.h"
 
 #include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/radioreference_import.h>
@@ -216,6 +217,11 @@ csv_picker_chooser_done(void* user, int sel) {
 void
 ui_csv_import_picker_open(const char* kind, const char* prompt_title, const char* prefill, size_t cap,
                           ui_prompt_string_done_fn on_done, void* user_ctx) {
+    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+        const UiCsvPickerRequest request = {kind, prompt_title, prefill, cap, on_done, user_ctx};
+        ui_csv_shared_picker_open(&request);
+        return;
+    }
     /* Copied before anything else runs: dsd_user_imports_dir() has no latch and
        rewrites its internal static buffer on every call, so the returned pointer
        is only good until the next one - and it is held here across a directory

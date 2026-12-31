@@ -163,6 +163,8 @@ typedef struct {
     int unicode;
     int title_cells;
     int max_item_cells;
+    int title_rows; /* the most rows the title may take (ui_chooser_wrap_title()); 0: one, and it is cut to that */
+    int cramped;    /* not all of such a title is known to be on the screen beside an item */
 } UiChooser;
 
 static UiChooser g_chooser = {0};
@@ -1685,6 +1687,7 @@ ui_chooser_active(void) {
 
 static void
 ui_chooser_handle_resize_event(void) {
+    g_chooser.cramped = g_chooser.title_rows > 1; /* until it was drawn again */
 #if DSD_CURSES_NEEDS_EXPLICIT_RESIZE
     resize_term(0, 0);
 #endif
@@ -1780,6 +1783,9 @@ ui_chooser_handle_key(int ch) {
         ui_chooser_finish(-1);
         return 1;
     }
+    if (ui_chooser_is_accept_key(ch) && g_chooser.cramped) {
+        return 1; /* what cannot be read whole beside its answer gets none but Esc, until the screen is larger */
+    }
     if (ui_chooser_is_accept_key(ch)) {
         ui_chooser_finish(g_chooser.sel);
         return 1;
@@ -1861,12 +1867,13 @@ ui_chooser_compute_window_rect_for_terminal(int title_cells, const char* footer,
     return 1;
 }
 
+/* @p more_rows: how many rows the title takes besides its first. */
 static int
-ui_chooser_compute_window_rect(const char* footer, int* h, int* w, int* wy, int* wx) {
+ui_chooser_compute_window_rect(const char* footer, int more_rows, int* h, int* w, int* wy, int* wx) {
     int scr_h = 0, scr_w = 0;
     getmaxyx(stdscr, scr_h, scr_w);
     return ui_chooser_compute_window_rect_for_terminal(g_chooser.title_cells, footer, g_chooser.max_item_cells,
-                                                       g_chooser.count, scr_h, scr_w, h, w, wy, wx);
+                                                       g_chooser.count + more_rows, scr_h, scr_w, h, w, wy, wx);
 }
 
 static void
@@ -1900,6 +1907,10 @@ ui_chooser_draw_title(WINDOW* win, const char* title, int body_w, int page_rows)
         }
         char range[48];
         DSD_SNPRINTF(range, sizeof range, " (%d-%d/%d)", first, last, g_chooser.count);
+        if (g_chooser.title_rows > 1 && g_chooser.title_cells + (int)strlen(range) > body_w) {
+            ui_chooser_draw_text(win, 1, 2, title, body_w); /* all of this one has to be read */
+            return;
+        }
         const int title_budget = body_w - (int)strlen(range);
         if (title_budget > ui_text_marker_cells(g_chooser.unicode)) {
             /* The range stays whole and the title gives way: where in the list this page is outlasts a long name. */
@@ -1915,12 +1926,26 @@ ui_chooser_draw_title(WINDOW* win, const char* title, int body_w, int page_rows)
     ui_chooser_draw_text(win, 1, 2, title, body_w);
 }
 
+/* Draw the wrapped title in @p rows rows. What is left for the last one is cut there with the marker. */
 static void
-ui_chooser_draw_items(WINDOW* win, int w, int body_w, int page_rows) {
+ui_chooser_draw_title_rows(WINDOW* win, const char* title, int body_w, int rows) {
+    const char* rest = title;
+    for (int row = 1; row < rows && *rest != '\0'; row++) {
+        char line[UI_CHOOSER_TEXT_MAX];
+        const size_t take = ui_text_row_take(g_chooser.unicode, rest, body_w);
+        DSD_SNPRINTF(line, sizeof line, "%.*s", (int)take, rest);
+        ui_chooser_draw_text(win, row, 2, line, body_w);
+        rest += take;
+        rest += strspn(rest, " ");
+    }
+    ui_chooser_draw_text(win, rows, 2, rest, body_w);
+}
+
+static void
+ui_chooser_draw_items(WINDOW* win, int y, int w, int body_w, int page_rows) {
     if (!win) {
         return;
     }
-    int y = 3;
     int drawn = 0;
     for (int i = g_chooser.top; i < g_chooser.count && drawn < page_rows; i++, drawn++) {
         mvwhline(win, y, 1, ' ', w - 2);
@@ -1939,6 +1964,14 @@ ui_chooser_draw_items(WINDOW* win, int w, int body_w, int page_rows) {
 }
 
 void
+ui_chooser_wrap_title(int max_rows) {
+    if (g_chooser.active) {
+        g_chooser.title_rows = max_rows;
+        g_chooser.cramped = 1; /* until it was drawn */
+    }
+}
+
+void
 ui_chooser_render(void) {
     if (!g_chooser.active) {
         return;
@@ -1950,9 +1983,20 @@ ui_chooser_render(void) {
     const char* title = g_chooser.title ? g_chooser.title : k_chooser_default_title;
     const char* footer = "Arrows/PgUp/PgDn  Right/Enter: select  Esc/Left: back";
     int h = 0, w = 0, wy = 0, wx = 0;
-    if (!ui_chooser_compute_window_rect(footer, &h, &w, &wy, &wx)) {
+    if (!ui_chooser_compute_window_rect(footer, 0, &h, &w, &wy, &wx)) {
         ui_chooser_finish(-1);
         return;
+    }
+    const int body_w = (w > 4) ? (w - 4) : 1;
+    int more_rows = 0;
+    if (g_chooser.title_rows > 1) {
+        const int needs = ui_text_rows(g_chooser.unicode, title, body_w);
+        const int wanted = (needs < g_chooser.title_rows ? needs : g_chooser.title_rows) - 1;
+        (void)ui_chooser_compute_window_rect(footer, wanted, &h, &w, &wy, &wx);
+        /* The frame, the title's first row, the free one, the footer and one item take six. */
+        const int room = h - 6;
+        g_chooser.cramped = needs - 1 > (wanted < room ? wanted : room);
+        more_rows = wanted < room ? wanted : room;
     }
     if (!g_chooser.win) {
         g_chooser.win = ui_make_window(h, w, wy, wx);
@@ -1966,24 +2010,32 @@ ui_chooser_render(void) {
     WINDOW* win = g_chooser.win;
     werase(win);
     box(win, 0, 0);
-    int body_w = (w > 4) ? (w - 4) : 1;
-    int page_rows = h - 5;
+    int page_rows = h - 5 - more_rows;
     if (page_rows < 1) {
         page_rows = 1;
     }
     g_chooser.page_rows = page_rows;
     ui_chooser_clamp_selection();
-    ui_chooser_draw_title(win, title, body_w, page_rows);
+    if (more_rows > 0) {
+        ui_chooser_draw_title_rows(win, title, body_w, more_rows + 1);
+    } else {
+        ui_chooser_draw_title(win, title, body_w, page_rows);
+    }
     // Row 2 is the spacer under the title: the toast goes there, so a notice
     // raised just before this list opened ("No systems there. Try another
     // search.") is read on the list it explains rather than lost behind it.
-    (void)ui_status_draw(win, 2, 2, body_w, 1, UI_STATUS_FLAG_BOLD, dsd_realtime_time());
-    ui_chooser_draw_items(win, w, body_w, page_rows);
+    (void)ui_status_draw(win, 2 + more_rows, 2, body_w, 1, UI_STATUS_FLAG_BOLD, dsd_realtime_time());
+    ui_chooser_draw_items(win, 3 + more_rows, w, body_w, page_rows);
     mvwaddnstr(win, h - 2, 2, footer, body_w);
     wnoutrefresh(win);
 }
 
 #ifdef DSD_NEO_TEST_HOOKS
+void
+ui_chooser_test_drawn(void) {
+    g_chooser.cramped = 0;
+}
+
 void
 ui_chooser_test_set_page_rows(int page_rows) {
     if (page_rows < 0) {
@@ -2002,6 +2054,11 @@ ui_chooser_test_snapshot(void) {
     snapshot.top = g_chooser.top;
     snapshot.page_rows = g_chooser.page_rows;
     return snapshot;
+}
+
+const char*
+ui_chooser_test_title(void) {
+    return g_chooser.active ? g_chooser.title : NULL;
 }
 
 const char*

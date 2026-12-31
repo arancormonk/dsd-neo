@@ -1759,6 +1759,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_hold
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_HOLD
+  dsd-neo/app_control/import_hold.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_import_hold_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IMPORT_HOLD_CXX
+  dsd-neo/app_control/import_hold.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_import_list
   HEADERS_PUBLIC_APP_CONTROL_IMPORT_LIST
   dsd-neo/app_control/import_list.h
@@ -4552,6 +4564,8 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text_draw.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_core.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_job.c
+        test_support/shared_imports_stub.c
     )
     target_include_directories(
         dsd-neo_test_ui_rr_panel_keys
@@ -4642,6 +4656,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_prompts.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text_draw.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
+        test_support/shared_imports_stub.c
     )
     target_include_directories(
         dsd-neo_test_ui_csv_picker
@@ -6397,6 +6412,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ui/test_ui_menu_navigation.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_core.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_job.c
     )
     target_include_directories(
         dsd-neo_test_ui_menu_navigation
@@ -6422,6 +6438,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ui/test_ui_menu_paging_viewport.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_core.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_job.c
     )
     target_include_directories(
         dsd-neo_test_ui_menu_paging_viewport
@@ -36367,6 +36384,108 @@ target_compile_definitions(
     PRIVATE dsd_managed_reserve=test_managed_reserve
 )
 unset(_dsd_neo_api_test_deps)
+
+# The terminal's browser and picker of imports with files that are shared, beside another real program: a session that
+# takes commands, and the panel, choosers and jobs of the terminal compiled here with their test hooks, on a screen that
+# shows nothing. One case per process: a program shares the managed files until it ends.
+if(DSD_ENABLE_TERMINAL_UI)
+    set(_shared_imports_ui
+        rr_panel.c
+        rr_panel_format.c
+        rr_wizard_core.c
+        rr_library.c
+        rr_shared_browse.c
+        rr_shared_library.c
+        csv_picker.c
+        csv_shared_picker.c
+        ui_job.c
+        menu_core.c
+        menu_prompts.c
+        ui_text.c
+        ui_text_draw.c
+    )
+    list(
+        TRANSFORM _shared_imports_ui
+        PREPEND ${PROJECT_SOURCE_DIR}/src/ui/terminal/
+    )
+    # The sharing itself takes its locks through the test.
+    add_library(
+        dsd-neo_test_managed_share_locks
+        OBJECT
+        ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
+    )
+    target_compile_definitions(
+        dsd-neo_test_managed_share_locks
+        PRIVATE dsd_file_lock_take=test_lock_take
+    )
+    target_link_libraries(dsd-neo_test_managed_share_locks PRIVATE dsd-neo_core)
+    add_executable(
+        dsd-neo_test_ui_shared_imports
+        ui/test_ui_shared_imports.c
+        test_support/second_process.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/import_hold.c
+        $<TARGET_OBJECTS:dsd-neo_test_managed_share_locks>
+        ${_shared_imports_ui}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_shared_imports
+        PRIVATE DSD_NEO_TEST_HOOKS dsd_managed_reserve=test_managed_reserve
+    )
+    target_include_directories(
+        dsd-neo_test_ui_shared_imports
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/ui/terminal
+            ${PROJECT_SOURCE_DIR}/src/app_control
+            ${CURSES_INCLUDE_DIRS}
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_shared_imports
+        PRIVATE
+            dsd-neo_app_control
+            dsd-neo_engine
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            ${LIBS}
+            ${CURSES_LIBRARIES}
+            dsd-neo_test_support
+    )
+    foreach(
+        _case
+        IN
+        ITEMS
+            list
+            list_of_many
+            names_alike
+            narrow
+            cuts
+            no_list
+            picker
+            picker_of_many
+            picker_no_list
+            use
+            use_late_change
+            use_answered
+            picker_late_change
+            picker_refused
+            no_locks
+            keys_wait
+            end_with_job
+            unshared
+    )
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME UI_SHARED_IMPORTS_${_case_upper}
+            COMMAND dsd-neo_test_ui_shared_imports ${_case}
+        )
+        set_tests_properties(
+            UI_SHARED_IMPORTS_${_case_upper}
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        )
+    endforeach()
+    # This one ends at once, or never.
+    set_tests_properties(UI_SHARED_IMPORTS_NARROW PROPERTIES TIMEOUT 60)
+endif()
 
 add_executable(
     dsd-neo_test_app_signal_search_provenance

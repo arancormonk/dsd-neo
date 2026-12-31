@@ -14,6 +14,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/safe_api.h>
@@ -162,6 +163,19 @@ dsd_app_command_set_float(int cmd_id, float value) {
 int
 dsd_app_command_set_string(int cmd_id, const char* value) {
     return capture_command(cmd_id, value, value ? strlen(value) + 1U : 0U);
+}
+
+static dsd_managed_mode g_managed_mode = DSD_MANAGED_UNSHARED;
+static const char* g_managed_refusal = "";
+
+dsd_managed_mode
+dsd_managed_current_mode(void) {
+    return g_managed_mode;
+}
+
+const char*
+dsd_managed_refusal(void) {
+    return g_managed_refusal;
 }
 
 int
@@ -618,6 +632,33 @@ test_path_and_file_callbacks(void) {
     reset_capture();
     cb_import_group(&ctx, "groups.csv");
     rc |= expect_cmd_string("group import command", DSD_APP_CMD_IMPORT_GROUP_LIST, "groups.csv");
+
+    /* With files that are shared an import can be refused, and says so; everybody else is told what they were. */
+    static void (*const importers[])(void*, const char*) = {cb_import_chan, cb_import_group, cb_import_src,
+                                                            cb_import_p25_bandplan};
+    static const char* const importing[] = {"Importing channel map...", "Importing group list...",
+                                            "Importing source ID list...", "Importing P25 band plan..."};
+    for (size_t i = 0; i < sizeof importers / sizeof importers[0]; i++) {
+        g_submit_result = DSD_APP_COMMAND_SUBMIT_REJECTED;
+        importers[i](&ctx, "list.csv");
+        rc |= expect_str("refused import, not shared", g_status, importing[i]);
+        g_managed_mode = DSD_MANAGED_SHARED;
+        g_managed_refusal = "in use by the desktop window";
+        importers[i](&ctx, "list.csv");
+        rc |= expect_str("refused import", g_status, "Nothing was imported: the file is in use by the desktop window.");
+        g_managed_refusal = "not protected: the list of files in use cannot be written (No space left on device)";
+        importers[i](&ctx, "list.csv");
+        rc |= expect_str("refused import, a long reason", g_status,
+                         "Nothing was imported: the file is not to be used now; the log says why.");
+        g_managed_refusal = "";
+        importers[i](&ctx, "list.csv");
+        rc |= expect_str("import without a session", g_status,
+                         "The decoder is not accepting commands; nothing was imported.");
+        g_submit_result = DSD_APP_COMMAND_SUBMIT_QUEUED;
+        importers[i](&ctx, "list.csv");
+        rc |= expect_str("shared import", g_status, importing[i]);
+        g_managed_mode = DSD_MANAGED_UNSHARED;
+    }
 
     reset_capture();
     cb_keys_dec(&ctx, "keys-dec.csv");

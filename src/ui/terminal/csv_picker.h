@@ -64,7 +64,33 @@ int ui_csv_picker_collect(const char* dir, const char* kind, char paths[][CSV_PI
 void ui_csv_import_picker_open(const char* kind, const char* prompt_title, const char* prefill, size_t cap,
                                ui_prompt_string_done_fn on_done, void* user_ctx);
 
+/** What ui_csv_import_picker_open() was asked for. The texts are copied. */
+typedef struct {
+    const char* kind;
+    const char* prompt_title;
+    const char* prefill;
+    size_t cap;
+    ui_prompt_string_done_fn on_done;
+    void* user_ctx;
+} UiCsvPickerRequest;
+
+/**
+ * @brief ui_csv_import_picker_open() when the files are shared between programs (DSD_MANAGED_SHARED).
+ *
+ * Lists all imports of the kind, whichever program made them, under the names the user gave them, and those that cannot
+ * be read and may be of the kind; one of these cannot be picked. When the list cannot be read the chooser says so above
+ * its "Enter a path..." row. Reading is a job (ui_job.h), and so is holding what was picked or typed for the session and
+ * comparing it with what was listed: @c on_done gets a path only when that worked, and its command finds the file held.
+ * It runs from a key or from ui_job_tick(), or before this returns when no job can be started
+ * or there is too little memory: with NULL then, and the status line says so.
+ */
+void ui_csv_shared_picker_open(const UiCsvPickerRequest* request);
+
 #ifdef DSD_NEO_TEST_HOOKS
+/** @brief Test hook: contexts of ui_csv_shared_picker_open() that are not freed yet. */
+int ui_csv_shared_picker_live_contexts_for_test(void);
+/** @brief Test hook: there is no memory for the next one. */
+void ui_csv_shared_picker_fail_next_for_test(void);
 /** @brief Test hook: picker contexts allocated and not yet disposed. */
 int ui_csv_picker_live_contexts_for_test(void);
 #endif

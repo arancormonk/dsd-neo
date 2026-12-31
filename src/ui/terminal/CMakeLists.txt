@@ -22,6 +22,7 @@ target_sources(
         ui_text_draw.c
         ui_mouse.c
         ui_async.c
+        ui_job.c
         ui_read_key.c
         menu_core.c
         menu_env.c
@@ -36,8 +37,11 @@ target_sources(
         rr_panel.c
         rr_panel_format.c
         rr_library.c
+        rr_shared_browse.c
+        rr_shared_library.c
         scan_list_modal.c
         csv_picker.c
+        csv_shared_picker.c
         panels/header.c
         panels/footer.c
         menus/menu_defs.c

@@ -23,6 +23,7 @@
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/platform/curses_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -41,6 +42,7 @@
 #include "dsd-neo/ui/menu_core.h"
 #include "menu_internal.h"
 #include "menu_prompts.h"
+#include "rr_browse.h"
 #include "rr_library.h"
 #include "rr_panel.h"
 #include "rr_panel_format.h"
@@ -356,16 +358,22 @@ rr_browse_ctx_dispose(void* u) {
     free(u);
 }
 
-/* Re-apply the stored system from its recipe, exactly as a fresh import would. */
-static void
-rr_browse_adopt(const RrLibrarySystem* s, const char* named, const char* chan, const char* group) {
+const dsd_opts*
+rr_panel_frame_opts(void) {
+    return g_rr_panel.frame_opts;
+}
+
+/* The stored system from its recipe, exactly as a fresh import would apply it. */
+static int
+rr_browse_prepare_adopt(const RrLibrarySystem* s, const char* chan, const char* group,
+                        dsd_app_rr_apply_payload* payload) {
     dsd_rr_import_plan plan;
-    dsd_app_rr_apply_payload payload;
-    DSD_MEMSET(&payload, 0, sizeof payload);
     if (dsd_rr_recipe_to_plan(&s->recipe, s->partial_enc_as_de, &plan) != 0
-        || dsd_app_rr_fill_apply_payload(&plan, chan, group, &payload) != 0) {
-        ui_statusf("Saved settings unreadable; try Refresh from RadioReference.");
-        return;
+        || dsd_app_rr_fill_apply_payload(&plan, chan, group, payload) != 0) {
+        ui_statusf("%s", dsd_managed_current_mode() == DSD_MANAGED_SHARED
+                             ? "Its saved settings cannot be used. Import the system again."
+                             : "Saved settings unreadable; try Refresh from RadioReference.");
+        return 0;
     }
     /* The pre-check the wizard runs before its own apply, for this recipe's
        decode mode: only now is the kind known. */
@@ -374,34 +382,19 @@ rr_browse_adopt(const RrLibrarySystem* s, const char* named, const char* chan, c
                                           s->has_chan, blocked, sizeof blocked)
         != 0) {
         ui_statusf("%s", blocked);
-        return;
+        return 0;
     }
-    const int rc = dsd_app_command_set_rr_apply(&payload);
-    /* Names are clipped to RR_STATUS_NAME_MAX so the wording always survives
-       the menu's two status rows (~39 columns each after "Status: "); a failure
-       drops the name entirely - it was the title of the list the user just
-       left - and keeps the cause and the way out. */
-    if (rc > 0) {
-        ui_statusf("Applying %.*s to this session.", RR_STATUS_NAME_MAX, named);
-    } else {
-        ui_statusf("The decoder is not accepting commands; nothing was applied.");
-    }
+    return 1;
 }
 
-/* Post the stored system to the decoder: its recipe when it has one, else its
-   files alone. */
-static void
-rr_browse_apply(const RrLibrarySystem* s) {
+int
+rr_browse_prepare(const RrLibrarySystem* s, RrBrowseUse* use) {
     const char* chan = s->has_chan ? s->chan_path : NULL;
     const char* group = s->has_group ? s->group_path : NULL;
-    /* Named with its site: several stored imports carry the same system name,
-       one per site, so the system alone would not say which one this is. */
-    char named[RR_BROWSE_TITLE_MAX];
-    rr_library_display_name(s, named, sizeof named);
-
-    if (s->recipe.present) {
-        rr_browse_adopt(s, named, chan, group);
-        return;
+    DSD_MEMSET(use, 0, sizeof *use);
+    use->adopt = s->recipe.present != 0;
+    if (use->adopt) {
+        return rr_browse_prepare_adopt(s, chan, group, &use->payload);
     }
 
     /* No recipe (an older sidecar, or a system a newer build wrote): load the
@@ -414,16 +407,58 @@ rr_browse_apply(const RrLibrarySystem* s) {
     if (rr_wizard_core_files_block_reason(g_rr_panel.frame_opts, g_rr_panel.frame_state, chan, blocked, sizeof blocked)
         != 0) {
         ui_statusf("%s", blocked);
+        return 0;
+    }
+    use->payload.has_chan = chan != NULL ? 1U : 0U;
+    use->payload.has_group = group != NULL ? 1U : 0U;
+    (void)DSD_SNPRINTF(use->payload.chan_path, sizeof use->payload.chan_path, "%s", chan != NULL ? chan : "");
+    (void)DSD_SNPRINTF(use->payload.group_path, sizeof use->payload.group_path, "%s", group != NULL ? group : "");
+    return 1;
+}
+
+int
+rr_browse_send(const RrBrowseUse* use, int* sent) {
+    int asked = 0;
+    *sent = 0;
+    if (use->adopt) {
+        asked++;
+        *sent += (dsd_app_command_set_rr_apply(&use->payload) > 0) ? 1 : 0;
+        return asked - *sent;
+    }
+    if (use->payload.has_chan) {
+        asked++;
+        *sent += (dsd_app_command_set_string(DSD_APP_CMD_IMPORT_CHANNEL_MAP, use->payload.chan_path) > 0) ? 1 : 0;
+    }
+    if (use->payload.has_group) {
+        asked++;
+        *sent += (dsd_app_command_set_string(DSD_APP_CMD_IMPORT_GROUP_LIST, use->payload.group_path) > 0) ? 1 : 0;
+    }
+    return asked - *sent;
+}
+
+/* Post the stored system to the decoder: its recipe when it has one, else its
+   files alone. */
+static void
+rr_browse_apply(const RrLibrarySystem* s) {
+    /* Named with its site: several stored imports carry the same system name,
+       one per site, so the system alone would not say which one this is. */
+    char named[RR_BROWSE_TITLE_MAX];
+    rr_library_display_name(s, named, sizeof named);
+    RrBrowseUse use;
+    if (!rr_browse_prepare(s, &use)) {
         return;
     }
-    int loaded = 0;
-    if (chan != NULL) {
-        loaded |= (dsd_app_command_set_string(DSD_APP_CMD_IMPORT_CHANNEL_MAP, chan) > 0) ? 1 : 0;
-    }
-    if (group != NULL) {
-        loaded |= (dsd_app_command_set_string(DSD_APP_CMD_IMPORT_GROUP_LIST, group) > 0) ? 1 : 0;
-    }
-    if (loaded) {
+    int sent = 0;
+    (void)rr_browse_send(&use, &sent);
+    /* Names are clipped to RR_STATUS_NAME_MAX so the wording always survives
+       the menu's two status rows (~39 columns each after "Status: "); a failure
+       drops the name entirely - it was the title of the list the user just
+       left - and keeps the cause and the way out. */
+    if (use.adopt && sent > 0) {
+        ui_statusf("Applying %.*s to this session.", RR_STATUS_NAME_MAX, named);
+    } else if (use.adopt) {
+        ui_statusf("The decoder is not accepting commands; nothing was applied.");
+    } else if (sent > 0) {
         ui_statusf("Loaded %.*s files; decode mode unchanged.", RR_STATUS_NAME_MAX, named);
     } else {
         ui_statusf("%.*s has no files to load.", RR_STATUS_NAME_MAX, named);
@@ -640,6 +675,10 @@ void
 rr_panel_open_library(const dsd_opts* opts, const dsd_state* state) {
     g_rr_panel.frame_opts = opts;
     g_rr_panel.frame_state = state;
+    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+        rr_shared_browse_open();
+        return;
+    }
     /* Copied before anything else runs, the same way rr_import_resolve_dir()
        does: dsd_user_imports_dir() has no latch and rewrites its internal static
        buffer on every call, so the returned pointer is only good until the next

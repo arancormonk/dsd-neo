@@ -13,6 +13,7 @@
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/gain_setting.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
@@ -37,6 +38,7 @@
 #include "menu_env.h"
 #include "menu_internal.h"
 #include "menu_prompts.h"
+#include "ui_refusal.h"
 
 static int
 clamp_int_with_notice(const char* label, int value, int min_v, int max_v, int* adjusted) {
@@ -187,6 +189,22 @@ cb_dsp_out(void* v, const char* name) {
     }
 }
 
+/* Send the import of the file @p path. When the files are shared the command has to protect it first, which can be
+   refused: then nothing is imported, and the reason is said. */
+static void
+ui_import_send(int cmd_id, const char* path, const char* saying) {
+    if (dsd_app_command_set_string(cmd_id, path) > 0 || dsd_managed_current_mode() != DSD_MANAGED_SHARED) {
+        ui_statusf("%s", saying);
+        return;
+    }
+    const char* refusal = dsd_managed_refusal();
+    if (refusal[0] != '\0') {
+        ui_statusf("Nothing was imported: the file is %s.", ui_refusal_said(refusal));
+    } else {
+        ui_statusf("The decoder is not accepting commands; nothing was imported.");
+    }
+}
+
 void
 cb_import_chan(void* v, const char* p) {
     const UiCtx* c = mutable_ui_ctx_from_callback(v);
@@ -194,8 +212,7 @@ cb_import_chan(void* v, const char* p) {
         return;
     }
     if (p && *p) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_IMPORT_CHANNEL_MAP, p);
-        ui_statusf("Importing channel map...");
+        ui_import_send(DSD_APP_CMD_IMPORT_CHANNEL_MAP, p, "Importing channel map...");
     }
 }
 
@@ -206,8 +223,7 @@ cb_import_group(void* v, const char* p) {
         return;
     }
     if (p && *p) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_IMPORT_GROUP_LIST, p);
-        ui_statusf("Importing group list...");
+        ui_import_send(DSD_APP_CMD_IMPORT_GROUP_LIST, p, "Importing group list...");
     }
 }
 
@@ -218,8 +234,7 @@ cb_import_src(void* v, const char* p) {
         return;
     }
     if (p && *p) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_IMPORT_SRC_LIST, p);
-        ui_statusf("Importing source ID list...");
+        ui_import_send(DSD_APP_CMD_IMPORT_SRC_LIST, p, "Importing source ID list...");
     }
 }
 
@@ -230,8 +245,7 @@ cb_import_p25_bandplan(void* v, const char* p) {
         return;
     }
     if (p && *p) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_IMPORT_P25_BANDPLAN, p);
-        ui_statusf("Importing P25 band plan...");
+        ui_import_send(DSD_APP_CMD_IMPORT_P25_BANDPLAN, p, "Importing P25 band plan...");
     }
 }
 
