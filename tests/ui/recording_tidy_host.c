@@ -71,6 +71,8 @@ tidy_host_leave(const char* config) {
     if (dsd_managed_is_shared()) {
         char path[2048];
         dsd_file_lock* lock = NULL;
+        host_before_lock(NULL);
+        host_fail_locks(0); /* a case can end with locks that fail, and the slot is given back with one */
         DSD_SNPRINTF(path, sizeof path, "%s/library.lock", config);
         assert(dsd_file_lock_take(path, 0, 0U, &lock) == DSD_FILE_LOCK_OK || lock == NULL);
         dsd_managed_session_begin();
