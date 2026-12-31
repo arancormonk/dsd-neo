@@ -11368,7 +11368,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
     - A backup (`include/dsd-neo/app_control/library_backup.h`, C++ only): `read_backup()` reads what a restore has
-      staged. **No program calls it yet.**
+      staged, `Library::plan_add()` says what adding it comes to and `Library::add_all()` does it. **No program calls
+      it yet.**
       - `backup_content.cpp` (`SameContent`): a record or an import of the backup is here when one here has the same
         content now. `content_of()` leaves out what no backup brings; the references are taken out of both records,
         `differing_fields()` compares the rest, and then each pair of references has to lead to the same: file to file,
@@ -11377,9 +11378,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         default belongs there**, a new reference in a record in `work_out()` and in `added_rows()`. Of two imports the
         record counts by kind, name, system, sites and the answer on encrypted talkgroups; two recipes that differ make
         two files, a missing one is no difference. A talkgroup list here may have grown by learned aliases, one way only
-        (`dsd_tg_policy_group_text_grew()`). A path outside of `imports` is never one of the backup's; but where a record
-        of the backup has no file, one here may name one out of the programs' folders (`Holding::elsewhere`), which no
-        backup carries. Only that way round, and never for a path in `imports`, whatever is there.
+        (`dsd_tg_policy_group_text_grew()`). A path outside of `imports` is never one of the backup's; but where a
+        record of the backup has no file, one here may name one out of the programs' folders (`Holding::elsewhere`),
+        which no backup carries. Only that way round, and never for a path in `imports`, whatever is there.
       - `backup_plan.cpp` (`work_out()`): one here answers for one of the backup, first the one with its id, which is
         asked alone. What comes in keeps an id that is free, whatever the case of letters: none that a record here has
         or names, and a profile none that a system here with keys of its own has, for the window makes a profile with
@@ -11395,10 +11396,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         channel map or a target list that names another import of the backup by a relative path (`names_in()`) makes the
         whole backup `NamesLost`: it can only take the place of everything. One that is damaged, or names what is not in
         the backup, comes in as it is, and is the user's own.
-      - A companion is known by its path from the folder of its import, never by the id of the bundle. So each bundle
-        that comes in gets a new id with the import in it, also one whose import lay beside it in `imports`, and no text
-        is rewritten.
-      - Tests: `APP_CONTROL_BACKUP` (the two pure parts),
+      - Each file that comes in and is not RadioReference's gets a bundle of its own with a new id, with companions or
+        without: no name in a list here leads there, and none in it to a file here. A companion is known by its path
+        from the folder of its import, never by the id of the bundle, so no text is rewritten. RadioReference's files go
+        right into `imports`, where the terminal looks for them, one half of a pair under a name of which the other is
+        free too.
+      - `library_adding.cpp` is one `commit()` after a `load()`, which saves the ids that records here lack: what is
+        here is read and compared, the files are named and staged and the stores written, and what can be synced is
+        (`dsd_app_import_prepare()`); with the lock, each import that was found to be the backup's is looked at again
+        with the files of its bundle (`Change::condition`), then `dsd_app_import_commit_locked()`, then profiles,
+        systems, scan lists. Another plan than the one agreed to is a `Clash`. No file of RadioReference's gets the name
+        of one that is missing and that a record or a list here names. A name that was taken, an import that changed and
+        a program that is just starting are tried again for some five seconds. Stopped or failed anywhere, what is in is
+        whole and stays, also files that no record names yet, and adding again uses it. Nothing is taken back.
+      - Tests: `APP_CONTROL_BACKUP` (the two pure parts), `APP_CONTROL_LIBRARY_ADDING_*` (two programs, every step),
         `UI_QT_BACKUP_ADDING` (a real archive, before and after a phone's models),
         `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_BACKUP_CXX`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for

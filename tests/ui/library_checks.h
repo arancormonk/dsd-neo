@@ -150,6 +150,26 @@ class Steps {
     static int count();
 };
 
+/** Counts the steps of the library and those of a change of the imports (dsd_app_import_step) together, and asks what
+ * becomes of each. */
+class AllSteps {
+  public:
+    /** With how many came before it, and whether it changes something that others can see. */
+    using Before = std::function<StepFate(int number, bool changes)>;
+
+    explicit AllSteps(const Before& before);
+    ~AllSteps();
+    AllSteps(const AllSteps&) = delete;
+    AllSteps& operator=(const AllSteps&) = delete;
+
+    static int count();
+    /** @brief Whether the library has taken the lock since the first step: another program waits then. */
+    static bool is_locked();
+
+  private:
+    Steps m_steps;
+};
+
 /** @brief What @p change comes to when @p meanwhile happens once after it was worked out and before it takes the lock. */
 Saved change_while(const std::function<Saved()>& change, const std::function<void()>& meanwhile);
 
@@ -192,6 +212,15 @@ int removed_failures();
 int removed_uncertain();
 int removed_times();
 int names_handed();
+int adding_twice();
+int adding_what_is_here();
+int adding_files();
+int adding_beside();
+int adding_stops();
+int adding_failures();
+int adding_told_failed();
+int adding_refused();
+int adding_memory();
 int start_first();
 int start_config_folder();
 int start_reasons();
@@ -233,12 +262,14 @@ bool short_of_memory(long nth, const std::function<void()>& work);
 /** The parts of the second process that they need; -1 for none of them. */
 int faults_part(const std::string& name, const std::string& word);
 int removal_part(const std::string& name, const std::string& word);
+int adding_part(const std::string& name, const std::string& word);
 int start_part_of(const std::string& name, const std::string& word);
 /** @brief Gives back what a start keeps, and removes what one leaves. */
 void start_clean_up();
 /** @brief Does @p order in the other program (Peer::ask()) if it is one for these cases. */
 bool obey_reference(Library* library, const std::vector<std::string>& order, Status* answer);
 bool obey_removal(Library* library, const std::vector<std::string>& order, Status* answer);
+bool obey_adding(Library* library, const std::vector<std::string>& order, Status* answer);
 
 } // namespace library_checks
 

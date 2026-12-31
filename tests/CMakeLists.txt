@@ -5349,6 +5349,7 @@ set_tests_properties(APP_CONTROL_BACKUP PROPERTIES TIMEOUT 120)
 add_executable(
     dsd-neo_test_app_control_library
     ui/test_app_control_library.cpp
+    ui/test_app_control_library_adding.cpp
     ui/test_app_control_library_faults.cpp
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
@@ -5358,6 +5359,7 @@ add_executable(
     test_support/withheld_file.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_adding.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
@@ -5490,6 +5492,15 @@ foreach(
         removed_uncertain
         removed_times
         names_handed
+        adding_twice
+        adding_what_is_here
+        adding_files
+        adding_beside
+        adding_stops
+        adding_failures
+        adding_told_failed
+        adding_refused
+        adding_memory
         start_first
         start_config_folder
         start_reasons
