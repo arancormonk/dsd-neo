@@ -1502,8 +1502,13 @@ RecordingStore::applyPublishLocked(const Folder& folder, const RecordingJournalR
     const QString path = QDir::cleanPath(folder.path + QLatin1Char('/') + record.file);
     if (!stat.regular && !stat.unreadable) {
         m_unopenable.remove(path);
-        // Missing on disk with its root available (deleted, or not a plain file any more): not in the index.
-        if (m_entries.contains(id)) {
+        const auto known = m_entries.constFind(id);
+        if (known != m_entries.cend() && known->folder != folder.path) {
+            // Another folder's, whose journal this one is a copy of: it stays while its own file is there, which is asked
+            // later in this pass (processRechecks()).
+            m_recheckQueue.insert(id);
+        } else if (known != m_entries.cend()) {
+            // Missing on disk with its root available (deleted, or not a plain file any more): not in the index.
             removeEntryLocked(id, pass);
         }
         return;
