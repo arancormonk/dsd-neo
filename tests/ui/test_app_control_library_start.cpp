@@ -1858,7 +1858,7 @@ start_terminal_both_at_once() {
     int old = 0;
     find_config_there();
     for (int round = 0; round < kRounds; ++round) {
-        const bool window = round % 2 == 1;
+        const bool window = round % 2 != 0;
         begin_terminal();
         const Names before = users_files();
         remove_file(in_temporary("gun"));
