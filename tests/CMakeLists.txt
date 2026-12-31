@@ -5533,7 +5533,11 @@ foreach(
         asked_again
         uploads
         unreadable
+        no_device
+        growing
+        huge_line
         changed
+        folder_replaced
         held_shortly
         stale
         refused

@@ -11267,12 +11267,15 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     over the same made-up folders. Different on purpose: a journal names a recording only with ".wav" at its end, so
     never `folder.json`, itself or the lock file, and never an unfinished one, which is known by its own name; a file
     behind a link inside a folder does not count at all; and of a folder that was copied with its journal the last one
-    by name counts (the window keeps one of them, whichever it read last).
+    by name counts (the window keeps one of them, whichever it read last). A journal is read as far as it went when it
+    was opened; one that ends before that was not read, and a line over 16 MiB is passed over without keeping it.
   - It removes only from a folder that this program has for certain: `dsd_app_recording_folder_share()` gives it the
     folder's lock for the removal (for several in a row at most about 50 ms), its own or a hand on the hold of a
     session, which then frees the folder only once the pass is through with it. In a folder that is busy otherwise, or
     has no locks, all recordings stay, whatever their age, and unfinished files do not count: whoever holds it tidies
-    it, or anybody once it is free. A lock file removed by hand while it is held lets two programs in.
+    it, or anybody once it is free. A lock file removed by hand while it is held lets two programs in. The folder has
+    to be the one that was there before its `folder.json` was read, after the count and at each removal: another one
+    can have files of the same names.
   - Any doubt holds the pass back (`DSD_APP_TIDY_HELD_BACK`): a name in the root or in a folder, a folder or its lock,
     a file or a journal that cannot be looked at, and a file that a system or a session plays which cannot be looked
     at for another reason than that it is not there. So does what stays for now when there is still more than the

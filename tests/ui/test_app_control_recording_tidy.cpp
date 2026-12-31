@@ -13,6 +13,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,50 @@
 #include "recording_tidy_host.h"
 #include "second_process.h"
 #include "stored_record_checks.h"
+
+/* Where this program can replace operator new. Not with MSVC, and not under the thread sanitizer, which with Clang
+   links operators of its own into the program. */
+#if defined(_MSC_VER) || defined(__SANITIZE_THREAD__)
+#define REPLACES_NEW 0
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define REPLACES_NEW 0
+#endif
+#endif
+#ifndef REPLACES_NEW
+#define REPLACES_NEW 1
+#endif
+
+#if REPLACES_NEW
+namespace {
+std::atomic<std::size_t> g_largest{0}; /* what was asked for at one time */
+} // namespace
+
+/* Never inlined: seen from a caller, free() for what some other operator new gave would look like a mistake. */
+#define REPLACED_OPERATOR __attribute__((noinline))
+
+REPLACED_OPERATOR void*
+operator new(std::size_t size) {
+    if (size > g_largest) {
+        g_largest = size;
+    }
+    void* const storage = std::malloc(size > 0 ? size : 1);
+    if (storage == nullptr) {
+        throw std::bad_alloc();
+    }
+    return storage;
+}
+
+REPLACED_OPERATOR void
+operator delete(void* storage) noexcept {
+    std::free(storage);
+}
+
+REPLACED_OPERATOR void
+operator delete(void* storage, std::size_t /*size*/) noexcept {
+    std::free(storage);
+}
+#endif
 
 namespace {
 
@@ -745,6 +791,88 @@ case_unreadable() {
     return 0;
 }
 
+/* What a file system says of a drive that does not answer is not that there is no file. */
+int
+case_no_device() {
+    begin();
+    share();
+    make("A");
+    record_five("A");
+    tidy_host_fail_mark("A/5.wav", ENODEV);
+    tidy(3000, DSD_APP_TIDY_HELD_BACK, 0);
+    tidy_host_fail_mark(nullptr, 0);
+    tidy(3000, DSD_APP_TIDY_DONE, 3);
+    return 0;
+}
+
+/* Lines of a journal that name nothing, @p bytes in all. */
+std::string
+much(std::size_t bytes) {
+    const std::string line = "{\"v\":1,\"type\":\"discard\"}\n";
+    std::string out;
+    while (out.size() < bytes) {
+        out += line;
+    }
+    return out;
+}
+
+/* A journal is read as far as it went at first, however fast it grows, and one that ends before that was not read. */
+int
+case_growing() {
+    begin();
+    share();
+    make("A");
+    record_five("A");
+    journal("A", much(100000));
+    static int asked; /* 1: for the folder; from 2 on while its journal is read */
+    asked = 0;
+    g_stop = []() {
+        asked++;
+        if (g_asked == 0 && asked > 1 && asked < 200) {
+            put_file(wav("A/late"), 1000, kNow - 90000);
+            journal("A", much(40000) + line_of("late", "late.wav", 1));
+        }
+        return false;
+    };
+    tidy(4999, DSD_APP_TIDY_DONE, 1);
+    CHECK(asked < 50 && left("A") == "2 3 4 5 late");
+    asked = 0;
+    g_stop = []() {
+        asked++;
+        if (asked == 2) {
+            put_text(at("A/recordings.jsonl"), "");
+        }
+        return false;
+    };
+    dsd_neo_log_set_tap(keep_log, nullptr);
+    tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+    CHECK(times_logged("/A/recordings.jsonl: ") == 1 && left("A") == "2 3 4 5 late");
+    return 0;
+}
+
+/* A line without an end in a damaged journal is passed over, and not kept. */
+int
+case_huge_line() {
+    begin();
+    share();
+    make("A");
+    record("A", "1", 9000);
+    for (int i = 0; i < 40; ++i) {
+        journal("A", std::string(std::size_t{1} << 20, 'x'));
+    }
+    journal("A", "\n");
+    record("A", "2", 8000);
+#if REPLACES_NEW
+    g_largest = 0;
+#endif
+    tidy(1500, DSD_APP_TIDY_DONE, 1);
+    CHECK(left("A") == "2");
+#if REPLACES_NEW
+    CHECK(g_largest > 0 && g_largest < (std::size_t{48} << 20));
+#endif
+    return 0;
+}
+
 /* ---- Files that change under it ---- */
 
 /* Has @p change happen once, right before the last look at the one with this number in the order of the removals. */
@@ -818,6 +946,49 @@ case_changed() {
             CHECK(dsd_remove_file((at("A") + "/folder.json").c_str()) == 0 && dsd_remove_file(wav("A/1").c_str()) == 0);
         },
         "2 3 4 5");
+    return 0;
+}
+
+/* The folder B moves away, and one that is nobody's is there, with the recordings and a journal of the same names. */
+void
+replace_folder() {
+    const std::string moved = std::string(host_dir()) + "/moved";
+    CHECK(std::rename(at("B").c_str(), moved.c_str()) == 0);
+    make_dir(at("B"));
+    for (const char* const file : {"/1.wav", "/2.wav", "/recordings.jsonl"}) {
+        CHECK(std::rename((moved + file).c_str(), (at("B") + file).c_str()) == 0);
+    }
+}
+
+/* A journal and the files it names are of one folder: another one is at its place by the time the journal is read, or
+   after the count. */
+int
+case_folder_replaced() {
+    begin();
+    share();
+    for (const bool counted : {false, true}) {
+        start_empty();
+        make("B");
+        record("B", "1", 9000);
+        record("B", "2", 8000);
+        if (counted) {
+            g_stop = []() {
+                if (g_asked == 1) {
+                    g_stop = nullptr;
+                    replace_folder();
+                }
+                return false;
+            };
+        } else {
+            make("A"); /* its only one is the oldest, and within the limit without those of nobody */
+            record("A", "1", 90000);
+            tidy_host_before_open("B/recordings.jsonl", replace_folder);
+        }
+        tidy(1500, DSD_APP_TIDY_DONE, 0);
+        CHECK(left("B") == "1 2" && !is_there(at("B") + "/folder.json"));
+        CHECK(counted || left("A") == "1");
+        host_remove((std::string(host_dir()) + "/moved").c_str());
+    }
     return 0;
 }
 
@@ -1267,6 +1438,18 @@ case_no_locks() {
     host_fail_locks(EIO);
     tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
     CHECK(dsd_app_recording_tidy_lock(root().c_str(), &lock) == DSD_FILE_LOCK_FAILED && errno == EIO);
+    /* That is said once, and again when it had been had meanwhile. */
+    dsd_neo_log_set_tap(keep_log, nullptr);
+    host_fail_locks(0);
+    tidy(100000, DSD_APP_TIDY_DONE, 0);
+    for (const int times : {1, 2}) {
+        host_fail_locks(EIO);
+        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+        tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
+        CHECK(times_logged("/tidy.lock: ") == times);
+        host_fail_locks(0);
+        tidy(100000, DSD_APP_TIDY_DONE, 0);
+    }
     /* Only the folder has none: it can be another program's. */
     host_fail_locks(0);
     for (const int error : {ENOTSUP, EACCES}) {
@@ -1605,7 +1788,11 @@ const Named kCases[] = {
     {"asked_again", case_asked_again},
     {"uploads", case_uploads},
     {"unreadable", case_unreadable},
+    {"no_device", case_no_device},
+    {"growing", case_growing},
+    {"huge_line", case_huge_line},
     {"changed", case_changed},
+    {"folder_replaced", case_folder_replaced},
     {"held_shortly", case_held_shortly},
     {"stale", case_stale},
     {"refused", case_refused},

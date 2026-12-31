@@ -13,14 +13,18 @@
  *
  *     <data folder>/Call recordings/tidy.lock        empty; held by the program that applies the limit now
  *
- * The window holds that lock as long as it is open and applies the limit by its own index. Any other program takes it
- * for one pass (dsd_app_recording_tidy()): it counts the recordings, asks the shared rule which go
+ * The window is to hold that lock as long as it is open, and applies the limit by its own index. Any other program
+ * takes it for one pass (dsd_app_recording_tidy()): it counts the recordings, asks the shared rule which go
  * (<dsd-neo/app_control/recording_limit.h>), and looks at each once more before it removes it.
  *
  * What counts is what the window counts: in each folder of the root that has an owner in its folder.json, the files its
  * journal names, if their names end in ".wav", and the "TEMP_..." files that a program which is gone left unfinished.
  * Everything else is left alone: the journal and its lines, a file beside a recording, a folder that has become empty,
  * a link and what it leads to.
+ *
+ * This is right only while every program that records there takes both locks, this one and that of the folder it
+ * records into (<dsd-neo/app_control/recording_folder.h>). A window from before that takes neither: beside it, a pass
+ * would remove the recording it is just writing.
  *
  * What stays, whatever the limit says:
  * - all recordings in a folder that another program holds, however old they are: they can still wait for their upload.
@@ -78,7 +82,7 @@ typedef enum {
 typedef void (*dsd_app_tidy_path_fn)(void* to, const char* path);
 
 /** @brief One pass. The functions are called on the thread of the pass, which holds `tidy.lock` and maybe one recording
- *  folder then, and no mutex: they must not ask for either. */
+ *  folder then, and no mutex: they must not ask for either. They must not throw. */
 typedef struct {
     const char* root; /**< dsd_app_recording_root(), spelled as for dsd_app_recording_folder() */
     int64_t limit;    /**< in bytes; 0 or less is none */

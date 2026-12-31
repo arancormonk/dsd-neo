@@ -49,6 +49,8 @@ namespace dsd_library {
 namespace {
 
 constexpr std::size_t kMostMarkerBytes = std::size_t{64} * 1024;
+/* A longer line is none that can be read (parse_object()), and is not kept. */
+constexpr std::size_t kMostLineBytes = std::size_t{16} * 1024 * 1024;
 constexpr std::uint64_t kWaitForLibraryNs = 250000000;
 /* A count that is older is made again before the next removal: somebody can have removed recordings by hand. */
 constexpr std::uint64_t kFreshNs = 2000000000;
@@ -60,6 +62,7 @@ constexpr unsigned kFilesBetweenStops = 64;
 /* ---- What is said once ---- */
 
 std::mutex g_said_mutex;
+std::string g_said_lock;
 std::string g_said_unread;
 std::string g_said_played;
 std::string g_said_refused;
@@ -108,9 +111,14 @@ look_at_file(const std::string& path, const std::string& file, dsd_file_mark_t* 
         return Reading::Whole;
     }
     const int error = errno;
-    return error == ENOENT || error == ENOTDIR || error == ELOOP || error == EISDIR || error == ENODEV
-               ? Reading::None
-               : Reading::Failed;
+    bool none = error == ENOENT || error == ENOTDIR || error == ELOOP || error == EISDIR;
+    if (error == ENODEV) { /* something else than a file, or a drive that does not answer */
+        dsd_path_type type = DSD_PATH_TYPE_FILE;
+        const int there = dsd_path_type_nofollow(path.c_str(), &type);
+        none = there == 0 || (there == 1 && type != DSD_PATH_TYPE_FILE);
+        errno = error;
+    }
+    return none ? Reading::None : Reading::Failed;
 }
 
 /* Whether the window can see a file or folder with this name. */
@@ -224,7 +232,8 @@ read_line(const std::string& line, Published* out) {
 }
 
 /* Gives each whole line of the journal at @p path to @p take, asking @p stop now and then. A line without an end is
-   still being written, or was torn. */
+   still being written, or was torn. It is read as far as it went when it was opened: what comes later is for the next
+   pass, and an end before that is a failure. */
 template <typename Take, typename Stop>
 Reading
 read_journal(const std::string& path, const Take& take, const Stop& stop) {
@@ -235,24 +244,44 @@ read_journal(const std::string& path, const Take& take, const Stop& stop) {
         return errno == ENOENT && dsd_path_file_identity(path.c_str(), &none) != 0 && errno == ENOENT ? Reading::None
                                                                                                       : Reading::Failed;
     }
+    dsd_file_identity_t opened = {};
+    if (dsd_file_stream_identity(file.get(), &opened) != 0) {
+        return Reading::Failed;
+    }
     std::string line;
+    bool too_long = false;
+    const auto keep = [&line, &too_long](const char* from, const char* to) {
+        too_long = too_long || line.size() + static_cast<std::size_t>(to - from) > kMostLineBytes;
+        if (!too_long) {
+            line.append(from, to);
+        }
+    };
     std::array<char, 16384> part = {};
     std::size_t size = 0;
-    while ((size = std::fread(part.data(), 1, part.size(), file.get())) > 0) {
+    for (std::uint64_t rest = static_cast<std::uint64_t>(opened.size); rest > 0; rest -= size) {
+        size = std::fread(part.data(), 1, static_cast<std::size_t>(std::min<std::uint64_t>(part.size(), rest)),
+                          file.get());
+        if (size == 0) {
+            errno = std::ferror(file.get()) != 0 ? errno : EIO;
+            return Reading::Failed;
+        }
         if (stop()) {
             return Reading::Stopped;
         }
         const char* at = part.data();
         const char* const end = at + size;
         for (const char* stop_at = std::find(at, end, '\n'); stop_at != end; stop_at = std::find(at, end, '\n')) {
-            line.append(at, stop_at);
-            take(line);
+            keep(at, stop_at);
+            if (!too_long) {
+                take(line);
+            }
             line.clear();
+            too_long = false;
             at = stop_at + 1;
         }
-        line.append(at, end);
+        keep(at, end);
     }
-    return std::ferror(file.get()) == 0 ? Reading::Whole : Reading::Failed;
+    return Reading::Whole;
 }
 
 std::string
@@ -331,6 +360,8 @@ struct Recording {
 struct Count {
     /* Each with a '/' behind it: they compare then as the whole paths do. */
     std::vector<std::string> folders;
+    /* Which folder each was before anything in it was read. */
+    std::vector<dsd_file_object_t> objects;
     std::vector<Recording> recordings;
     /* The recordings that have an id, by that: one that comes again, in a copy of a folder, counts once. */
     std::unordered_map<std::string, std::size_t> ids;
@@ -412,11 +443,17 @@ class Pass {
         return ++m_looked % kFilesBetweenStops == 0 && stop();
     }
 
+    /* Whether @p path is still the folder @p object. */
+    static bool
+    is_folder(const std::string& path, const dsd_file_object_t& object) {
+        dsd_file_object_t now = {};
+        return dsd_path_object(path.c_str(), &now) == 0 && dsd_file_object_same(&now, &object) == 1;
+    }
+
     /* The root is the folder it was: the drive did not go away, and no other one came. */
     bool
     root_is_there() const {
-        dsd_file_object_t now = {};
-        return dsd_path_object(m_root.c_str(), &now) == 0 && dsd_file_object_same(&now, &m_object) == 1;
+        return is_folder(m_root, m_object);
     }
 
     std::string
@@ -503,7 +540,12 @@ class Pass {
                 return cannot_read(path);
             }
             if (there == 1 && type == DSD_PATH_TYPE_DIR) {
+                dsd_file_object_t object = {};
+                if (dsd_path_object(path.c_str(), &object) != 0) {
+                    return cannot_read(path);
+                }
                 count->folders.push_back(names[i] + "/");
+                count->objects.push_back(object);
                 step = stop() ? Step::Stopped : count_folder(path, count);
             }
         }
@@ -560,6 +602,9 @@ class Pass {
             return step;
         }
         const Look look(folder);
+        if (!is_folder(folder, count->objects.back())) {
+            return Step::Again; /* the journal can be another folder's than the files */
+        }
         if (look.held()) {
             return count_unfinished(folder, count);
         }
@@ -781,19 +826,18 @@ class Pass {
         std::uint32_t folder = 0;
     };
 
-    /* Holds the folder of @p recording for its removal. False: it cannot be had now. */
+    /* Holds the folder of @p recording for its removal. False: it cannot be had now, or is another one. */
     bool
     hold(const Count& count, const Recording& recording, Holding* holding) const {
         const std::uint64_t now = dsd_realtime_mono_ns();
-        if (holding->look && holding->look->held() && holding->folder == recording.folder
-            && now - holding->since <= kHoldNs) {
-            return true;
+        const std::string folder = path_of(count.folders[recording.folder]);
+        if (!holding->look || holding->folder != recording.folder || now - holding->since > kHoldNs) {
+            holding->look.reset();
+            holding->look.reset(new Look(folder));
+            holding->folder = recording.folder;
+            holding->since = now;
         }
-        holding->look.reset();
-        holding->look.reset(new Look(path_of(count.folders[recording.folder])));
-        holding->folder = recording.folder;
-        holding->since = now;
-        return holding->look->held();
+        return holding->look->held() && is_folder(folder, count.objects[recording.folder]);
     }
 
     Step
@@ -892,8 +936,12 @@ tidy(const dsd_app_tidy_request& request, std::size_t* removed) {
         case DSD_FILE_LOCK_BUSY: return DSD_APP_TIDY_SKIPPED;
         case DSD_FILE_LOCK_UNSUPPORTED: return DSD_APP_TIDY_NO_LOCKS;
         case DSD_FILE_LOCK_FAILED:
-        default: return DSD_APP_TIDY_HELD_BACK;
+        default:
+            say_once(&g_said_lock, "the storage limit cannot be applied without this file",
+                     without_end(request.root) + "/tidy.lock", errno);
+            return DSD_APP_TIDY_HELD_BACK;
     }
+    forget_said(&g_said_lock);
     dsd_app_tidy_answer answer = DSD_APP_TIDY_HELD_BACK;
     try {
         answer = pass.run();
