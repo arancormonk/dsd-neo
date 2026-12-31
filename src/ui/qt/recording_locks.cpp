@@ -9,7 +9,6 @@
 #include <QFile>
 #include <QSet>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -232,9 +231,8 @@ RecordingTidyLock::take(const QString& root) {
     const QByteArray path = platform_path(root);
     dsd_file_object_t now{};
     if (dsd_path_object(path.constData(), &now) != 0) {
-        const bool missing = errno == ENOENT;
         release();
-        return missing;
+        return false;
     }
     if (m_lock != nullptr && dsd_file_object_same(&now, &m_root) == 1) {
         return true;

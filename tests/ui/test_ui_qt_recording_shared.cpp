@@ -40,6 +40,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/recording_folder.h>
 #include <dsd-neo/app_control/recording_tidy.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/timing.h>
@@ -55,6 +56,7 @@
 #include "platform_path.h"
 #include "realtime_clock.h"
 #include "recording_folder_host.h"
+#include "recording_locks.h"
 #include "recording_sessions.h"
 #include "recording_store.h"
 #include "recording_tidy_host.h"
@@ -536,6 +538,10 @@ case_limit_elsewhere() {
     CHECK(store.usedBytes() == 0);
 }
 
+/* Which time the store asks for the systems' files comes right before the first removal of a limit: it does before each
+ * of three sums, whether there is too much, whether there still is, and what may go. */
+constexpr int kBeforeARemoval = 4;
+
 /* A folder that was free as the limit counted and is another program's right before the removal. */
 void
 case_taken_before_a_removal() {
@@ -547,13 +553,13 @@ case_taken_before_a_removal() {
     Window window(1, false);
     std::atomic<int> asked{0};
     window.store->setNamedFiles([&](QStringList*) {
-        if (++asked == 3) { /* counted twice, and now before the first removal */
+        if (++asked == kBeforeARemoval) {
             other.acts();
         }
         return true;
     });
     window.start();
-    CHECK(asked > 3 && window.store->removedByLimit() == 0 && window.store->recordingCount() == 2);
+    CHECK(asked > kBeforeARemoval && window.store->removedByLimit() == 0 && window.store->recordingCount() == 2);
     CHECK(there(first(), "1.wav") && there(first(), "2.wav"));
     CHECK(other.ends() == 0);
     window.pass_until([&]() { return window.store->removedByLimit() == 3; });
@@ -610,6 +616,199 @@ case_one_applies_the_limit() {
     window.reset();
     after.acts();
     CHECK(after.ends() == DSD_APP_TIDY_DONE * 10 + 2);
+}
+
+/* A call that another program is still to send is not deleted under its hands: the user's delete waits, whatever else
+ * is read meanwhile, until that program has given the folder back. */
+void
+case_delete_waits_for_an_upload() {
+    make(first());
+    record(first(), "1", 1000, kYoung, true);
+    record(first(), "2", 1000, kYoung);
+    Second other("record", "other");
+    share();
+    Window window;
+    const RecordingStore& store = *window.store;
+    other.acts();
+    CHECK(window.store->deleteAll());
+    window.pass();
+    CHECK(there(first(), "1.wav") && !there(first(), "2.wav") && store.deletesWaiting() == 1);
+    CHECK(!store.deleting()); /* closing the window waits for no other program */
+    make(second_folder());
+    record(second_folder(), "3", 1000, kYoung);
+    window.pass();
+    CHECK(store.recordingCount() == 2 && store.deletesWaiting() == 1 && store.deletesCancelled() == 0);
+    CHECK(there(first(), "1.wav"));
+    CHECK(other.ends() == 0);
+    window.pass_until([]() { return !there(first(), "1.wav"); });
+    CHECK(store.deletesWaiting() == 0 && store.deletesCancelled() == 0 && store.deletesSkipped() == 0);
+    CHECK(there(first(), "late.wav") && there(second_folder(), "3.wav"));
+}
+
+/* A folder that another program took since the last look: what stays in it is known before the limit chooses, or what
+ * is in other folders would go for its sake. */
+void
+case_asked_before_the_count() {
+    make(first());
+    record(first(), "young", kMb, kYoung);
+    make(second_folder());
+    record(second_folder(), "old", kMb / 2, kOld);
+    Second other("record", "other");
+    share();
+    Window window;
+    window.store->setFolderLookForTest(3600000);
+    other.acts();
+    window.store->setLimitMb(1);
+    window.pass();
+    CHECK(window.store->removedByLimit() == 0 && there(second_folder(), "old.wav") && there(first(), "young.wav"));
+    CHECK(other.ends() == 0);
+}
+
+/* A folder that is given back right before a removal in it: the oldest there may go now, so another one would. */
+void
+case_given_back_before_a_removal() {
+    make(first());
+    record(first(), "upload", kMb / 10 * 8, kOld + 100, true);
+    record(first(), "newer", kMb / 10 * 3, kOld);
+    Second other("record", "other");
+    share();
+    other.acts();
+    Window window(1, false);
+    std::atomic<int> asked{0};
+    window.store->setNamedFiles([&](QStringList*) {
+        if (++asked == kBeforeARemoval) {
+            CHECK(other.ends() == 0); /* and leaves 1 MB, the oldest of all */
+        }
+        return true;
+    });
+    window.start();
+    window.pass_until([&]() { return window.store->removedByLimit() >= 2; });
+    CHECK(!there(first(), "late.wav") && !there(first(), "upload.wav") && there(first(), "newer.wav"));
+}
+
+/* What a program that was killed in its first call leaves, in a folder that is new, is under the limit as well. */
+void
+case_limit_for_new_folders() {
+    make(second_folder());
+    record(second_folder(), "old", kMb / 2, kOld);
+    Second other("record", "other");
+    share();
+    Window window(1);
+    CHECK(window.store->removedByLimit() == 0);
+    write(in(second_folder(), "folder.json"), R"({"kind":"saved","name":"Site B","uid":"other"})");
+    other.acts();
+    other.is_killed();
+    CHECK(there(first(), "TEMP_20260921_010203_00000000000000BB_1.wav"));
+    window.pass_until([&]() { return window.store->removedByLimit() == 2; });
+}
+
+/* The drive goes between the look at the root and the one at a folder: nothing is taken from the list for that. */
+int
+case_root_gone_before_a_look() {
+#ifdef Q_OS_WIN
+    return host_not_checked("a folder with an open file in it cannot be renamed");
+#else
+    make(first());
+    put(in(first(), kTemp), 1000, kOld);
+    share();
+    Window window;
+    const RecordingStore& store = *window.store;
+    CHECK(store.unfinishedCount() == 1);
+    std::atomic<bool> goes{true};
+    window.store->setRootLookHookForTest([&goes](const QString& path) {
+        if (goes.exchange(false)) {
+            CHECK(QFile::rename(path, place(QStringLiteral("away"))));
+        }
+    });
+    CHECK(window.store->deleteUnfinished());
+    window.pass();
+    CHECK(!goes && store.unfinishedCount() == 1 && store.deletesSkipped() == 0 && store.deletesWaiting() == 1);
+    CHECK(QFile::rename(place(QStringLiteral("away")), root()));
+    window.pass_until([&]() { return store.available() && store.deletesWaiting() == 0; });
+    CHECK(there(first(), kTemp) && store.unfinishedCount() == 1);
+    return 0;
+#endif
+}
+
+/* The journal's file cannot be told for now: it is read again, not read on, and never rewritten. */
+void
+case_untold_journal() {
+    for (const bool compares : {false, true}) {
+        host_remove(platform_path(root()).constData());
+        make(first());
+        add_dead_lines(first());
+        record(first(), "1", 1000, kYoung);
+        if (!dsd_managed_is_shared()) {
+            share();
+        }
+        const auto untold = [compares](const char* end) {
+            compares ? tidy_host_other_kind(end) : tidy_host_fail_object(end, EIO);
+        };
+        Window window(0, false);
+        window.store->hostSessionReport(true, true, true); /* a session: nothing is rewritten yet */
+        window.start();
+        CHECK(window.store->recordingCount() == 1);
+        /* As another window leaves it, and grown past what was read. */
+        const qsizetype before = bytes_of(journal_of(first())).size();
+        write(journal_of(first()), QByteArray());
+        record(first(), "2", 1000, kYoung);
+        record(first(), "1", 1000, kYoung);
+        while (bytes_of(journal_of(first())).size() <= before) {
+            write(journal_of(first()), line_of(QStringLiteral("gone"), QStringLiteral("gone.wav"), 1),
+                  QIODevice::Append);
+        }
+        untold("recordings.jsonl");
+        window.pass();
+        CHECK(window.store->recordingCount() == 2);
+        window.store->hostSessionReport(true, false, false);
+        window.pass();
+        CHECK(window.store->compactionsForTest() == 0 && bytes_of(journal_of(first())).contains("gone.wav"));
+        untold(nullptr);
+        window.store->hostSessionReport(true, true, true);
+        window.store->hostSessionReport(true, false, false); /* the end of a session has the journals looked at */
+        window.pass();
+        CHECK(window.store->compactionsForTest() == 1 && window.store->recordingCount() == 2);
+    }
+}
+
+/* A root that is not there gives no right to apply the limit in it; that comes with the root. */
+void
+case_right_to_a_missing_root() {
+    share();
+    {
+        dsd_qt::RecordingTidyLock right;
+        CHECK(!right.take(root()));
+        CHECK(QDir().mkpath(root()) && right.take(root()) && right.take(root()));
+        CHECK(!is_free(in(root(), "tidy.lock")));
+    }
+    host_remove(platform_path(root()).constData());
+    Window window(1);
+    make(second_folder());
+    record(second_folder(), "1", 2 * kMb, kOld);
+    window.pass_until([&]() { return window.store->removedByLimit() == 1; });
+}
+
+/* The end of the store takes no longer than it may, also when it comes among many files. */
+void
+case_no_time_left() {
+    make(first());
+    for (int i = 0; i < 20; ++i) {
+        record(first(), QByteArray::number(i).constData(), kMb / 10, kOld);
+    }
+    share();
+    Window window(0);
+    constexpr int kBudgetMs = 1000;
+    std::atomic<int> checked{0};
+    uint64_t began = 0;
+    window.store->setEntryCheckHookForTest([&](const QString&) {
+        checked++;
+        await([&]() { return dsd_realtime_mono_ms() > began + kBudgetMs; });
+    });
+    window.store->setLastPassForTest(kBudgetMs);
+    began = dsd_realtime_mono_ms();
+    window.store->setLimitMb(1);
+    window.store.reset();
+    CHECK(checked <= 1 && there(first(), "0.wav") && there(first(), "19.wav"));
 }
 
 /* As it closes the window applies the limit once more, to what the last session recorded, and only then lets go. */
@@ -739,8 +938,8 @@ case_no_locks() {
     CHECK(window.begin() == second_folder());
     window.store->endSession();
     record(first(), "uploaded", 2 * kMb, kOld, true);
-    window.pass();
-    CHECK(store.removedByLimit() == 3 && !there(first(), "uploaded.wav") && there(first(), "young.wav"));
+    window.pass_until([&]() { return store.removedByLimit() == 3; });
+    CHECK(!there(first(), "uploaded.wav") && there(first(), "young.wav"));
     CHECK(store.compactionsForTest() == 0 && bytes_of(journal_of(first())).startsWith(journal));
 }
 
@@ -845,6 +1044,25 @@ case_export_names() {
     CHECK(window.store->recordingEntryNames({rows.at(2)}).first() == QStringList(before + QStringLiteral("1.wav")));
 }
 
+/* Two names that differ in how an accent is written are one where the zip is unpacked on macOS. */
+void
+case_accented_names() {
+    const QStringList files = {QStringLiteral("Zo\u00EB.wav"), QStringLiteral("Zoe\u0308.wav")};
+    const QStringList folders = {first(), second_folder()};
+    for (int i = 0; i < 2; ++i) {
+        make(folders.at(i));
+        put(folders.at(i) + QLatin1Char('/') + files.at(i), 10, kYoung);
+        write(journal_of(folders.at(i)), line_of(QString::number(i), files.at(i), 100 + i));
+    }
+    share();
+    Window window;
+    const QVariantMap all = window.store->selectForExport(QString(), QStringLiteral("all"));
+    window.store->releaseSelection(all.value(QStringLiteral("selection")).toInt());
+    const QStringList names = all.value(QStringLiteral("names")).toStringList();
+    CHECK(names.size() == 2 && !names.at(0).contains(QStringLiteral("(2)")));
+    CHECK(names.at(1).endsWith(QStringLiteral(" (2).wav")));
+}
+
 /* A journal cannot have the store take the files that the programs keep for recordings, nor one being recorded. */
 void
 case_journal_names() {
@@ -936,6 +1154,15 @@ const Named kCases[] = {
     {"taken_before_a_removal", passed<case_taken_before_a_removal>},
     {"taken_before_a_delete", passed<case_taken_before_a_delete>},
     {"one_applies_the_limit", passed<case_one_applies_the_limit>},
+    {"delete_waits_for_an_upload", passed<case_delete_waits_for_an_upload>},
+    {"asked_before_the_count", passed<case_asked_before_the_count>},
+    {"given_back_before_a_removal", passed<case_given_back_before_a_removal>},
+    {"limit_for_new_folders", passed<case_limit_for_new_folders>},
+    {"root_gone_before_a_look", case_root_gone_before_a_look},
+    {"untold_journal", passed<case_untold_journal>},
+    {"right_to_a_missing_root", passed<case_right_to_a_missing_root>},
+    {"no_time_left", passed<case_no_time_left>},
+    {"accented_names", passed<case_accented_names>},
     {"last_pass", passed<case_last_pass>},
     {"starts", passed<case_starts>},
     {"slow_disk", passed<case_slow_disk>},

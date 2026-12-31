@@ -25544,30 +25544,41 @@ Qt Quick frontend (`src/ui/qt`):
       is held while one is asked for.
     - In a folder of another program (`Folder::use`) the `TEMP_...` files are being recorded: not listed, not counted,
       not deleted. A delete the user asked for of one that was listed before is told as skipped. The journal is only
-      read. Finished recordings are listed, counted and deleted as any other.
+      read. Finished recordings are listed, counted and deleted as any other, but for one whose line says `rdio`: a
+      delete the user asked for of that waits, as it does for an upload of this program, until a look finds the folder
+      given back. Closing the app does not wait for that, and forgets it (`deleting()`). So a read of single folders
+      keeps the deletes that wait, unless the recording is another owner's now (`dropDeletes()`); a root that is listed
+      again drops them all, as always. Before anything is taken from the index because of a look, the root is asked for:
+      one that went away is why the folder could not be looked at.
     - The limit: the worker tries for `tidy.lock` at each pass and keeps it (`RecordingTidyLock`, one for each root, for
-      the folder that is there now); without it nothing goes, and as soon as it has it the limit is applied. In a folder
-      of another program a recording stays for an hour after its file was written, and one whose line says `rdio` for as
-      long as that program has the folder. Each removal looks at the folder again and holds it until the file is gone;
-      another answer than at the count has everything counted again (`m_holdsRevision`). What others keep over the limit
-      is tried again after `m_folderLookMs`.
+      the folder that is there now); without it nothing goes, and as soon as it has it the limit is applied. A root that
+      is not there gives no right to it. Once there is too much, it is asked who has each folder that counts, once for
+      each count (`askForLimit()`), so that what stays is known before the limit chooses. In a folder of another program
+      a recording stays for an hour after its file was written, and one whose line says `rdio` for as long as that
+      program has the folder. Each removal looks at the folder again and holds it until the file is gone; a folder that
+      changed hands since, taken or given back, has everything counted again (`m_holdsRevision`; one that was given back
+      is read first). A folder that is new, and what is found unfinished, make the limit due. What others keep over the
+      limit is tried again after `m_folderLookMs`.
     - Once a minute, idle passes included, and after a session of this program (`lookAtSharedFolders()`): folders that
       are new in the root, folders that another program left, and unfinished files that nobody has told of (a program
       that came and was killed in between). Such a folder is read again as a whole. One that is free and has nothing
       unfinished is not locked for that.
-    - A journal is rewritten only with its folder held, and only while it is the file that was read
-      (`Folder::journal`): another window can have rewritten it, which has the folder read again.
+    - A journal is read on from the cursor, and rewritten with its folder held, only while it is for certain the file
+      that was read (`Folder::journal`, `journalFile()`). When it is another one, which another window wrote, or that
+      cannot be told, the folder is read again. None there is a name that is missing, and no other failure.
     - The end: the thread that asks for folders ends first, then the worker makes one last pass and lets go of
-      `tidy.lock`. The passes stop at two seconds (`m_stopAtMs`).
+      `tidy.lock`. The passes end after two seconds (`m_stopAtMs`): each loop of them asks `outOfTime()`, and nothing is
+      taken from what a loop had by then.
     - Without locks no journal is rewritten and nothing unfinished is listed; this window applies the limit, and since
       nobody can tell who records, what is younger than an hour stays. Uploads have only that hour there, or none of
       them would ever go.
     - Names in an export and in History's (`entryNamesLocked()`): the owner's first folder by name, whichever a
-      recording lies in; a name that is taken gets " (2)". They are given in the order of the folders, not of the list,
-      so both exports name a recording alike.
+      recording lies in; a name that is taken gets " (2)", also by one that differs only by case or by how an accent is
+      written. They are given in the order of the folders, not of the list, so both exports name a recording alike.
     - Decided limits: a clock that is set forward makes a recording look an hour old; a folder that is copied, and its
       journal rewritten while the copy has the recordings, no longer names them once the copy goes; what a session of
-      another program plays is not known here, unless a saved system names it.
+      another program plays is not known here, unless a saved system names it; a finished recording that another window
+      deleted is listed until something looks at its file, as one that somebody deletes by hand.
     - Tests: `UI_QT_RECORDING_SHARED_*` (one case per process, two real programs), `GUI_RECORDING_HOLD_*` (each way out
       of a start and a slow upload, over the real host and engine), `UI_QT_RECORDING_TIDY` (both limits over the same
       folders, with copied journals).

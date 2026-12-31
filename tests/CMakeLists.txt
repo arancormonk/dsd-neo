@@ -34134,6 +34134,7 @@ if(DSD_ENABLE_QT_UI)
             DSD_NEO_TEST_HOOKS
             dsd_file_lock_take=test_lock_take
             dsd_mkdir=test_mkdir
+            dsd_path_object=test_path_object
     )
     set_target_properties(
         dsd-neo_test_ui_qt_recording_shared
@@ -34151,6 +34152,15 @@ if(DSD_ENABLE_QT_UI)
             taken_before_a_removal
             taken_before_a_delete
             one_applies_the_limit
+            delete_waits_for_an_upload
+            asked_before_the_count
+            given_back_before_a_removal
+            limit_for_new_folders
+            root_gone_before_a_look
+            untold_journal
+            right_to_a_missing_root
+            no_time_left
+            accented_names
             last_pass
             starts
             slow_disk

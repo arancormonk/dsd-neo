@@ -113,8 +113,9 @@ class RecordingTidyLock {
     RecordingTidyLock(const RecordingTidyLock&) = delete;
     RecordingTidyLock& operator=(const RecordingTidyLock&) = delete;
 
-    /** @brief Whether this window may apply the limit in @p root now, with one try for the lock unless it has that.
-     * Where there are no locks, or no root yet, it may. */
+    /** @brief Whether this window may apply the limit in @p root now, with one try for the lock unless it has that. It
+     * may where there are no locks, and not in a root that is not there: another program can have the lock as it comes.
+     * */
     bool take(const QString& root);
 
   private:

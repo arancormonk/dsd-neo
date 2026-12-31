@@ -286,7 +286,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /** @brief Deletions asked for and waiting for a file's hold to end (an upload, the player, an export). */
     int deletesWaiting() const;
     /** @brief Whether a delete accepted is still to be done, as of now: deletesWaiting() is told a pass later. Never waits:
-     * true as well while the worker is at the index or a file, so ask again. */
+     * true as well while the worker is at the index or a file, so ask again. One that waits for another program's
+     * upload does not count: nobody knows for how long, and it is forgotten when the store ends. */
     bool deleting() const;
     /** @brief Recordings the store failed to remove (asked for or by the limit) since the app started, or since
      * acknowledgeNotices(). */
@@ -624,6 +625,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
         QSet<QString> held;
         QString playing;
         quint64 holdsRevision = 0U;
+        bool holds(const QString& path) const;
         /* Some lie in a folder that another program has, or may have. */
         bool elsewhere = false;
         /* Before the files were looked at, the ids to look at. */
@@ -682,10 +684,10 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* False for @p path, read as @p stat, while it is a recording a transfer could not open (m_unopenable) and it still
      * does not open; true otherwise, and then it is forgotten. Lock held. */
     bool opensAgainLocked(const QString& path, const FileStat& stat);
-    static qint64 parseLines(const QByteArray& data, QList<RecordingJournalRecord>* records);
+    qint64 parseLines(const QByteArray& data, QList<RecordingJournalRecord>* records) const;
     /* Each file @p records publishes into @p files (one the folder's listing read already is kept). */
-    static void statPublished(const QString& folder, const QList<RecordingJournalRecord>& records,
-                              QHash<QString, FileStat>* files);
+    void statPublished(const QString& folder, const QList<RecordingJournalRecord>& records,
+                       QHash<QString, FileStat>* files) const;
 
     void run();
     void runPass(bool first);
@@ -744,19 +746,31 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     RecordingUse readFiles(const QString& path, QHash<QString, FileStat>* files, QList<Entry>* unfinished) const;
     void findNewFolders(int root, const QString& rootPath, Pass* pass);
     void lookAtSharedFolder(const QString& path, RecordingUse use, const QSet<QString>& known, Pass* pass);
-    /* @p path is another program's now, or may be (@p use): what is unfinished there is being recorded, and no
-     * recording of the index. Under the store's lock. */
-    void noteOthersFolderLocked(const QString& path, RecordingUse use, Pass* pass);
-    /* Hold @p folder in @p look for the removal of a recording in it, if that needs it. Gone or Held: it does not go
-     * now; Failed: it may. */
-    DeleteResult lookForRemoval(const QString& folder, bool unfinished, DeleteCause cause, Pass* pass,
-                                std::optional<RecordingLook>* look);
+    /* A look found @p path to be another program's, or that it may be (@p use): what is unfinished there is being
+     * recorded, and no recording of the index. False, with nothing changed, when its root is gone: that is why. */
+    bool noteOthersFolder(const QString& path, RecordingUse use, Pass* pass);
+    /* Another program gave @p path back: it is read again as a whole, and the limit is due. Under the store's lock. */
+    void noteFreedFolderLocked(const QString& path, Pass* pass);
+    RecordingUse folderUse(const QString& path) const;
+    /* Whether the delete asked for @p id waits for another program's upload. Under the store's lock. */
+    bool waitsForOthersLocked(const QString& id) const;
+    /* Before what may go for the limit is listed, once it is known that there is too much: who has each folder that
+     * something in the count lies in. False: nothing goes now, there is no longer too much or a folder is read first.
+     * */
+    bool askForLimit(bool looked, Pass* pass);
+    /* A pass has read storage again: which of the deletes that wait are dropped. */
+    void dropDeletes(Pass* pass);
+    /* Hold the folder of @p entry in @p look for its removal, if that needs it. Failed: it may go; another answer is
+     * what its removal comes to. */
+    DeleteResult lookForRemoval(const Entry& entry, DeleteCause cause, Pass* pass, std::optional<RecordingLook>* look);
     /* Whether @p folder's journal may be rewritten: with @p look held for that, and only the file that was read. */
     bool lookForRewrite(const QString& folder, std::optional<RecordingLook>* look);
-    /* Which file @p folder's journal is; none when there is none, and while nothing is shared. */
-    dsd_file_object_t journalObject(const QString& folder) const;
-    /* Whether another file is @p folder's journal than the one that was read: another window rewrote it. */
-    bool journalReplaced(const QString& folder);
+    /* What is @p folder's journal now: the file that was read, or one begun since where there was none, or none there;
+     * the file of another window that rewrote it; or it cannot be told. Same while nothing is shared. */
+    enum class JournalFile { Same, None, Other, Untold };
+    JournalFile journalFile(const QString& folder);
+    /* read_journal_tail() of the file that was read, and of no other one. */
+    bool readNewLines(const QString& folder, qint64 offset, qint64 length, QByteArray* data) const;
     /* Whether this window may apply the storage limit now, and in @p gained whether it could not until now. */
     bool mayApplyLimit(bool* gained);
     /* On the thread that asks for folders: the folder for a start, and the index told of it. */
@@ -829,6 +843,11 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     QString folderUidLocked(const QString& folder) const;
     bool liveTemp(const QString& path) const;
     bool stopping() const;
+    /* Shared: the time for the store's last pass is over (m_stopAtMs), and every loop of it ends. What a loop has by
+     * then is part of an answer: nothing is taken from it. */
+    bool outOfTime() const;
+    /* What was read of a folder in @p root stands: read to its end, and with the root still there. */
+    bool readStands(int root, Pass* pass);
     /* Let History reads waiting for the lock take it before the worker takes it again (the mutex is not fair). */
     void yieldToReaders() const;
     void processRechecks(Pass* pass);
@@ -862,6 +881,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     struct DeleteAsk {
         dsd_file_identity_t identity{};
         QString path;
+        /* Whose recording it was. */
+        QString owner;
     };
 
     /* deleteEntry()'s start: the path of the recording @p id, and its folder looked at. Failed: go on. */
@@ -911,7 +932,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* What the saved systems and the session play now; false when the systems' files are not known. */
     bool playedFiles(QStringList* played) const;
     /* See which files @p kept's played ones are. It asks the storage about each, so without the store's lock. */
-    static void lookAtKept(KeptFiles* kept);
+    void lookAtKept(KeptFiles* kept) const;
     /* The player, an export or a save holds @p path. */
     bool heldLocked(const QString& path) const;
     void noteDeleteFailure(DeleteCause cause, const QString& error);
