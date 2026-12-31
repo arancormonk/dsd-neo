@@ -218,6 +218,38 @@ constexpr MessageRow kMessages[] = {
     {MessageId::TargetAliasesReplaced, "the list's source aliases replace this system's source aliases."},
     {MessageId::ScanListSource, "Choose RTL USB, Airspy or RTL-TCP for the scan list."},
     {MessageId::ScanListEmpty, "Enable at least one scan-list entry."},
+    /* What became of a change of the lists that the programs share (library_said()). */
+    {MessageId::LibraryBusy, "Another program is using your lists right now. Nothing was changed. Try again."},
+    {MessageId::LibraryClash, "Another program changed this too. Nothing was changed here."},
+    {MessageId::LibraryMoved,
+     "Your lists have changed meanwhile. Nothing was changed here. Look again, then repeat it."},
+    {MessageId::LibraryThere, "It is in your list already, perhaps with other values."},
+    {MessageId::LibraryDeleted, "This was removed meanwhile."},
+    {MessageId::LibraryReplaced, "Your lists were replaced. Nothing was changed. Choose again."},
+    /* %1: dsd_managed_refusal(). */
+    {MessageId::LibraryInUse, "Nothing was changed: it is %1."},
+    {MessageId::LibraryNeeded, "Nothing was changed: a saved system or a scan list uses it."},
+    /* %1: the saved system. %2: the scan list, or how many. */
+    {MessageId::LibraryNeededByList,
+     "The scan list %2 uses %1. It cannot start until %1 is taken out of it or switched off there."},
+    {MessageId::LibraryNeededByLists,
+     "%2 scan lists use %1. They cannot start until %1 is taken out of them or switched off there."},
+    {MessageId::LibrarySameId, "Two decryption profiles have the same id. Nothing was removed."},
+    {MessageId::LibraryFileChanged, "A file is not as it was when it was picked. Nothing was changed. Pick it again."},
+    {MessageId::LibraryProfileMissing, "The decryption profile is not there any more. Choose another one."},
+    {MessageId::LibraryProfileUnusable,
+     "Nothing was changed: the decryption profile cannot be used like this. Open it and save it again."},
+    /* %1: how many there can be. */
+    {MessageId::LibraryFull, "There can be %1 shortcuts. Remove one first."},
+    {MessageId::LibraryNotShared, "The lists that the programs share are not there."},
+    {MessageId::LibraryReadOnly, "Your lists can be read, but not changed now. The log says why."},
+    {MessageId::LibraryCannotRead, "Your lists cannot be read now. Nothing was changed."},
+    {MessageId::LibraryMaybeSaved,
+     "The system reported an error, and it cannot be told whether this was saved. Look before you save it again."},
+    {MessageId::LibraryFailed, "It was not saved. The log says why."},
+    {MessageId::LibraryStartChanged, "It was changed meanwhile. Start it again."},
+    /* %1: dsd_managed_refusal(), after dsd_managed_session_begin(). */
+    {MessageId::LibraryStartUnprotected, "It cannot start now: your files are %1."},
 };
 
 struct ErrorRow {

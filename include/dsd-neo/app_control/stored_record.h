@@ -399,10 +399,19 @@ std::vector<Text> differing_fields(Store store, const Fields& a, const Fields& b
  * ones end that. In a scan list's entries it stays with the first entry of the same id. A new app receiver keeps what
  * is stored for the other kinds of receiver, unless it is damaged itself.
  *
- * What an editor does before it saves is the caller's: to end the site when the tuning changes, and to give a place that
- * is imported again with ids alone the names and states it had.
+ * What an editor does before it saves is the caller's: to end the site when the tuning changes
+ * (tuning_change_ends_site()), and to give a place that is imported again with ids alone the names and states it had.
  */
 void settle(Store store, const Fields& before, const Fields& draft, Fields* row);
+
+/**
+ * @brief Whether the edit @p draft of the saved system @p opened makes it another one than the RadioReference site that
+ * it is: another mode, file or key file does, and another frequency that the site does not have (`rrSiteFreqsHz`).
+ *
+ * A field that @p draft does not have is no change, nor is another spelling of the same frequency. A text that is no
+ * frequency, in either, is another one.
+ */
+bool tuning_change_ends_site(const Fields& opened, const Fields& draft);
 
 } // namespace dsd_library
 

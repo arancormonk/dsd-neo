@@ -354,9 +354,10 @@ is_as_picked(const Text& path, Picks* picks) {
 } // namespace
 
 PickedFile
-pick_file(const Text& path) {
+pick_file(const Text& path, const Text& key) {
     PickedFile out;
     out.path = path;
+    out.key = key;
     out.mark = look_at(opened_path(path)).mark;
     return out;
 }

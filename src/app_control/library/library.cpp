@@ -281,7 +281,8 @@ Library::add(Store store, const std::vector<Row>& drafts, const std::vector<Pick
 }
 
 Saved
-Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files) {
+Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files,
+              const Check& /*check*/) {
     return guarded([&]() {
         const Row row = copy_of(opened);
         Fields edit = draft;
@@ -294,7 +295,7 @@ Library::save(Store store, const Row& opened, const Fields& draft, const std::ve
 }
 
 Saved
-Library::remove(Store store, const Row& opened) {
+Library::remove(Store store, const Row& opened, const std::vector<Text>& /*agreed*/) {
     if (store == Store::Settings || opened.uid.empty()) {
         return Saved();
     }
