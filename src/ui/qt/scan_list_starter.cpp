@@ -735,6 +735,8 @@ ScanListStarter::startPrepared(const QVariantList& lists, const SessionArgPrefs&
     const QVariantMap list = lists.value(0).toMap();
     bool recording = false;
     auto result = prepareForStart(list, prefs, host, &recording, companionPaths, sessionHasTetra(lists));
+    // The start's from here on: it goes to the host with the argv, and back at every other way out of this function.
+    RecordingHold recordingHold = recording ? m_recordingSessions->takeSessionHold() : RecordingHold();
     auto args = result.take("args").toStringList();
     if (result.value("ok").toBool() && !holdTargetId.isEmpty()) {
         args = session_args_with_scan_hold(args, holdTargetId);
@@ -751,7 +753,7 @@ ScanListStarter::startPrepared(const QVariantList& lists, const SessionArgPrefs&
     if (result.value("ok").toBool() && host) {
         host->noteStartAttempt(list.value("sourceType").toString());
     }
-    const bool started = result.value("ok").toBool() && host && host->start(args);
+    const bool started = result.value("ok").toBool() && host && host->startHolding(args, std::move(recordingHold));
     endUnstartedRecording(recording, started, host);
     result.insert("started", started);
     if (started && host->sessionActive() && m_profiles) {

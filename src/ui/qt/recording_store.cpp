@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstdio>
 #include <dsd-neo/app_control/recording_limit.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/wav_journal.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -47,6 +48,7 @@
 #include "platform_path.h"
 #include "realtime_clock.h"
 #include "recording_journal.h"
+#include "recording_locks.h"
 #include "recording_selection_token.h"
 
 namespace dsd_qt {
@@ -65,6 +67,8 @@ constexpr qint64 kMaxFolderFileBytes = qint64{64} * 1024;
 constexpr quint64 kFreeSpaceCheckMs = 60000U;
 /* Journal records applied to the index per hold of the store's lock while a folder is read whole. */
 constexpr qsizetype kApplySlice = 128;
+/* How long a start waits, in the interface, for a folder on shared storage. */
+constexpr int kFolderWaitMs = 2000;
 /* Candidate folder names for one owner: `<base>`, `<base> 2`, ... */
 constexpr int kMaxFolderCandidates = 100;
 
@@ -77,6 +81,14 @@ constexpr Qt::CaseSensitivity kPathCase = Qt::CaseSensitive;
 QString
 clean_absolute(const QString& path) {
     return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+}
+
+/* Whether a journal can name a recording @p file, as every program asks that removes some (recording_tidy.h): it ends
+ * in ".wav", so it is none of the files the programs keep in a folder, and an unfinished one goes by its own name. */
+bool
+is_recording_file(const QString& file) {
+    return file.endsWith(QLatin1String(".wav"), Qt::CaseInsensitive)
+           && !recording_temp_name_token(file.mid(file.lastIndexOf(QLatin1Char('/')) + 1), nullptr);
 }
 
 bool
@@ -382,10 +394,16 @@ RecordingStore::RecordingStore(QObject* parent) : QObject(parent) {
 }
 
 RecordingStore::~RecordingStore() {
+    if (m_locks) {
+        // First, so that the last pass finds the folder of a session that has ended free. That pass gets a moment.
+        m_sessionHold.reset();
+        m_stopAtMs = dsd_realtime_mono_ms() + m_lastPassMs;
+        m_locks->stop();
+    }
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_stop = true;
-        m_stopping = true;
+        m_stopping = !m_locks;
     }
     m_wake.notify_all();
     m_passed.notify_all();
@@ -437,6 +455,10 @@ RecordingStore::start() {
         m_started = true;
         m_inPass = true;
         fallback = m_roots.isEmpty() ? QString() : m_roots.last();
+        m_tidyLocks = std::vector<RecordingTidyLock>(static_cast<size_t>(m_roots.size()));
+    }
+    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+        m_locks = std::make_unique<RecordingLocks>([this](const QString& folder) { sessionFolderGivenBack(folder); });
     }
     // The fallback root lives in the app's own storage, whose folder a first launch may not have made yet; a missing
     // parent of any other root means its storage is away, and is never made in its place.
@@ -568,6 +590,17 @@ RecordingStore::run() {
         }
         runPass(false);
     }
+    if (m_locks) {
+        // What the last session recorded is under the limit too, and only then another program may apply it.
+        {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_compactDue = true;
+            m_passRequested = false;
+            m_inPass = true;
+        }
+        runPass(false);
+        m_tidyLocks.clear();
+    }
 }
 
 void
@@ -579,6 +612,7 @@ RecordingStore::runPass(bool first) {
     Pass p;
     p.dirty = first;
     refreshRoots(first, &p);
+    lookAtSharedFolders(first, &p);
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_ready = true;
@@ -651,9 +685,7 @@ RecordingStore::checkLimitAndSpace(bool first, Pass* pass) {
         active = m_allActive || !m_active.isEmpty();
         rootsThere = m_rootAvailable;
     }
-    if (first || pass->published || pass->rebuilt || limitDue) {
-        enforceLimit(pass);
-    }
+    applyLimit(first || pass->published || pass->rebuilt || limitDue, pass);
     // spaceRoot() follows the session's folder and the roots there: a session ending or a root coming or going can move
     // the reading to another volume, so either reads it again at once.
     const bool spaceMoved = active != m_lastFreeActive || rootsThere != m_lastFreeRoots;
@@ -961,13 +993,10 @@ RecordingStore::rebuildRoot(int root, Pass* pass) {
     QList<Folder> table;
     const QStringList subdirs = QDir(rootPath).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDir::Name);
     for (const QString& subdir : subdirs) {
-        Folder folder;
-        folder.path = clean_absolute(rootPath + QLatin1Char('/') + subdir);
-        folder.root = root;
         // One whose folder.json cannot be read now goes in with no owner: the index's owner for it is kept
         // (installRootTableLocked()), and it stays unread until a read can tell.
-        if (!QFileInfo(folder.path).isSymLink()
-            && read_folder_marker(folder.path, &folder.uid, &folder.kind, &folder.name) != FolderMarker::Absent) {
+        Folder folder;
+        if (readListedFolder(rootPath, subdir, root, &folder)) {
             table.append(folder);
         }
     }
@@ -1070,6 +1099,9 @@ RecordingStore::loadPendingFolders(Pass* pass) {
             }
         }
     }
+    // Of two folders with one journal the last by name has the recordings that both have, for every program.
+    std::sort(pending.begin(), pending.end(),
+              [](const Pending& a, const Pending& b) { return compare_path_bytes(a.path, b.path) < 0; });
     for (const Pending& folder : std::as_const(pending)) {
         if (stopping()) {
             return;
@@ -1104,7 +1136,7 @@ RecordingStore::loadFolder(const QString& path, int root, bool replace, Pass* pa
     // than taken from part of the recordings. (A recording it names whose own name cannot be read is kept,
     // applyPublishLocked(), and holds nothing.) One that went away with its root is left as the index held it.
     QByteArray data;
-    if (!readJournal(path + QLatin1Char('/') + kJournalName, &data)) {
+    if (!readJournal(path + QLatin1Char('/') + kJournalName, &data, &folder.journal)) {
         if (rootStillAvailable(root, pass)) {
             const std::lock_guard<std::mutex> lock(m_mutex);
             deferFolderReadLocked(path, pass);
@@ -1113,7 +1145,7 @@ RecordingStore::loadFolder(const QString& path, int root, bool replace, Pass* pa
     }
     QHash<QString, FileStat> files;
     QList<Entry> unfinished;
-    listFolder(path, &files, &unfinished);
+    folder.use = readFiles(path, &files, &unfinished);
     const qsizetype consumed = data.lastIndexOf('\n') + 1;
     QList<RecordingJournalRecord> records;
     const qint64 lines = parseLines(data.left(consumed), &records);
@@ -1220,7 +1252,7 @@ RecordingStore::readFolderOwner(const QString& path, int root, quint64 starts, F
 }
 
 bool
-RecordingStore::readJournal(const QString& journalPath, QByteArray* data) {
+RecordingStore::readJournal(const QString& journalPath, QByteArray* data, dsd_file_object_t* object) {
     // Opened once and read from that file (open_journal()). Only a name confirmed missing (ENOENT) is an empty journal
     // (a folder a session made, nothing published); anything else not read whole is a read that failed: no access to
     // it, an I/O error, a parent that does not resolve, a link, a folder or a FIFO at its name.
@@ -1231,6 +1263,7 @@ RecordingStore::readJournal(const QString& journalPath, QByteArray* data) {
         return errno == ENOENT && dsd_path_file_identity(platform_path(journalPath).constData(), &none) != 0
                && errno == ENOENT;
     }
+    (void)dsd_stream_object(fp, object);
     QFile journal;
     bool read = journal.open(fp, QIODevice::ReadOnly);
     if (read) {
@@ -1318,25 +1351,35 @@ RecordingStore::listFolder(const QString& path, QHash<QString, FileStat>* files,
         it.next();
         const QFileInfo info = it.fileInfo();
         const QString name = info.fileName();
-        QString token;
-        if (recording_temp_name_token(name, &token)) {
-            // This process's own temp files may still be open for writing: never indexed, never touched.
-            const FileStat stat = statOf(path + QLatin1Char('/') + name);
-            if (token != m_liveToken && stat.regular) {
-                Entry entry;
-                entry.path = clean_absolute(info.absoluteFilePath());
-                entry.id = QStringLiteral("unfinished:") + entry.path;
-                entry.folder = path;
-                entry.file = name;
-                entry.start = stat.mtime;
-                entry.bytes = stat.size;
-                entry.identity = stat.identity;
-                entry.unfinished = true;
-                unfinished->append(entry);
+        if (recording_temp_name_token(name, nullptr)) {
+            if (unfinished != nullptr) {
+                addUnfinished(path, name, unfinished);
             }
             continue;
         }
         files->insert(name, statOf(path + QLatin1Char('/') + name));
+    }
+}
+
+void
+RecordingStore::addUnfinished(const QString& path, const QString& name, QList<Entry>* unfinished) const {
+    // This process's own temp files may still be open for writing: never indexed, never touched.
+    QString token;
+    if (!recording_temp_name_token(name, &token) || token == m_liveToken) {
+        return;
+    }
+    const FileStat stat = statOf(path + QLatin1Char('/') + name);
+    if (stat.regular) {
+        Entry entry;
+        entry.path = clean_absolute(path + QLatin1Char('/') + name);
+        entry.id = QStringLiteral("unfinished:") + entry.path;
+        entry.folder = path;
+        entry.file = name;
+        entry.start = stat.mtime;
+        entry.bytes = stat.size;
+        entry.identity = stat.identity;
+        entry.unfinished = true;
+        unfinished->append(entry);
     }
 }
 
@@ -1417,10 +1460,11 @@ RecordingStore::tailFolder(const QString& path, qint64 offset, quint64 starts, P
     QFile journal(path + QLatin1Char('/') + kJournalName);
     const qint64 size = journal.exists() ? journal.size() : 0;
     const bool marked = QFileInfo::exists(path + QLatin1Char('/') + kFolderFile);
-    if (size == offset && marked) {
+    const bool whole = size < offset || !marked || journalReplaced(path);
+    if (size == offset && !whole) {
         return;
     }
-    if (size < offset || !marked) {
+    if (whole) {
         // Shorter than what was read: replaced or truncated behind the store's back, or gone with a root that went
         // away since the pass began, which is left as it is. Read it again from the start. So is a folder whose
         // folder.json is gone: the read drops a folder that is no longer the app's, and retention never takes its files.
@@ -1496,6 +1540,9 @@ RecordingStore::applyRecordLocked(const Folder& folder, const RecordingJournalRe
 void
 RecordingStore::applyPublishLocked(const Folder& folder, const RecordingJournalRecord& record,
                                    const QHash<QString, FileStat>& files, Pass* pass) {
+    if (m_locks && !is_recording_file(record.file)) {
+        return;
+    }
     const QString id =
         record.id.isEmpty() ? QStringLiteral("file:") + folder.path + QLatin1Char('/') + record.file : record.id;
     const FileStat stat = files.value(record.file);
@@ -1504,8 +1551,8 @@ RecordingStore::applyPublishLocked(const Folder& folder, const RecordingJournalR
         m_unopenable.remove(path);
         const auto known = m_entries.constFind(id);
         if (known != m_entries.cend() && known->folder != folder.path) {
-            // Another folder's, whose journal this one is a copy of: it stays while its own file is there, which is asked
-            // later in this pass (processRechecks()).
+            // Another folder's, whose journal this one is a copy of: it stays while its own file is there, which is
+            // asked later in this pass (processRechecks()).
             m_recheckQueue.insert(id);
         } else if (known != m_entries.cend()) {
             // Missing on disk with its root available (deleted, or not a plain file any more): not in the index.
@@ -1787,7 +1834,8 @@ RecordingStore::liveTemp(const QString& path) const {
 
 bool
 RecordingStore::stopping() const {
-    return m_stopping.load();
+    const quint64 at = m_stopAtMs.load();
+    return m_stopping.load() || (at != 0U && dsd_realtime_mono_ms() >= at);
 }
 
 void
@@ -1912,9 +1960,10 @@ path_moved(const EntryT& entry, const AskT* expected, const QString& taken) {
 } // namespace
 
 RecordingStore::DeleteResult
-RecordingStore::deleteEntry(const QString& id, DeleteCause cause, Pass* pass, const QList<bool>* counted,
-                            const DeleteAsk* expected, qint64* foundBytes) {
-    QString path;
+RecordingStore::removalTarget(const QString& id, DeleteCause cause, const DeleteAsk* expected, Pass* pass,
+                              QString* path, std::optional<RecordingLook>* look) {
+    QString folder;
+    bool unfinished = false;
     {
         yieldToReaders();
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -1935,7 +1984,21 @@ RecordingStore::deleteEntry(const QString& id, DeleteCause cause, Pass* pass, co
         if (path_moved(*it, expected, it->path)) {
             return DeleteResult::Changed;
         }
-        path = it->path;
+        *path = it->path;
+        folder = it->folder;
+        unfinished = it->unfinished;
+    }
+    return lookForRemoval(folder, unfinished, cause, pass, look);
+}
+
+RecordingStore::DeleteResult
+RecordingStore::deleteEntry(const QString& id, DeleteCause cause, Pass* pass, const QList<bool>* counted,
+                            const DeleteAsk* expected, qint64* foundBytes) {
+    QString path;
+    std::optional<RecordingLook> look; // until the file is gone
+    const DeleteResult target = removalTarget(id, cause, expected, pass, &path, &look);
+    if (target != DeleteResult::Failed) {
+        return target;
     }
     // The rdio uploader takes its queue's own lock; asked here, outside the store's. A job for a file the journal
     // already named was queued before its line was written, so a hold can only end after this, never start.
@@ -2220,14 +2283,14 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
     if (looked) {
         lookAtKept(&kept);
     }
-    listForLimit(entries, counts, looked ? &kept : nullptr, usage);
+    listForLimit(entries, counts, folderTable, looked ? &kept : nullptr, usage);
     usage->held.clear();
     return true;
 }
 
 void
 RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::function<bool(const Entry&)>& counts,
-                             const KeptFiles* kept, LimitUsage* usage) const {
+                             const QHash<QString, Folder>& table, const KeptFiles* kept, LimitUsage* usage) const {
     if (kept != nullptr) {
         usage->recordings.reserve(entries.size());
         usage->candidates.reserve(entries.size());
@@ -2244,7 +2307,14 @@ RecordingStore::listForLimit(const QHash<QString, Entry>& entries, const std::fu
         recording.bytes = entry.bytes;
         recording.start = entry.start; // an unfinished one's: its file's time
         recording.id = static_cast<uint32_t>(usage->candidates.size());
-        recording.stays = kept->has(entry.path) ? 1U : 0U;
+        // In a folder of another program one stays for an hour, and one that is to be uploaded for as long as that
+        // program has the folder. Where nobody can tell who has it there is the hour alone, or none of those would ever
+        // go.
+        const RecordingUse use = table.constFind(entry.folder)->use; // there, or it would not count
+        recording.written = static_cast<int64_t>(entry.identity.mtime_s);
+        recording.elsewhere = recording_use_ours(use) ? 0U : 1U;
+        usage->elsewhere = usage->elsewhere || recording.elsewhere != 0U;
+        recording.stays = kept->has(entry.path) || (use == RecordingUse::Theirs && entry.rdio) ? 1U : 0U;
         // What uploads is asked for right before its removal alone (unlinkRefusedLocked()): the uploader answers for one
         // file at a time, and holds each only for moments.
         recording.held =
@@ -2265,8 +2335,8 @@ RecordingStore::beginLimitWalk(LimitUsage* usage, dsd_app_limit_walk* walk) {
         return compare_path_bytes(candidates.at(a).path, candidates.at(b).path);
     };
     return dsd_app_recording_limit_begin(walk, usage->limit, usage->recordings.data(),
-                                         static_cast<size_t>(usage->recordings.size()), 0, pathOrder,
-                                         &usage->candidates);
+                                         static_cast<size_t>(usage->recordings.size()), realtimeSecsSinceEpoch(),
+                                         pathOrder, &usage->candidates);
 }
 
 dsd_app_limit_outcome
@@ -2312,7 +2382,7 @@ RecordingStore::removeForLimit(const LimitUsage& usage, size_t going, dsd_app_li
         // again, since what stays can have become more than the limit by itself. The files are looked at once a count: a
         // system's can lie on a drive that takes long to say that it is not there.
         QStringList played;
-        if (m_stopping || !playedFiles(&played)) {
+        if (stopping() || !playedFiles(&played)) {
             return false;
         }
         if (played != usage.played) {
@@ -2348,6 +2418,7 @@ void
 RecordingStore::enforceLimit(Pass* pass) {
     int removed = 0;
     bool looked = false;
+    m_limitAgainMs = 0U;
     dsd_app_limit_walk walk{};
     // A root found gone during the run took its recordings out of the usage, and a system saved during it can have made
     // others stay: the total is summed again, and only then is it decided whether anything needs to go.
@@ -2379,8 +2450,11 @@ RecordingStore::enforceLimit(Pass* pass) {
             // What is left over the target is held: a hold's release, or the next timed pass, tries again. One that was
             // let go before this is said has asked for nothing, so it is counted again here.
             const std::lock_guard<std::mutex> lock(m_mutex);
-            recount = m_holdsRevision != usage.holdsRevision && !m_stopping;
+            recount = m_holdsRevision != usage.holdsRevision && !stopping();
             m_limitPending = m_limitPending || !recount;
+        }
+        if (!recount && usage.elsewhere && walk.kept > walk.limit - walk.others) {
+            m_limitAgainMs = dsd_realtime_mono_ms() + m_folderLookMs; // an hour ends, or a folder is given back
         }
     }
     if (removed > 0) {
@@ -2549,6 +2623,10 @@ RecordingStore::rewriteJournal(const QString& journalPath, qint64 offset, const 
 
 bool
 RecordingStore::compactFolder(const QString& path) {
+    std::optional<RecordingLook> look; // until the journal is in place
+    if (!lookForRewrite(path, &look)) {
+        return false;
+    }
     QList<Entry> live;
     qint64 offset = 0;
     {
@@ -2578,6 +2656,7 @@ RecordingStore::compactFolder(const QString& path) {
         const std::lock_guard<std::mutex> lock(m_mutex);
         return compactableLocked(path);
     });
+    const dsd_file_object_t journal = journalObject(path);
 
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -2587,6 +2666,7 @@ RecordingStore::compactFolder(const QString& path) {
             if (ok) {
                 // The cursor starts again after the rewrite: the lines it holds are the live entries already indexed.
                 folder->offset = written;
+                folder->journal = journal;
                 folder->lines = live.size();
                 folder->compactFailedAt = -1;
                 m_compactions++;
@@ -3098,6 +3178,14 @@ RecordingStore::beginSession(const QString& kind, const QString& uid, const QStr
     const QString ownerKind = owned ? kind : QString(kExplore);
     const QString ownerUid = owned ? uid : QString(kExplore);
 
+    if (m_locks) {
+        // The lock of the folder comes first, and a disk is asked for it: not on this thread.
+        m_sessionHold.reset();
+        RecordingLocks::Start given = m_locks->ask(
+            [this, ownerKind, ownerUid, name]() { return findSharedFolder(ownerKind, ownerUid, name); }, kFolderWaitMs);
+        m_sessionHold = std::move(given.hold);
+        return given.folder;
+    }
     std::unique_lock<std::mutex> lock(m_mutex);
     if (!m_started) {
         return QString();
@@ -3120,8 +3208,14 @@ RecordingStore::beginSession(const QString& kind, const QString& uid, const QStr
     return path;
 }
 
+RecordingHold
+RecordingStore::takeSessionHold() {
+    return std::exchange(m_sessionHold, {});
+}
+
 void
 RecordingStore::endSession() {
+    m_sessionHold.reset();
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         if (m_active.isEmpty() && !m_starterBegan && m_inputs.isEmpty()) {
@@ -3139,6 +3233,356 @@ RecordingStore::endSession() {
         m_passRequested = true;
     }
     m_wake.notify_all();
+}
+
+/* --- Shared with other programs. --- */
+
+bool
+RecordingStore::readListedFolder(const QString& rootPath, const QString& subdir, int root, Folder* folder) {
+    folder->path = clean_absolute(rootPath + QLatin1Char('/') + subdir);
+    folder->root = root;
+    return !QFileInfo(folder->path).isSymLink()
+           && read_folder_marker(folder->path, &folder->uid, &folder->kind, &folder->name) != FolderMarker::Absent;
+}
+
+QList<RecordingStore::Entry>
+RecordingStore::listUnfinished(const QString& path) const {
+    QList<Entry> unfinished;
+    QDirIterator it(path, {QStringLiteral("TEMP_*")}, QDir::Files | QDir::Hidden | QDir::System);
+    while (it.hasNext()) {
+        it.next();
+        addUnfinished(path, it.fileName(), &unfinished);
+    }
+    return unfinished;
+}
+
+RecordingUse
+RecordingStore::readFiles(const QString& path, QHash<QString, FileStat>* files, QList<Entry>* unfinished) const {
+    if (!m_locks) {
+        listFolder(path, files, unfinished);
+        return RecordingUse::Ours;
+    }
+    listFolder(path, files, nullptr);
+    // Held while they are listed: those of a program that records there are no recordings yet.
+    const RecordingLook look(*m_locks, path);
+    if (recording_use_ours(look.use())) {
+        *unfinished = listUnfinished(path);
+    }
+    return look.use();
+}
+
+bool
+RecordingStore::folderLookDue(bool first) {
+    const quint64 now = dsd_realtime_mono_ms();
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    const bool due = first || m_folderLookDue || now - m_lastFolderLookMs >= m_folderLookMs;
+    m_folderLookDue = false;
+    m_lastFolderLookMs = due ? now : m_lastFolderLookMs;
+    return due && !first; // the first pass has just listed all, and reads it next
+}
+
+void
+RecordingStore::lookAtSharedFolders(bool first, Pass* pass) {
+    if (!m_locks || !folderLookDue(first)) {
+        return;
+    }
+    QStringList roots;
+    QList<bool> there;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        roots = m_roots;
+        there = m_rootAvailable;
+    }
+    for (int i = 0; i < roots.size(); i++) {
+        if (there.at(i)) {
+            findNewFolders(i, roots.at(i), pass);
+        }
+    }
+    QHash<QString, RecordingUse> uses;
+    QHash<QString, QSet<QString>> known;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_folders.cbegin(); it != m_folders.cend(); ++it) {
+            if (it->loaded && m_rootAvailable.value(it->root)) {
+                uses.insert(it.key(), it->use);
+            }
+        }
+        for (const Entry& entry : std::as_const(m_entries)) {
+            if (entry.unfinished) {
+                known[entry.folder].insert(entry.file);
+            }
+        }
+    }
+    for (auto it = uses.cbegin(); it != uses.cend() && !stopping(); ++it) {
+        lookAtSharedFolder(it.key(), it.value(), known.value(it.key()), pass);
+    }
+}
+
+void
+RecordingStore::findNewFolders(int root, const QString& rootPath, Pass* pass) {
+    QSet<QString> known;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        known = QSet<QString>(m_folders.keyBegin(), m_folders.keyEnd());
+    }
+    QList<Folder> found;
+    const QStringList subdirs = QDir(rootPath).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDir::Name);
+    for (const QString& subdir : subdirs) {
+        Folder folder;
+        if (!known.contains(clean_absolute(rootPath + QLatin1Char('/') + subdir))
+            && readListedFolder(rootPath, subdir, root, &folder)) {
+            found.append(folder);
+        }
+    }
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    for (const Folder& folder : std::as_const(found)) {
+        // Not one that a start has taken since: that has a count of its starts to keep.
+        if (!m_folders.contains(folder.path)) {
+            m_folders.insert(folder.path, folder); // read later in this pass
+            pass->dirty = true;
+        }
+    }
+}
+
+void
+RecordingStore::lookAtSharedFolder(const QString& path, RecordingUse use, const QSet<QString>& known, Pass* pass) {
+    // A folder that was free, had nothing unfinished and has nothing now needs no lock: a start that meets that lock
+    // takes another folder. Who has it is asked again before anything in it goes.
+    QSet<QString> there;
+    for (const Entry& entry : listUnfinished(path)) {
+        there.insert(entry.file);
+    }
+    const bool others = !recording_use_ours(use);
+    if (!others && there.isEmpty() && known.isEmpty()) {
+        return;
+    }
+    const RecordingUse now = RecordingLook(*m_locks, path).use();
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    if (!recording_use_ours(now)) {
+        noteOthersFolderLocked(path, now, pass);
+    } else if (others || there != known) {
+        // Left by its program, or by one that came and was killed since the last look: all of it is read again.
+        scheduleFolderReadLocked(path, pass);
+        m_limitPending = true;
+    }
+}
+
+void
+RecordingStore::noteOthersFolderLocked(const QString& path, RecordingUse use, Pass* pass) {
+    const auto folder = m_folders.find(path);
+    if (folder == m_folders.end()) {
+        return;
+    }
+    m_holdsRevision += folder->use != use ? 1U : 0U;
+    folder->use = use;
+    QStringList ids;
+    for (const Entry& entry : std::as_const(m_entries)) {
+        if (entry.unfinished && entry.folder == path) {
+            ids.append(entry.id);
+        }
+    }
+    for (const QString& id : std::as_const(ids)) {
+        if (m_deleteQueue.remove(id)) {
+            m_deletesSkipped++; // asked while the folder was free: told as not done
+        }
+        removeEntryLocked(id, pass);
+    }
+}
+
+RecordingStore::DeleteResult
+RecordingStore::lookForRemoval(const QString& folder, bool unfinished, DeleteCause cause, Pass* pass,
+                               std::optional<RecordingLook>* look) {
+    // What the user deletes goes wherever it lies, but for what is being recorded. The limit asks who has the folder
+    // now: that decides what stays there.
+    if (!m_locks || (cause == DeleteCause::Asked && !unfinished)) {
+        return DeleteResult::Failed;
+    }
+    look->emplace(*m_locks, folder);
+    const RecordingUse use = (*look)->use();
+    if (recording_use_ours(use)) {
+        return DeleteResult::Failed;
+    }
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    const quint64 counted = m_holdsRevision;
+    noteOthersFolderLocked(folder, use, pass);
+    if (unfinished) {
+        return DeleteResult::Gone;
+    }
+    return m_holdsRevision != counted ? DeleteResult::Held : DeleteResult::Failed; // counted again (removeForLimit())
+}
+
+bool
+RecordingStore::lookForRewrite(const QString& folder, std::optional<RecordingLook>* look) {
+    if (!m_locks) {
+        return true;
+    }
+    look->emplace(*m_locks, folder);
+    return (*look)->use() == RecordingUse::Held && !journalReplaced(folder);
+}
+
+dsd_file_object_t
+RecordingStore::journalObject(const QString& folder) const {
+    dsd_file_object_t object{};
+    if (m_locks) {
+        (void)dsd_path_object(platform_path(folder + QLatin1Char('/') + kJournalName).constData(), &object);
+    }
+    return object;
+}
+
+bool
+RecordingStore::journalReplaced(const QString& folder) {
+    const dsd_file_object_t now = journalObject(folder);
+    if (now.kind == 0) {
+        return false; // not shared, or none there: its size tells that
+    }
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_folders.find(folder);
+    if (it == m_folders.end()) {
+        return false;
+    }
+    if (it->journal.kind == 0) {
+        it->journal = now; // begun since the folder was read
+    }
+    return dsd_file_object_same(&it->journal, &now) == 0;
+}
+
+void
+RecordingStore::applyLimit(bool due, Pass* pass) {
+    bool gained = false;
+    // While another program has the right to it, nothing is remembered: this one applies it as soon as it has it.
+    if (m_locks && !mayApplyLimit(&gained)) {
+        return;
+    }
+    if (due || gained || (m_limitAgainMs != 0U && dsd_realtime_mono_ms() >= m_limitAgainMs)) {
+        enforceLimit(pass);
+    }
+}
+
+bool
+RecordingStore::mayApplyLimit(bool* gained) {
+    QStringList roots;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        roots = m_roots;
+    }
+    bool may = true;
+    for (int i = 0; i < roots.size(); i++) {
+        may = m_tidyLocks[static_cast<size_t>(i)].take(roots.at(i)) && may;
+    }
+    *gained = may && !m_mayApplyLimit;
+    m_mayApplyLimit = may;
+    return may;
+}
+
+RecordingLocks::Start
+RecordingStore::findSharedFolder(const QString& kind, const QString& uid, const QString& name) {
+    // The roots are set once, before the thread this runs on was started.
+    for (int i = 0; i < m_roots.size(); i++) {
+        const QString& root = m_roots.at(i);
+        if (!rootAvailableNow(root)) {
+            continue; // never made under its absent mount
+        }
+        const bool made = !QFileInfo(root).isDir();
+        RecordingLocks::Start given = m_locks->take(root, kind, uid, name);
+        if (given.hold) {
+            adoptSharedFolder(given.folder, i, made, given.use);
+            return given;
+        }
+    }
+    return {};
+}
+
+void
+RecordingStore::adoptSharedFolder(const QString& path, int root, bool made, RecordingUse use) {
+    Folder folder;
+    folder.path = path;
+    folder.root = root;
+    const bool read = read_folder_json(path, &folder.uid, &folder.kind, &folder.name);
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        if (made) {
+            noteRootMadeLocked(root);
+        } else if (m_ready && !m_rootAvailable.value(root)) {
+            noteRootSeenAwayLocked(root); // back, and read again in full first
+        }
+        const auto known = m_folders.constFind(path);
+        const bool there = known != m_folders.cend();
+        folder.starts = there ? known->starts + 1U : 1U;
+        folder.use = use;
+        // One that another program had is read again, with what that left unfinished. So is one the index has under
+        // another owner, and one it does not have.
+        if (there && read && known->uid == folder.uid && recording_use_ours(known->use) && recording_use_ours(use)) {
+            if (known->name != folder.name) {
+                m_folders[path].name = folder.name;
+                m_folders[path].starts = folder.starts;
+            }
+        } else if (read) {
+            folder.rereading = there && (known->loaded || known->rereading);
+            m_folders.insert(path, folder);
+        }
+        noteFolderAddedLocked(path, root);
+        m_foldersChanged = true;
+        m_active.insert(path);
+        m_starterBegan = true;
+        m_passRequested = true;
+    }
+    m_wake.notify_all();
+}
+
+void
+RecordingStore::sessionFolderGivenBack(const QString& folder) {
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_active.remove(folder);
+        m_unproven.remove(folder); // no session can come to it any more
+        m_compactDue = true;
+        m_folderLookDue = true;
+        m_passRequested = true;
+    }
+    m_wake.notify_all();
+}
+
+QHash<const RecordingStore::Entry*, QString>
+RecordingStore::entryNamesLocked(const QList<const Entry*>& entries) const {
+    QHash<const Entry*, QString> names;
+    names.reserve(entries.size());
+    if (!m_locks) {
+        for (const Entry* entry : entries) {
+            names.insert(entry, recording_entry_name(entry->folder, entry->file));
+        }
+        return names;
+    }
+    const auto before = [](const Folder& a, const Folder& b) {
+        return std::tie(a.root, a.path) < std::tie(b.root, b.path);
+    };
+    QHash<QString, const Folder*> first;
+    for (const Folder& folder : m_folders) {
+        const Folder*& of = first[folder.uid];
+        of = of == nullptr || before(folder, *of) ? &folder : of;
+    }
+    // Not in the order of the export: History's and the zip's differ, and both give a recording one name.
+    QList<const Entry*> ordered = entries;
+    std::sort(ordered.begin(), ordered.end(), [](const Entry* a, const Entry* b) {
+        return std::tie(a->folder, a->file, a->id) < std::tie(b->folder, b->file, b->id);
+    });
+    QSet<QString> taken;
+    for (const Entry* entry : std::as_const(ordered)) {
+        if (names.contains(entry)) {
+            continue; // on two rows
+        }
+        const Folder* folder = first.value(folderUidLocked(entry->folder));
+        const QString whole = recording_entry_name(folder != nullptr ? folder->path : entry->folder, entry->file);
+        const qsizetype dot = whole.lastIndexOf(QLatin1Char('.'));
+        const qsizetype end = dot > whole.lastIndexOf(QLatin1Char('/')) ? dot : whole.size();
+        QString name = whole;
+        // No two that are one name where the zip is unpacked, on Windows and macOS.
+        for (int n = 2; taken.contains(name.toCaseFolded()); n++) {
+            name = QStringLiteral("%1 (%2)%3").arg(whole.left(end), QString::number(n), whole.mid(end));
+        }
+        taken.insert(name.toCaseFolded());
+        names.insert(entry, name);
+    }
+    return names;
 }
 
 /* --- History. --- */
@@ -3236,12 +3680,20 @@ RecordingStore::hasRecordingForFragments(const QStringList& fragments) const {
 QList<QStringList>
 RecordingStore::recordingEntryNames(const QList<QStringList>& fragmentsPerRow) const {
     const ReaderLock lock(*this);
-    QList<QStringList> rows;
-    rows.reserve(fragmentsPerRow.size());
+    QList<QList<const Entry*>> entries;
+    QList<const Entry*> all;
+    entries.reserve(fragmentsPerRow.size());
     for (const QStringList& fragments : fragmentsPerRow) {
+        entries.append(fragmentEntriesLocked(fragments));
+        all += entries.last();
+    }
+    const QHash<const Entry*, QString> known = entryNamesLocked(all);
+    QList<QStringList> rows;
+    rows.reserve(entries.size());
+    for (const QList<const Entry*>& row : std::as_const(entries)) {
         QStringList names;
-        for (const Entry* entry : fragmentEntriesLocked(fragments)) {
-            names.append(recording_entry_name(entry->folder, entry->file));
+        for (const Entry* entry : row) {
+            names.append(known.value(entry));
         }
         rows.append(names);
     }
@@ -3633,9 +4085,10 @@ RecordingStore::selectLocked(QList<const Entry*> entries) {
     QVariantList mtimeSecs;
     QVariantList mtimeNanos;
     qint64 bytes = 0;
+    const QHash<const Entry*, QString> known = entryNamesLocked(entries);
     for (const Entry* entry : std::as_const(entries)) {
         paths.append(entry->path);
-        names.append(recording_entry_name(entry->folder, entry->file));
+        names.append(known.value(entry));
         sizes.append(static_cast<qint64>(entry->identity.size));
         mtimeSecs.append(static_cast<qint64>(entry->identity.mtime_s));
         mtimeNanos.append(static_cast<int>(entry->identity.mtime_ns));
@@ -3989,6 +4442,17 @@ void
 RecordingStore::setReadRetryForTest(int ms) {
     const std::lock_guard<std::mutex> lock(m_mutex);
     m_readRetryMs = ms;
+}
+
+void
+RecordingStore::setFolderLookForTest(int ms) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_folderLookMs = static_cast<quint64>(ms);
+}
+
+void
+RecordingStore::setLastPassForTest(int ms) {
+    m_lastPassMs = static_cast<quint64>(ms);
 }
 
 void

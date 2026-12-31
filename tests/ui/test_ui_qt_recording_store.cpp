@@ -2475,9 +2475,9 @@ test_path_reused_by_a_later_publish(void) {
            QFileInfo::exists(path) && s.store.recordingCount() == 1);
 }
 
-/* A folder copied by hand has the other's journal, but not its files: a line that names a missing file takes no recording
- * from the list whose own file is there, whichever folder is read first. One whose file is gone still leaves it, also when
- * a later line of its journal gave it another name. */
+/* A folder copied by hand has the other's journal, but not its files: a line that names a missing file takes no
+ * recording from the list whose own file is there, whichever folder is read first. One whose file is gone still leaves
+ * it, also when a later line of its journal gave it another name. */
 void
 test_copied_journal_keeps_the_recordings(void) {
     const Roots roots;

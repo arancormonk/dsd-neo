@@ -27,6 +27,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <Qt>
 #include <QtGlobal>
 #include <cstdio>
 #include <cstdlib>
@@ -64,10 +65,11 @@ write(const QString& path, const QByteArray& bytes) {
     CHECK(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
 }
 
-/* One set of made-up folders, the same for the same number. */
+/* One set of made-up folders, the same for the same number. In every third one folders name recordings of others too,
+ * as a folder does that was copied with its journal. */
 class Folders {
   public:
-    Folders(quint32 number, const QString& root) : m_random(number), m_root(root) {
+    Folders(quint32 number, const QString& root) : m_random(number), m_root(root), m_copies(copied(number)) {
         CHECK(QDir().mkpath(root));
         const QStringList names = {QStringLiteral("Site A (0a0b0c0d)"), QStringLiteral("Site A (0a0b0c0d) 2"),
                                    QStringLiteral("Explore"), QString::fromUtf8("Zo\xC3\xAB \xF0\x9F\x93\xBB (u)"),
@@ -75,6 +77,11 @@ class Folders {
         for (const QString& name : names) {
             fill(name);
         }
+    }
+
+    static bool
+    copied(quint32 number) {
+        return number % 3 == 0;
     }
 
     /* What saved systems play. */
@@ -138,8 +145,14 @@ class Folders {
             if (one_in(12)) {
                 file = m_names.at(below(static_cast<int>(m_names.size())));
             }
+            const bool copy = m_copies && one_in(2); /* the same line in each, once, and the file in some */
+            if (copy) {
+                file = QStringLiteral("copied %1.wav").arg(i);
+            }
             const QString path = folder + QLatin1Char('/') + file;
-            if (!file.contains(QLatin1String("..")) && !file.contains(QLatin1Char(':')) && !one_in(6)) {
+            const bool programs = !file.endsWith(QLatin1String(".wav"), Qt::CaseInsensitive);
+            if (!programs && !file.contains(QLatin1String("..")) && !file.contains(QLatin1Char(':'))
+                && !one_in(copy ? 2 : 6)) {
                 put(path);
                 put(path + QStringLiteral(".json"));
                 if (one_in(12)) {
@@ -147,7 +160,7 @@ class Folders {
                                               : folder + QStringLiteral("/../") + name + QStringLiteral("/./") + file);
                 }
             }
-            journal += line(name + QString::number(below(40)), file);
+            journal += line((copy ? QStringLiteral("copied ") : name) + QString::number(copy ? i : below(40)), file);
             if (one_in(12)) {
                 journal += "not a line\n";
             }
@@ -173,12 +186,16 @@ class Folders {
     QRandomGenerator m_random;
     QString m_root;
     QStringList m_played;
+    bool m_copies;
     const QStringList m_names = {QStringLiteral("../Explore/1.wav"),
                                  QStringLiteral("sub/../1.wav"),
                                  QStringLiteral("./1.wav"),
                                  QStringLiteral("C:1.wav"),
                                  QString::fromUtf8("\xE4\xB8\xAD \xF0\x9F\x93\xBB.wav"),
                                  QStringLiteral("no.sub.wav"),
+                                 QStringLiteral("recordings.lock"),
+                                 QStringLiteral("folder.json"),
+                                 QStringLiteral("TEMP_20260921_010203_00000000000000AA_0.wav"),
                                  QStringLiteral("two words.WAV")};
 };
 
@@ -197,7 +214,7 @@ left(const QString& root) {
     return out;
 }
 
-/* What the window's store removes for @p limit_mb at its start. */
+/* What the window's store, which shares its files as the other program does, removes for @p limit_mb at its start. */
 int
 window_pass(const QString& root, int limit_mb, const QStringList& played) {
     RecordingStore store;
@@ -259,6 +276,9 @@ test_same_deletions(const QString& dir) {
         CHECK(left(theirs) == left(ours));
         save_systems(library, other.played());
         for (const int limit_mb : {4, 2, 1}) {
+            if (Folders::copied(number) && limit_mb != 2) {
+                continue; /* the window rewrites its journals then, and each recording stays with one folder */
+            }
             const int removed = window_pass(theirs, limit_mb, window.played());
             const int mine = other_pass(ours, limit_mb);
             const QStringList want = left(theirs);

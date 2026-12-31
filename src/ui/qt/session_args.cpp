@@ -479,6 +479,8 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     }
     const QStringList args =
         buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);
+    // The start's from here on: it goes to the host with the argv, and back at every other way out of this function.
+    RecordingHold hold = recording ? m_recordingSessions->takeSessionHold() : RecordingHold();
     auto result = dsd_qt::verdict(error, input, prefs, profileError, fault);
     refused = admitCapture(capture, error == SessionArgsError::None, recording, host);
     if (!refused.isEmpty()) {
@@ -493,11 +495,15 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
         host->noteStartAttempt(input.value(QStringLiteral("sourceType")).toString());
         // The argv that goes to the host passes the saved channels (or has none to pass): a failure before is over.
         note_dmr_channels_passed(channelsUid);
+        host->offerSessionHold(std::move(hold));
     }
     const bool started =
         asked
         && (expects ? host->startWithStopExpectation(args, expectedStopGeneration, expectedForegroundEpoch)
                     : host->start(args));
+    if (asked) {
+        host->offerSessionHold({});
+    }
     endUnstartedRecording(recording, started, host);
     result.insert(QStringLiteral("started"), started);
     if (expects) {

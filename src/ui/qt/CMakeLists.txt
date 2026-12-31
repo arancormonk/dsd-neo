@@ -66,6 +66,7 @@ target_sources(
         radio_reference_model.cpp
         rr_place_service.cpp
         recording_journal.cpp
+        recording_locks.cpp
         recording_status.cpp
         recording_store.cpp
         replay_store.cpp
