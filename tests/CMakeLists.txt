@@ -5295,6 +5295,7 @@ target_link_libraries(
     PRIVATE
         dsd-neo_library
         dsd-neo_app_control
+        dsd-neo_engine
         dsd-neo_core
         dsd-neo_runtime
         dsd-neo_platform
