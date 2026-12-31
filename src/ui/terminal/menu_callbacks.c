@@ -363,6 +363,8 @@ cb_config_save_as(void* v, const char* path) {
     } else if (saved > 0) {
         /* Written, but the session's autosave does not name it: a held exit autosave stays held (issue #1024). */
         ui_statusf("Config saved; autosave target not changed: %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
+    } else if (saved == DSD_APP_CONFIG_SAVE_KEPT) {
+        ui_statusf("%s", UI_CONFIG_SAVE_KEPT_TEXT);
     } else {
         ui_statusf("Failed to save config to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
     }

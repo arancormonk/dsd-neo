@@ -70,8 +70,14 @@ int dsd_app_config_default_missing(char* path, size_t path_size);
  * @return 0 when written (with @p adopt_autosave, the autosave change is queued; the decoder names the file when it
  * runs the command, which a stop that discards the queue first never does); 1 when written but the queue did not take
  * the autosave change; -1 when not written (nothing submitted), also without a path or a snapshot, or with
- * @p adopt_autosave a path longer than the autosave holds.
+ * @p adopt_autosave a path longer than the autosave holds; DSD_APP_CONFIG_SAVE_KEPT, with nothing submitted, in a
+ * session of a listed config or of the shared library (dsd_runtime_bootstrap_as()) when something is at @p path
+ * already, or may be, and for the default config's path in any case. One that is not there is made all the same when it
+ * is spelled another way, and a file that appears right after that look, or that only a folder made for the save leads
+ * to, is written over. In such a session neither this nor a load turns the autosave on: it takes the path alone.
  */
+#define DSD_APP_CONFIG_SAVE_KEPT (-2)
+
 int dsd_app_config_save(const char* path, const dsd_opts* opts, const dsd_state* state, int adopt_autosave);
 
 #ifdef __cplusplus

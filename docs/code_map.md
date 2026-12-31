@@ -7120,6 +7120,16 @@ suite runs under this compiler.
       (`config_expand.c`) can be switched per thread to read the environment below the session layer
       (`dsd_config_expand_set_session_free()`); the bootstrap does so around `--validate-config` and `--list-profiles`,
       so they read the files the load read whatever the command line has set since.
+    - `dsd_user_config_load_whole()` is the load for who must not take a part of a config for all of it: an include that
+      was left out and an IF key without its source fail it too, and `dsd_user_config_load_failure()` says each result.
+    - What a start comes from (`dsd_start_policy`, `dsd_runtime_bootstrap_as()`; `dsd_runtime_bootstrap()` is the typed
+      one). `DSD_START_LISTED_CONFIG` loads its file whole or refuses the start, and leaves the config's trunking and
+      scan alone whatever the program adds as arguments. `DSD_START_LIBRARY` starts without one. For neither
+      `DSD_NEO_CONFIG` chooses a file; it stays set. Neither takes an option of the bootstrap's own
+      (`bootstrap_own_option_given()`) or asks anything, and both have the autosave off for the session.
+      `dsd_state::config_start_kind` says so to `dsd_app_config_save()`, which then writes over no file and never makes
+      the default one (`DSD_APP_CONFIG_SAVE_KEPT`), and to the menu, which does not propose to. A new way to save a
+      config has to go through that function. Tests: `RUNTIME_START_POLICY`, `GUI_ENGINE_RUN`, `UI_MENU_NAVIGATION`.
     - RTL-SDR selector: `[input] rtl_serial` (the USB serial, `dsd_rtl_serial_is_valid()`) wins over `rtl_device` in
       the spec the apply builds (`format_rtl_device_field()`: `rtl:serial=<sn>:...` through
       `dsd_rtl_device_field_format()`, else `rtl:<index>:...`). A serial the rule refuses is never cut or trimmed: the
@@ -10662,6 +10672,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   thread; the menu keeps the prompts, the default path and every status message. Tests: `APP_CONTROL_CONFIG_FILES` (real
   files), `UI_MENU_CALLBACKS`, `UI_MENU_ACTIONS` (neither defines a `dsd_user_config_*` reader or writer, so a menu file
   access would not link), `HEADERS_PUBLIC_APP_CONTROL_CONFIG_FILES[_CXX]`, `APP_CONTROL_FRONTEND_PUBLIC_BOUNDARY`.
+  `include/dsd-neo/app_control/config_entries.h` (C++) and `config_entries.cpp` list the config file, `DSD_NEO_CONFIG`'s
+  or the default one, and its profiles as starts for a list: those that set an input or a mode, and those that would be
+  refused, with why. All profiles, however many. Test: `RUNTIME_START_POLICY`.
   `include/dsd-neo/app_control/import_files.h` and `src/app_control/import_files.c` (issue #672, B18) are the imports
   directory's reads and writes the terminal's CSV picker, Imported Systems browser and RadioReference wizard ask for:
   `dsd_app_imports_list()` walks a directory and hands a visitor each `.csv` with a readable provenance sidecar (0

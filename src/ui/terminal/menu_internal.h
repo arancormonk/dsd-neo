@@ -123,6 +123,9 @@ typedef struct {
    and a profile name, cut to UI_CONFIG_STATUS_NAME_MAX: the menu's footer shows two rows, and a long name gives way. */
 enum { UI_CONFIG_PATH_PROMPT_CAP = 1024, UI_CONFIG_STATUS_PATH_MAX = 120, UI_CONFIG_STATUS_NAME_MAX = 64 };
 
+/* What a save says that DSD_APP_CONFIG_SAVE_KEPT refused, in the two status rows of a narrow menu. */
+#define UI_CONFIG_SAVE_KEPT_TEXT "Not saved: this session writes over no file. Use a new name."
+
 // Config profile selection context
 typedef struct {
     char path[1024];

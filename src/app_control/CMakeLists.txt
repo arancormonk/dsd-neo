@@ -29,6 +29,7 @@ target_sources(
         dmr_t3_effective.c
         p25_network.c # WP-F2
         p25_metrics.c
+        config_entries.cpp
         trunk_scan_validate.c
         trunk_scan_document.cpp
         frontend.c

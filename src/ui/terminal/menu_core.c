@@ -22,6 +22,7 @@
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/platform/curses_compat.h>
+#include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/ui/keymap.h>
@@ -516,9 +517,10 @@ ui_menu_open_async(const dsd_opts* opts, const dsd_state* state) {
     }
     // If no default config exists yet, provide a small hint so users starting
     // from CLI arguments discover the Config menu for saving defaults. The
-    // config service looks at the file; the menu does no I/O (issue #672).
+    // config service looks at the file; the menu does no I/O (issue #672). A session
+    // that nobody typed makes no default config.
     char cfg_path[1024];
-    if (dsd_app_config_default_missing(cfg_path, sizeof cfg_path)) {
+    if (state->config_start_kind == (int)DSD_START_TYPED && dsd_app_config_default_missing(cfg_path, sizeof cfg_path)) {
         ui_statusf("No default config; use Config menu to save to %s", cfg_path);
     }
     ui_menu_toast_mark_seen(state);

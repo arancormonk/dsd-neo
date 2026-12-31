@@ -13,6 +13,7 @@
 
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <functional>
 #include <mutex>
@@ -37,6 +38,14 @@ struct RunStatus {
     std::string error; /**< the first error a failed session logged on its own thread, empty for none */
 };
 
+/** What a session comes from (dsd_start_policy): by itself its options alone, read as a command line is. */
+struct RunSource {
+    dsd_start_kind kind = DSD_START_TYPED;
+    /** Of a DSD_START_LISTED_CONFIG; no profile is empty. */
+    std::string configPath;
+    std::string configProfile;
+};
+
 /** @brief Erase and drop @p args: an option can carry a radio key or an API key. */
 void wipe_args(std::vector<std::string>& args);
 
@@ -59,7 +68,7 @@ class EngineRun {
     EngineRun& operator=(const EngineRun&) = delete;
 
     /** @brief Run the session with @p args, as the command line has them after the program's name. Wipes them. */
-    void execute(std::vector<std::string> args);
+    void execute(std::vector<std::string> args, const RunSource& source = RunSource());
 
     /**
      * @brief Ask the session to end. The first call counts; one after the end does nothing.
@@ -74,7 +83,7 @@ class EngineRun {
     bool stopAsked() const;
     void listenForErrors();
     void finish(RunEnd end, int code);
-    void configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_state* state);
+    void configureAndRun(std::vector<std::string>& args, const RunSource& source, dsd_opts* opts, dsd_state* state);
     void run(dsd_opts* opts, dsd_state* state);
     static int engineStarted(dsd_opts* opts, dsd_state* state, void* context);
 

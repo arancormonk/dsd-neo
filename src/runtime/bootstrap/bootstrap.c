@@ -102,6 +102,7 @@ typedef struct {
     const char* validate_path_cli;
     int cfg_path_positional_ini;
     int no_config_cli; /* --no-config: accepted, but it does nothing since config loading became opt-in */
+    dsd_start_policy policy;
 } bootstrap_cli_args;
 
 static void
@@ -435,6 +436,71 @@ bootstrap_hold_autosave_for_profile(dsd_state* state, int explicit_profile_selec
     }
 }
 
+/* The option of the bootstrap's own that @p args has, NULL for none. */
+static const char*
+bootstrap_own_option_given(const bootstrap_cli_args* args) {
+    const struct {
+        int given;
+        const char* option;
+    } options[] = {
+        {args->enable_config_cli, "--config"},
+        {args->profile_cli != NULL, "--profile"},
+        {args->no_config_cli, "--no-config"},
+        {args->strict_config_cli, "--strict-config"},
+        {args->print_config_cli, "--print-config"},
+        {args->validate_config_cli, "--validate-config"},
+        {args->list_profiles_cli, "--list-profiles"},
+        {args->dump_template_cli, "--dump-config-template"},
+        {args->force_bootstrap_cli, "--interactive-setup"},
+    };
+
+    for (size_t i = 0; i < sizeof options / sizeof options[0]; i++) {
+        if (options[i].given) {
+            return options[i].option;
+        }
+    }
+    return NULL;
+}
+
+/* A start that nobody typed has no say in config files: 1 (said, exit code 1) when its arguments try. */
+static int
+bootstrap_refuse_own_options(const bootstrap_cli_args* args, int* out_exit_rc) {
+    const char* option = args->policy.kind != DSD_START_TYPED ? bootstrap_own_option_given(args) : NULL;
+    if (option == NULL) {
+        return 0;
+    }
+    LOG_ERROR("%s is for a command line only, not for a saved system or a listed config.\n", option);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return 1;
+}
+
+/* The config of a DSD_START_LISTED_CONFIG, whole or not at all. The path is the session's config, which the menus name. */
+static int
+bootstrap_load_listed_config(dsd_opts* opts, dsd_state* state, const dsd_start_policy* policy,
+                             dsdneoUserConfig* user_cfg, int* user_cfg_loaded, int* out_exit_rc) {
+    const char* path = policy->config_path != NULL ? policy->config_path : "";
+    char shown[DSD_BOOTSTRAP_PATH_MAX];
+    if (!bootstrap_expand_user_config_path(path, shown, sizeof shown, out_exit_rc)
+        || !bootstrap_explicit_config_path_fits(state, path, "", 0, out_exit_rc)) {
+        return DSD_BOOTSTRAP_ERROR;
+    }
+    const int rc = dsd_user_config_load_whole(path, policy->config_profile, user_cfg);
+    if (rc != 0) {
+        /* The reason first: who keeps this line may have room for its beginning alone. */
+        LOG_ERROR("Config not loaded (%s): %s\n", dsd_user_config_load_failure(rc), shown);
+        bootstrap_set_exit_rc(out_exit_rc, 1);
+        return DSD_BOOTSTRAP_ERROR;
+    }
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", path);
+    dsd_apply_user_config_to_opts_pre_cli(user_cfg, opts, state);
+    *user_cfg_loaded = 1;
+    if (dsd_user_config_retain_input(state, user_cfg) != 0) {
+        LOG_WARN("WARNING: Out of memory keeping the config's [input]; an I/Q replay session saves none.\n");
+    }
+    LOG_INFO("NOTICE: Loaded user config from %s; this session does not save into it.\n", shown);
+    return DSD_BOOTSTRAP_CONTINUE;
+}
+
 static int
 bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args,
                                         const char* config_env, int config_env_too_long, int explicit_profile_selected,
@@ -492,6 +558,27 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
     }
     return bootstrap_handle_failed_user_config_load(state, args, explicit_profile_selected, config_env, cfg_path,
                                                     load_rc, out_exit_rc);
+}
+
+/* DSD_NEO_CONFIG as this start reads it, once (issue #1043): its value, NULL when unset or empty, and whether it is
+   longer than a config path the start keeps (the autosave's). Every check and the load use this one read, so no
+   later value, and no other snapshot, mixes in. */
+typedef struct {
+    char text[DSD_ENV_PATH_MAX];
+    const char* path;
+    int too_long;
+} bootstrap_config_env;
+
+/* The config of a start, by what the start comes from. */
+static int
+bootstrap_load_start_config(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args,
+                            const bootstrap_config_env* env, int explicit_profile_selected, dsdneoUserConfig* user_cfg,
+                            int* user_cfg_loaded, int* out_exit_rc) {
+    if (args->policy.kind == DSD_START_LISTED_CONFIG) {
+        return bootstrap_load_listed_config(opts, state, &args->policy, user_cfg, user_cfg_loaded, out_exit_rc);
+    }
+    return bootstrap_load_user_config_if_requested(opts, state, args, env->path, env->too_long,
+                                                   explicit_profile_selected, user_cfg, user_cfg_loaded, out_exit_rc);
 }
 
 static int
@@ -872,24 +959,18 @@ bootstrap_publish_config(int* out_exit_rc) {
     return -1;
 }
 
-/* DSD_NEO_CONFIG as this start reads it, once (issue #1043): its value, NULL when unset or empty, and whether it is
-   longer than a config path the start keeps (the autosave's). Every check and the load use this one read, so no
-   later value, and no other snapshot, mixes in. */
-typedef struct {
-    char text[DSD_ENV_PATH_MAX];
-    const char* path;
-    int too_long;
-} bootstrap_config_env;
-
 /* The runtime config published now (-1, exit 1, when none can be, so no earlier session's config file is picked),
-   then DSD_NEO_CONFIG read once into @p env. */
+   then DSD_NEO_CONFIG read once into @p env, for a start of @p kind that looks at it. */
 static int
-bootstrap_get_config_env_path(bootstrap_config_env* env, int* out_exit_rc) {
+bootstrap_get_config_env_path(dsd_start_kind kind, bootstrap_config_env* env, int* out_exit_rc) {
     env->text[0] = '\0';
     env->path = NULL;
     env->too_long = 0;
     if (bootstrap_publish_config(out_exit_rc) != 0) {
         return -1;
+    }
+    if (kind != DSD_START_TYPED) {
+        return 0;
     }
     const size_t need = dsd_env_copy("DSD_NEO_CONFIG", env->text, sizeof env->text);
     if (need > 1U) {
@@ -1266,7 +1347,7 @@ bootstrap_warn_unreachable_names(const dsd_opts* opts, const dsd_state* state) {
 static int
 bootstrap_maybe_run_interactive(const bootstrap_cli_args* args, int argc, int user_cfg_loaded, dsd_opts* opts,
                                 dsd_state* state, int* out_exit_rc) {
-    if (args->force_bootstrap_cli || (argc <= 1 && !user_cfg_loaded)) {
+    if (args->policy.kind == DSD_START_TYPED && (args->force_bootstrap_cli || (argc <= 1 && !user_cfg_loaded))) {
         if (args->force_bootstrap_cli) {
             /* Hide an exported DSD_NEO_NO_BOOTSTRAP for this session; the process environment stays as it is. */
             if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_NO_BOOTSTRAP", NULL) != 0) {
@@ -1287,9 +1368,10 @@ bootstrap_maybe_run_interactive(const bootstrap_cli_args* args, int argc, int us
 /* A new session (issue #1024): an earlier session's config applied in part, or its loads that did not apply, hold
    nothing here; an embedder may run sessions on one reused state. Done before anything can refuse the start. */
 static void
-bootstrap_reset_session(dsd_state* state) {
+bootstrap_reset_session(dsd_state* state, dsd_start_kind kind) {
     bootstrap_disable_autosave(state);
-    state->config_autosave_off_session = 0;
+    state->config_autosave_off_session = kind != DSD_START_TYPED ? 1 : 0;
+    state->config_start_kind = (int)kind;
     state->config_file_loaded_session = 0;
     state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
     state->config_composition_unshown = 0;
@@ -1496,16 +1578,17 @@ bootstrap_refuse_start(int argc, char** argv, const dsd_opts* opts, const dsd_st
     return 0;
 }
 
-static int bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
-                         int* out_exit_rc);
+static int bootstrap_run(const dsd_start_policy* policy, int argc, char** argv, dsd_opts* opts, dsd_state* state,
+                         int* out_argc_effective, int* out_exit_rc);
 
 /* The Hytera OTA key is the session's own (dsd_key_set_dmr_ota()): cleared when a bootstrap starts, so a session never
    inherits the last one's, and again on every return that starts no session (an error or a one-shot exit), so none
    is left behind in a state no decoder runs. The capture request (-c) likewise: a later run on these options must not
    open a capture this session asked for and never ran (issue #1023). */
 int
-dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
-                      int* out_exit_rc) {
+dsd_runtime_bootstrap_as(const dsd_start_policy* policy, int argc, char** argv, dsd_opts* opts, dsd_state* state,
+                         int* out_argc_effective, int* out_exit_rc) {
+    static const dsd_start_policy k_typed = {DSD_START_TYPED, NULL, NULL};
     if (state != NULL) {
         dsd_key_set_dmr_ota(state, NULL);
     }
@@ -1516,7 +1599,8 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     /* A start that began one for what it prepared goes on with it, on this thread. Without one nothing was read from
        the shared lists, and each file is protected as it is opened. */
     (void)dsd_managed_session_begin();
-    const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
+    const int rc =
+        bootstrap_run(policy != NULL ? policy : &k_typed, argc, argv, opts, state, out_argc_effective, out_exit_rc);
     if (rc != DSD_BOOTSTRAP_CONTINUE) {
         dsd_managed_session_end();
         if (state != NULL) {
@@ -1529,8 +1613,37 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     return rc;
 }
 
+int
+dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
+                      int* out_exit_rc) {
+    return dsd_runtime_bootstrap_as(NULL, argc, argv, opts, state, out_argc_effective, out_exit_rc);
+}
+
+/* The bootstrap's own options in @p argv, for a start that @p policy says. 0, or 1 when the start is refused for them
+   or for the form of the arguments (said, exit code 1). */
 static int
-bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective, int* out_exit_rc) {
+bootstrap_read_args(const dsd_start_policy* policy, int argc, char** argv, bootstrap_cli_args* args, int* out_exit_rc) {
+    bootstrap_parse_cli_args(argc, argv, args);
+    args->policy = *policy;
+    bootstrap_apply_positional_ini_shortcut(argc, argv, args);
+    return bootstrap_refuse_malformed_argv(argc, argv, args, out_exit_rc)
+           || bootstrap_refuse_own_options(args, out_exit_rc);
+}
+
+static int
+bootstrap_profile_selected(const bootstrap_cli_args* args) {
+    return args->profile_cli != NULL && args->profile_cli[0] != '\0';
+}
+
+/* Whether the options beside the config leave its trunking and its scan on: a profile or a file that was chosen. */
+static int
+bootstrap_config_keeps_tuning(const bootstrap_cli_args* args) {
+    return bootstrap_profile_selected(args) || args->policy.kind == DSD_START_LISTED_CONFIG;
+}
+
+static int
+bootstrap_run(const dsd_start_policy* policy, int argc, char** argv, dsd_opts* opts, dsd_state* state,
+              int* out_argc_effective, int* out_exit_rc) {
     /* A session starts from the process environment and the host's overrides: an embedding host bootstraps one
        session after another in one process, and none may inherit the options, INI keys or toggles of the last
        (#782). */
@@ -1540,22 +1653,20 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     }
     /* A new session, refused or not, starts with none of the last one's autosave, retained input or ending. */
     dsd_input_failure_clear();
-    bootstrap_reset_session(state);
+    bootstrap_reset_session(state, policy->kind);
     if (bootstrap_refuse_without_c_numeric(out_exit_rc)) { /* before anything reads a number (issue #1037) */
         return DSD_BOOTSTRAP_ERROR;
     }
 
     int argc_effective = argc;
     bootstrap_cli_args args;
-    bootstrap_parse_cli_args(argc, argv, &args);
-    bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
-    if (bootstrap_refuse_malformed_argv(argc, argv, &args, out_exit_rc)) {
+    if (bootstrap_read_args(policy, argc, argv, &args, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
     /* The runtime config published (its failure is said first), then where a --profile reads from (issue #1043),
        before any notice, load or one-shot. */
     static bootstrap_config_env env; /* the decoder thread's; a session bootstraps on one thread at a time */
-    if (bootstrap_get_config_env_path(&env, out_exit_rc) != 0) {
+    if (bootstrap_get_config_env_path(policy->kind, &env, out_exit_rc) != 0) {
         return DSD_BOOTSTRAP_ERROR;
     }
     const char* config_env = env.path;
@@ -1565,26 +1676,26 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     }
     bootstrap_note_no_config(&args);
 
-    const int explicit_profile_selected = (args.profile_cli && *args.profile_cli) ? 1 : 0;
+    const int explicit_profile_selected = bootstrap_profile_selected(&args);
+    const int keeps_tuning = bootstrap_config_keeps_tuning(&args);
     int user_cfg_loaded = 0;
     dsdneoUserConfig user_cfg;
     DSD_MEMSET(&user_cfg, 0, sizeof user_cfg);
 
-    int boot_rc =
-        bootstrap_load_user_config_if_requested(opts, state, &args, config_env, config_env_too_long,
-                                                explicit_profile_selected, &user_cfg, &user_cfg_loaded, out_exit_rc);
+    int boot_rc = bootstrap_load_start_config(opts, state, &args, &env, explicit_profile_selected, &user_cfg,
+                                              &user_cfg_loaded, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
 
     bootstrap_apply_trunk_scan_pre_cli_gating(opts, argc, argv, args.cfg_path_positional_ini, user_cfg_loaded,
-                                              explicit_profile_selected);
+                                              keeps_tuning);
     boot_rc = bootstrap_parse_and_apply(opts, state, argc, argv, args.cfg_path_positional_ini, &user_cfg,
                                         user_cfg_loaded, &argc_effective, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
-    bootstrap_apply_trunk_cli_gating(opts, argc_effective, argv, user_cfg_loaded, explicit_profile_selected);
+    bootstrap_apply_trunk_cli_gating(opts, argc_effective, argv, user_cfg_loaded, keeps_tuning);
     boot_rc = bootstrap_record_effective_cli_args(state, argv, argc_effective,
                                                   opts->playfiles ? state->optind : argc_effective, out_argc_effective);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
