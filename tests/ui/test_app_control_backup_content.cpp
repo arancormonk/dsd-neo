@@ -4,7 +4,8 @@
  */
 
 /** @file
- * @brief APP_CONTROL_BACKUP: when a record or an imported file of a backup is here already (backup_content.h). */
+ * @brief APP_CONTROL_BACKUP: when a record or an imported file of a backup is here already (backup_content.h), and
+ * what adding one comes to (test_app_control_backup_plan.cpp). */
 
 #include <algorithm>
 #include <cstdio>
@@ -356,7 +357,7 @@ main() {
     char folder[DSD_TEST_PATH_MAX];
     CHECK(dsd_test_mkdtemp(folder, sizeof folder, "dsd_neo_backup") != nullptr);
     backup_checks::g_folder = folder;
-    const int rc = backup_checks::content();
+    const int rc = backup_checks::content() + backup_checks::plans();
     CHECK(dsd_remove_tree(folder) == 0);
     return rc;
 }

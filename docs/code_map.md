@@ -11367,19 +11367,40 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       options and compares every byte of `dsd_opts`: what may differ is named there
       (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
-    - A backup, for adding it to the library. **No program does that yet.**
+    - A backup (`include/dsd-neo/app_control/library_backup.h`, C++ only): `read_backup()` reads what a restore has
+      staged. **No program calls it yet.**
       - `backup_content.cpp` (`SameContent`): a record or an import of the backup is here when one here has the same
         content now. `content_of()` leaves out what no backup brings; the references are taken out of both records,
         `differing_fields()` compares the rest, and then each pair of references has to lead to the same: file to file,
         profile to profile, system to system. Two that lead nowhere are the same. A profile is first put in one form,
         with what its reader takes for a field that is missing (`kProfileFields`): **a new field of a profile with a
-        default belongs there**, a new reference in a record in `SameContent::work_out()`. Of two imports the
+        default belongs there**, a new reference in a record in `work_out()` and in `added_rows()`. Of two imports the
         record counts by kind, name, system, sites and the answer on encrypted talkgroups; two recipes that differ make
         two files, a missing one is no difference. A talkgroup list here may have grown by learned aliases, one way only
         (`dsd_tg_policy_group_text_grew()`). A path outside of `imports` is never one of the backup's; but where a record
         of the backup has no file, one here may name one out of the programs' folders (`Holding::elsewhere`), which no
         backup carries. Only that way round, and never for a path in `imports`, whatever is there.
-      - Tests: `APP_CONTROL_BACKUP`.
+      - `backup_plan.cpp` (`work_out()`): one here answers for one of the backup, first the one with its id, which is
+        asked alone. What comes in keeps an id that is free, whatever the case of letters: none that a record here has
+        or names, and a profile none that a system here with keys of its own has, for the window makes a profile with
+        that id. For the same reason a system takes no id of a missing profile that a record here names. A reference to
+        nothing gets an id nobody has. Of files, those that a record that comes in names, and those that no record of
+        the backup names; one here is used only if it is the same and nobody names it, equal ones before lists that have
+        grown. Of a RadioReference pair both halves come in or none (`other_halves()`). `AddPlan` has a `Fate` for each,
+        and nothing that differs from one time to the next: two are compared by it.
+      - `backup_reading.cpp`: the index of imported files as records. A file that only a record names is an import too,
+        of the kind of its field (`record_by_field()`), as a file without a record is here. `rrRecipe` of an index row
+        is an object with `protocol` (`dsd_rr_protocol_token()`), `tuneHz`, `trunking`, `scanList`, `simulcast`, `esk`,
+        `systemName` and `siteLabel`. A file whose sites or `rrKind` the phone would not refresh is the user's own. A
+        channel map or a target list that names another import of the backup by a relative path (`names_in()`) makes the
+        whole backup `NamesLost`: it can only take the place of everything. One that is damaged, or names what is not in
+        the backup, comes in as it is, and is the user's own.
+      - A companion is known by its path from the folder of its import, never by the id of the bundle. So each bundle
+        that comes in gets a new id with the import in it, also one whose import lay beside it in `imports`, and no text
+        is rewritten.
+      - Tests: `APP_CONTROL_BACKUP` (the two pure parts),
+        `UI_QT_BACKUP_ADDING` (a real archive, before and after a phone's models),
+        `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_BACKUP_CXX`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

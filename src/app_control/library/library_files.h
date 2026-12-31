@@ -26,12 +26,19 @@ namespace dsd_library {
 /** @brief @p path without separators at its end, but for a root's own. */
 std::string without_end(const char* path);
 
+/** @brief @p path with its links resolved; empty when nothing is there. */
+std::string canonical(const std::string& path);
+
 /** @brief Makes the folder @p path, for this user alone, and those above it that are missing.
  * @return 0, or the errno of what failed. */
 int make_folders(const std::string& path);
 
 /** @brief Whether a rename that failed with @p error is worth another try: somebody has a file open. */
 bool passes(int error);
+
+/** @brief The files in the folder @p folder and in those in it, by their names from there with '/', in order. False,
+ * with errno, when that cannot be told, or when something there is no file and no folder. */
+bool list_files(const std::string& folder, std::vector<std::string>* names);
 
 /** What is at a name, by its size and time. */
 struct FileLook {

@@ -48,6 +48,7 @@ std::string quoted(std::string json);
 Text wide(const std::string& ascii);
 
 int content();
+int plans();
 
 } // namespace backup_checks
 

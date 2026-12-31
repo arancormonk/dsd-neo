@@ -135,12 +135,70 @@ make_folders(const std::string& path) {
 }
 
 std::string
+canonical(const std::string& path) {
+    char out[4096] = "";
+    return dsd_path_canonical(path.c_str(), out, sizeof out) == 0 ? std::string(out) : std::string();
+}
+
+std::string
 without_end(const char* path) {
     std::string out(path);
     while (out.size() > 1 && std::strchr(kSeparators, out.back()) != nullptr) {
         out.pop_back();
     }
     return out;
+}
+
+namespace {
+
+struct Names {
+    std::vector<std::string> all;
+    bool failed = false;
+};
+
+/* Nothing can be thrown through the walk. */
+int
+add_name(const char* name, void* user) {
+    Names* const names = static_cast<Names*>(user);
+    try {
+        names->all.emplace_back(name);
+    } catch (const std::bad_alloc&) {
+        names->failed = true;
+    }
+    return names->failed ? 1 : 0;
+}
+
+} // namespace
+
+bool
+list_files(const std::string& folder, std::vector<std::string>* names) {
+    const std::string base = folder + "/";
+    std::vector<std::string> folders(1); /* each with a '/' at its end, but for the first */
+    names->clear();
+    while (!folders.empty()) {
+        const std::string inside = folders.back();
+        folders.pop_back();
+        Names found;
+        if (dsd_dir_list_all((base + inside).c_str(), add_name, &found) != 0 || found.failed) {
+            errno = found.failed ? ENOMEM : errno;
+            return false;
+        }
+        for (const std::string& name : found.all) {
+            const std::string at = inside + name;
+            dsd_path_type type = DSD_PATH_TYPE_OTHER;
+            const int there = dsd_path_type_nofollow((base + at).c_str(), &type);
+            if (there == 1 && type == DSD_PATH_TYPE_DIR) {
+                folders.push_back(at + "/");
+            } else if (there == 1 && type == DSD_PATH_TYPE_FILE) {
+                names->push_back(at);
+            } else {
+                errno = there == 1 ? EINVAL : there == 0 ? ENOENT : errno;
+                return false;
+            }
+        }
+    }
+    std::sort(names->begin(), names->end());
+    return true;
 }
 
 FileLook
