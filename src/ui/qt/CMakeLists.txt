@@ -34,6 +34,7 @@ target_sources(
         backup_archive_incoming.cpp
         backup_archive_parse.cpp
         backup_archive_rules.cpp
+        backup_library.cpp
         backup_typed_paths.cpp
         backup_model.cpp
         backup_stage.cpp

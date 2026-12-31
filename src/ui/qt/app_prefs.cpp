@@ -178,43 +178,43 @@ constexpr AppPrefs::KeySpec kKeyTable[] = {
     {"listen/screenDelaySec", true},
     {"listen/keepAwake", true},
     {"listen/autoStartOnAttach", true},
-    {"listen/lastStartedKind", true},
-    {"listen/lastStartedUid", true},
-    {"decode/skipEncrypted", true},
-    {"decode/persistTgLockouts", true},
-    {"decode/hangtimeSec", true},
-    {"decode/autoPpm", true},
-    {"decode/relaxedCrc", true},
-    {"tuner/gainDb", true},
-    {"tuner/ppm", true},
-    {"tuner/bandwidthKhz", true},
-    {"tuner/biasTee", true},
-    {"decode/extraArgs", true},
-    {"rr/username", true},
-    {"rr/appKey", true},
-    {"explore/sourceType", true},
-    {"explore/host", true},
-    {"explore/port", true},
-    {"explore/freqMhz", true},
-    {"search/sourceType", true},
-    {"search/host", true},
-    {"search/port", true},
+    {"listen/lastStartedKind", true, true},
+    {"listen/lastStartedUid", true, true},
+    {"decode/skipEncrypted", true, true},
+    {"decode/persistTgLockouts", true, true},
+    {"decode/hangtimeSec", true, true},
+    {"decode/autoPpm", true, true},
+    {"decode/relaxedCrc", true, true},
+    {"tuner/gainDb", true, true},
+    {"tuner/ppm", true, true},
+    {"tuner/bandwidthKhz", true, true},
+    {"tuner/biasTee", true, true},
+    {"decode/extraArgs", true, true},
+    {"rr/username", true, true},
+    {"rr/appKey", true, true},
+    {"explore/sourceType", true, true},
+    {"explore/host", true, true},
+    {"explore/port", true, true},
+    {"explore/freqMhz", true, true},
+    {"search/sourceType", true, true},
+    {"search/host", true, true},
+    {"search/port", true, true},
     {"location/lastLat", false},
     {"location/lastLon", false},
     {"location/lastFixAt", false},
     {"location/lastAccuracyM", false},
     {"monitor/detailsExpanded", false},
-    {"recording/recordCalls", true},
-    {"recording/recordUnknownOnly", true},
-    {"recording/limitMb", true},
+    {"recording/recordCalls", true, true},
+    {"recording/recordUnknownOnly", true, true},
+    {"recording/limitMb", true, true},
     {"listen/acceptedStartKind", false},
     {"listen/acceptedStartUid", false},
-    {"recording/analogMaxGapMs", true},
-    {"recording/analogPrerollMs", true},
+    {"recording/analogMaxGapMs", true, true},
+    {"recording/analogPrerollMs", true, true},
     {"listen/acceptedStartCompanions", false},
     {"listen/lastStartedCompanions", false},
     {"listen/acceptedStartTargets", false},
-    {"listen/pinned", true},
+    {"listen/pinned", true, true},
     {"listen/section", false},
     {"ui/chooseFilesInApp", false},
     {"listen/systemsSort", false},
@@ -226,9 +226,9 @@ constexpr AppPrefs::KeySpec kKeyTable[] = {
     {"map/tileAttribution", false},
     {"map/viewport", false},
     {"map/ageFilter", false},
-    {"radio/squelch", true},
+    {"radio/squelch", true, true},
     {"ui/compactView", false},
-    {"receiver/choice", true},
+    {"receiver/choice", true, true},
     {"listen/acceptedStartReceiver", false},
     {"capture/maxMb", false},
     {"search/historyRows", true},
@@ -765,6 +765,17 @@ AppPrefs::portableKeys() {
     QStringList keys;
     for (const KeySpec& spec : kKeyTable) {
         if (spec.portable) {
+            keys.append(QLatin1String(spec.name));
+        }
+    }
+    return keys;
+}
+
+QStringList
+AppPrefs::sharedKeys() {
+    QStringList keys;
+    for (const KeySpec& spec : kKeyTable) {
+        if (spec.shared) {
             keys.append(QLatin1String(spec.name));
         }
     }

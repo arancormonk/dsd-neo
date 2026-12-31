@@ -13,6 +13,7 @@
 #include <QChar>
 #include <QFileInfo>
 #include <QLatin1String>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/runtime/git_ver.h>
@@ -23,6 +24,7 @@
 #include <vector>
 #include "app_prefs.h"
 #include "backup_archive_rules.h"
+#include "backup_library.h"
 #include "json_store.h"
 #include "realtime_clock.h"
 #include "settings_recovery.h"
@@ -109,18 +111,37 @@ append_unreadable_native(QStringList* unreadable) {
     }
 }
 
+/* The lists this run works on. */
+void
+read_lists(Snapshot* snapshot) {
+    const dsd_library::Source source = dsd_library::source();
+    if (source == DSD_APP_LISTS_LIBRARY) {
+        detail::read_library(snapshot);
+        return;
+    }
+    if (source == DSD_APP_LISTS_NONE) { // there are lists, but this run has none: no backup without them
+        snapshot->unreadable.append(QLatin1String(detail::kLibraryName));
+        return;
+    }
+    // Read, never loaded: a load would mark a store this snapshot only looks at, and its next save would move a good
+    // file aside after a passing read failure.
+    for (const QString& store : backup_store_names()) {
+        const JsonStoreRead read = json_store_read(store);
+        if (read.status == JsonStoreLoad::Unreadable) {
+            snapshot->unreadable.append(store);
+        }
+        snapshot->stores.insert(store, read.array);
+    }
+}
+
 } // namespace
 
 QStringList
 backup_unreadable_files() {
-    QStringList unreadable;
-    for (const QString& store : backup_store_names()) {
-        if (json_store_read(store).status == JsonStoreLoad::Unreadable) {
-            unreadable.append(store);
-        }
-    }
-    append_unreadable_native(&unreadable);
-    return unreadable;
+    Snapshot snapshot;
+    read_lists(&snapshot);
+    append_unreadable_native(&snapshot.unreadable);
+    return snapshot.unreadable;
 }
 
 Snapshot
@@ -129,15 +150,7 @@ backup_take_snapshot() {
     snapshot.root = json_store_root();
     snapshot.canonicalRoot = QFileInfo(snapshot.root).canonicalFilePath();
     snapshot.prefs = AppPrefs::readPortable();
-    // Read, never loaded: a load would mark a store this snapshot only looks at, and its next save would move a good
-    // file aside after a passing read failure.
-    for (const QString& store : backup_store_names()) {
-        const JsonStoreRead read = json_store_read(store);
-        if (read.status == JsonStoreLoad::Unreadable) {
-            snapshot.unreadable.append(store);
-        }
-        snapshot.stores.insert(store, read.array);
-    }
+    read_lists(&snapshot);
     append_unreadable_native(&snapshot.unreadable);
     std::vector<uint32_t> avoids(DSD_SEARCH_MAX_AVOIDS);
     const size_t count = dsd_app_signal_search_avoids_get(avoids.data(), avoids.size());

@@ -197,14 +197,19 @@ class AppPrefs : public QObject {
 
     /** @brief One persisted key and whether it travels with a backup; device-local state does not. */
     struct KeySpec {
-        const char* name;
-        bool portable;
+        const char* name = nullptr;
+        bool portable = false;
+        /** Portable, and with a library (<dsd-neo/app_control/library.h>) it is one of its settings: the programs of this
+            user share it. The window's own file has the rest. */
+        bool shared = false;
     };
 
     /** @brief Every key AppPrefs persists. */
     static QList<KeySpec> keyTable();
     /** @brief The names of the keys with portable set. */
     static QStringList portableKeys();
+    /** @brief The names of the keys with shared set. */
+    static QStringList sharedKeys();
     /** @brief Portable keys present in the persisted settings, read through a fresh QSettings on the same file. */
     static QVariantMap readPortable();
     /** @brief Set every portable key present in @p values, remove every portable key absent from it; ignore other

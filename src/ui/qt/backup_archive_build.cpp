@@ -26,6 +26,7 @@
 #include <QMap>
 #include <QObject>
 #include <QSet>
+#include <QSharedPointer>
 #include <QString>
 #include <QStringList>
 #include <Qt>
@@ -34,11 +35,13 @@
 #include <algorithm>
 #include <atomic>
 #include <dsd-neo/runtime/log.h>
+#include <functional>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <qflags.h>
 #include <utility>
 #include "app_prefs.h"
 #include "backup_archive_rules.h"
+#include "backup_library.h"
 #include "csv_bundle_import.h"
 #include "imported_files_model.h"
 
@@ -59,22 +62,36 @@ constexpr char kWrittenRoot[] = "/dsd-neo";
 class Builder {
   public:
     Builder(const Snapshot& snapshot, const std::atomic<bool>* cancel)
-        : m_snapshot(snapshot), m_cancel(cancel), m_root(snapshot.root), m_canonicalRoot(snapshot.canonicalRoot) {}
+        : m_snapshot(snapshot), m_cancel(cancel), m_root(snapshot.root), m_canonicalRoot(snapshot.canonicalRoot),
+          m_canonicalImports(snapshot.canonicalImports) {
+        if (m_canonicalImports.isEmpty() && !m_canonicalRoot.isEmpty()) {
+            m_canonicalImports = m_canonicalRoot + QStringLiteral("/imports");
+        }
+    }
 
+    /** Once. The archive is the caller's alone then, so wiping it leaves none behind. */
     BuildResult
     run() {
+        build();
+        return std::move(m_result);
+    }
+
+  private:
+    void
+    build() {
         if (m_root.isEmpty()) {
             fail(BackupError::Io, QStringLiteral("snapshot: no data root"));
-            return m_result;
+            return;
         }
         if (!m_snapshot.unreadable.isEmpty()) {
+            m_result.unreadable = m_snapshot.unreadable;
             fail(BackupError::Unreadable,
                  QStringLiteral("snapshot: could not read ") + m_snapshot.unreadable.join(QStringLiteral(", ")));
-            return m_result;
+            return;
         }
         normalizeStores();
         if (!checkRowCaps()) {
-            return m_result;
+            return;
         }
         sanitizeLibrary();
         for (const char* store : {kSavedSystemsStore, kScanListsStore, kDecryptionProfilesStore}) {
@@ -84,13 +101,11 @@ class Builder {
         QByteArray archive;
         if (!measureFiles() || !assemble(&archive) || !selfCheck(archive)) {
             wipe(archive);
-            return m_result;
+            return;
         }
         m_result.archive = std::move(archive);
-        return m_result;
     }
 
-  private:
     bool
     fail(BackupError error, const QString& detail) {
         m_result.error = error;
@@ -146,10 +161,16 @@ class Builder {
         return true;
     }
 
-    /** Carry @p canonical (inside the canonical root) as an archive path; empty when it cannot be carried. */
+    /** The real path of the archive path @p relative ("imports/…"). */
+    QString
+    canonicalOf(const QString& relative) const {
+        return m_canonicalImports + relative.mid(QStringLiteral("imports").size());
+    }
+
+    /** Carry @p canonical (inside the canonical imports) as an archive path; empty when it cannot be carried. */
     QString
     carryCanonical(const QString& canonical) {
-        QString relative = canonical.mid(m_canonicalRoot.size() + 1);
+        QString relative = QStringLiteral("imports") + canonical.mid(m_canonicalImports.size());
         QString why;
         if (m_carried.add(relative, &why) == CarriedSet::Refused) {
             return {};
@@ -161,7 +182,7 @@ class Builder {
     /** The archive path for a typed File value, carrying it; empty when it is not a file a backup may carry. */
     QString
     carryFile(const QString& value) {
-        if (value.isEmpty() || !QDir::isAbsolutePath(value) || m_canonicalRoot.isEmpty()) {
+        if (value.isEmpty() || !QDir::isAbsolutePath(value) || m_canonicalImports.isEmpty()) {
             return {};
         }
         const QFileInfo info(value);
@@ -169,7 +190,7 @@ class Builder {
             return {};
         }
         const QString canonical = info.canonicalFilePath();
-        if (!canonical.startsWith(m_canonicalRoot + QStringLiteral("/imports/"))) {
+        if (!canonical.startsWith(m_canonicalImports + QLatin1Char('/')) || is_import_record(m_snapshot, canonical)) {
             return {};
         }
         return carryCanonical(canonical);
@@ -182,7 +203,7 @@ class Builder {
         const bool underBundles = parent == m_root + QStringLiteral("/imports/bundles")
                                   || parent == m_canonicalRoot + QStringLiteral("/imports/bundles");
         return underBundles && owned_name(info.fileName()) && !info.isSymLink() && !info.isJunction() && info.isDir()
-               && info.canonicalFilePath() == m_canonicalRoot + QLatin1Char('/') + relative;
+               && info.canonicalFilePath() == canonicalOf(relative);
     }
 
     /**
@@ -195,8 +216,9 @@ class Builder {
     collectNamedFiles() {
         for (auto it = m_stores.cbegin(); it != m_stores.cend(); ++it) {
             for (const TypedPathValue& value : typed_path_values(it.key(), it.value())) {
-                const QString canonical =
-                    value.field.kind == PathKind::File ? QFileInfo(value.value).canonicalFilePath() : QString();
+                const QString canonical = value.field.kind == PathKind::File
+                                              ? QFileInfo(located(it.key(), value.value)).canonicalFilePath()
+                                              : QString();
                 if (!canonical.isEmpty()) {
                     m_namedFiles.insert(canonical);
                 }
@@ -216,8 +238,11 @@ class Builder {
     }
 
     /** The regular files below the real directory @p directory, by their real paths; links are not followed. */
-    static QStringList
-    bundleFiles(const QString& directory) {
+    QStringList
+    bundleFiles(const QString& directory) const {
+        if (!m_snapshot.library.isNull()) {
+            return files_in_bundle(m_snapshot, directory);
+        }
         QStringList files;
         QDirIterator it(directory, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
         while (it.hasNext()) {
@@ -233,7 +258,8 @@ class Builder {
     /**
      * @p directory's files, those a reference reaches first: the files @p primary (a row's file of @p type) reaches and
      * those collectNamedFiles() lists, whatever they are called, then every other file whose name is not an import's
-     * own leftover (leftover_name()). A primary that cannot be parsed reaches everything: nothing is left out then.
+     * own leftover (leftover_name()). A primary that cannot be parsed reaches everything: nothing is left out then, but
+     * for the records of a library's imports, whose content the rows have.
      */
     QStringList
     bundleFilesToCarry(const QString& directory, const QString& primary, const QString& type) const {
@@ -241,6 +267,9 @@ class Builder {
         const bool known = bundle_reached_files(primary, directory, type, &reached);
         QStringList referenced, others;
         for (const QString& file : bundleFiles(directory)) {
+            if (is_import_record(m_snapshot, file)) {
+                continue;
+            }
             if (!known || reached.contains(file) || m_namedFiles.contains(file)) {
                 referenced.append(file);
             } else if (!leftover_name(QFileInfo(file).fileName())) {
@@ -258,7 +287,8 @@ class Builder {
     carryBundle(const QString& root, const QString& label, const QString& primary, const QString& type) {
         const QFileInfo info(root);
         QString relative = QStringLiteral("imports/bundles/") + info.fileName();
-        if (m_canonicalRoot.isEmpty() || !ownedBundle(info, relative) || m_claimedRoots.contains(path_key(relative))) {
+        if (m_canonicalImports.isEmpty() || !ownedBundle(info, relative)
+            || m_claimedRoots.contains(path_key(relative))) {
             return {};
         }
         int carried = 0;
@@ -298,7 +328,7 @@ class Builder {
             // A bundled file belongs to its own row's bundle; one anywhere else under bundles/ keeps none.
             const QString own = QStringLiteral("imports/bundles/") + QFileInfo(root).fileName() + QLatin1Char('/');
             const bool fits = !path_key(file).startsWith(QStringLiteral("imports/bundles/")) || file.startsWith(own);
-            carried = fits ? carryBundle(root, label, m_canonicalRoot + QLatin1Char('/') + file, type) : QString();
+            carried = fits ? carryBundle(root, label, canonicalOf(file), type) : QString();
             if (carried.isEmpty()) {
                 notInclude(QObject::tr("%1: companion files").arg(label));
             }
@@ -347,12 +377,20 @@ class Builder {
         m_stores.insert(QLatin1String(kImportedFilesStore), library);
     }
 
+    /** Where the file is that @p value names, a File value of @p store: a record of the library can have it as the user
+        wrote it, for which those that open it look elsewhere. */
+    QString
+    located(const QString& store, const QString& value) const {
+        return m_snapshot.library.isNull() || store == QLatin1String(kImportedFilesStore) ? value
+                                                                                          : expanded_path(value);
+    }
+
     QString
     sanitizedValue(const TypedPathField& field, const QString& value, const QString& label) {
         if (field.kind != PathKind::File || value.isEmpty()) {
             return QString(); // recordings are never carried
         }
-        const QString file = carryFile(value);
+        const QString file = carryFile(located(QLatin1String(field.store), value));
         if (file.isEmpty()) {
             const QString name = QFileInfo(value).fileName();
             notInclude(QObject::tr("%1: %2").arg(label, name.isEmpty() ? value : name));
@@ -571,7 +609,7 @@ class Builder {
 
     const Snapshot& m_snapshot;
     const std::atomic<bool>* m_cancel;
-    QString m_root, m_canonicalRoot;
+    QString m_root, m_canonicalRoot, m_canonicalImports;
     QMap<QString, QJsonArray> m_stores;
     QJsonObject m_prefs;
     CarriedSet m_carried;
@@ -585,10 +623,62 @@ class Builder {
     BuildResult m_result;
 };
 
+/** How often a backup of a library is begun before it is given up. */
+constexpr int kLibraryTries = 3;
+
+/** Read what @p snapshot does not have yet, or with @p again all of it. What cannot be read is in Snapshot::unreadable
+ *  then, and nothing more is done. False when another program was changing something all the while. */
+bool
+read_for_build(Snapshot* snapshot, bool again, const std::atomic<bool>* cancel) {
+    if (snapshot->unreadable.isEmpty() && (again || !library_was_read(*snapshot))) {
+        read_library(snapshot, cancel);
+    }
+    const bool was_read = library_was_read(*snapshot);
+    if (snapshot->unreadable.isEmpty() && was_read) {
+        look_at_bundles(snapshot, cancel);
+    }
+    if (snapshot->unreadable.isEmpty() && was_read) {
+        count_import_rows(snapshot, cancel);
+    }
+    return was_read || !snapshot->unreadable.isEmpty();
+}
+
+/** The archive of a library, whose content no other program changed from the look at it until the archive was built. */
+BuildResult
+build_from_library(Snapshot snapshot, const std::atomic<bool>* cancel,
+                   const std::function<void(const BuildResult& result)>& built) {
+    for (int i = 0; i < kLibraryTries && !raised(cancel); ++i) {
+        if (!read_for_build(&snapshot, i > 0, cancel)) {
+            continue;
+        }
+        BuildResult result = Builder(snapshot, cancel).run();
+        if (built) {
+            built(result);
+        }
+        // A file that changed under the build is read anew, even if it has the time and size it had.
+        if (result.cancelled || result.error == BackupError::Unreadable
+            || (result.error != BackupError::SourceChanged && library_is_unchanged(snapshot, cancel))) {
+            return result;
+        }
+        wipe(result.archive);
+    }
+    BuildResult failed;
+    failed.cancelled = raised(cancel);
+    if (!failed.cancelled) {
+        failed.error = BackupError::SourceChanged;
+        failed.detail = QStringLiteral("library: it changed each time while it was read");
+    }
+    return failed;
+}
+
 } // namespace
 
 BuildResult
-backup_build_archive(const Snapshot& snapshot, const std::atomic<bool>* cancel) {
+backup_build_archive(const Snapshot& snapshot, const std::atomic<bool>* cancel,
+                     const std::function<void(const BuildResult& result)>& built) {
+    if (!snapshot.library.isNull()) {
+        return build_from_library(snapshot, cancel, built);
+    }
     Builder builder(snapshot, cancel);
     return builder.run();
 }

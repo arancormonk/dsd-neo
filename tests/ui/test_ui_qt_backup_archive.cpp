@@ -1077,6 +1077,110 @@ test_export_writes_a_neutral_root() {
 #endif
 }
 
+/* The stores that test_old_lists_keep_their_bytes() backs up. */
+QMap<QString, QJsonArray>
+fixed_stores(const QString& imports) {
+    const auto id = [](int n) { return QStringLiteral("0a0b0c0d-0000-4000-8000-%1").arg(n, 12, 10, QLatin1Char('0')); };
+    return {
+        {"saved_systems.json", QJsonArray{QJsonObject{{"uid", id(1)},
+                                                      {"name", "Site A"},
+                                                      {"sourceType", "usb"},
+                                                      {"freqMhz", "451.0125"},
+                                                      {"decodeFlag", "-ft"},
+                                                      {"chanCsvPath", imports + "/bundles/b1/map.csv"},
+                                                      {"groupCsvPath", imports + "/groups.csv"},
+                                                      {"srcCsvPath", imports + "/gone.csv"},
+                                                      {"addedBy", "terminal"},
+                                                      {"extraArgs", "-Z"}},
+                                          QJsonObject{{"uid", id(2)},
+                                                      {"name", "Replay"},
+                                                      {"sourceType", "file"},
+                                                      {"filePath", imports + "/capture.wav"}}}},
+        {"scan_lists.json", QJsonArray{QJsonObject{{"uid", id(3)},
+                                                   {"name", "Patrol"},
+                                                   {"groupCsvPath", imports + "/own.csv"},
+                                                   {"entries", QJsonArray{QJsonObject{{"uid", id(4)}}}}}}},
+        {"imported_files.json",
+         QJsonArray{
+             QJsonObject{{"name", "map"},
+                         {"path", imports + "/bundles/b1/map.csv"},
+                         {"type", "chan"},
+                         {"bundleRoot", imports + "/bundles/b1"}},
+             QJsonObject{{"name", "dotted"},
+                         {"path", imports + "/bundles/b.2/map.csv"},
+                         {"type", "chan"},
+                         {"bundleRoot", imports + "/bundles/b.2"}},
+             QJsonObject{{"name", "groups"}, {"path", imports + "/groups.csv"}, {"type", "group"}, {"accepted", 1}},
+             QJsonObject{{"name", "newer"}, {"path", imports + "/own.csv"}, {"type", "somethingNew"}},
+             QJsonObject{{"name", "gone"}, {"path", imports + "/gone.csv"}, {"type", "src"}}}},
+        {"decryption_profiles.json", QJsonArray{QJsonObject{{"uid", "p1"},
+                                                            {"label", "Keys"},
+                                                            {"legacyCsvPath", imports + "/groups.csv"},
+                                                            {"compiled", QJsonObject{{"decryptionLegacy", true}}},
+                                                            {"runtimeRef", "r1"}}}},
+        {"signal-search-ranges.json", QJsonArray{}},
+    };
+}
+
+/* What a program on its own lists backs up is the same to the last byte as it was before a backup could come from the
+ * library: the digest is that of the archive which the code of then makes of the same lists. Android has only these. */
+void
+test_old_lists_keep_their_bytes() {
+    const QStringList names = dsd_qt::backup::backup_store_names();
+    QMap<QString, QJsonArray> before;
+    for (const QString& store : names) {
+        before.insert(store, dsd_qt::json_store_read(store).array);
+    }
+    const QVariantMap settings = dsd_qt::AppPrefs::readPortable();
+    const QString imports = dsd_qt::json_store_path("imports");
+    const QString map = imports + "/bundles/b1/map.csv";
+    const QString dotted = imports + "/bundles/b.2/map.csv";
+    const QMap<QString, QByteArray> files{
+        // One file that the map reaches and one that it does not: more would be in the order the folder lists them.
+        {map, "channel,frequency_hz,mode\n1,461000000,dmr\n"},
+        {imports + "/bundles/b1/notes.csv.rr", "a companion of any name\n"},
+        {dotted, "channel,frequency_hz,mode\n1,461000000,dmr\n"},
+        {imports + "/groups.csv", "DEC,Mode,Name,Tag\n1,A,x,y\n"},
+        {imports + "/own.csv", "DEC,Mode,Name,Tag\n2,A,x,y\n"},
+    };
+    for (auto it = files.cbegin(); it != files.cend(); ++it) {
+        expect("old lists: a file is written", write_file(it.key(), it.value()));
+    }
+    const QMap<QString, QJsonArray> stores = fixed_stores(imports);
+    for (const QString& store : names) {
+        expect("old lists: a store is written", dsd_qt::json_store_save_array(store, stores.value(store)));
+    }
+    expect("old lists: the settings are written",
+           dsd_qt::AppPrefs::replacePortable({{"decode/extraArgs", "-Z"},
+                                              {"tuner/gainDb", 30},
+                                              {"decode/hangtimeSec", 2.5},
+                                              {"rr/username", "one,two"},
+                                              {"receiver/choice", kReceiverChoice}}));
+
+    auto snapshot = dsd_qt::backup::backup_take_snapshot();
+    snapshot.app = QStringLiteral("test");
+    snapshot.createdAt = 1700000000;
+    const auto built = build(snapshot);
+    expect("old lists: the backup builds", built.error == BackupError::None);
+    const QString digest = sha256_hex(built.archive);
+    const bool same = digest == QLatin1String("3ede6d437523dfee30c653d76d0debe5b2182bd95eb0366916e84ced5ced63f0");
+    if (!same) {
+        DSD_FPRINTF(stderr, "  the archive has the digest %s:\n%s\n", qUtf8Printable(digest),
+                    built.archive.mid(8).constData());
+    }
+    expect("old lists: the archive has the bytes it always had", same);
+
+    for (const QString& store : names) {
+        expect("old lists: store restored", dsd_qt::json_store_save_array(store, before.value(store)));
+    }
+    expect("old lists: settings restored", dsd_qt::AppPrefs::replacePortable(settings));
+    for (auto it = files.cbegin(); it != files.cend(); ++it) {
+        remove_file(it.key());
+    }
+    remove_tree(imports + "/bundles/b1");
+    remove_tree(imports + "/bundles/b.2");
+}
+
 struct SanitizeSetup {
     QTemporaryDir outside;
     QString external, staged, deep, notOwned, absoluteMap;
@@ -2645,6 +2749,7 @@ main(int argc, char** argv) {
         test_export_writes_a_neutral_root();
         test_source_roots_of_other_systems(base.archive);
         test_strip_compiled(base.archive);
+        test_old_lists_keep_their_bytes();
         // The cases below forge rows that name files of this data root, which is what an older export wrote.
         const QByteArray local = from_root(base.archive, dataDir);
         expect("an older version's archive parses",
