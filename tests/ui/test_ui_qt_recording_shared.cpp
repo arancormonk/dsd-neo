@@ -243,12 +243,11 @@ await(const std::function<bool()>& done) {
 class Window {
   public:
     explicit Window(int limit_mb = 0, bool starts = true) : store(std::make_unique<RecordingStore>()) {
-        /* Not before the other programs were started, and not in one of them, which came by fork() alone. */
+        /* Not before the other programs were started: fork() would hand it on. */
         static int argc = 1;
         static char name[] = "recording-shared";
         static char* argv[] = {name, nullptr};
-        static const std::unique_ptr<QCoreApplication> app =
-            g_word.empty() ? std::make_unique<QCoreApplication>(argc, argv) : nullptr;
+        static const std::unique_ptr<QCoreApplication> app = std::make_unique<QCoreApplication>(argc, argv);
         store->setRoots({root()});
         store->hostSessionReport(true, false, false);
         store->setTimingForTest(3600000, 3600000);
@@ -333,6 +332,37 @@ class Second {
   private:
     std::string m_word;
     dsd_test_process* m_process = nullptr;
+};
+
+/* Another window. Qt does not live on everywhere in a process made by fork() alone, so tests/ui/second_window_check.py
+ * starts this one: the case runs under it. */
+class SecondWindow {
+  public:
+    SecondWindow(const char* part, std::string word) : m_word(std::move(word)) {
+        DSD_FPRINTF(stdout, "second\t%s\t%s\t%s\n", part, m_word.c_str(), host_dir());
+        CHECK(std::fflush(stdout) == 0);
+    }
+
+    /* Lets it begin, and waits until it did its part. */
+    void
+    acts() const {
+        set_mark(m_word);
+        CHECK(await_mark(m_word + "-acted"));
+    }
+
+    /* Waits until it has ended. Its result. */
+    int
+    ends() const {
+        set_mark(m_word + "-end");
+        CHECK(await_mark(m_word + "-result"));
+        bool is_number = false;
+        const int result = bytes_of(place(QString::fromStdString(m_word + "-result"))).toInt(&is_number);
+        CHECK(is_number);
+        return result;
+    }
+
+  private:
+    std::string m_word;
 };
 
 void
@@ -1118,7 +1148,7 @@ case_two_windows() {
     make(first());
     add_dead_lines(first());
     record(first(), "1", 1000, kYoung);
-    Second other("window", "other");
+    const SecondWindow other("window", "other");
     share();
     Window window(0, false);
     window.store->hostSessionReport(true, true, true); /* a session: this one rewrites nothing */
@@ -1143,7 +1173,7 @@ case_old_window() {
     record(first(), "1", 1000, kYoung);
     record(first(), "2", 1000, kYoung);
     add_dead_lines(first());
-    Second old("old-window", "old");
+    const SecondWindow old("old-window", "old");
     share();
     {
         const Window window;

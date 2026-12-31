@@ -34171,8 +34171,6 @@ if(DSD_ENABLE_QT_UI)
             slow_disk
             no_locks
             broken_locks
-            two_windows
-            old_window
             export_names
             journal_names
             other_root
@@ -34188,6 +34186,24 @@ if(DSD_ENABLE_QT_UI)
             PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
         )
     endforeach()
+    # The second program of these two is a window as well, which a process made by fork() alone cannot be on macOS.
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        foreach(_case IN ITEMS two_windows old_window)
+            string(TOUPPER "${_case}" _case_upper)
+            add_test(
+                NAME UI_QT_RECORDING_SHARED_${_case_upper}
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/ui/second_window_check.py
+                    $<TARGET_FILE:dsd-neo_test_ui_qt_recording_shared> ${_case}
+            )
+            set_tests_properties(
+                UI_QT_RECORDING_SHARED_${_case_upper}
+                PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+            )
+        endforeach()
+    endif()
 
     # Issue #800: the map's tile cache (RFC 9111 private-cache rules, the disk LRU and the decoded-image bound) and its
     # tile worker (generations, no prefetch, the backoff, https-only templates, the teardown during a stalled

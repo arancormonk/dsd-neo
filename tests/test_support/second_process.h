@@ -35,7 +35,8 @@ typedef int (*dsd_test_process_main)(int argc, char** argv);
  * Windows starts the executable, whose main() must come to @p entry with the same arguments. POSIX starts it with
  * fork(): the new process calls @p entry and ends with its result, and first closes every descriptor marked
  * close-on-exec, so that it has what a started program would have. So start it before this process has other threads.
- * It gets this process's standard streams.
+ * It gets this process's standard streams. Qt does not run in it on macOS: tests/ui/second_window_check.py starts a
+ * program that needs it.
  *
  * @param entry  What it runs.
  * @param args   Its arguments after argv[0], ended by NULL, at most DSD_TEST_PROCESS_ARGS.
