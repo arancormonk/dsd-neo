@@ -185,8 +185,8 @@ record(const std::string& mark, const std::string& uid, const std::string& text)
 
 static int run(int argc, char** argv);
 
-static dsd_test_process*
-start(const std::string& part, const std::string& word) {
+dsd_test_process*
+start_part(const std::string& part, const std::string& word) {
     const char* const args[] = {"--second", part.c_str(), marks(), word.c_str(), nullptr};
     dsd_test_process* const process = dsd_test_process_start(run, args);
     CHECK(process != nullptr);
@@ -195,16 +195,16 @@ start(const std::string& part, const std::string& word) {
 
 int
 run_part(const std::string& name, const std::string& word) {
-    return dsd_test_process_wait(start(name, word));
+    return dsd_test_process_wait(start_part(name, word));
 }
 
-static std::string
-beside(const char* name) {
+std::string
+in_temporary(const std::string& name) {
     return std::string(marks()) + SEP + name;
 }
 
 /* Its own start needs the lock for a moment. */
-Peer::Peer() : m_process(start("peer", "")) {
+Peer::Peer() : m_process(start_part("peer", "")) {
     CHECK(dsd_test_mark_await(marks(), "peer-is-up") == 0);
     dsd_test_mark_clear(marks(), "peer-is-up");
 }
@@ -217,12 +217,13 @@ Peer::~Peer() {
 
 Status
 Peer::ask(const std::string& what, Store store, const std::string& uid, const std::string& draft) const {
-    put_text(beside("order"), what + "\n" + std::to_string(static_cast<int>(store)) + "\n" + uid + "\n" + draft + "\n");
+    put_text(in_temporary("order"),
+             what + "\n" + std::to_string(static_cast<int>(store)) + "\n" + uid + "\n" + draft + "\n");
     dsd_test_mark_clear(marks(), "done");
     CHECK(dsd_test_mark_set(marks(), "go") == 0);
     CHECK(dsd_test_mark_await(marks(), "done") == 0);
     dsd_test_mark_clear(marks(), "done");
-    return static_cast<Status>(std::stoi(text_at(beside("answer"))));
+    return static_cast<Status>(std::stoi(text_at(in_temporary("answer"))));
 }
 
 Status
@@ -274,14 +275,14 @@ be_peer() {
         CHECK(dsd_test_mark_await(marks(), "go") == 0);
         dsd_test_mark_clear(marks(), "go");
         order.assign(1, "");
-        for (const char c : text_at(beside("order"))) {
+        for (const char c : text_at(in_temporary("order"))) {
             if (c == '\n') {
                 order.emplace_back();
             } else {
                 order.back().push_back(c);
             }
         }
-        dsd_remove_file(beside("order").c_str());
+        dsd_remove_file(in_temporary("order").c_str());
         Status answer = Status::Ok;
         if (order[0] == "hold") {
             CHECK(dsd_managed_lock(0, 0, &held) == DSD_MANAGED_OK);
@@ -291,7 +292,7 @@ be_peer() {
                    && !obey_removal(&library, order, &answer)) {
             answer = obey(&library, order);
         }
-        put_text(beside("answer"), std::to_string(static_cast<int>(answer)));
+        put_text(in_temporary("answer"), std::to_string(static_cast<int>(answer)));
         CHECK(dsd_test_mark_set(marks(), "done") == 0);
     } while (order[0] != "end");
     return 0;
@@ -486,7 +487,7 @@ start_swap() {
     put_text(store_file(Store::Systems), kPlain);
     CHECK(dsd_mkdir(at("other").c_str(), 0700) == 0);
     put_text(at("other" SEP "mark"), kOtherMark);
-    return start("swap", "");
+    return start_part("swap", "");
 }
 
 /* Has it begin, and end once this program waits for the lock. */
@@ -1495,7 +1496,7 @@ look_not_private() {
 int
 leftovers() {
     make_library();
-    dsd_test_process* const other = start("stay", "");
+    dsd_test_process* const other = start_part("stay", "");
     CHECK(dsd_test_mark_await(marks(), "stays") == 0);
     put_text(store_file(Store::Systems) + ".tmp.0a0b0c", "[");
     put_text(store_file(Store::Settings) + ".tmp.0a0b0c", "{");
@@ -1706,7 +1707,32 @@ const Named kCases[] = {{"unshared", unshared},
                         {"removed_failures", removed_failures},
                         {"removed_uncertain", removed_uncertain},
                         {"removed_times", removed_times},
-                        {"names_handed", names_handed}};
+                        {"names_handed", names_handed},
+                        {"start_first", start_first},
+                        {"start_config_folder", start_config_folder},
+                        {"start_reasons", start_reasons},
+                        {"start_maker_fails", start_maker_fails},
+                        {"start_others_run", start_others_run},
+                        {"start_stuck", start_stuck},
+                        {"start_no_locks", start_no_locks},
+                        {"start_disk_full", start_disk_full},
+                        {"start_memory", start_memory},
+                        {"start_not_ours", start_not_ours},
+                        {"start_not_known", start_not_known},
+                        {"start_restless", start_restless},
+                        {"start_moves", start_moves},
+                        {"start_busy", start_busy},
+                        {"start_waits", start_waits},
+                        {"start_deleted", start_deleted},
+                        {"start_brought_back", start_brought_back},
+                        {"start_replaced_removed", start_replaced_removed},
+                        {"start_read_only", start_read_only},
+                        {"start_reader", start_reader},
+                        {"start_in_c", start_in_c},
+                        {"start_both_at_once", start_both_at_once},
+                        {"start_stopped", start_stopped},
+                        {"start_stopped_replacing", start_stopped_replacing},
+                        {"start_killed", start_killed}};
 
 const Named kParts[] = {
     {"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}, {"swap", swap}};
@@ -1714,6 +1740,7 @@ const Named kParts[] = {
 /* Removes the library's files, the marks and the folders. */
 void
 clean_up() {
+    start_clean_up();
     for (const char* const folder : {"imports" SEP ".staging", "imports" SEP "bundles", "before", "other"}) {
         (void)dsd_remove_tree(at(folder).c_str());
     }
@@ -1734,8 +1761,11 @@ run(int argc, char** argv) {
                 return part.run();
             }
         }
-        const int rc = faults_part(argv[2], argv[4]);
-        return rc >= 0 ? rc : removal_part(argv[2], argv[4]);
+        int rc = -1;
+        for (int (*const more)(const std::string&, const std::string&) : {faults_part, removal_part, start_part_of}) {
+            rc = rc >= 0 ? rc : more(argv[2], argv[4]);
+        }
+        return rc;
     }
     for (const Named& test : kCases) {
         if (argc == 2 && std::strcmp(argv[1], test.name) == 0) {

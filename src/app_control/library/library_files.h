@@ -26,6 +26,13 @@ namespace dsd_library {
 /** @brief @p path without separators at its end, but for a root's own. */
 std::string without_end(const char* path);
 
+/** @brief Makes the folder @p path, for this user alone, and those above it that are missing.
+ * @return 0, or the errno of what failed. */
+int make_folders(const std::string& path);
+
+/** @brief Whether a rename that failed with @p error is worth another try: somebody has a file open. */
+bool passes(int error);
+
 /** What is at a name, by its size and time. */
 struct FileLook {
     enum class There { No, Yes, Unknown };

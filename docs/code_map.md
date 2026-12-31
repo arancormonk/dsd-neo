@@ -2598,8 +2598,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     exclusive one. POSIX checks after the lock that the name is still that file, opens it again if not, and unlocks
     before it closes, so a child left by `fork()` does not keep a lock its parent gave up; such a child never unlocks.
     Windows shares no delete, so the name cannot go to another file. "Not supported here" is an answer apart from a
-    failure. The POSIX opens are in `file_compat_posix.c`. Core's `managed_share.c` uses it. Tests: `PLATFORM_FILE_LOCK_*` (two
-    real processes, `tests/test_support/second_process.h`), `PLATFORM_SHARED_FILE_SEAMS`
+    failure. The POSIX opens are in `file_compat_posix.c`. Core's `managed_share.c` and app-control's
+    `library_start.cpp` use it. Tests: `PLATFORM_FILE_LOCK_*` (two real processes,
+    `tests/test_support/second_process.h`), `PLATFORM_SHARED_FILE_SEAMS`
   - A private folder: `dsd_private_dir()` in `include/dsd-neo/platform/private_dir.h`
     (`src/platform/private_dir_posix.c`, `private_dir_win32.c`) makes or corrects one folder and touches nothing in it; it
     speaks for the folder and for what is made in it, not for what was there or is moved in. 0 private, 1 rights are not
@@ -11161,14 +11162,60 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `<config dir>/library`. Without Qt. The target links `dsd-neo_app_control`, for the removal of imports, the engine's
   reader of lists and the rule of the recordings' storage limit, and is never linked by it. Of all this the window uses
   `use_profile()`; it still reads and writes its files itself.
+  - `include/dsd-neo/app_control/library_start.h` (`start()`, `source()`, and the same in C; `library_start.cpp`): which
+    lists a program works on, decided once at its start, before it has threads and before it reads a list. **No program
+    calls it yet**; `source()` says "old lists" until it is.
+    - There is no library, or there is a whole one, which appears by one rename. Is `library` there, it is the library,
+      whatever else lies about, also when it cannot be written or read. Is it not, the program is on its own old
+      stores, shares nothing, and says why (`dsd_app_lists_reason`, with the name of what stood in the way).
+    - `library.takeover.lock` in the config folder decides it. Who works on old lists holds it shared from before the
+      decision until the program ends; who puts a library in place holds it alone. So nobody saves into old lists that
+      a library was just made of. To make one a program lets go of the shared lock, tries it alone once and begins
+      again from the first look if it does not get it; after two seconds of that another program works on old lists,
+      and this one does too. The time for which another program is alone does not count. After each lock it looks
+      again.
+    - What is not known is not absent (`Trouble::passes`): after a look that failed, whatever becomes of the lock then,
+      and after a lock that fails for another reason than no right, no such locks or a full disk, or that this start
+      had before, the answer is `DSD_APP_LISTS_NONE`, and the start can be asked again. So it is when another program
+      is alone for too long. Where there is no right, are no such locks or is no room, old lists need no lock, since
+      nobody can make a library there. Limit: a full disk can get room again.
+    - All waits for others end 15 seconds after the start began (`m_until`), the one for `library.lock` in a recovery
+      too, and once more only after this program tried to make a library. A turn that decides nothing after that is the
+      last one.
+    - What the programs make lies in `library.sessions`: `new`, a library being made, `before`, one that is being
+      replaced, and `old-<number>`, replaced ones. `check_sessions()` comes before anything is done in there: a link, a
+      file or somebody else's folder in its place means old lists, with that name. `managed_share.c` leaves these names
+      alone.
+    - The caller brings along whether the program may make the first library (`may_make`, asked once at most) and what
+      makes it (`make`, called with the lock held alone). It puts the library in place itself, by `build_new()` and
+      `put_new()` of `library_whole.cpp`: the stores, then the mark, synced and read back, then the rename.
+      `build_new()` first removes what a stopped maker left in `new`. `make_empty()` is both without a record.
+    - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
+      is there. With it and without a library everybody may make an empty one, and nobody is asked: the lists were
+      removed by hand, and old stores do not come back by themselves. Who wants them back removes that file too.
+    - `before` without `library` is a replacement that was not finished: it gets its name back if it has a mark, with
+      `library.lock` held, taken by its path since the program does not share yet. When others keep this program from
+      being alone and it gets the lock shared, they are on old lists, and so is it. Beside a library that can be read
+      whole `before` is left from a finished replacement and becomes an `old-<number>`; those are removed by whoever
+      has the takeover lock alone. A library that is gone when it is loaded is not decided on: the start looks again.
+    - A move is done when the folder is at its new place and gone from the old one (`has_moved()`), whatever the system
+      said, and a library is taken for one only after its mark was read.
+    - The decision and its lock are kept together, after all that can throw (`decide()`); what a step throws is an
+      obstacle.
+    - The start calls `dsd_managed_share()` only once the library is there. A maker that puts imports in shares before,
+      and goes on sharing when it fails: ask `source()`.
+    - `read_folder()` (`library_commit.cpp`) reads a library in any folder, without a lock, and gives no ids.
+    - Lock order: `library.takeover.lock`, `library.lock`, the mutex of `managed_file.h`. `library_start_steps.h` has
+      the steps a test can stop a start at. Tests: `APP_CONTROL_LIBRARY_START_*`,
+      `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_START[_CXX]`.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
-    library, no line end) is the caller's; a folder without a readable mark is never taken for a first use. **No load
-    and no save makes the folder**: they look at it without the lock, and another program can be putting a library
-    there (`dsd_managed_private_dir_there()`). A save that finds none reads again with the lock and says what is there
-    then, by the errno of its own file and not by another look. A folder that takes no new file from this user is
-    `ReadOnly`.
+    library, no line end) is `library_whole.cpp`'s; a folder without a readable mark is never taken for a first use.
+    **No load and no save makes the folder**: they look at it without the lock, and another program can be putting a
+    library there (`dsd_managed_private_dir_there()`). A save that finds none reads again with the lock and says what
+    is there then, by the errno of its own file and not by another look. A folder that takes no new file from this user
+    is `ReadOnly`.
     - A save works on three records: the one that was opened, that with the edit, and the stored one
       (`library_merge.cpp`). `differing_fields()` says what each side changed and `fields_clash()` what does not go
       together; a clash writes nothing and names the fields the other side changed. The edit is settled against the opened

@@ -13,7 +13,8 @@
  *     <config dir>/library/<store>.unreadable-1      a damaged store as it was before a save replaced it
  *
  * A program calls dsd_managed_share() (<dsd-neo/core/managed_share.h>) first: that says which folder it is, and without
- * it everything here is refused. This class makes neither the folder nor the mark.
+ * it everything here is refused. This class makes neither the folder nor the mark:
+ * <dsd-neo/app_control/library_start.h> does.
  *
  * A change is made of three records: the one that was opened, the edit, and the one that is stored now. What only one
  * side changed is kept from both. What both changed is a clash: nothing is written, and the user edits again on the

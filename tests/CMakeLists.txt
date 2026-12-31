@@ -2018,6 +2018,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_start
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_START
+  dsd-neo/app_control/library_start.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_start_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_START_CXX
+  dsd-neo/app_control/library_start.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_session_scan_protocols_cxx
   HEADERS_PUBLIC_APP_CONTROL_SESSION_SCAN_PROTOCOLS_CXX
   dsd-neo/app_control/session_scan_protocols.h
@@ -5304,6 +5316,7 @@ add_executable(
     ui/test_app_control_library_faults.cpp
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
+    ui/test_app_control_library_start.cpp
     ui/library_folder.c
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
@@ -5316,6 +5329,8 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_operations.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_removal.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
 )
 target_compile_definitions(
@@ -5336,6 +5351,14 @@ set_source_files_properties(
     PROPERTIES
         COMPILE_DEFINITIONS
             "dsd_path_canonical=test_path_canonical;dsd_path_object=test_path_object"
+)
+# These look for the library and its folders through the test, and move them.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
+    PROPERTIES
+        COMPILE_DEFINITIONS
+            "dsd_path_exists_nofollow=test_path_exists;dsd_path_type_nofollow=test_path_type;dsd_move_to_free=test_move_to_free"
 )
 target_include_directories(
     dsd-neo_test_app_control_library
@@ -5423,6 +5446,31 @@ foreach(
         removed_uncertain
         removed_times
         names_handed
+        start_first
+        start_config_folder
+        start_reasons
+        start_maker_fails
+        start_others_run
+        start_stuck
+        start_waits
+        start_no_locks
+        start_disk_full
+        start_memory
+        start_not_ours
+        start_not_known
+        start_restless
+        start_moves
+        start_busy
+        start_deleted
+        start_brought_back
+        start_replaced_removed
+        start_read_only
+        start_reader
+        start_in_c
+        start_both_at_once
+        start_stopped
+        start_stopped_replacing
+        start_killed
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(
@@ -5434,6 +5482,11 @@ foreach(
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()
+# 400 programs, each with its files synced.
+set_tests_properties(
+    APP_CONTROL_LIBRARY_START_BOTH_AT_ONCE
+    PROPERTIES TIMEOUT 900
+)
 
 # Imports put in, replaced and taken away, all or none, beside another real program. import_change.c is compiled with
 # its test hooks, which stop or fail each step, and with the managed files' mutex, the syncs and the looks at files

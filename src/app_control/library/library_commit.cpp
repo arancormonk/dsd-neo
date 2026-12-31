@@ -33,7 +33,6 @@ namespace {
 /* In the order of Store, and read in it. */
 constexpr const char* kFiles[] = {"saved_systems.json", "scan_lists.json", "decryption_profiles.json", "settings.json"};
 constexpr Store kStores[] = {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings};
-constexpr std::size_t kMarkDigits = 32;
 
 std::string
 path_in(const std::string& dir, const char* name) {
@@ -84,13 +83,6 @@ struct LibraryText {
     FileLook mark_look;
     std::vector<FileText> stores;
 };
-
-bool
-is_mark(const Json& text) {
-    return text.size() == kMarkDigits && std::all_of(text.begin(), text.end(), [](char c) {
-               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-           });
-}
 
 LibraryText
 read_library(const std::string& dir) {
@@ -148,7 +140,6 @@ load_store(Store store, const FileText& text, const std::string& mark) {
         out.stored.rows.emplace_back();
         out.stored.rows.back().mark = mark;
     }
-    out.given = give_ids(store, &out.stored.rows, out.stored.rows.size());
     return out;
 }
 
@@ -195,7 +186,9 @@ adopt(const std::string& dir, const LibraryText& text, Loaded* loaded) {
         };
         for (const Store store : kStores) {
             if (!stays(store)) {
-                next.at(store) = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
+                LoadedStore& read = next.at(store);
+                read = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
+                read.given = give_ids(store, &read.stored.rows, read.stored.rows.size());
             }
         }
         for (const Store store : kStores) { /* once nothing can fail any more */
@@ -239,14 +232,6 @@ forget_companions(const Loaded& loaded, std::vector<Change::Write>* writes) {
         writes->insert(writes->begin(), std::move(write));
     }
     return loaded.at(Store::Settings).stored.state != StoredRows::State::CannotRead;
-}
-
-/* Whether @p stored are the records @p rows, by their ids. */
-bool
-same_ids(const StoredRows& stored, const std::vector<Row>& rows) {
-    return stored.state == StoredRows::State::Whole
-           && std::equal(stored.rows.begin(), stored.rows.end(), rows.begin(), rows.end(),
-                         [](const Row& a, const Row& b) { return a.uid == b.uid; });
 }
 
 /* What the errno @p error of a new file says of the library: the folder went, or takes no files from this user. */
@@ -379,6 +364,41 @@ after_outdated(const Loaded& loaded, std::uint64_t deadline_ns) {
 }
 
 } // namespace
+
+bool
+is_mark(const Json& text) {
+    return text.size() == kMarkDigits && std::all_of(text.begin(), text.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+bool
+same_ids(const StoredRows& stored, const std::vector<Row>& rows) {
+    return stored.state == StoredRows::State::Whole
+           && std::equal(stored.rows.begin(), stored.rows.end(), rows.begin(), rows.end(),
+                         [](const Row& a, const Row& b) { return a.uid == b.uid; });
+}
+
+const char*
+name_of(Store store) {
+    return kFiles[static_cast<std::size_t>(store)];
+}
+
+Loaded
+read_folder(const std::string& dir) {
+    const LibraryText text = read_library(dir);
+    Loaded out;
+    out.status = text.status;
+    out.dir = dir;
+    out.mark = text.mark;
+    out.mark_look = text.mark_look;
+    for (const Store store : kStores) {
+        if (text.status == Status::Ok) {
+            out.at(store) = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
+        }
+    }
+    return out;
+}
 
 Status
 refresh(Loaded* loaded, std::uint64_t deadline_ns) {

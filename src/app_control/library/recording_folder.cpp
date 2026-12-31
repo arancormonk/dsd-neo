@@ -50,12 +50,6 @@ namespace dsd_library {
 
 namespace {
 
-#if DSD_PLATFORM_WIN_NATIVE
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
-
 constexpr std::size_t kMostNameUnits = 48;
 constexpr std::size_t kUidUnits = 8;
 constexpr std::size_t kMostMarkerBytes = std::size_t{64} * 1024;
@@ -527,33 +521,6 @@ list_root(const std::string& root, Listing* out) {
     }
     std::sort(out->names.begin(), out->names.end());
     return 0;
-}
-
-/* 0 when the folder @p path is made or something is there, else the errno. */
-int
-make_one(const std::string& path) {
-    return dsd_mkdir(path.c_str(), 0700) == 0 || errno == EEXIST ? 0 : errno;
-}
-
-/* Makes the folder @p path and those above it that are missing. 0, or the errno of what failed. */
-int
-make_folders(const std::string& path) {
-    std::vector<std::string> missing;
-    std::string at = path;
-    int error = make_one(at);
-    while (error == ENOENT) {
-        const std::size_t cut = at.find_last_of(kSeparators);
-        if (cut == std::string::npos || cut == 0) {
-            return error;
-        }
-        missing.push_back(at);
-        at.resize(cut);
-        error = make_one(at);
-    }
-    for (; error == 0 && !missing.empty(); missing.pop_back()) {
-        error = make_one(missing.back());
-    }
-    return error;
 }
 
 /* The first of the owner's folders that can be had. False when each is held, or there is none. */

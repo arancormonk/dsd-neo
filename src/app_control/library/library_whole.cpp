@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+#include "library_whole.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/core/managed_share.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/log.h>
+#include <memory>
+#include <new>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "library_commit.h"
+#include "library_files.h"
+
+namespace dsd_library {
+
+namespace {
+
+constexpr std::uint64_t kSecondNs = 1000000000;
+constexpr std::uint64_t kPauseNs = 10000000;
+
+constexpr const char* kNew = "library.sessions/new";
+constexpr const char* kBefore = "library.sessions/before";
+
+/* Whether the folder is at @p to and gone from @p from, by a clear answer to both. */
+bool
+has_moved(const std::string& from, const std::string& to) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    return dsd_path_type_nofollow(to.c_str(), &type) == 1 && type == DSD_PATH_TYPE_DIR
+           && dsd_path_exists_nofollow(from.c_str()) == 0;
+}
+
+/* Renames the folder @p from to @p to, where nothing may be. Windows refuses that while somebody has a file in it open,
+   so it is tried again for a second. What counts is where the folder is then: a network folder can report a move that
+   happened as failed. 0, or the errno. */
+int
+move_folder(const std::string& from, const std::string& to) {
+    const std::uint64_t until = dsd_realtime_mono_ns() + kSecondNs;
+    for (;;) {
+        const auto move = [&]() { return dsd_move_to_free(from.c_str(), to.c_str(), DSD_PATH_TYPE_DIR) == 0; };
+        const int error = do_step(FileStep::Replace, to, move) ? EIO : errno;
+        if (has_moved(from, to)) {
+            dsd_fsync_parent_dir(from.c_str());
+            dsd_fsync_parent_dir(to.c_str());
+            return 0;
+        }
+        if (!passes(error) || dsd_realtime_mono_ns() >= until) {
+            return error;
+        }
+        dsd_sleep_ns(kPauseNs);
+    }
+}
+
+Json
+new_mark() {
+    static const char kDigits[] = "0123456789abcdef";
+    std::random_device random;
+    std::uniform_int_distribution<int> digit(0, 15);
+    Json out(kMarkDigits);
+    std::generate(out.begin(), out.end(), [&]() { return kDigits[digit(random)]; });
+    return out;
+}
+
+Obstacle
+write_file(const std::string& path, const Json& text) {
+    StagedFile file(path, text);
+    const bool there = file.written() && file.replace(dsd_realtime_mono_ns() + kSecondNs) == StagedFile::Arrival::Yes;
+    return there ? Obstacle() : obstacle_of(file.cause(), path);
+}
+
+/* The stores first, and the mark, without which nobody takes the folder for a library, last. */
+Obstacle
+write_all(const std::string& dir, const std::vector<Change::Write>& stores, const Json& mark) {
+    for (const Change::Write& write : stores) {
+        const Json text = join_rows(write.store, write.rows);
+        if (split_rows(write.store, text.data(), text.size(), "").state == StoredRows::State::CannotRead) {
+            return {DSD_APP_LISTS_TOO_LARGE, name_of(write.store)};
+        }
+        Obstacle failed = write_file(dir + "/" + name_of(write.store), text);
+        if (failed.reason != DSD_APP_LISTS_NO_REASON) {
+            return failed;
+        }
+    }
+    return write_file(dir + "/mark", mark);
+}
+
+/* Reads what was written in @p dir. */
+Obstacle
+read_back(const std::string& dir, const std::vector<Change::Write>& stores, const Json& mark) {
+    const Loaded now = read_folder(dir);
+    if (now.status != Status::Ok || now.mark != std::string(mark.begin(), mark.end())) {
+        return {DSD_APP_LISTS_UNREADABLE, dir};
+    }
+    const auto other = std::find_if_not(stores.begin(), stores.end(), [&now](const Change::Write& write) {
+        const LoadedStore& read = now.at(write.store);
+        return read.file == FileText::State::Read && same_ids(read.stored, write.rows);
+    });
+    return other == stores.end() ? Obstacle() : Obstacle{DSD_APP_LISTS_UNREADABLE, dir + "/" + name_of(other->store)};
+}
+
+bool
+is_full(int error) {
+#ifdef EDQUOT
+    if (error == EDQUOT) {
+        return true;
+    }
+#endif
+    return error == ENOSPC;
+}
+
+/* Whether @p name is "old-" and digits. */
+bool
+is_replaced(const char* name) {
+    return std::strncmp(name, "old-", 4) == 0 && name[4] != '\0'
+           && std::strspn(name + 4, "0123456789") == std::strlen(name + 4);
+}
+
+std::string
+replaced_name(const std::string& config_dir, int n) {
+    return beside(config_dir, "library.sessions/old-") + std::to_string(n);
+}
+
+std::vector<std::string>
+replaced_in(const std::string& sessions) {
+    std::vector<std::string> out;
+    const auto keep = [](const char* name, void* user) {
+        try {
+            if (is_replaced(name)) {
+                static_cast<std::vector<std::string>*>(user)->emplace_back(name);
+            }
+        } catch (const std::bad_alloc&) {
+            return 1; /* nothing may be thrown through the C function that lists: the rest is for the next time */
+        }
+        return 0;
+    };
+    (void)dsd_dir_list_folders(sessions.c_str(), keep, &out);
+    return out;
+}
+
+/* `before` beside a library that can be read whole is what a finished replacement left: it gets the first free name of
+   those. Beside any other library it stays, and may be all there is. */
+void
+retire_before(const std::string& config_dir) {
+    constexpr int kMostNames = 99;
+    const std::string before = beside(config_dir, kBefore);
+    if (dsd_path_exists_nofollow(before.c_str()) != 1) {
+        return;
+    }
+    const Loaded now = read_folder(beside(config_dir, "library"));
+    if (now.status != Status::Ok || !std::all_of(now.stores.begin(), now.stores.end(), [](const LoadedStore& store) {
+            return store.stored.state == StoredRows::State::Whole;
+        })) {
+        return;
+    }
+    int n = 1;
+    while (n < kMostNames && dsd_path_exists_nofollow(replaced_name(config_dir, n).c_str()) != 0) {
+        ++n;
+    }
+    const int error = move_folder(before, replaced_name(config_dir, n));
+    if (error != 0) {
+        LOG_WARN("WARNING: Library: %s could not be put away: %s\n", before.c_str(), std::strerror(error));
+    }
+}
+
+} // namespace
+
+std::string
+beside(const std::string& config_dir, const char* name) {
+    return config_dir + "/" + name;
+}
+
+Obstacle
+obstacle_of(int error, const std::string& name) {
+    LOG_ERROR("Library: %s: %s\n", name.c_str(), std::strerror(error));
+    return is_full(error) ? Obstacle{DSD_APP_LISTS_NO_ROOM, ""} : Obstacle{DSD_APP_LISTS_NO_RIGHT, name};
+}
+
+Trouble
+untold(int error, const std::string& name) {
+    LOG_ERROR("Library: %s: %s\n", name.c_str(), std::strerror(error));
+    return {{DSD_APP_LISTS_UNREADABLE, name}, true};
+}
+
+Trouble
+trouble_of(int error, const std::string& name) {
+    const bool certain = is_full(error) || error == EACCES || error == EPERM || error == EROFS;
+    return certain ? Trouble{obstacle_of(error, name), false} : untold(error, name);
+}
+
+Trouble
+check_sessions(const std::string& config_dir, bool make) {
+    const std::string dir = beside(config_dir, "library.sessions");
+    if ((make ? dsd_managed_private_dir(dir.c_str()) : dsd_managed_private_dir_there(dir.c_str())) == 0) {
+        return Trouble();
+    }
+    const int error = errno;
+    if (error == ENOENT && !make) {
+        return Trouble();
+    }
+    /* A link, or a file. */
+    return error == ELOOP || error == ENOTDIR ? Trouble{obstacle_of(error, dir), false} : trouble_of(error, dir);
+}
+
+Trouble
+check_mark(const std::string& dir) {
+    const FileText mark = read_file(beside(dir, "mark"));
+    if (mark.state == FileText::State::Read && is_mark(mark.text)) {
+        return Trouble();
+    }
+    LOG_ERROR("Library: %s has no mark that can be read\n", dir.c_str());
+    return {{DSD_APP_LISTS_UNREADABLE, dir}, mark.state == FileText::State::Unreadable};
+}
+
+Obstacle
+build_new(const std::string& config_dir, const std::vector<Change::Write>& stores) {
+    Trouble sessions = check_sessions(config_dir, true); /* or what is removed here can be somebody else's */
+    if (sessions) {
+        return std::move(sessions.what);
+    }
+    const std::string dir = beside(config_dir, kNew);
+    if ((dsd_path_exists_nofollow(dir.c_str()) != 0 && dsd_remove_tree(dir.c_str()) != 0)
+        || dsd_managed_private_dir(dir.c_str()) != 0) {
+        return obstacle_of(errno, dir);
+    }
+    const Json mark = new_mark();
+    Obstacle failed = write_all(dir, stores, mark);
+    if (failed.reason == DSD_APP_LISTS_NO_REASON) {
+        failed = dsd_sync_tree(dir.c_str()) == 0 ? read_back(dir, stores, mark) : obstacle_of(errno, dir);
+    }
+    if (failed.reason != DSD_APP_LISTS_NO_REASON) {
+        (void)dsd_remove_tree(dir.c_str());
+    }
+    return failed;
+}
+
+Obstacle
+put_new(const std::string& config_dir) {
+    const std::string dir = beside(config_dir, kNew);
+    const int error = move_folder(dir, beside(config_dir, "library"));
+    return error == 0 ? Obstacle() : obstacle_of(error, dir);
+}
+
+Obstacle
+make_empty(const std::string& config_dir) {
+    Obstacle failed = build_new(config_dir, {});
+    if (failed.reason == DSD_APP_LISTS_NO_REASON) {
+        failed = put_new(config_dir);
+        if (failed.reason != DSD_APP_LISTS_NO_REASON) {
+            (void)dsd_remove_tree(beside(config_dir, kNew).c_str());
+        }
+    }
+    return failed;
+}
+
+Trouble
+bring_back(const std::string& config_dir, std::uint64_t until_ns) {
+    /* Not by dsd_managed_lock(): that is for a program that shares, and this one does once the library is there. */
+    const std::string path = beside(config_dir, "library.lock");
+    dsd_file_lock* taken = nullptr;
+    const dsd_file_lock_status status = dsd_file_lock_take(path.c_str(), 0, until_ns, &taken);
+    const int refused = errno;
+    const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
+    if (status == DSD_FILE_LOCK_BUSY) {
+        return {{DSD_APP_LISTS_OTHERS_RUN, ""}, true};
+    }
+    if (status != DSD_FILE_LOCK_OK) {
+        return status == DSD_FILE_LOCK_UNSUPPORTED ? Trouble{obstacle_of(refused, path), false}
+                                                   : trouble_of(refused, path);
+    }
+    const std::string library = beside(config_dir, "library");
+    const int there = dsd_path_exists_nofollow(library.c_str());
+    if (there != 0) {
+        return there > 0 ? Trouble() : untold(errno, library);
+    }
+    const std::string before = beside(config_dir, kBefore);
+    Trouble trouble = check_mark(before);
+    if (trouble) {
+        return trouble;
+    }
+    const int error = move_folder(before, library);
+    if (error != 0) {
+        return {obstacle_of(error, before), false};
+    }
+    LOG_WARN("WARNING: Library: a replacement was not finished, so the library before it is back\n");
+    return check_mark(library);
+}
+
+void
+remove_replaced(const std::string& config_dir) {
+    if (check_sessions(config_dir, false)) {
+        return;
+    }
+    const std::string sessions = beside(config_dir, "library.sessions");
+    retire_before(config_dir);
+    for (const std::string& name : replaced_in(sessions)) {
+        const std::string dir = beside(sessions, name.c_str());
+        if (dsd_remove_tree(dir.c_str()) != 0) {
+            LOG_WARN("WARNING: Library: %s, a library that was replaced, could not be removed: %s\n", dir.c_str(),
+                     std::strerror(errno));
+        }
+    }
+}
+
+} // namespace dsd_library

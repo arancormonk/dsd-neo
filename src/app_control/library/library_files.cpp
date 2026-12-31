@@ -12,6 +12,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
@@ -28,6 +29,12 @@ namespace {
 
 /* No store that can be read is larger (split_rows()). */
 constexpr std::int64_t kMostBytes = std::int64_t{16} * 1024 * 1024;
+
+#ifdef _WIN32
+constexpr const char* kSeparators = "/\\";
+#else
+constexpr const char* kSeparators = "/";
+#endif
 
 bool
 is_absence(int error) {
@@ -81,13 +88,18 @@ constexpr bool kNoFolderSync = false;
 constexpr int kOpenElsewhere = EBUSY;
 #endif
 
-/* Whether a rename that failed with @p error is worth another try. */
+/* 0 when the folder @p path is made or something is there, else the errno. */
+int
+make_one(const std::string& path) {
+    return dsd_mkdir(path.c_str(), 0700) == 0 || errno == EEXIST ? 0 : errno;
+}
+
+} // namespace
+
 bool
 passes(int error) {
     return error == EBUSY || error == kOpenElsewhere;
 }
-
-} // namespace
 
 #ifdef DSD_NEO_TEST_HOOKS
 namespace {
@@ -105,13 +117,28 @@ step_fate(FileStep step, const char* path) {
 }
 #endif
 
+int
+make_folders(const std::string& path) {
+    std::vector<std::string> missing;
+    std::string at = path;
+    int error = make_one(at);
+    while (error == ENOENT) {
+        const std::size_t cut = at.find_last_of(kSeparators);
+        if (cut == std::string::npos || cut == 0) {
+            return error;
+        }
+        missing.push_back(at);
+        at.resize(cut);
+        error = make_one(at);
+    }
+    for (; error == 0 && !missing.empty(); missing.pop_back()) {
+        error = make_one(missing.back());
+    }
+    return error;
+}
+
 std::string
 without_end(const char* path) {
-#ifdef _WIN32
-    constexpr const char* kSeparators = "/\\";
-#else
-    constexpr const char* kSeparators = "/";
-#endif
     std::string out(path);
     while (out.size() > 1 && std::strchr(kSeparators, out.back()) != nullptr) {
         out.pop_back();
