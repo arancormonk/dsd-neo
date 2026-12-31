@@ -10739,6 +10739,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   - A folder that cannot be listed, also half way through, fails the whole list; nobody may clear or save anything then.
     A list is empty only when the folders were walked and nothing was in them, or when `imports` is certainly not there
     and the config folder is.
+  - `dsd_app_import_list_read_in()` is the same for a program that does not share yet, for the config folder it is
+    given: no lock, which the caller has, and the paths that sharing gives (`dsd_path_canonical()`). It fails as a whole
+    when a record or a file cannot be read now for a reason outside of it (`dsd_path_may_open_later()`), since what is
+    made of it is made once; what is wrong in itself is UNREADABLE there too.
   - `dsd_app_import_pairs()` tells which entries are the two files of one RadioReference system: both halves by
     `dsd_app_import_half_of()` with one stem, in one folder, and one system id. The terminal's browser makes its rows
     with it.

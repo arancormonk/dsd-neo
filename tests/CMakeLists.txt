@@ -5808,6 +5808,8 @@ foreach(
         locked
         decoding
         unshared
+        before_sharing
+        before_sharing_unread
         unknown_folder
         no_locks
         replaced_beside
