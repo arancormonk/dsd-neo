@@ -7089,6 +7089,7 @@ suite runs under this compiler.
       An include that is skipped is counted (`dsdneoUserConfig::includes_left_out`, `CONFIG_PROFILE`), for a caller that
       must not take a part of the config for all of it; the load goes on as if it was not named. A circular one is not
       counted, since its file is read anyway; one on a line that is too long or has a NUL byte is, whatever it names.
+      Those that did not open but may another time are counted apart too (`includes_unopened`).
       The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device
       names, `rtltcp_host`, the `soapy_*` text keys, `tcp_host`, `udp_addr`, the DMR port lists, the RadioReference
       account) whole: a longer value, or a too-long line naming one, refuses the config
@@ -11203,13 +11204,26 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - The caller brings along whether the program may make the first library (`may_make`, asked once at most) and what
       makes it (`make`, called with the lock held alone). It puts the library in place itself, by `build_new()` and
       `put_new()` of `library_whole.cpp`: the stores, then the mark, synced and read back, then the rename.
-      `build_new()` first removes what a stopped maker left in `new`. `make_empty()` is both without a record.
+      `build_new()` first removes what a stopped maker left in `new`. `make_whole()` is both, with a last look before
+      the rename and nothing left of what was not put in place; `make_empty()` is that without a record.
+    - The terminal's are `terminal_may_make()` and `make_of_terminal()` (`library_terminal.{h,cpp}`). It makes one only
+      while the window's data folder has none of the five stores of `backup_store_names()` and no `restore-pending`
+      (`UI_QT_BACKUP_ARCHIVE` compares the names), which is asked again right before the rename. A window folder with
+      ".." in its path, which Qt takes out of the name and the system does not, or behind a link that leads nowhere now
+      may have old lists. **A library is made once, so only of what could be read**: a config.ini, an include
+      (`dsdneoUserConfig::includes_unopened`) or an import that cannot be read now for a reason outside of it means none
+      this time, and what is wrong in itself keeps nobody waiting. The library
+      has the systems and settings of `terminal_systems()` and all four stores. The terminal shares only once the
+      library is there, by the start as always: before, it reads the imports with `dsd_app_import_list_read_in()` and
+      has `library.lock` by its path (`lock_programs()`) from there until after the rename. So nobody sees a shared
+      folder without a library, and a failure leaves a terminal that never shared. `TerminalBrought` has the numbers
+      for the user. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
       is there. With it and without a library everybody may make an empty one, and nobody is asked: the lists were
       removed by hand, and old stores do not come back by themselves. Who wants them back removes that file too.
     - `before` without `library` is a replacement that was not finished: it gets its name back if it has a mark, with
-      `library.lock` held, taken by its path since the program does not share yet. When others keep this program from
-      being alone and it gets the lock shared, they are on old lists, and so is it. Beside a library that can be read
+      `library.lock` held (`lock_programs()`). When others keep this program from being alone and it gets the lock
+      shared, they are on old lists, and so is it. Beside a library that can be read
       whole `before` is left from a finished replacement and becomes an `old-<number>`; those are removed by whoever
       has the takeover lock alone. A library that is gone when it is loaded is not decided on: the start looks again.
     - A move is done when the folder is at its new place and gone from the old one (`has_moved()`), whatever the system
@@ -11217,7 +11231,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - The decision and its lock are kept together, after all that can throw (`decide()`); what a step throws is an
       obstacle.
     - The start calls `dsd_managed_share()` only once the library is there. A maker that puts imports in shares before,
-      and goes on sharing when it fails: ask `source()`.
+      and goes on sharing when it fails: ask `source()`. The terminal's puts none in.
     - `read_folder()` (`library_commit.cpp`) reads a library in any folder, without a lock, and gives no ids.
     - Lock order: `library.takeover.lock`, `library.lock`, the mutex of `managed_file.h`. `library_start_steps.h` has
       the steps a test can stop a start at. Tests: `APP_CONTROL_LIBRARY_START_*`,
@@ -11344,10 +11358,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       flag and trunking (`dsd_rr_recipe_to_plan()`) and, for exactly one site id, the site. The receiver is that of
       the config.ini at the default path. What stays a file is counted by why (`StaysFile`): an RTL-SDR named by its
       number, a refused serial, a SoapySDR device, a config with an include that was left out, or a finished record
-      that `saved_row_error()` refuses. Automatic ppm and the
-      RadioReference account come apart, as fields of the settings, and are never logged. It takes the list it is given,
-      writes nothing and takes no lock, and nothing calls it yet. The test runs each system's start and the terminal's
-      "Use this system" on real options and compares every byte of `dsd_opts`: what may differ is named there
+      that `saved_row_error()` refuses. Automatic ppm and the RadioReference account come apart, as fields of the
+      settings, and are never logged. It takes the list it is given, writes nothing and takes no lock;
+      `make_of_terminal()` calls it. The test runs each system's start and the terminal's "Use this system" on real
+      options and compares every byte of `dsd_opts`: what may differ is named there
       (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for

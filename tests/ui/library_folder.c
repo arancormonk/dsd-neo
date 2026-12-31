@@ -305,6 +305,24 @@ test_mono_ns(void) {
     return g_stopped_at != 0U ? g_stopped_at + g_slept : dsd_realtime_mono_ns();
 }
 
+/* The steps of a sync can fail all the same (FileStep::Sync, DSD_APP_IMPORT_STEP_SYNC). */
+int
+test_fsync(int fd) {
+    (void)fd;
+    return 0;
+}
+
+void
+test_fsync_parent_dir(const char* path) {
+    (void)path;
+}
+
+int
+test_sync_tree(const char* path) {
+    (void)path;
+    return 0;
+}
+
 void
 test_sleep_ns(uint64_t ns) {
     if (g_stopped_at == 0U) {

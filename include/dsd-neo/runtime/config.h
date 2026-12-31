@@ -870,6 +870,10 @@ typedef struct dsdneoUserConfig {
        the file that names it, or of one that led there, does not count: that file is read anyway. It is told by its
        path, so that one spelled in another way can count. */
     int includes_left_out;
+
+    /* How often one of them could not be opened although it may be another time (dsd_path_may_open_later()), or its path
+       not be resolved for lack of memory. */
+    int includes_unopened;
 } dsdneoUserConfig;
 
 /**

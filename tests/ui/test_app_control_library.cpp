@@ -1734,7 +1734,16 @@ const Named kCases[] = {{"unshared", unshared},
                         {"start_both_at_once", start_both_at_once},
                         {"start_stopped", start_stopped},
                         {"start_stopped_replacing", start_stopped_replacing},
-                        {"start_killed", start_killed}};
+                        {"start_killed", start_killed},
+                        {"start_terminal_made", start_terminal_made},
+                        {"start_terminal_changed", start_terminal_changed},
+                        {"start_terminal_nothing", start_terminal_nothing},
+                        {"start_terminal_wrong", start_terminal_wrong},
+                        {"start_terminal_reasons", start_terminal_reasons},
+                        {"start_terminal_disk_full", start_terminal_disk_full},
+                        {"start_terminal_memory", start_terminal_memory},
+                        {"start_terminal_killed", start_terminal_killed},
+                        {"start_terminal_both_at_once", start_terminal_both_at_once}};
 
 const Named kParts[] = {
     {"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}, {"swap", swap}};

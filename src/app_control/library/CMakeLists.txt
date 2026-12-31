@@ -17,6 +17,7 @@ target_sources(
         library_references.cpp
         library_removal.cpp
         library_start.cpp
+        library_terminal.cpp
         library_whole.cpp
         record_compare.cpp
         recording_folder.cpp

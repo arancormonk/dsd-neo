@@ -217,6 +217,15 @@ int start_both_at_once();
 int start_stopped();
 int start_stopped_replacing();
 int start_killed();
+int start_terminal_made();
+int start_terminal_changed();
+int start_terminal_nothing();
+int start_terminal_wrong();
+int start_terminal_reasons();
+int start_terminal_disk_full();
+int start_terminal_memory();
+int start_terminal_killed();
+int start_terminal_both_at_once();
 /** @brief Whether this program can run out of memory on purpose. */
 bool can_be_short_of_memory();
 /** @brief Runs @p work with all allocations from the one with the number @p nth on failing. @return Whether one did. */

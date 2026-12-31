@@ -11,6 +11,7 @@
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/call_alert.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/file_compat.h"
 #include "test_support.h"
+#include "withheld_file.h"
 
 static int
 write_temp_config(const char* contents, char* out_path, size_t out_sz) {
@@ -1233,6 +1235,80 @@ test_includes_left_out_are_counted(void) {
     return result;
 }
 
+/* How many lines of the log name base.ini or inner.ini. */
+static void
+count_named(dsd_neo_log_level_t level, const char* text, void* user) {
+    (void)level;
+    if (strstr(text, "base.ini") != NULL || strstr(text, "inner.ini") != NULL) {
+        (*static_cast<int*>(user))++;
+    }
+}
+
+/* One that does not open now is told apart from one that is not there or is no file (includes_unopened), wherever it
+   stands, and the log names it once. */
+static int
+test_includes_unopened_are_counted(void) {
+    const std::string long_name = "include = \"" + std::string(256, 'n') + "\"\n"; /* more than a file can have */
+
+    const struct {
+        const char* label;
+        const char* root;
+        const char* child; /* base.ini, which does not open where @c held is 1 */
+        const char* inner; /* inner.ini, where it is 2 */
+        int held;
+        int left_out;
+        int unopened;
+    } cases[] = {
+        {"all open", "include = \"base.ini\"\n", "include = \"inner.ini\"\n", "", 0, 0, 0},
+        {"not there, and a folder", "include = \"none.ini\"\ninclude = \".\"\n", "", "", 0, 2, 0},
+        {"a name that no file has", long_name.c_str(), "", "", 0, 1, 0},
+        {"does not open", "include = \"none.ini\"\ninclude = \"base.ini\"\n", "", "", 1, 2, 1},
+        {"in an include", "include = \"base.ini\"\n", "include = \"inner.ini\"\n", "", 2, 1, 1},
+        {"in one that is left out", "include = \"base.ini\"\n", "include = \"inner.ini\"\nversion = 2\n", "", 2, 2, 1},
+    };
+
+    char dir[DSD_TEST_PATH_MAX];
+    char paths[3][DSD_TEST_PATH_MAX];
+    const char* const names[] = {"root.ini", "base.ini", "inner.ini"};
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_config_unopened")) {
+        return 1;
+    }
+    int result = 0;
+    for (size_t i = 0; i < 3; i++) {
+        result |= dsd_test_path_join(paths[i], sizeof paths[i], dir, names[i]);
+    }
+    for (const auto& c : cases) {
+        dsdneoUserConfig cfg;
+        DSD_MEMSET(&cfg, 0, sizeof cfg);
+        cfg.includes_unopened = 7; /* of an earlier load */
+        result |= write_config_file(paths[0], c.root) | write_config_file(paths[1], c.child)
+                  | write_config_file(paths[2], c.inner);
+        const bool held = c.held != 0 && dsd_test_withhold(paths[c.held]) != 0;
+        if (c.held != 0 && !held) {
+            DSD_FPRINTF(stderr, "NOT CHECKED: %s: this user may open every file\n", c.label);
+            continue;
+        }
+        int named = 0;
+        dsd_neo_log_set_tap(count_named, &named);
+        const int rc = dsd_user_config_load(paths[0], &cfg);
+        dsd_neo_log_set_tap(NULL, NULL);
+        if (held) {
+            dsd_test_give_back();
+        }
+        if (rc != 0 || cfg.includes_left_out != c.left_out || cfg.includes_unopened != c.unopened
+            || named != c.unopened) {
+            DSD_FPRINTF(stderr, "FAIL: %s: rc=%d, %d left out and not %d, %d unopened and not %d, %d named\n", c.label,
+                        rc, cfg.includes_left_out, c.left_out, cfg.includes_unopened, c.unopened, named);
+            result = 1;
+        }
+    }
+    for (const auto& path : paths) {
+        (void)remove(path);
+    }
+    remove_dir(dir);
+    return result;
+}
+
 static int
 test_relative_include_resolves_from_config_directory(void) {
     char config_dir[DSD_TEST_PATH_MAX];
@@ -1313,6 +1389,7 @@ main(void) {
     rc |= test_invalid_optional_includes_preserve_root_config();
     rc |= test_include_depth_boundary();
     rc |= test_includes_left_out_are_counted();
+    rc |= test_includes_unopened_are_counted();
     rc |= test_include_persisted_v1_load_boundary();
     rc |= test_relative_include_resolves_from_config_directory();
 

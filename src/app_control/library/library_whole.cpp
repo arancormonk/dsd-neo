@@ -19,7 +19,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
-#include <memory>
+#include <functional>
 #include <new>
 #include <random>
 #include <string>
@@ -124,6 +124,31 @@ is_full(int error) {
 #endif
     return error == ENOSPC;
 }
+
+/* A folder that is being made, or is about to be, which goes with this object unless it is kept. */
+class Unfinished {
+  public:
+    explicit Unfinished(std::string dir) : m_dir(std::move(dir)) {}
+
+    ~Unfinished() {
+        if (!m_kept && dsd_remove_tree(m_dir.c_str()) != 0 && errno != ENOENT) {
+            LOG_WARN("WARNING: Library: %s was not finished and could not be removed: %s\n", m_dir.c_str(),
+                     std::strerror(errno));
+        }
+    }
+
+    Unfinished(const Unfinished&) = delete;
+    Unfinished& operator=(const Unfinished&) = delete;
+
+    void
+    keep() {
+        m_kept = true;
+    }
+
+  private:
+    std::string m_dir;
+    bool m_kept = false;
+};
 
 /* Whether @p name is "old-" and digits. */
 bool
@@ -235,6 +260,7 @@ build_new(const std::string& config_dir, const std::vector<Change::Write>& store
         return std::move(sessions.what);
     }
     const std::string dir = beside(config_dir, kNew);
+    Unfinished made(dir);
     if ((dsd_path_exists_nofollow(dir.c_str()) != 0 && dsd_remove_tree(dir.c_str()) != 0)
         || dsd_managed_private_dir(dir.c_str()) != 0) {
         return obstacle_of(errno, dir);
@@ -244,8 +270,8 @@ build_new(const std::string& config_dir, const std::vector<Change::Write>& store
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         failed = dsd_sync_tree(dir.c_str()) == 0 ? read_back(dir, stores, mark) : obstacle_of(errno, dir);
     }
-    if (failed.reason != DSD_APP_LISTS_NO_REASON) {
-        (void)dsd_remove_tree(dir.c_str());
+    if (failed.reason == DSD_APP_LISTS_NO_REASON) {
+        made.keep();
     }
     return failed;
 }
@@ -258,31 +284,60 @@ put_new(const std::string& config_dir) {
 }
 
 Obstacle
-make_empty(const std::string& config_dir) {
-    Obstacle failed = build_new(config_dir, {});
+make_whole(const std::string& config_dir, const std::vector<Change::Write>& stores,
+           const std::function<Obstacle()>& last_look) {
+    std::string dir = beside(config_dir, kNew);
+    Obstacle failed = build_new(config_dir, stores);
+    if (failed.reason != DSD_APP_LISTS_NO_REASON) {
+        return failed;
+    }
+    Unfinished made(std::move(dir)); /* before anything that can throw */
+    failed = last_look ? last_look() : Obstacle();
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         failed = put_new(config_dir);
-        if (failed.reason != DSD_APP_LISTS_NO_REASON) {
-            (void)dsd_remove_tree(beside(config_dir, kNew).c_str());
-        }
+    }
+    if (failed.reason == DSD_APP_LISTS_NO_REASON) {
+        made.keep(); /* it has another name by now */
     }
     return failed;
 }
 
+Obstacle
+make_empty(const std::string& config_dir) {
+    return make_whole(config_dir, {}, nullptr);
+}
+
+ProgramsLock
+no_programs_lock() {
+    return ProgramsLock(nullptr, dsd_file_lock_release);
+}
+
 Trouble
-bring_back(const std::string& config_dir, std::uint64_t until_ns) {
+lock_programs(const std::string& config_dir, std::uint64_t until_ns, ProgramsLock* lock) {
     /* Not by dsd_managed_lock(): that is for a program that shares, and this one does once the library is there. */
     const std::string path = beside(config_dir, "library.lock");
+    (void)do_step(FileStep::Lock, path, []() { return true; });
     dsd_file_lock* taken = nullptr;
     const dsd_file_lock_status status = dsd_file_lock_take(path.c_str(), 0, until_ns, &taken);
     const int refused = errno;
-    const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
+    lock->reset(taken);
     if (status == DSD_FILE_LOCK_BUSY) {
         return {{DSD_APP_LISTS_OTHERS_RUN, ""}, true};
     }
     if (status != DSD_FILE_LOCK_OK) {
         return status == DSD_FILE_LOCK_UNSUPPORTED ? Trouble{obstacle_of(refused, path), false}
                                                    : trouble_of(refused, path);
+    }
+    (void)do_step(FileStep::Locked, path, []() { return true; });
+    return Trouble();
+}
+
+Trouble
+bring_back(const std::string& config_dir, std::uint64_t until_ns) {
+    ProgramsLock lock = no_programs_lock();
+    Trouble locked = lock_programs(config_dir, until_ns, &lock);
+    if (locked) {
+        return locked;
     }
     const std::string library = beside(config_dir, "library");
     const int there = dsd_path_exists_nofollow(library.c_str());

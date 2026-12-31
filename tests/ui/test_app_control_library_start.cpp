@@ -11,10 +11,12 @@
  * library of it, once: a second maker finds the file "maker" and ends the test. */
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -25,10 +27,12 @@
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -38,9 +42,13 @@
 #include "library_files.h"
 #include "library_folder.h"
 #include "library_start_steps.h"
+#include "library_terminal.h"
 #include "library_whole.h"
 #include "second_process.h"
 #include "stored_record_checks.h"
+#include "terminal_systems.h"
+#include "test_env.h"
+#include "withheld_file.h"
 
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <sys/stat.h>
@@ -67,6 +75,8 @@ const char* const kOldList = R"([{"name":"one","uid":"0a0b0c0d-0000-4000-8000-00
 
 /* With a letter that has more than one byte. */
 const char* const kNewFolder = "new \xC3\xBC";
+
+using Names = std::vector<std::string>;
 
 std::string
 deeper_folder() {
@@ -187,6 +197,102 @@ start_now() {
     return dsd_library::start(request(), nullptr);
 }
 
+/* ---- The terminal: imports and a config.ini, of which it makes the first library itself ---- */
+
+/* The window's data folder of these tests. */
+std::string
+window_folder() {
+    return in_temporary("window");
+}
+
+StartRequest
+terminal_request(dsd_library::TerminalBrought* brought) {
+    StartRequest out;
+    out.config_dir = library_folder_config();
+    out.program = "terminal program";
+    out.may_make = []() { return dsd_library::terminal_may_make(window_folder()); };
+    out.make = [brought]() { return dsd_library::make_of_terminal(library_folder_config(), window_folder(), brought); };
+    return out;
+}
+
+/* A file that is not there yet. put_text() replaces one, which waits for the disk. */
+void
+put_new_text(const std::string& path, const std::string& text) {
+    std::FILE* const fp = dsd_fopen_private(path.c_str(), "wbx");
+    CHECK(fp != nullptr && std::fwrite(text.data(), 1, text.size(), fp) == text.size() && std::fclose(fp) == 0);
+}
+
+/* The import @p name, made of the site @p label. */
+void
+put_terminal_import(const std::string& name, const std::string& kind, const std::string& label) {
+    put_new_text(at("imports" SEPARATOR) + name, "a list for " + name + "\n");
+    put_new_text(at("imports" SEPARATOR) + name + ".rr",
+                 "kind = " + kind
+                     + "\nsid = 7\nsite_ids = 41\npartial_enc_as_de = 1\nsystem_name = Metro\nsite_label = " + label
+                     + "\nprotocol = p25\ntune_hz = 851012500\ntrunking = 1\nscan_list = 0\nsimulcast = 0\nesk = 0\n");
+}
+
+/* The systems that come of what begin_terminal() puts there. */
+Names
+terminal_names() {
+    return {"Metro \xE2\x80\x94 North", "Metro \xE2\x80\x94 South"};
+}
+
+/* As before the first start of a terminal: a pair and a talkgroup list that become systems, three imports that stay
+   files, and a config.ini. No program shares, and there is no library. */
+void
+begin_terminal() {
+    begin_anew();
+    remove_tree(window_folder());
+    remove_tree(at("imports"));
+    remove_tree(at("dsd-neo"));
+    for (const std::string& dir : {window_folder(), at("dsd-neo"), at("imports"), at("imports" SEPARATOR "bundles"),
+                                   at("imports" SEPARATOR "bundles" SEPARATOR "b1")}) {
+        CHECK(dsd_mkdir(dir.c_str(), 0700) == 0);
+    }
+    put_terminal_import("Metro - North group.csv", "group", "North");
+    put_terminal_import("Metro - North chan.csv", "chan", "North");
+    put_terminal_import("Metro - South group.csv", "group", "South");
+    put_new_text(at("imports" SEPARATOR "own.csv"), "1\n");
+    put_new_text(at("imports" SEPARATOR "own.csv.rr"), "kind = src\nsid = 0\n");
+    put_new_text(at("imports" SEPARATOR "bad.csv"), "2\n");
+    put_new_text(at("imports" SEPARATOR "bad.csv.rr"), "kind = hologram\n");
+    put_new_text(at("imports" SEPARATOR "bundles" SEPARATOR "b1" SEPARATOR "names.csv"), "3\n");
+    put_new_text(at("imports" SEPARATOR "bundles" SEPARATOR "b1" SEPARATOR "names.csv.rr"),
+                 "kind = src\nsid = 0\nbundle = b1\n");
+    put_new_text(at("dsd-neo" SEPARATOR "config.ini"),
+                 "[input]\nsource = \"rtl\"\nrtl_serial = \"TEST0001\"\nrtl_gain = 20\nauto_ppm = true\n"
+                 "[radioreference]\nusername = \"tester\"\napp_key = \"made-up-key\"\n");
+}
+
+/* Everything that is the user's, by name and with its bytes. */
+Names
+users_files() {
+    Names out;
+    for (const std::string& dir : {at("imports"), at("imports" SEPARATOR "bundles" SEPARATOR "b1"), at("dsd-neo")}) {
+        std::vector<std::string> names;
+        const auto keep = [](const char* name, void* user) {
+            static_cast<std::vector<std::string>*>(user)->emplace_back(name);
+            return 0;
+        };
+        CHECK(dsd_dir_list_all(dir.c_str(), keep, &names) == 0);
+        std::transform(names.begin(), names.end(), std::back_inserter(out), [&dir](const std::string& name) {
+            std::string path = dir;
+            path.append(SEPARATOR).append(name);
+            return path + '=' + text_at(path);
+        });
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+/* config.ini is looked for in the config folder's "dsd-neo", by this program and those that it starts. */
+void
+find_config_there() {
+    CHECK(dsd_test_isolate_env(library_folder_config()) == 0);
+    CHECK(dsd_user_config_default_path() == at("dsd-neo" SEPARATOR "config.ini"));
+}
+
 /* ---- What is looked at ---- */
 
 /* Whether `library.takeover.lock` can be had now. */
@@ -214,8 +320,6 @@ names_in(const std::string& dir) {
     return out;
 }
 
-using Names = std::vector<std::string>;
-
 /* On old lists because of @p why: nothing was made. With @p held no library can appear while this runs. */
 void
 check_old(const Started& started, dsd_app_lists_reason why, const std::string& name, bool held) {
@@ -238,11 +342,41 @@ check_library(const Started& started, dsd_app_lists_made made, const Names& name
     CHECK(takeover_is_free(false));
 }
 
+/* The terminal's library in the folder @p dir is there with all of its stores, each as it was made; @p more: another
+   program added a system by now. */
+void
+check_terminal_library(const std::string& dir, bool more = false) {
+    const dsd_library::Loaded now = dsd_library::read_folder(dir);
+    CHECK(now.status == Status::Ok);
+    for (const dsd_library::LoadedStore& store : now.stores) {
+        CHECK(store.file == dsd_library::FileText::State::Read && store.stored.state == State::Whole);
+    }
+    Names names = names_in(dir);
+    CHECK(names.size() == (more ? 3U : 2U));
+    names.resize(2);
+    CHECK(names == terminal_names());
+    CHECK(now.at(Store::ScanLists).stored.rows.empty() && now.at(Store::Profiles).stored.rows.empty());
+    CHECK(object(now.at(Store::Settings).stored.rows.front().fields)
+          == R"({"decode/autoPpm":true,"rr/appKey":"made-up-key","rr/username":"tester"})");
+}
+
+/* Waits until the system has given back the locks of a program that ended without letting go of them. */
+void
+await_locks() {
+    for (const char* const name : {"library.takeover.lock", "library.lock"}) {
+        dsd_file_lock* lock = nullptr;
+        CHECK(dsd_file_lock_take(at(name).c_str(), 0, dsd_time_monotonic_ns() + std::uint64_t{60000000000}, &lock)
+              == DSD_FILE_LOCK_OK);
+        dsd_file_lock_release(lock);
+    }
+}
+
 /* ---- The other program ---- */
 
 std::string g_name;
 int g_wait_at = -1;
 int g_steps_left = -1;
+bool g_old_window; /* what it saves goes into the window's own store */
 
 /* "a,w3": a program with the name "a" that waits at the first step 3 until it is told to go on. */
 void
@@ -252,6 +386,15 @@ wait_at_step(StartStep step) {
         CHECK(dsd_test_mark_set(library_folder_marks(), (g_name + "-waits").c_str()) == 0);
         CHECK(dsd_test_mark_await(library_folder_marks(), (g_name + "-goes-on").c_str()) == 0);
     }
+}
+
+/* Whether a step on the file @p path is one that was made on another store before: the four are written, read and put in
+   place by the same code, one after the other, so what stops or fails at each step does so on the first alone. */
+bool
+is_repeated(const std::string& path) {
+    const auto names = {"scan_lists.json", "decryption_profiles.json", "settings.json"};
+    return std::any_of(names.begin(), names.end(),
+                       [&path](const char* name) { return path.find(name) != std::string::npos; });
 }
 
 /* "a,x7": one that is stopped for good before its step 7, those of the files it writes included. */
@@ -269,6 +412,8 @@ save_one(const Started& started, Library* library) {
     if (started.source == DSD_APP_LISTS_LIBRARY) {
         CHECK(library->add(Store::Systems, record(library->mark(), uid, "{\"name\":\"" + g_name + "\"}")).status
               == Status::Ok);
+    } else if (g_old_window) {
+        put_text(window_folder() + SEPARATOR "saved_systems.json", kOldList);
     } else if (started.source == DSD_APP_LISTS_OLD) {
         std::string text = text_at(old_list());
         text.insert(text.size() - 1, ",{\"name\":\"" + g_name + "\",\"uid\":\"" + uid + "\"}");
@@ -282,6 +427,7 @@ int
 start_and_run(const std::string& word) {
     const std::string marks = library_folder_marks();
     StartRequest asked = request();
+    dsd_library::TerminalBrought brought;
     asked.program = "desktop window";
     bool saves = false;
     bool gun = false;
@@ -298,14 +444,19 @@ start_and_run(const std::string& word) {
         } else if (what == 'd') {
             asked.config_dir = deeper_folder();
             asked.make = nullptr;
-        } else if (what == 'n') {
+        } else if (what == 't') {
+            asked = terminal_request(&brought);
+        } else if (what == 'n' || what == 'o') {
+            g_old_window = what == 'o';
             asked.may_make = []() { return Obstacle{DSD_APP_LISTS_WINDOW_STORES, "saved_systems.json"}; };
         }
     }
     if (g_steps_left >= 0) {
         dsd_library::start_hook_for_test([](StartStep /*step*/) { end_at_step(); });
-        dsd_library::step_hook_for_test([](FileStep /*step*/, const char* /*path*/) {
-            end_at_step();
+        dsd_library::step_hook_for_test([](FileStep /*step*/, const char* path) {
+            if (!is_repeated(path)) {
+                end_at_step();
+            }
             return StepFate::Go;
         });
     } else {
@@ -549,43 +700,87 @@ start_no_locks() {
     return 0;
 }
 
+constexpr int kRefused = 10;
+constexpr int kMadeAnyway = 11;
+
+static int g_full_at;
+static int g_disk_steps;
+
+static StepFate
+disk_full_at_step(FileStep step, const char* path) {
+    errno = ENOSPC;
+    return is_repeated(path) || g_disk_steps++ != g_full_at ? StepFate::Go
+           : step == FileStep::Close                        ? StepFate::DoneButFails /* a stream is gone either way */
+                                                            : StepFate::Fail;
+}
+
+/* A start in a program that does not share yet, on a disk that is full at one step, and the next one if that made
+   nothing. "7": the step 7; "t7": of the terminal's start. @return 0 when there are not so many steps. */
+static int
+disk_full_part(const std::string& word) {
+    const bool terminal = word[0] == 't';
+    const int number = std::stoi(word.substr(terminal ? 1 : 0));
+    dsd_library::TerminalBrought brought;
+    const StartRequest asked = terminal ? terminal_request(&brought) : request();
+    if (terminal) {
+        begin_terminal();
+    } else {
+        begin_anew();
+    }
+    const Names before = terminal ? users_files() : Names();
+    const auto check_made = [&](const Started& started, dsd_app_lists_made made) {
+        check_library(started, made, terminal ? terminal_names() : Names({"one"}));
+        if (terminal) {
+            check_terminal_library(at("library"));
+            CHECK(brought.systems == 2 && users_files() == before);
+        }
+    };
+    CHECK(dsd_managed_is_shared() == 0);
+    g_full_at = number;
+    dsd_library::step_hook_for_test(disk_full_at_step);
+    Started started = dsd_library::start(asked, nullptr);
+    dsd_library::step_hook_for_test(nullptr);
+    const int count = g_disk_steps;
+    if (started.source == DSD_APP_LISTS_LIBRARY && !is_there(at("library.made"))) {
+        /* Its mark could not be read just then: the next start leaves the word. */
+        CHECK(started.made == DSD_APP_LISTS_MADE);
+        if (terminal) {
+            check_terminal_library(at("library"));
+        }
+        dsd_library::start_forget_for_test();
+        check_made(dsd_library::start(asked, nullptr), DSD_APP_LISTS_NOT_MADE);
+    } else if (started.source == DSD_APP_LISTS_LIBRARY) {
+        check_made(started, DSD_APP_LISTS_MADE);
+    } else {
+        check_old(started, started.obstacle.reason, started.obstacle.name, true);
+        CHECK(started.obstacle.reason == DSD_APP_LISTS_NO_ROOM || started.obstacle.reason == DSD_APP_LISTS_UNREADABLE);
+        CHECK(dsd_managed_is_shared() == 0 && brought.systems == 0 && (!terminal || users_files() == before));
+        dsd_library::start_forget_for_test();
+        check_made(dsd_library::start(asked, nullptr), DSD_APP_LISTS_MADE);
+        dsd_library::start_forget_for_test();
+        return kRefused;
+    }
+    dsd_library::start_forget_for_test();
+    return number < count ? kMadeAnyway : 0;
+}
+
+/* How often a full disk stops a start, each in a program of its own. */
+static int
+count_refused(const std::string& whose) {
+    int refused = 0;
+    int answer = kRefused;
+    for (int number = 0; answer != 0; ++number) {
+        answer = run_part("disk-full", whose + std::to_string(number));
+        CHECK(answer == 0 || answer == kRefused || answer == kMadeAnyway);
+        refused += answer == kRefused ? 1 : 0;
+    }
+    return refused;
+}
+
 /* The disk is full at each step of making it: old lists and nothing left behind, or a library that is whole. */
 int
 start_disk_full() {
-    int number = 0;
-    int count = 0;
-    int refused = 0;
-    do {
-        begin_anew();
-        Started started;
-        {
-            const Steps steps([number](FileStep step, int now) {
-                errno = ENOSPC;
-                return now != number             ? StepFate::Go
-                       : step == FileStep::Close ? StepFate::DoneButFails /* a stream is gone either way */
-                                                 : StepFate::Fail;
-            });
-            started = start_now();
-            count = Steps::count();
-        }
-        if (started.source == DSD_APP_LISTS_LIBRARY && !is_there(at("library.made"))) {
-            /* Its mark could not be read just then: the next start leaves the word. */
-            CHECK(started.made == DSD_APP_LISTS_MADE);
-            dsd_library::start_forget_for_test();
-            check_library(start_now(), DSD_APP_LISTS_NOT_MADE, {"one"});
-        } else if (started.source == DSD_APP_LISTS_LIBRARY) {
-            check_library(started, DSD_APP_LISTS_MADE, {"one"});
-        } else {
-            check_old(started, started.obstacle.reason, started.obstacle.name, true);
-            CHECK(started.obstacle.reason == DSD_APP_LISTS_NO_ROOM
-                  || started.obstacle.reason == DSD_APP_LISTS_UNREADABLE);
-            refused++;
-            dsd_library::start_forget_for_test();
-            check_library(start_now(), DSD_APP_LISTS_MADE, {"one"});
-        }
-        number++;
-    } while (number <= count);
-    CHECK(refused >= 9); /* two files of four steps each, and the folder's rename */
+    CHECK(count_refused("") >= 9); /* two files of four steps each, and the folder's rename */
     return 0;
 }
 
@@ -1307,12 +1502,7 @@ start_killed() {
             CHECK(ended == 0 || ended == kStopped);
             CHECK(!is_there(at("library")) || names_in(at("library")) == names);
             remove_file(in_temporary("maker")); /* what is made now is the first again */
-            /* The system may take a moment to give back the lock of a program that ended. */
-            dsd_file_lock* lock = nullptr;
-            CHECK(dsd_file_lock_take(at("library.takeover.lock").c_str(), 0,
-                                     dsd_time_monotonic_ns() + std::uint64_t{60000000000}, &lock)
-                  == DSD_FILE_LOCK_OK);
-            dsd_file_lock_release(lock);
+            await_locks();
             const Program next("b");
             CHECK(next.lists() == DSD_APP_LISTS_LIBRARY);
             CHECK(names_in(at("library")) == names && files_named(".tmp.") == 0);
@@ -1321,6 +1511,383 @@ start_killed() {
         } while (ended != 0);
         CHECK(number > (replaced ? 8 : 24));
     }
+    return 0;
+}
+
+/* ---- The terminal's first library ---- */
+
+/* A start of the terminal in this program, which is watched: it shares only once the library is there, and has the
+   lock between the programs from before the first look at an import until then. */
+static Started
+start_terminal_watched(dsd_library::TerminalBrought* brought, Library* library) {
+    static bool locked;
+    locked = false;
+    dsd_library::start_hook_for_test(
+        [](StartStep /*step*/) { CHECK(dsd_managed_is_shared() == 0 || is_there(at("library"))); });
+    int seen = 0;
+    const Steps steps([&seen](FileStep step, int /*number*/) {
+        CHECK(is_there(at("library")) || dsd_managed_is_shared() == 0);
+        locked = locked || step == FileStep::Locked;
+        if (locked && !is_there(at("library"))) {
+            dsd_file_lock* lock = nullptr;
+            CHECK(dsd_file_lock_take(at("library.lock").c_str(), 1, 0, &lock) == DSD_FILE_LOCK_BUSY);
+            seen++;
+        }
+        return StepFate::Go;
+    });
+    Started started = dsd_library::start(terminal_request(brought), library);
+    dsd_library::start_hook_for_test(nullptr);
+    CHECK(seen > 20); /* five files of four steps each */
+    return started;
+}
+
+/* The library has what terminal_systems() makes of the imports as every program lists them that shares. */
+int
+start_terminal_made() {
+    find_config_there();
+    begin_terminal();
+    const Names before = users_files();
+    dsd_library::TerminalBrought brought;
+    Library library(kPatientMs);
+    check_library(start_terminal_watched(&brought, &library), DSD_APP_LISTS_MADE, terminal_names());
+    CHECK(users_files() == before);
+    CHECK(brought.systems == 2 && brought.staying[static_cast<std::size_t>(dsd_library::StaysFile::OtherKind)] == 2
+          && brought.staying[static_cast<std::size_t>(dsd_library::StaysFile::Unreadable)] == 1);
+
+    dsd_app_import_list imports = {};
+    CHECK(dsd_app_import_list_read(&imports) == DSD_APP_IMPORTS_READ);
+    const dsd_library::TerminalSystems wanted = dsd_library::terminal_systems(imports);
+    dsd_app_import_list_free(&imports);
+    CHECK(brought.staying == wanted.staying);
+    const std::vector<Row>& rows = library.rows(Store::Systems);
+    CHECK(rows.size() == 2 && wanted.systems.size() == 2 && !rows[0].uid.empty() && !rows[1].uid.empty());
+    CHECK(rows[0].uid != rows[1].uid);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        Fields fields_there = rows[i].fields;
+        CHECK(fields_there.erase(u"uid") == 1 && fields_there == wanted.systems[i].fields);
+    }
+    CHECK(wanted.settings.size() == 3 && library.rows(Store::Settings).front().fields == wanted.settings);
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        CHECK(is_there(store_file(store)) && library.state(store) == State::Whole);
+    }
+    CHECK(library.rows(Store::ScanLists).empty() && library.rows(Store::Profiles).empty());
+    CHECK(text_at(store_file(Store::ScanLists)) == text_at(store_file(Store::Profiles)));
+
+    /* It is made once: what comes later is not brought. */
+    put_terminal_import("Metro - West group.csv", "group", "West");
+    dsd_library::start_forget_for_test();
+    check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_NOT_MADE, terminal_names());
+    return 0;
+}
+
+/* What another program changes right before it gives the lock back is in the library: nothing was read before. */
+int
+start_terminal_changed() {
+    find_config_there();
+    begin_terminal();
+    library_folder_before_lock([]() {
+        const std::string path = at("imports" SEPARATOR "Metro - South group.csv.rr");
+        std::string text = text_at(path);
+        const std::size_t place = text.find("851012500");
+        CHECK(place != std::string::npos);
+        put_text(path, text.replace(place, 9, "852025000"));
+    });
+    dsd_library::TerminalBrought brought;
+    Library library(kPatientMs);
+    CHECK(dsd_library::start(terminal_request(&brought), &library).made == DSD_APP_LISTS_MADE);
+    const std::vector<Row>& rows = library.rows(Store::Systems);
+    CHECK(rows.size() == 2 && object(rows[0].fields).find("\"851.0125\"") != std::string::npos
+          && object(rows[1].fields).find("\"852.025\"") != std::string::npos);
+    return 0;
+}
+
+/* Without imports and a config.ini it is empty, and has all its stores. */
+int
+start_terminal_nothing() {
+    find_config_there();
+    begin_terminal();
+    remove_tree(at("imports"));
+    remove_tree(at("dsd-neo"));
+    remove_tree(window_folder());
+    dsd_library::TerminalBrought brought;
+    brought.systems = 5;
+    check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_MADE, {});
+    CHECK(brought.systems == 0 && brought.staying == dsd_library::TerminalBrought().staying);
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        CHECK(is_there(store_file(store)));
+    }
+    CHECK(!is_there(at("imports")) && !is_there(at("dsd-neo")));
+    return 0;
+}
+
+/* The terminal starts and stays on its old lists because of @p why, sharing nothing, and with all as it was. */
+static void
+check_terminal_old(dsd_app_lists_reason why, const std::string& name) {
+    const Names before = users_files();
+    dsd_library::TerminalBrought brought;
+    brought.systems = 5;
+    check_old(dsd_library::start(terminal_request(&brought), nullptr), why, name, true);
+    CHECK(users_files() == before && dsd_managed_is_shared() == 0 && brought.systems == 5);
+    dsd_library::start_forget_for_test();
+}
+
+/* A window folder that nobody can tell, or reach now, may have old lists. */
+static void
+check_window_folder_told() {
+    const auto asked = [](const std::string& name) {
+        const Obstacle told = dsd_library::terminal_may_make(in_temporary(name));
+        CHECK(told.reason == DSD_APP_LISTS_NO_REASON || told.reason == DSD_APP_LISTS_WINDOW_STORES);
+        CHECK(told.name.empty());
+        return told.reason == DSD_APP_LISTS_NO_REASON;
+    };
+    begin_terminal();
+    CHECK(asked("window") && asked("none") && asked("none" SEPARATOR "dsd-neo") && asked("window" SEPARATOR "..more"));
+#ifndef _WIN32
+    CHECK(asked("a\\..") && asked("window/a\\..\\b")); /* one name each */
+#endif
+    CHECK(!asked("window" SEPARATOR ".." SEPARATOR "window") && !asked("window" SEPARATOR ".."));
+    const std::string link = in_temporary("link");
+    if (library_folder_link(in_temporary("away").c_str(), link.c_str()) == 0) {
+        (void)library_folder_not_checked("a link that leads nowhere: there can be none here");
+        return;
+    }
+    CHECK(!asked("link") && !asked("link" SEPARATOR "dsd-neo" SEPARATOR "DSD-neo"));
+    CHECK(dsd_mkdir(in_temporary("away").c_str(), 0700) == 0);
+    CHECK(asked("link") && asked("link" SEPARATOR "dsd-neo" SEPARATOR "DSD-neo"));
+    put_text(in_temporary("away" SEPARATOR "scan_lists.json"), "[]");
+    CHECK(dsd_library::terminal_may_make(link).name == link + "/scan_lists.json");
+    remove_link(link);
+    remove_tree(in_temporary("away"));
+}
+
+/* While something cannot be read none is made, and the next start makes it of the same files. In a program that does not
+   share yet; @p word: "config", or "record" for that of an import. */
+static int
+unread_part(const std::string& word) {
+    const std::string config = at("dsd-neo" SEPARATOR "config.ini");
+    const std::string file = word == "config" ? config : at("imports" SEPARATOR "own.csv.rr");
+    const std::string name = word == "config" ? config : library_folder_config() + std::string("/imports");
+    begin_terminal();
+    const Names before = users_files();
+    dsd_library::TerminalBrought brought;
+    if (dsd_test_withhold(file.c_str()) == 0) {
+        return library_folder_not_checked("a file that cannot be read: this user may read every one");
+    }
+    const Started started = dsd_library::start(terminal_request(&brought), nullptr);
+    dsd_test_give_back();
+    check_old(started, DSD_APP_LISTS_UNREADABLE, name, true);
+    CHECK(dsd_managed_is_shared() == 0 && brought.systems == 0 && users_files() == before);
+    dsd_library::start_forget_for_test();
+    check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_MADE, terminal_names());
+    check_terminal_library(at("library"));
+    CHECK(brought.systems == 2 && users_files() == before);
+    dsd_library::start_forget_for_test();
+    return 0;
+}
+
+int
+start_terminal_reasons() {
+    find_config_there();
+    remove_file(at("library.lock"));
+    for (const char* const name : {"saved_systems.json", "scan_lists.json", "decryption_profiles.json",
+                                   "imported_files.json", "signal-search-ranges.json"}) {
+        begin_terminal();
+        put_text(window_folder() + SEPARATOR + name, "[]");
+        check_terminal_old(DSD_APP_LISTS_WINDOW_STORES, window_folder() + '/' + name);
+        if (std::string(name) == "scan_lists.json") {
+            /* A restore under way puts stores there. */
+            CHECK(dsd_mkdir((window_folder() + SEPARATOR "restore-pending").c_str(), 0700) == 0);
+            check_terminal_old(DSD_APP_LISTS_WINDOW_STORES, window_folder() + '/' + name);
+            remove_file(window_folder() + SEPARATOR + name);
+            check_terminal_old(DSD_APP_LISTS_RESTORE_WAITS, window_folder() + "/restore-pending");
+        }
+    }
+    begin_terminal();
+    library_folder_fail_look("imported_files.json", 0);
+    check_terminal_old(DSD_APP_LISTS_UNREADABLE, window_folder() + "/imported_files.json");
+    library_folder_fail_look("", 0);
+    CHECK(dsd_library::terminal_may_make("").reason == DSD_APP_LISTS_WINDOW_STORES);
+    CHECK(!is_there(at("library.lock"))); /* so far nothing was tried */
+    check_window_folder_told();
+
+    /* A store that comes while the library is made. */
+    {
+        const Steps steps([](FileStep step, int /*number*/) {
+            if (step == FileStep::Locked) {
+                put_text(window_folder() + SEPARATOR "scan_lists.json", "[]");
+            }
+            return StepFate::Go;
+        });
+        check_terminal_old(DSD_APP_LISTS_WINDOW_STORES, window_folder() + "/scan_lists.json");
+    }
+
+    /* Another program that shares changes an import. */
+    begin_terminal();
+    dsd_file_lock* lock = nullptr;
+    CHECK(dsd_file_lock_take(at("library.lock").c_str(), 0, 0, &lock) == DSD_FILE_LOCK_OK);
+    library_folder_limit_waits(200);
+    check_terminal_old(DSD_APP_LISTS_OTHERS_RUN, "");
+    library_folder_limit_waits(0);
+    dsd_file_lock_release(lock);
+
+    /* The imports cannot be listed: a file is in their place. */
+    remove_tree(at("imports"));
+    put_text(at("imports"), "mine");
+    dsd_library::TerminalBrought brought;
+    check_old(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_UNREADABLE,
+              library_folder_config() + std::string("/imports"), true);
+    CHECK(text_at(at("imports")) == "mine" && dsd_managed_is_shared() == 0);
+    remove_file(at("imports"));
+
+    /* What cannot be read now, though it is there. */
+    dsd_library::start_forget_for_test(); /* what this program holds, those would wait for */
+    for (const char* const what : {"config", "record"}) {
+        const int answer = run_part("unread", what);
+        CHECK(answer == 0 || answer == 77); /* or it said why not */
+    }
+
+    /* The window writes its settings always, so they do not count. */
+    begin_terminal();
+    put_text(window_folder() + SEPARATOR "settings.ini", "x");
+    check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_MADE, terminal_names());
+    return 0;
+}
+
+int
+start_terminal_disk_full() {
+    find_config_there();
+    CHECK(count_refused("t") >= 9); /* a store and the mark, four steps each, and the folder's rename */
+    return 0;
+}
+
+/* Memory runs out anywhere: no library and nothing left of it, or a whole one. */
+int
+start_terminal_memory() {
+    if (!can_be_short_of_memory()) {
+        return library_folder_not_checked("too little memory: operator new cannot be replaced here");
+    }
+    find_config_there();
+    begin_terminal();
+    put_sessions();
+    const std::string config = library_folder_config();
+    const std::string window = window_folder();
+    const Names before = users_files();
+    dsd_library::TerminalBrought brought;
+    bool failed = true;
+    bool made = false;
+    long nth = 0;
+    int without = 0;
+    while (failed) {
+        made = false;
+        failed = short_of_memory(nth, [&]() {
+            try {
+                made = dsd_library::make_of_terminal(config, window, &brought).reason == DSD_APP_LISTS_NO_REASON;
+            } catch (const std::exception&) {
+                made = false; /* start() has an answer for it */
+            }
+        });
+        CHECK(!is_there(at(kNew)) && is_there(at("library")) == made && brought.systems == (made ? 2U : 0U));
+        if (made) {
+            const std::string systems = text_at(store_file(Store::Systems));
+            check_terminal_library(at("library"));
+            CHECK(systems.find("\"uid\"") != systems.rfind("\"uid\"")); /* nobody has to give them later */
+            remove_tree(at("library"));
+            brought = dsd_library::TerminalBrought();
+        }
+        without += made ? 0 : 1;
+        nth += nth < 200 ? 1 : 7; /* there are thousands */
+    }
+    CHECK(made); /* with all the memory there is, after all that failed */
+    CHECK(without > 100 && users_files() == before && dsd_managed_is_shared() == 0);
+    return 0;
+}
+
+/* What is wrong in itself does not hold it up: the imports stay files. */
+int
+start_terminal_wrong() {
+    find_config_there();
+    for (const char* const text : {"version = 2\n", "include = \"none.ini\"\n", "[input]\nif_hz = 12000\n"}) {
+        begin_terminal();
+        put_text(at("dsd-neo" SEPARATOR "config.ini"), text);
+        dsd_library::TerminalBrought brought;
+        check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_MADE, {});
+        CHECK(brought.systems == 0
+              && brought.staying[static_cast<std::size_t>(dsd_library::StaysFile::ConfigNotRead)] == 2);
+        dsd_library::start_forget_for_test();
+    }
+    return 0;
+}
+
+/* A terminal that ends anywhere in its start, and is started again. */
+int
+start_terminal_killed() {
+    find_config_there();
+    int number = 0;
+    int ended = kStopped;
+    do {
+        begin_terminal();
+        const Names before = users_files();
+        remove_file(in_temporary("a-runs"));
+        CHECK(dsd_test_mark_set(library_folder_marks(), "a-ends") == 0);
+        ended = run_part("start", "a,t,x" + std::to_string(number++));
+        CHECK(ended == 0 || ended == kStopped);
+        const bool there = is_there(at("library"));
+        if (there) {
+            check_terminal_library(at("library"));
+        }
+        await_locks();
+        const std::string mark = text_at(at("library" SEPARATOR "mark"));
+        const Program next("b,t");
+        CHECK(next.lists() == DSD_APP_LISTS_LIBRARY);
+        check_terminal_library(at("library"));
+        CHECK(!there || text_at(at("library" SEPARATOR "mark")) == mark); /* and is not made again */
+        CHECK(!is_there(at(kNew)) && files_named(".tmp.") == 0 && users_files() == before);
+        next.end();
+    } while (ended != 0);
+    std::printf("%d steps\n", number);
+    CHECK(number > 24);
+    return 0;
+}
+
+/* Two terminals at the same moment, or a terminal and a window that has nothing yet, does not make a library and saves
+   its first system: one library that both work on, or old lists for both. */
+int
+start_terminal_both_at_once() {
+    constexpr int kRounds = 25;
+    int made = 0;
+    int old = 0;
+    find_config_there();
+    for (int round = 0; round < kRounds; ++round) {
+        const bool window = round % 2 == 1;
+        begin_terminal();
+        const Names before = users_files();
+        remove_file(in_temporary("gun"));
+        const Program a("a,t,g");
+        const Program b(window ? "b,o,s,g" : "b,t,g");
+        a.await("-ready");
+        b.await("-ready");
+        CHECK(dsd_test_mark_set(library_folder_marks(), "gun") == 0);
+        const dsd_app_lists lists = a.lists();
+        CHECK(lists == b.lists() && lists != DSD_APP_LISTS_NONE);
+        CHECK(is_there(at("library")) == (lists == DSD_APP_LISTS_LIBRARY));
+        const bool saved = is_there(window_folder() + SEPARATOR "saved_systems.json");
+        CHECK(saved == (window && lists == DSD_APP_LISTS_OLD));
+        if (lists == DSD_APP_LISTS_LIBRARY) {
+            check_terminal_library(at("library"), window);
+            made++;
+        }
+        a.end();
+        b.end();
+        if (saved) { /* from now on only the window can make it */
+            const Program next("c,t");
+            CHECK(next.lists() == DSD_APP_LISTS_OLD && !is_there(at("library")));
+            next.end();
+            old++;
+        }
+        CHECK(users_files() == before && !is_there(at(kNew)));
+    }
+    std::printf("%d times a library, %d times the window's old lists\n", made, old);
+    CHECK(made > 0);
     return 0;
 }
 
@@ -1334,6 +1901,12 @@ start_part_of(const std::string& name, const std::string& word) {
     if (name == "hold-takeover") {
         return hold_takeover();
     }
+    if (name == "unread") {
+        return unread_part(word);
+    }
+    if (name == "disk-full") {
+        return disk_full_part(word);
+    }
     return name == "start" ? start_and_run(word) : -1;
 }
 
@@ -1344,6 +1917,9 @@ start_clean_up() {
         for (const char* const mark : {"-waits", "-goes-on", "-ready", "-runs", "-ends", "-lists"}) {
             remove_file(in_temporary(std::string(name) + mark));
         }
+    }
+    for (const std::string& folder : {window_folder(), at("imports"), at("dsd-neo")}) {
+        (void)dsd_remove_tree(folder.c_str());
     }
     for (const char* const name : {"old.json", "maker", "gun", "take", "taken", "drop"}) {
         remove_file(in_temporary(name));

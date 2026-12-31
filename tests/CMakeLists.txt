@@ -5308,7 +5308,9 @@ add_test(
 
 # The shared library between two real programs. Compiles the library's own files and import_change.c with their test
 # hooks, which stop, fail or delay each step of a save and of a removal, and managed_share.c, with the lock, a folder's
-# rights, reads and the clock taken through the test.
+# rights, reads and the clock taken through the test. What these sync is not synced: that is most of the time of the
+# cases that do all at every step, and no case ends in a power cut. The folder of a store that is replaced still is, by
+# the platform's own code.
 # One case per process: a program shares the managed files until it ends.
 add_executable(
     dsd-neo_test_app_control_library
@@ -5319,6 +5321,7 @@ add_executable(
     ui/test_app_control_library_start.cpp
     ui/library_folder.c
     test_support/second_process.c
+    test_support/withheld_file.c
     ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
@@ -5330,6 +5333,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_removal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_terminal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
     ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
 )
@@ -5344,6 +5348,9 @@ target_compile_definitions(
         dsd_read=test_read
         dsd_realtime_mono_ns=test_mono_ns
         dsd_sleep_ns=test_sleep_ns
+        dsd_fsync=test_fsync
+        dsd_fsync_parent_dir=test_fsync_parent_dir
+        dsd_sync_tree=test_sync_tree
 )
 # Only this asks through the test where a path leads.
 set_source_files_properties(
@@ -5355,6 +5362,7 @@ set_source_files_properties(
 # These look for the library and its folders through the test, and move them.
 set_source_files_properties(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_terminal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
     PROPERTIES
         COMPILE_DEFINITIONS
@@ -5473,6 +5481,15 @@ foreach(
         start_stopped
         start_stopped_replacing
         start_killed
+        start_terminal_made
+        start_terminal_changed
+        start_terminal_nothing
+        start_terminal_wrong
+        start_terminal_reasons
+        start_terminal_disk_full
+        start_terminal_memory
+        start_terminal_killed
+        start_terminal_both_at_once
 )
     string(TOUPPER "${_case}" _case_upper)
     add_test(
@@ -5484,7 +5501,7 @@ foreach(
         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
     )
 endforeach()
-# 400 programs, each with its files synced.
+# 400 programs.
 set_tests_properties(
     APP_CONTROL_LIBRARY_START_BOTH_AT_ONCE
     PROPERTIES TIMEOUT 900
@@ -8146,11 +8163,14 @@ if(DSD_ENABLE_QT_UI)
     )
     target_include_directories(
         dsd-neo_test_ui_qt_backup_archive
-        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_backup_archive
-        PRIVATE dsd-neo_ui_qt dsd-neo_crypto
+        PRIVATE dsd-neo_ui_qt dsd-neo_library dsd-neo_crypto
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_backup_archive
@@ -15781,6 +15801,7 @@ add_executable(
     dsd-neo_test_app_control_terminal_systems
     ui/test_app_control_terminal_systems.cpp
     ui/library_folder.c
+    test_support/withheld_file.c
 )
 # The names that library_folder.c gives to what other tests take through it.
 target_compile_definitions(
@@ -15793,6 +15814,9 @@ target_compile_definitions(
         dsd_read=test_read
         dsd_realtime_mono_ns=test_mono_ns
         dsd_sleep_ns=test_sleep_ns
+        dsd_fsync=test_fsync
+        dsd_fsync_parent_dir=test_fsync_parent_dir
+        dsd_sync_tree=test_sync_tree
 )
 target_include_directories(
     dsd-neo_test_app_control_terminal_systems
@@ -24084,7 +24108,11 @@ target_link_libraries(
 )
 add_test(NAME CONFIG_VALIDATION COMMAND dsd-neo_test_config_validation)
 
-add_executable(dsd-neo_test_config_profile runtime/test_config_profile.cpp)
+add_executable(
+    dsd-neo_test_config_profile
+    runtime/test_config_profile.cpp
+    test_support/withheld_file.c
+)
 target_include_directories(
     dsd-neo_test_config_profile
     PRIVATE ${PROJECT_SOURCE_DIR}/include
