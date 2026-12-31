@@ -317,7 +317,11 @@ class Reader {
         if (!text.empty() && !parse_list(text.data(), text.size(), &rows)) {
             return refuse("its list of imported files is damaged");
         }
-        return std::all_of(rows.begin(), rows.end(), [this](const Json& row) { return add_row(members_of(row)); });
+        std::size_t added = 0;
+        while (added < rows.size() && add_row(members_of(rows[added]))) {
+            ++added;
+        }
+        return added == rows.size();
     }
 
     bool
