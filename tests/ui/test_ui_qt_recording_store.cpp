@@ -2475,9 +2475,9 @@ test_path_reused_by_a_later_publish(void) {
            QFileInfo::exists(path) && s.store.recordingCount() == 1);
 }
 
-/* A folder copied by hand has the other's journal, but not its files: a line that names a missing file takes no
- * recording from the list whose own file is there, whichever folder is read first. One whose file is gone still leaves
- * it, also when a later line of its journal gave it another name. */
+/* A folder copied by hand has the other's journal, but not its files: a line that names a missing file takes no recording
+ * of another folder from the list, whichever folder is read first. One whose file is gone leaves it with a line of its own
+ * folder, also when that gave it another name. */
 void
 test_copied_journal_keeps_the_recordings(void) {
     const Roots roots;
@@ -2509,7 +2509,7 @@ test_copied_journal_keeps_the_recordings(void) {
            s.store.recordingCount() == 8 && s.store.usedBytes() == 8000);
 
     expect("copied journal: a file goes", QFile::remove(folders.at(1) + QLatin1Char('/') + name.arg(1)));
-    append(journal_of(folders.at(0)), publish_line(id.arg(1), name.arg(1), 1754700001, 2));
+    append(journal_of(folders.at(1)), publish_line(id.arg(1), name.arg(1), 1754700001, 2));
     s.pass();
     expect("copied journal: a recording whose file is gone leaves the list",
            s.store.recordingCount() == 7 && !s.store.hasRecordingForFragments({fragment(2)}));
@@ -2534,8 +2534,10 @@ test_stop_during_a_read_again_keeps_the_journal(void) {
     QString folder;
     {
         auto s = std::make_unique<Store>(roots.list());
+        RecordingStore* const store = &s->store; // the hook outlives the hand-over of `s`
         folder = s->store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
         s->store.endSession();
+        s->pass(); // or the end of the session would have the journal below rewritten
         for (int i = 0; i < kLines; i++) {
             const QString file = QStringLiteral("%1.wav").arg(i);
             make_file(folder + QLatin1Char('/') + file, 10);
@@ -2552,7 +2554,7 @@ test_stop_during_a_read_again_keeps_the_journal(void) {
                 sliced = true;
             }
             reading.notify_all();
-            s->store.waitForPassCountForTest(std::numeric_limits<quint64>::max()); // until the store is told to stop
+            store->waitForPassCountForTest(std::numeric_limits<quint64>::max()); // until the store is told to stop
         });
         expect("stop: the journal is replaced", write_private(journal_of(folder), lines, "wb"));
         s->store.setLimitMb(0); // asks for a pass

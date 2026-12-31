@@ -25082,8 +25082,9 @@ Qt Quick frontend (`src/ui/qt`):
     most `UINT64_MAX`, else the recording is kept with none). A journal shorter than the cursor was replaced and is read
     again; a folder whose folder.json is gone leaves the index. The index keeps {id -> path, start, duration, fragment,
     detection, folder, flags, size}: a `publish` of a file that is not a regular file on disk is not indexed (deleted;
-    a recording of another folder stays while its own file is there: a folder copied by hand has the other's journal
-    without its files, `test_copied_journal_keeps_the_recordings`),
+    a recording that the index has in another folder stays: a folder copied by hand has the other's journal without its
+    files, `test_copied_journal_keeps_the_recordings`. Of a file that both have only the folder read last is known, so
+    one that is gone from there is found in the other by the next full read),
     a `link` gives a pending recording its fragment (`call_history_fragment_key()` of the record's instance, slot and
     row), an `unlink` leaves it unattributed. One path has one owner, the newest publish in journal order: a journal not
     yet compacted can still name a recording deleted since whose final name a later one reused (an I/Q replay's 16-bit
@@ -25239,11 +25240,11 @@ Qt Quick frontend (`src/ui/qt`):
     `test_unread_folder_offers_no_paths`); while a read continues after a session start between its slices marked the
     folder unread, a share can still take a path from the committed view, and a History call's part buttons play by path
     (limits below). A journal is compacted only in a folder read and on storage not seen away since, checked again right
-    before the rewrite is committed (`compactableLocked()`, `test_compaction_waits_for_a_rescan`), and not once the
-    store stops, which can end a read between two slices (`test_stop_during_a_read_again_keeps_the_journal`). A journal
-    tail is applied only while its folder is still read with the session-start count its cursor was taken with, so an
-    owner lookup that failed meanwhile ends it (`test_owner_lookup_failure_ends_a_tail_in_flight`). A recheck that finds
-    a link, a folder or a FIFO at a recording's name settles a delete waiting for it as skipped, told
+    before the rewrite is committed (`compactableLocked()`, `test_compaction_waits_for_a_rescan`), and none begins once
+    the store stops, which can end a read between two slices (`test_stop_during_a_read_again_keeps_the_journal`). A
+    journal tail is applied only while its folder is still read with the session-start count its cursor was taken with,
+    so an owner lookup that failed meanwhile ends it (`test_owner_lookup_failure_ends_a_tail_in_flight`). A recheck that
+    finds a link, a folder or a FIFO at a recording's name settles a delete waiting for it as skipped, told
     (`test_recheck_finding_a_link_tells_its_delete`). A folder read opens and reads the journal before it lists or looks
     at any file, and a folder whose folder.json or journal could not be read is tried again no more often than every 30
     s (`Folder::retryAtMs`, `deferFolderReadLocked()`; `test_unreadable_journal_retry_backs_off`). A folder's read,
