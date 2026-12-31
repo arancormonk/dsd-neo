@@ -1028,6 +1028,84 @@ case_unshared(void) {
     return 0;
 }
 
+/* Who does not share yet reads what it will read once it does, with the same paths, and touches no lock. */
+static int
+case_before_sharing(void) {
+    char spelled[DSD_TEST_PATH_MAX];
+    dsd_app_import_list early;
+    make_folder(here("imports/bundles"));
+    make_folder(here("imports/bundles/b1"));
+    put_import("imports/a.csv", "1\n", RECORD_SYSTEM);
+    put_import("imports/bad.csv", "1\n", "kind = hologram\n");
+    put_import("imports/gone.csv", NULL, RECORD_SYSTEM);
+    put_import("imports/bundles/b1/c.csv", "1\n", RECORD_OWN "bundle = b1\n");
+    DSD_SNPRINTF(spelled, sizeof spelled, "%s/.", g_dir);
+    g_broken_locks = 2;
+    assert(dsd_app_import_list_read_in(spelled, &early) == DSD_APP_IMPORTS_READ);
+    g_broken_locks = 0;
+    assert(!dsd_managed_is_shared() && !is_there(here("library.lock")));
+    share();
+    dsd_app_import_list list = listed();
+    assert(early.count == 3U && early.gone == 1U && list.count == 3U && list.gone == 1U);
+    for (size_t i = 0; i < 4U; i++) {
+        const dsd_app_import_entry* one = &early.entries[i];
+        const dsd_app_import_entry* other = &list.entries[i];
+        assert(strcmp(one->path, other->path) == 0 && one->state == other->state);
+        assert(strcmp(one->record.bundle, other->record.bundle) == 0 && one->record.rr.sid == other->record.rr.sid);
+        assert(one->seen.bundle.kind == other->seen.bundle.kind);
+        assert(dsd_file_mark_same(&one->seen.record, &other->seen.record));
+    }
+    dsd_app_import_list_free(&early);
+    dsd_app_import_list_free(&list);
+    DSD_SNPRINTF(g_unlisted, sizeof g_unlisted, "bundles");
+    g_list_error = EIO;
+    assert(dsd_app_import_list_read_in(g_dir, &early) == DSD_APP_IMPORTS_FAILED && early.entries == NULL);
+    g_unlisted[0] = '\0';
+    assert(dsd_app_import_list_read_in(beside("nowhere"), &early) == DSD_APP_IMPORTS_FAILED && early.count == 0U);
+    return 0;
+}
+
+/* What cannot be read now for a reason outside of it fails that list as a whole; what is wrong in itself is shown as it
+   is. The list of those who share says UNREADABLE of both. */
+static int
+case_before_sharing_unread(void) {
+    dsd_app_import_list list;
+    make_folder(here("imports/bundles"));
+    make_folder(here("imports/bundles/b1"));
+    make_folder(here("imports/folder.csv"));
+    put_import("imports/a.csv", "1\n", RECORD_SYSTEM);
+    put_import("imports/bad.csv", "1\n", "kind = hologram\n");
+    put_import("imports/folder.csv", NULL, RECORD_SYSTEM);
+    put_import("imports/bundles/b1/c.csv", "1\n", RECORD_OWN "bundle = b1\n");
+    put_file(here("imports/d.csv"), "1\n");
+    make_folder(record_at("imports/d.csv"));
+    const int links = dsd_test_make_link(here("imports/a.csv"), here("imports/link.csv"), 0);
+    put_import("imports/link.csv", NULL, links ? RECORD_SYSTEM : NULL);
+    const size_t wrong = links ? 4U : 3U;
+    assert(dsd_app_import_list_read_in(g_dir, &list) == DSD_APP_IMPORTS_READ && list.count == wrong + 2U);
+    size_t unreadable = 0;
+    for (size_t i = 0; i < list.count; i++) {
+        unreadable += list.entries[i].state == DSD_APP_IMPORT_UNREADABLE ? 1U : 0U;
+    }
+    dsd_app_import_list_free(&list);
+    assert(unreadable == wrong);
+    static const char* const k_names[] = {"a.csv", "c.csv"};
+    for (size_t i = 0; i < 2U; i++) {
+        DSD_SNPRINTF(g_untold, sizeof g_untold, "%s", k_names[i]);
+        assert(dsd_app_import_list_read_in(g_dir, &list) == DSD_APP_IMPORTS_FAILED && list.entries == NULL);
+        g_untold[0] = '\0';
+        DSD_SNPRINTF(g_unread, sizeof g_unread, "%s.rr", k_names[i]);
+        assert(dsd_app_import_list_read_in(g_dir, &list) == DSD_APP_IMPORTS_FAILED && list.count == 0U);
+        g_unread[0] = '\0';
+    }
+    share();
+    DSD_SNPRINTF(g_unread, sizeof g_unread, "a.csv.rr");
+    assert(list_counts(wrong + 2U, 0U) && state_of("imports/a.csv") == DSD_APP_IMPORT_UNREADABLE);
+    g_unread[0] = '\0';
+    assert(!links || dsd_remove_file(here("imports/link.csv")) == 0);
+    return 0;
+}
+
 /* A config folder that is not there has no name here: "imports" is not looked for anywhere else. */
 static int
 case_unknown_folder(void) {
@@ -1291,6 +1369,8 @@ static const named_case k_cases[] = {
     {"locked", case_locked},
     {"decoding", case_decoding},
     {"unshared", case_unshared},
+    {"before_sharing", case_before_sharing},
+    {"before_sharing_unread", case_before_sharing_unread},
     {"unknown_folder", case_unknown_folder},
     {"no_locks", case_no_locks},
     {"replaced_beside", case_replaced_beside},

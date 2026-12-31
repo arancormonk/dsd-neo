@@ -83,6 +83,19 @@ typedef enum {
  */
 dsd_app_imports_answer dsd_app_import_list_read(dsd_app_import_list* out);
 
+/**
+ * @brief dsd_app_import_list_read() of the config folder @p config_dir for a program that does not share yet, and makes
+ * the first library of what is there.
+ *
+ * It takes no lock: the caller keeps others from changing the imports. The paths are those that this program is given
+ * once it shares that folder. Never DSD_APP_IMPORTS_BUSY.
+ *
+ * A library is made once, so this fails as a whole when a record or a file cannot be read now for a reason that lies
+ * outside of it: no right, a disk error, too little memory, somebody who holds it. UNREADABLE are only those that are
+ * wrong in themselves. A record is read; its file is looked at and not opened, so one that nobody may read is VALID.
+ */
+dsd_app_imports_answer dsd_app_import_list_read_in(const char* config_dir, dsd_app_import_list* out);
+
 /** @brief Free what @p list holds, and empty it. */
 void dsd_app_import_list_free(dsd_app_import_list* list);
 

@@ -267,6 +267,21 @@ note_root_open_failed(const char* path, int err) {
     return DSD_USER_CONFIG_OPEN_FAILED;
 }
 
+/* The include @p path did not open (@p err saved at the failed open). 1 when it may another time
+   (dsdneoUserConfig::includes_unopened), which is said with its name; 0 for one that is skipped as before. */
+static int
+include_may_open_later(const char* path, int err) {
+    if (!dsd_path_may_open_later(path)) {
+        return 0;
+    }
+    if (t_section_warnings) {
+        const char* reason = open_error_reason(err);
+        LOG_WARN("Config: the include %s cannot be opened now (%s) and is skipped\n", path,
+                 reason != NULL ? reason : strerror(err));
+    }
+    return 1;
+}
+
 /* The root config @p path has a `version` other than 1 (a number or not, never quoted): said once, as
    note_root_open_failed() says. */
 static int
@@ -1833,7 +1848,9 @@ user_config_load_no_reset(const char* path, dsdneoUserConfig* cfg, int root) {
     errno = 0;
     FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
-        return root ? note_root_open_failed(path, errno) : -1; /* a root gone since its first open too */
+        const int err = errno;
+        cfg->includes_unopened += root ? 0 : include_may_open_later(path, err);
+        return root ? note_root_open_failed(path, err) : -1; /* a root gone since its first open too */
     }
 
     int rc = user_config_load_no_reset_stream(fp, cfg);
@@ -2200,6 +2217,7 @@ apply_one_include(const char* inc_path, dsdneoUserConfig* cfg, int depth, const 
         *cfg = candidate;
     } else {
         cfg->includes_left_out = candidate.includes_left_out + 1; /* with those it left out before it failed */
+        cfg->includes_unopened = candidate.includes_unopened;
     }
     return 0;
 }
@@ -2242,6 +2260,7 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         const char* including_path = include_stack_size > 0 ? include_stack[include_stack_size - 1] : NULL;
         if (user_config_resolve_include_path(including_path, inc_path, resolved_inc_path, sizeof resolved_inc_path)
             != 0) {
+            cfg->includes_unopened += errno == ENOMEM;
             include_unresolved_skipped(include_stack, include_stack_size, line_num);
             cfg->includes_left_out++;
             continue;
@@ -2276,6 +2295,7 @@ process_includes(const char* path, dsdneoUserConfig* cfg, int depth, const char*
            (DSD_USER_CONFIG_OPEN_FAILED, issue #1043). An include's is skipped by its caller. */
         const int err = errno;
         if (depth != 0) {
+            cfg->includes_unopened += include_may_open_later(path, err);
             return -1;
         }
         return (err == ENOENT || err == ENOTDIR) ? DSD_USER_CONFIG_NOT_FOUND : note_root_open_failed(path, err);

@@ -100,6 +100,12 @@ FILE* dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out
  */
 FILE* dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
 
+/** @brief Whether the file @p path, which could not be opened or looked at just now, may be another time: it is a regular
+ * file (no right, a disk error, too little memory, held by somebody), or nobody can tell what it is. Not so for a link,
+ * a folder or a device, which none of these functions opens, nor for a name that is too long or none on this file system,
+ * nor for nothing at all. */
+int dsd_path_may_open_later(const char* path);
+
 #ifdef DSD_NEO_TEST_HOOKS
 /* How many opens dsd_path_fopen_resolved_read_file() (and so dsd_path_fopen_user_read_file() and
    dsd_path_resolve_user_read_file()) has tried. */

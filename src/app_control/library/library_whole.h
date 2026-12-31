@@ -13,6 +13,9 @@
 
 #include <cstdint>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/platform/file_lock.h>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,6 +60,19 @@ Obstacle build_new(const std::string& config_dir, const std::vector<Change::Writ
 
 /** @brief Renames `library.sessions/new` to `library`, if nothing is there. When it cannot, that stays. */
 Obstacle put_new(const std::string& config_dir);
+
+/** @brief build_new() and then put_new(), if @p last_look, asked right before that, names no obstacle; null for no
+ * look. Unless it comes to a library `library.sessions/new` is removed, also when something is thrown. What cannot be
+ * removed then, as a file that somebody holds open on Windows, goes when a library is made the next time. */
+Obstacle make_whole(const std::string& config_dir, const std::vector<Change::Write>& stores,
+                    const std::function<Obstacle()>& last_look);
+
+/** `library.lock`, the lock between the programs, or none. */
+using ProgramsLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)>;
+ProgramsLock no_programs_lock();
+
+/** @brief Takes that lock alone, for a program that does not share yet. */
+Trouble lock_programs(const std::string& config_dir, std::uint64_t until_ns, ProgramsLock* lock);
 
 /** @brief Renames `library.sessions/before`, if it is a library, to `library`, unless there is one. The lock between
  * the programs is held for it and waited for until @p until_ns: a save of the old library may have it. */

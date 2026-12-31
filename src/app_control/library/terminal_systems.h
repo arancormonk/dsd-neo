@@ -54,6 +54,9 @@ struct TerminalSystems {
     /** Fields of the settings that config.ini states: automatic ppm, and the RadioReference name and key. None when it
         could not be read whole. */
     Fields settings;
+    /** config.ini, or a file it includes, cannot be read now for a reason that lies outside of it: no right, a disk error,
+        too little memory. Another time it may, and what is here may be more then. */
+    bool config_unread = false;
 
     std::size_t
     staying_for(StaysFile why) const {

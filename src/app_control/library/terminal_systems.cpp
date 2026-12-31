@@ -20,6 +20,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <limits>
@@ -221,18 +222,20 @@ settings_of(const dsdneoUserConfig& config) {
     return out;
 }
 
-/* What config.ini says: the receiver, and in @p settings the rest. No file says that nothing is stated. */
+/* What config.ini says: the receiver, and in @p all the rest. No file says that nothing is stated. */
 Receiver
-read_config(Fields* settings) {
+read_config(TerminalSystems* all) {
     const ConfigPtr config(new dsdneoUserConfig());
     dsd_user_config_init(config.get());
     const char* const path = dsd_user_config_default_path();
     const int rc = path != nullptr ? dsd_user_config_load(path, config.get()) : DSD_USER_CONFIG_NOT_FOUND;
+    all->config_unread = rc == DSD_USER_CONFIG_READ_ERROR || config->includes_unopened != 0
+                         || (rc == DSD_USER_CONFIG_OPEN_FAILED && dsd_path_may_open_later(path) != 0);
     if ((rc != 0 && rc != DSD_USER_CONFIG_NOT_FOUND) || config->includes_left_out != 0
         || dsd_user_config_if_keys_refused_key(config.get()) != nullptr) { /* no start takes such a config */
         return no_receiver(StaysFile::ConfigNotRead);
     }
-    *settings = settings_of(*config);
+    all->settings = settings_of(*config);
     return receiver_of(*config);
 }
 
@@ -356,7 +359,7 @@ make_system(const Import& import, const Receiver& receiver, Row* row, StaysFile*
 TerminalSystems
 terminal_systems(const dsd_app_import_list& imports) {
     TerminalSystems out;
-    const Receiver receiver = read_config(&out.settings);
+    const Receiver receiver = read_config(&out);
     std::vector<std::size_t> other(imports.count);
     dsd_app_import_pairs(imports.entries, imports.count, other.data());
     for (std::size_t i = 0; i < imports.count; ++i) {

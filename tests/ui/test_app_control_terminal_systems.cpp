@@ -64,6 +64,7 @@
 #include "terminal_systems.h"
 #include "test_env.h"
 #include "text_rules.h"
+#include "withheld_file.h"
 
 /* Where this program can replace operator new. Not with MSVC, and not under the thread sanitizer, which with Clang
    links operators of its own into the program. */
@@ -691,6 +692,7 @@ const StaysFile kNoReason = StaysFile::OtherKind;
 void
 check_config(const ConfigCase& c) {
     const TerminalSystems all = converted();
+    CHECK(!all.config_unread); /* what is wrong here is so in itself */
     if (c.fields.empty()) {
         if (!all.systems.empty() || all.staying_for(c.why) != 1 || all_staying(all) != 1) {
             DSD_FPRINTF(stderr, "%s: %zu systems\n", c.what, all.systems.size());
@@ -789,6 +791,18 @@ check_receivers() {
     CHECK(dsd_mkdir(dsd_user_config_default_path(), 0700) == 0);
     check_config({"a folder in its place", "", "", StaysFile::ConfigNotRead});
     CHECK(dsd_rmdir(dsd_user_config_default_path()) == 0);
+
+    /* What may be read another time: the file, and one that it includes. */
+    set_config("include = \"base.ini\"\n");
+    for (const std::string& path : {std::string(dsd_user_config_default_path()), in_dir("dsd-neo" SEP "base.ini")}) {
+        if (dsd_test_withhold(path.c_str()) != 0) {
+            const TerminalSystems all = converted();
+            dsd_test_give_back();
+            CHECK(all.config_unread && all.systems.empty() && all.settings.empty());
+            CHECK(all.staying_for(StaysFile::ConfigNotRead) == 1);
+        }
+    }
+    remove_config();
 
     /* Not the one that a start can be given. */
     const std::string other = in_dir("dsd-neo" SEP "base.ini");

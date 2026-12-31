@@ -530,9 +530,7 @@ attached_list() {
 
 static std::vector<Row>
 two(const Row& first, const Row& second) {
-    std::vector<Row> out(1, first);
-    out.push_back(second);
-    return out;
+    return {first, second};
 }
 
 int

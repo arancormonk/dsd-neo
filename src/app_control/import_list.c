@@ -18,6 +18,7 @@
 #include <dsd-neo/runtime/import_name.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <errno.h>
 #include <stdio.h>
@@ -54,11 +55,10 @@ leaf_of(const char* path) {
     return leaf;
 }
 
-/* The folder of the bundle @p id. */
+/* The folder of the bundle @p id in the config folder @p config. */
 static int
-bundle_path(const char* id, char* out, size_t size) {
-    const int n =
-        DSD_SNPRINTF(out, size, "%s" LIST_SEP "imports" LIST_SEP "bundles" LIST_SEP "%s", dsd_managed_config_dir(), id);
+bundle_path(const char* config, const char* id, char* out, size_t size) {
+    const int n = DSD_SNPRINTF(out, size, "%s" LIST_SEP "imports" LIST_SEP "bundles" LIST_SEP "%s", config, id);
     return n > 0 && (size_t)n < size ? 0 : -1;
 }
 
@@ -115,32 +115,42 @@ record_read(const char* path, dsd_app_import_entry* out) {
     return look;
 }
 
-/* dsd_app_import_read() of a file that lies in the bundle @p around, "" for none. */
+/* The folder of the bundle @p id, "" for none, as @p out: nothing unless it is a real one. */
 static void
-entry_read(const char* path, const char* around, dsd_app_import_entry* out) {
+bundle_look(const char* config, const char* id, dsd_file_object_t* out) {
+    char path[LIST_ROOM];
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    if (id[0] != '\0' && bundle_path(config, id, path, sizeof path) == 0 && dsd_path_type_nofollow(path, &type) == 1
+        && type == DSD_PATH_TYPE_DIR) {
+        (void)dsd_path_object(path, out);
+    }
+}
+
+/* dsd_app_import_read() of a file of the config folder @p config that lies in the bundle @p around, "" for none.
+   Whether it is UNREADABLE for a reason that lies outside of the import, so that another look may read it. */
+static int
+entry_read(const char* config, const char* path, const char* around, dsd_app_import_entry* out) {
     char beside[LIST_ROOM];
     DSD_MEMSET(out, 0, sizeof *out);
     out->state = DSD_APP_IMPORT_UNREADABLE;
     const int n = DSD_SNPRINTF(out->path, sizeof out->path, "%s", path);
     if (n <= 0 || (size_t)n >= sizeof out->path) {
         out->path[0] = '\0'; /* cut it would be another file's */
-        return;
+        return 0;
     }
     DSD_SNPRINTF(beside, sizeof beside, "%s.rr", path);
     const record_look record = record_read(beside, out);
     const int has_file = dsd_path_file_mark(path, &out->seen.file) == 0;
     const int gone = !has_file && is_absent(errno);
     const char* id = around[0] != '\0' ? around : out->record.bundle;
-    dsd_path_type type = DSD_PATH_TYPE_OTHER;
-    if (id[0] != '\0' && bundle_path(id, beside, sizeof beside) == 0 && dsd_path_type_nofollow(beside, &type) == 1
-        && type == DSD_PATH_TYPE_DIR) {
-        (void)dsd_path_object(beside, &out->seen.bundle);
-    }
+    bundle_look(config, id, &out->seen.bundle);
     if (record == RECORD_NONE) {
         out->state = DSD_APP_IMPORT_NO_RECORD;
     } else if (record == RECORD_READ && strcmp(id, out->record.bundle) == 0 && (has_file || gone)) {
         out->state = has_file ? DSD_APP_IMPORT_VALID : DSD_APP_IMPORT_FILE_GONE;
     }
+    return (record == RECORD_UNTOLD && dsd_path_may_open_later(beside))
+           || (!has_file && !gone && dsd_path_may_open_later(path));
 }
 
 dsd_app_import_state
@@ -153,7 +163,7 @@ dsd_app_import_read(const char* path, dsd_app_import_entry* out) {
         out->state = DSD_APP_IMPORT_NO_RECORD;
         return out->state;
     }
-    entry_read(path, around, out);
+    (void)entry_read(dsd_managed_config_dir(), path, around, out);
     if (place < 0) {
         out->state = DSD_APP_IMPORT_UNREADABLE; /* it can be in a bundle */
     }
@@ -169,8 +179,10 @@ dsd_app_import_shown_name(const dsd_app_import_entry* entry) {
 
 /* The walk through one folder, @p dir, for the bundle @p around. */
 typedef struct {
+    const char* config; /* the config folder */
     const char* dir;
     const char* around;
+    int all_or_none; /* give up at an import that another look may read */
     dsd_app_import_list* list;
     size_t capacity;
     int error; /* why it was given up; 0: it was not */
@@ -216,7 +228,11 @@ list_record(const char* name, void* user) {
         walk->error = n > 0 && (size_t)n < sizeof path - 3U ? ENOMEM : ENAMETOOLONG;
         return 1;
     }
-    entry_read(path, walk->around, entry);
+    if (entry_read(walk->config, path, walk->around, entry) && walk->all_or_none) {
+        LOG_ERROR("Imports: %s or its record cannot be read now\n", path);
+        walk->error = EAGAIN;
+        return 1;
+    }
     walk->list->count +=
         entry->state != DSD_APP_IMPORT_NO_RECORD ? 1U : 0U; /* gone since, or spelled in another case */
     return 0;
@@ -249,7 +265,7 @@ list_bundle(const char* name, void* user) {
         return 0;
     }
     errno = ENAMETOOLONG;
-    const int there = bundle_path(name, dir, sizeof dir) == 0 ? dsd_path_type_nofollow(dir, &type) : -1;
+    const int there = bundle_path(walk->config, name, dir, sizeof dir) == 0 ? dsd_path_type_nofollow(dir, &type) : -1;
     if (there < 0) {
         walk->error = errno;
     }
@@ -308,25 +324,25 @@ list_sort(dsd_app_import_list* list) {
     }
 }
 
-/* Read everything, with the lock. 0, or -1 with walk->error and walk->dir. */
+/* Read everything. 0, or -1 with walk->error and walk->dir. */
 static int
 list_walk_all(list_walk* walk, char* dir, size_t size) {
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
-    DSD_SNPRINTF(dir, size, "%s" LIST_SEP "imports", dsd_managed_config_dir());
+    DSD_SNPRINTF(dir, size, "%s" LIST_SEP "imports", walk->config);
     walk->dir = dir;
-    if (dsd_managed_config_dir()[0] == '\0') { /* it is not known which one that is */
+    if (walk->config[0] == '\0') { /* it is not known which one that is */
         walk->error = ENOENT;
         return -1;
     }
     int there = dsd_path_exists_nofollow(dir);
-    if (there == 0 && dsd_path_exists_nofollow(dsd_managed_config_dir()) == 1) {
+    if (there == 0 && dsd_path_exists_nofollow(walk->config) == 1) {
         return 0; /* never made */
     }
     if (there == 1) {
         if (folder_walk(walk, list_record) != 0) {
             return -1;
         }
-        DSD_SNPRINTF(dir, size, "%s" LIST_SEP "imports" LIST_SEP "bundles", dsd_managed_config_dir());
+        DSD_SNPRINTF(dir, size, "%s" LIST_SEP "imports" LIST_SEP "bundles", walk->config);
         there = dsd_path_type_nofollow(dir, &type);
         if (there >= 0) {
             return there == 1 && type == DSD_PATH_TYPE_DIR ? folder_walk(walk, list_bundle) : 0;
@@ -336,25 +352,17 @@ list_walk_all(list_walk* walk, char* dir, size_t size) {
     return -1;
 }
 
-dsd_app_imports_answer
-dsd_app_import_list_read(dsd_app_import_list* out) {
-    DSD_MEMSET(out, 0, sizeof *out);
-    if (dsd_managed_is_decoding()) {
-        LOG_ERROR("Imports: not listed by the thread that decodes\n");
-        return DSD_APP_IMPORTS_FAILED;
-    }
-    dsd_file_lock* lock = NULL;
-    const dsd_managed_status status = dsd_managed_lock(1, dsd_realtime_mono_ns() + LIST_WAIT_NS, &lock);
-    if (status != DSD_MANAGED_OK) {
-        LOG_WARN("WARNING: Imports: the list is %s\n", dsd_managed_refusal());
-        return status == DSD_MANAGED_BUSY ? DSD_APP_IMPORTS_BUSY : DSD_APP_IMPORTS_FAILED;
-    }
+/* The list of the config folder @p config, "" for one that is not known, whose imports the caller keeps as they are.
+   Gives @p lock back once all is read. @p all_or_none: as in list_walk. */
+static dsd_app_imports_answer
+list_read(const char* config, dsd_file_lock* lock, int all_or_none, dsd_app_import_list* out) {
     char dir[LIST_ROOM * 2];
     char imports[LIST_ROOM];
     dsd_file_object_t before;
     dsd_file_object_t after;
-    list_walk walk = {.dir = "", .around = "", .list = out, .capacity = 0U, .error = 0};
-    DSD_SNPRINTF(imports, sizeof imports, "%s" LIST_SEP "imports", dsd_managed_config_dir());
+    list_walk walk = {
+        .config = config, .dir = "", .around = "", .all_or_none = all_or_none, .list = out, .capacity = 0U, .error = 0};
+    DSD_SNPRINTF(imports, sizeof imports, "%s" LIST_SEP "imports", config);
     const int known = dsd_path_object(imports, &before) == 0;
     int rc = list_walk_all(&walk, dir, sizeof dir);
     if (rc == 0 && known && (dsd_path_object(imports, &after) != 0 || dsd_file_object_same(&before, &after) != 1)) {
@@ -371,6 +379,33 @@ dsd_app_import_list_read(dsd_app_import_list* out) {
     }
     list_sort(out);
     return DSD_APP_IMPORTS_READ;
+}
+
+dsd_app_imports_answer
+dsd_app_import_list_read(dsd_app_import_list* out) {
+    DSD_MEMSET(out, 0, sizeof *out);
+    if (dsd_managed_is_decoding()) {
+        LOG_ERROR("Imports: not listed by the thread that decodes\n");
+        return DSD_APP_IMPORTS_FAILED;
+    }
+    dsd_file_lock* lock = NULL;
+    const dsd_managed_status status = dsd_managed_lock(1, dsd_realtime_mono_ns() + LIST_WAIT_NS, &lock);
+    if (status != DSD_MANAGED_OK) {
+        LOG_WARN("WARNING: Imports: the list is %s\n", dsd_managed_refusal());
+        return status == DSD_MANAGED_BUSY ? DSD_APP_IMPORTS_BUSY : DSD_APP_IMPORTS_FAILED;
+    }
+    return list_read(dsd_managed_config_dir(), lock, 0, out);
+}
+
+dsd_app_imports_answer
+dsd_app_import_list_read_in(const char* config_dir, dsd_app_import_list* out) {
+    char config[DSD_APP_IMPORT_PATH_MAX];
+    DSD_MEMSET(out, 0, sizeof *out);
+    if (dsd_path_canonical(config_dir, config, sizeof config) != 0) {
+        LOG_ERROR("Imports: %s cannot be listed: %s\n", config_dir, strerror(errno));
+        return DSD_APP_IMPORTS_FAILED;
+    }
+    return list_read(config, NULL, 1, out);
 }
 
 void
@@ -455,7 +490,7 @@ bundle_to_make(const dsd_import_record* record, int stays, const char* revision,
     }
     const int n =
         DSD_SNPRINTF(below, sizeof below, "%s%s%s", record->bundle, stays ? LIST_SEP : "", stays ? revision : "");
-    return n > 0 && (size_t)n < sizeof below ? bundle_path(below, out, LIST_ROOM) : -1;
+    return n > 0 && (size_t)n < sizeof below ? bundle_path(dsd_managed_config_dir(), below, out, LIST_ROOM) : -1;
 }
 
 /* Say why the import @p path cannot be in @p change, and end that as dsd_app_import_put() does when it refuses one:
@@ -533,7 +568,7 @@ dsd_app_import_take_away_entry(dsd_app_import_change* change, const dsd_app_impo
         return change_refuse(change, entry->path, "has to be read again", DSD_APP_IMPORT_CHANGE_CHANGED);
     }
     const char* id = around[0] != '\0' ? around : entry->record.bundle;
-    if (id[0] != '\0' && bundle_path(id, bundle, sizeof bundle) != 0) {
+    if (id[0] != '\0' && bundle_path(dsd_managed_config_dir(), id, bundle, sizeof bundle) != 0) {
         return change_refuse(change, entry->path, "has too long a path", DSD_APP_IMPORT_CHANGE_FAILED);
     }
     return dsd_app_import_take_away(change, entry->path, &entry->seen, id[0] != '\0' ? bundle : NULL);

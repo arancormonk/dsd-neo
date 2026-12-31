@@ -40,6 +40,7 @@
 #include <QtEndian>
 #include <QtGlobal>
 #include <atomic>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/crypto/backup_seal.h>
@@ -51,6 +52,7 @@
 #include <qanystringview.h>
 #include <qsystemdetection.h>
 #include <stdio.h>
+#include <string>
 #include <utility>
 #include "../test_support/qt_library_import.h"
 #include "../test_support/qt_test_paths.h"
@@ -60,6 +62,7 @@
 #endif
 #include "app_prefs.h"
 #include "app_receiver.h"
+#include "backup_apply_fs.h"
 #include "backup_archive.h"
 #include "backup_archive_rules.h"
 #include "decode_mode_flag.h"
@@ -68,6 +71,7 @@
 #include "document_import_transport.h"
 #include "imported_files_model.h"
 #include "json_store.h"
+#include "library_terminal.h"
 #include "qt_fs_fixtures.h"
 #include "qt_ui.h"
 #include "saved_systems_model.h"
@@ -2704,6 +2708,23 @@ test_host_document_copies() {
     expect("opaque document fails", !host.copyFileToDocument(source, "content://x/y"));
 }
 
+/** The terminal program knows each store and a waiting restore by its name, and makes no first library beside one. */
+void
+test_terminal_leaves_old_lists_to_the_window() {
+    const QTemporaryDir dir;
+    const auto asked = [&dir]() { return dsd_library::terminal_may_make(dir.path().toStdString()).reason; };
+    expect("the terminal may make the first library beside no store", asked() == DSD_APP_LISTS_NO_REASON);
+    for (const QString& store : dsd_qt::backup::backup_store_names()) {
+        QFile file(dir.filePath(store));
+        expect("a store is put there", file.open(QIODevice::WriteOnly));
+        file.close();
+        expect(qPrintable("the terminal knows " + store), asked() == DSD_APP_LISTS_WINDOW_STORES);
+        expect("and it goes", file.remove());
+    }
+    expect("a restore is put there", QDir(dir.path()).mkdir(QLatin1String(dsd_qt::backup::detail::kPendingDirName)));
+    expect("the terminal knows a waiting restore", asked() == DSD_APP_LISTS_RESTORE_WAITS);
+}
+
 } // namespace
 
 int
@@ -2725,6 +2746,7 @@ main(int argc, char** argv) {
 
     test_json_store_root();
     test_typed_path_table();
+    test_terminal_leaves_old_lists_to_the_window();
     test_unknown_store_name();
     test_passphrases();
     test_restore_names_damaged_backups();

@@ -51,7 +51,7 @@ typedef enum {
 /** Why there is no library. */
 typedef enum {
     DSD_APP_LISTS_NO_REASON = 0,
-    DSD_APP_LISTS_WINDOW_STORES, /**< the window has old lists, and only the window can bring them along */
+    DSD_APP_LISTS_WINDOW_STORES, /**< the window has old lists, or may have, and only the window can bring them along */
     DSD_APP_LISTS_OTHERS_RUN,    /**< another program works on old lists, or, without lists, is making a library */
     DSD_APP_LISTS_RESTORE_WAITS, /**< a restore waits, or is stuck */
     DSD_APP_LISTS_UNREADABLE,    /**< @c name cannot be read, or without lists, not even looked for or locked now */

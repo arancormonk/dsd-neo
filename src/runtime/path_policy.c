@@ -283,6 +283,13 @@ dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_si
 }
 
 int
+dsd_path_may_open_later(const char* path) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    const int there = dsd_path_type_nofollow(path, &type);
+    return there < 0 ? errno != ENAMETOOLONG && errno != EINVAL : there > 0 && type == DSD_PATH_TYPE_FILE;
+}
+
+int
 dsd_path_resolve_user_read_file(const char* requested, char* out, size_t out_size) {
     FILE* fp = dsd_path_fopen_user_read_file(requested, out, out_size);
     if (!fp) {
