@@ -11100,8 +11100,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     in full, the rest by checksums that `DSD_NEO_TEST_PRINT_ANSWERS=1` prints the answers of.
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
   terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
-  `<config dir>/library`. Without Qt and the engine. Of all this the window uses `use_profile()`; it still reads and
-  writes its files itself.
+  `<config dir>/library`. Without Qt. The target links `dsd-neo_app_control`, for the rule of the recordings' storage
+  limit, and is never linked by it. Of all this the window uses `use_profile()`; it still reads and writes its files
+  itself.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
     folder is; without it every call is `NotShared`. Making the folder and its `mark` (32 hex digits, new with each
@@ -11255,8 +11256,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `folder.json` both ways with the window's store, and the lock file in a folder it lists, compacts and empties),
     `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
 - The storage limit without the window: `include/dsd-neo/app_control/recording_tidy.h` (C),
-  `src/app_control/recording_tidy.cpp`. One pass over the recording folders for the terminal, on a thread of its own.
-  Nothing calls it yet, and the window does not take its lock yet.
+  `src/app_control/library/recording_tidy.cpp` in `dsd-neo_library`. One pass over the recording folders for the
+  terminal, on a thread of its own. Nothing calls it yet, and the window does not take its lock yet.
   - `tidy.lock` in the recordings folder has one program at a time apply the limit: `dsd_app_recording_tidy_lock()`
     takes it with one try for as long as the caller wants (the window), `dsd_app_recording_tidy()` for its one pass.
     Where there are no locks nobody but the window applies the limit.

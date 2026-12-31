@@ -5490,8 +5490,7 @@ add_executable(
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_folder.cpp
-    ${PROJECT_SOURCE_DIR}/src/app_control/recording_limit.cpp
-    ${PROJECT_SOURCE_DIR}/src/app_control/recording_tidy.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_tidy.cpp
 )
 target_compile_definitions(
     dsd-neo_test_app_control_recording_tidy
@@ -5509,9 +5508,7 @@ target_compile_definitions(
 )
 target_include_directories(
     dsd-neo_test_app_control_recording_tidy
-    PRIVATE
-        ${PROJECT_SOURCE_DIR}/src/app_control
-        ${PROJECT_SOURCE_DIR}/src/app_control/library
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control/library
 )
 target_link_libraries(
     dsd-neo_test_app_control_recording_tidy
@@ -33872,7 +33869,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_recording_tidy
         ui/test_ui_qt_recording_tidy.cpp
         ui/recording_tidy_host.c
-        ${PROJECT_SOURCE_DIR}/src/app_control/recording_tidy.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_tidy.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
@@ -33884,9 +33881,7 @@ if(DSD_ENABLE_QT_UI)
     )
     target_include_directories(
         dsd-neo_test_ui_qt_recording_tidy
-        PRIVATE
-            ${PROJECT_SOURCE_DIR}/src/app_control
-            ${PROJECT_SOURCE_DIR}/src/ui/qt
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/qt
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_recording_tidy

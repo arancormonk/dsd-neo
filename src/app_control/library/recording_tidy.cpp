@@ -39,10 +39,10 @@
 #include <utility>
 #include <vector>
 
-#include "library/library_commit.h"
-#include "library/library_files.h"
-#include "library/stored_json.h"
-#include "session/text_rules.h"
+#include "../session/text_rules.h"
+#include "library_commit.h"
+#include "library_files.h"
+#include "stored_json.h"
 
 namespace dsd_library {
 
