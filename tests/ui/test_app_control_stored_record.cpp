@@ -615,6 +615,17 @@ check_storage() {
     }
 }
 
+/* The old form of a mode is the same one, whichever side has it. */
+void
+check_site_rule() {
+    const auto ends = [](const std::string& was, const std::string& draft) {
+        const Fields opened = fields(R"({"decodeFlag":")" + was + R"(","freqMhz":"851.0125","rrSid":7,"rrSiteId":1})");
+        return dsd_library::tuning_change_ends_site(opened, fields(R"({"decodeFlag":")" + draft + "\"}"));
+    };
+    CHECK(!ends("-f1 -mq", "-mq") && !ends("-mq", "-f1 -mq") && !ends("-f1 -mq", "-f1 -mq"));
+    CHECK(ends("-f1", "-mq") && ends("-mq", "-f1"));
+}
+
 } // namespace
 
 int
@@ -626,6 +637,7 @@ main() {
     check_receiver_fields();
     check_mode_and_key_fields();
     check_site_fields();
+    check_site_rule();
     check_dmr_channels();
     check_comparing();
     check_rules();

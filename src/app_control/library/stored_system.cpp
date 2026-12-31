@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/dmr_t3_view.h>
+#include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -288,6 +289,15 @@ clear_site(S* system) {
     system->avoid_site = false;
 }
 
+/* Whether both have the same mode and name the same files: with the frequency what makes a system the one that it is.
+   */
+bool
+same_mode_and_files(const S& a, const S& b) {
+    return a.decode_flag == b.decode_flag && a.channel_csv == b.channel_csv && a.group_csv == b.group_csv
+           && a.key_csv == b.key_csv && a.key_csv_hex == b.key_csv_hex && a.bandplan_csv == b.bandplan_csv
+           && a.source_csv == b.source_csv;
+}
+
 template <typename T, T S::* Member>
 FieldRow<S>
 line(const char16_t* key, FieldRule rule, void (*read)(const Json&, S*) = &read_member<S, T, Member>,
@@ -395,6 +405,30 @@ read_system(const Fields& fields) {
         clear_site(&system);
     }
     return system;
+}
+
+bool
+tuning_change_ends_site(const Fields& opened, const Fields& draft) {
+    Fields next = opened;
+    for (const auto& field : draft) {
+        next[field.first] = field.second;
+    }
+    const StoredSystem was = read_system(opened);
+    const StoredSystem is = read_system(next);
+    if (!same_mode_and_files(was, is)) {
+        return true;
+    }
+    const std::uint32_t from = dsd_session::freq_hz(was.freq_mhz);
+    const std::uint32_t to = dsd_session::freq_hz(is.freq_mhz);
+    if (is.freq_mhz == was.freq_mhz || (from != 0U && from == to)) {
+        return false;
+    }
+    StoredSystem site;
+    const auto freqs = opened.find(u"rrSiteFreqsHz");
+    if (freqs != opened.end()) {
+        read_site_freqs(freqs->second, &site);
+    }
+    return from == 0U || !std::binary_search(site.site_freqs_hz.begin(), site.site_freqs_hz.end(), std::int64_t{to});
 }
 
 dsd_session::SystemInput

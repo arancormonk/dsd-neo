@@ -909,8 +909,9 @@ missing_ids() {
     CHECK(library.load() == Status::Ok);
     CHECK(library.rows(Store::Systems)[1].uid == systems[1].uid);
     CHECK(library.remove(Store::Profiles, library.rows(Store::Profiles)[0]).status == Status::Failed);
-    CHECK(library.remove(Store::Profiles, *library.find(Store::Profiles, u"p")).status == Status::Ok);
-    CHECK(library.find(Store::Profiles, u"p") == nullptr); /* nor is there the second one now */
+    /* Of two that have one id nobody can tell which one is meant. */
+    CHECK(library.remove(Store::Profiles, *library.find(Store::Profiles, u"p")).status == Status::SameId);
+    CHECK(library.rows(Store::Profiles).size() == 4);
 
     /* The entries of a new list give way to those that are there. */
     const Saved added = library.add(Store::ScanLists, record(kMark, "b", R"({"entries":[{"uid":"e"},{"uid":"f"}]})"));
@@ -1773,6 +1774,14 @@ const Named kCases[] = {{"unshared", unshared},
                         {"adding_told_failed", adding_told_failed},
                         {"adding_refused", adding_refused},
                         {"adding_memory", adding_memory},
+                        {"saved_all", saved_all},
+                        {"edited_again", edited_again},
+                        {"picked_for_field", picked_for_field},
+                        {"picked_untold", picked_untold},
+                        {"added_again", added_again},
+                        {"needed_systems", needed_systems},
+                        {"start_holding", start_holding},
+                        {"sentences", sentences},
                         {"replacing_all", replacing_all},
                         {"replacing_refused", replacing_refused},
                         {"replacing_no_slot", replacing_no_slot},

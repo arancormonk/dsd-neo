@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* What the screens of both programs ask of the library beyond a plain save. */
+
+#include <algorithm>
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/platform/posix_compat.h>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "library_checks.h"
+#include "library_files.h"
+#include "stored_json.h"
+#include "stored_record_checks.h"
+
+namespace library_checks {
+
+using dsd_library::PickedFile;
+using dsd_library::RecordEdit;
+using dsd_library::SavedAll;
+using dsd_library::UsedRecord;
+using dsd_session::MessageId;
+
+namespace {
+
+constexpr const char* kThird = "0a0b0c0d-0000-4000-8000-000000000003";
+constexpr const char* kFourth = "0a0b0c0d-0000-4000-8000-000000000004";
+constexpr const char* kFifth = "0a0b0c0d-0000-4000-8000-000000000005";
+
+std::string
+system_called(const std::string& uid, const std::string& name) {
+    return R"({"name":")" + name + R"(","uid":")" + uid + "\"}";
+}
+
+std::string
+three_systems() {
+    return system_called(kSystem, "one") + "," + system_called(kSecond, "two") + "," + system_called(kThird, "three");
+}
+
+RecordEdit
+renamed(const Library& library, const std::string& uid) {
+    return {*library.find(Store::Systems, wide(uid)), fields(R"({"name":"new"})")};
+}
+
+std::vector<Status>
+statuses_of(const SavedAll& all) {
+    std::vector<Status> out;
+    std::transform(all.each.begin(), all.each.end(), std::back_inserter(out),
+                   [](const Saved& saved) { return saved.status; });
+    return out;
+}
+
+std::string
+said(const Saved& saved, const std::string& name = "") {
+    const dsd_session::Message message = dsd_library::library_said(saved, wide(name));
+    return narrow(dsd_session::message_text(dsd_session::message_source(message.id), message.args));
+}
+
+} // namespace
+
+/* Several records in one save: what does not go is left out and told, all else is in. */
+int
+saved_all() {
+    make_library();
+    put_stores(three_systems() + "," + system_called(kFourth, "four") + "," + system_called(kFifth, "five"), "", "");
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    std::vector<RecordEdit> edits = {renamed(library, kSystem), renamed(library, kSecond), renamed(library, kThird),
+                                     renamed(library, kFourth), renamed(library, kFifth)};
+    edits[3].draft = naming(u"chanCsvPath", import_file("a.csv"));
+    edits[4].draft = naming(u"chanCsvPath", in_temporary("own.csv")); /* the user's, outside of the programs' folders */
+    CHECK(peer.save(Store::Systems, kSecond, R"({"name":"theirs"})") == Status::Ok);
+    CHECK(peer.remove(Store::Systems, kThird) == Status::Ok);
+    int writes = 0;
+    SavedAll all;
+    {
+        const Steps steps([&writes](FileStep step, int /*number*/) {
+            writes += step == FileStep::Replace ? 1 : 0;
+            return StepFate::Go;
+        });
+        all = library.save_all(Store::Systems, edits);
+    }
+    CHECK(all.status == Status::Ok && writes == 1);
+    CHECK(statuses_of(all)
+          == std::vector<Status>({Status::Ok, Status::Clash, Status::Deleted, Status::FileChanged, Status::Ok}));
+    CHECK(all.each[1].uid == wide(kSecond) && narrow(all.each[1].present.uid) == kSecond);
+    CHECK(keys_of(all.each[3].clashes) == std::vector<std::string>({"chanCsvPath"}));
+    CHECK(stored_value(Store::Systems, kSystem, "name") == "\"new\"");
+    CHECK(stored_value(Store::Systems, kFifth, "chanCsvPath").find("own.csv") != std::string::npos);
+    CHECK(stored_value(Store::Systems, kFourth, "chanCsvPath").empty());
+    CHECK(stored_value(Store::Systems, kSecond, "name") == "\"theirs\"" && on_disk(Store::Systems, kThird).empty());
+
+    /* What else has to be so, and nothing at all to do. */
+    const std::string before = text_at(store_file(Store::Systems));
+    std::vector<RecordEdit> one = {renamed(library, kSecond)};
+    const auto has_profile = [](const Library& now) { return now.find(Store::Profiles, u"p") != nullptr; };
+    all = library.save_all(Store::Systems, one, has_profile);
+    CHECK(all.status == Status::Clash && all.each.empty() && text_at(store_file(Store::Systems)) == before);
+    CHECK(library.save(Store::Systems, one[0].opened, one[0].draft, {}, has_profile).status == Status::Clash);
+    CHECK(library.add(Store::Profiles, record(kMark, "p", profile("p", "p25"))).status == Status::Ok);
+    CHECK(library.save(Store::Systems, one[0].opened, one[0].draft, {}, has_profile).status == Status::Ok);
+    CHECK(library.save_all(Store::Systems, {}).status == Status::Ok);
+    for (const Store store : {Store::Settings, Store::ScanLists, Store::Profiles}) {
+        CHECK(library.save_all(store, one).status == Status::Failed
+              && library.save_all(store, {}).status == Status::Failed);
+    }
+    one.push_back(one[0]);
+    one[1].opened.mark = kOtherMark;
+    CHECK(library.save_all(Store::Systems, one).status == Status::OtherLibrary);
+    return 0;
+}
+
+/* After a clash the edit is said again on the record that is there now, and what the other program did stays. */
+int
+edited_again() {
+    make_library();
+    put_stores(system_with(R"("freqMhz":"851.0125","name":"one")"), "", "");
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    const Row opened = *library.find(Store::Systems, wide(kSystem));
+    const Fields mine = fields(R"({"freqMhz":"853.5"})");
+    CHECK(peer.save(Store::Systems, kSystem, R"({"freqMhz":"852.0","hangtime":"3"})") == Status::Ok);
+    Saved saved = library.save(Store::Systems, opened, mine);
+    CHECK(saved.status == Status::Clash && saved.present.mark == kMark && saved.present.uid == opened.uid);
+    CHECK(narrow(dsd_library::read_system(saved.present.fields).freq_mhz) == "852.0");
+    const Row asked = saved.present;
+    CHECK(peer.save(Store::Systems, kSystem, R"({"freqMhz":"852.5"})") == Status::Ok);
+    saved = library.save(Store::Systems, asked, mine);
+    CHECK(saved.status == Status::Clash); /* it was another one that the user agreed to */
+    CHECK(library.save(Store::Systems, saved.present, mine).status == Status::Ok);
+    CHECK(stored_value(Store::Systems, kSystem, "freqMhz") == "\"853.5\"");
+    CHECK(stored_value(Store::Systems, kSystem, "hangtime") == "\"3\"");
+    /* Also what was to be removed. */
+    saved = library.remove(Store::Systems, opened);
+    CHECK(saved.status == Status::Clash && library.remove(Store::Systems, saved.present).status == Status::Ok);
+    return 0;
+}
+
+/* A file that was picked for a field is looked at although the record names it already, with its import record. */
+int
+picked_for_field() {
+    make_library();
+    const std::string path = import_file("a.csv");
+    put_text(path, "one\n");
+    put_text(path + ".rr", kOwnRecord);
+    share();
+    Library library(kPatientMs);
+    const Text key = u"groupCsvPath";
+    const Fields draft = naming(key.c_str(), path);
+    CHECK(library.add(Store::Systems, record(kMark, kSystem, object(draft)), {pick(path)}).status == Status::Ok);
+    const Row opened = *library.find(Store::Systems, wide(kSystem));
+    Fields with_name = draft;
+    with_name[u"name"] = dsd_library::text_json(u"n");
+    const auto save = [&](const Fields& what, const PickedFile& file) {
+        return library.save(Store::Systems, opened, what, {file});
+    };
+    PickedFile any = dsd_library::pick_file(path_text(path));
+    PickedFile keyed = dsd_library::pick_file(path_text(path), key);
+    CHECK(save(draft, keyed).status == Status::Ok);
+    /* Its record alone is another one. */
+    put_text(path + ".rr", std::string(kOwnRecord) + "name = other\n");
+    const Saved changed = save(draft, keyed);
+    CHECK(changed.status == Status::FileChanged
+          && keys_of(changed.clashes) == std::vector<std::string>({"groupCsvPath"}));
+    CHECK(save(with_name, keyed).status == Status::FileChanged);
+    CHECK(stored_value(Store::Systems, kSystem, "name").empty());
+    /* The file alone. */
+    keyed = dsd_library::pick_file(path_text(path), key);
+    any = dsd_library::pick_file(path_text(path));
+    put_text(path, "another\n");
+    CHECK(save(with_name, keyed).status == Status::FileChanged);
+    /* Without a field nobody picked it for this record anew, and this one was picked for another. */
+    keyed.key = u"srcCsvPath";
+    CHECK(save(draft, keyed).status == Status::Ok && save(with_name, any).status == Status::Ok);
+    /* Nor does a pick without a field stand in for one that was made for it, or one of two that differ for both. */
+    PickedFile late = dsd_library::pick_file(path_text(path), key);
+    PickedFile late_any = dsd_library::pick_file(path_text(path));
+    PickedFile early = late;
+    early.mark = keyed.mark;
+    const auto save_two = [&](const PickedFile& one, const PickedFile& two) {
+        const Row now = *library.find(Store::Systems, wide(kSystem));
+        return library.save(Store::Systems, now, draft, {one, two}).status;
+    };
+    CHECK(save_two(early, late_any) == Status::FileChanged && save_two(late, early) == Status::FileChanged);
+    CHECK(save_two(late, late) == Status::Ok && save_two(late, any) == Status::Ok);
+    CHECK(library.remove(Store::Systems, *library.find(Store::Systems, wide(kSystem))).status == Status::Ok);
+    CHECK(library.add(Store::Systems, record(kMark, kSystem, object(draft)), {any}).status == Status::FileChanged);
+    CHECK(library
+              .add(Store::Systems, record(kMark, kSystem, object(draft)),
+                   {dsd_library::pick_file(path_text(path), u"srcCsvPath")})
+              .status
+          == Status::FileChanged);
+    CHECK(
+        library
+            .add(Store::Systems, record(kMark, kSystem, object(draft)), {dsd_library::pick_file(path_text(path), key)})
+            .status
+        == Status::Ok);
+    return 0;
+}
+
+/* An import record that cannot be looked at is not one that is not there. */
+int
+picked_untold() {
+    make_library();
+    const std::string path = import_file("a.csv");
+    put_text(path, "one\n");
+    share();
+    Library library(kPatientMs);
+    const Row draft = record(kMark, kSystem, object(naming(u"groupCsvPath", path)));
+    const PickedFile without = pick(path);
+    CHECK(dsd_mkdir((path + ".rr").c_str(), 0700) == 0);
+    CHECK(library.add(Store::Systems, draft, {without}).status == Status::FileChanged);
+    const PickedFile untold = pick(path);
+    CHECK(library.add(Store::Systems, draft, {untold}).status == Status::FileChanged);
+    CHECK(dsd_rmdir((path + ".rr").c_str()) == 0);
+    CHECK(library.add(Store::Systems, draft, {untold}).status == Status::FileChanged);
+    CHECK(library.add(Store::Systems, draft, {without}).status == Status::Ok);
+    return 0;
+}
+
+/* An add of which nobody knows whether it is in is said again. */
+int
+added_again() {
+    make_library();
+    share();
+    Library library(kPatientMs);
+    const std::vector<Row> drafts = {record(kMark, kSystem, R"({"name":"one","port":"7"})"),
+                                     record(kMark, kSecond, R"({"name":"two"})")};
+    const auto none_yet = [](const Library& now) { return now.rows(Store::Systems).empty(); };
+    std::vector<Text> uids;
+    CHECK(library.add(Store::Systems, drafts, {}, none_yet, &uids).status == Status::Ok);
+    const std::string before = text_at(store_file(Store::Systems));
+    CHECK(library.add(Store::Systems, drafts, {}, none_yet, &uids).status == Status::Ok && uids.size() == 2);
+    const Saved again = library.add(Store::Systems, drafts[0]);
+    CHECK(again.status == Status::Ok && again.uid == drafts[0].uid);
+    CHECK(text_at(store_file(Store::Systems)) == before);
+    /* Another one with the id, or one of two that is not there, is no such thing. */
+    Saved other = library.add(Store::Systems, record(kMark, kSystem, R"({"name":"other"})"));
+    CHECK(other.status == Status::Clash && other.present.uid == drafts[0].uid);
+    CHECK(said(other) == "It is in your list already, perhaps with other values.");
+    /* Two of one id in the request are none of these, whether one is there or not. */
+    for (const Row& twice : {drafts[0], record(kMark, kThird, "{}")}) {
+        other = library.add(Store::Systems, {twice, twice}, {}, nullptr, &uids);
+        CHECK(other.status == Status::Clash && other.uid == twice.uid && other.present.uid.empty());
+        CHECK(said(other) == "It was not saved. The log says why.");
+    }
+    other = library.add(Store::Systems, {drafts[0], record(kMark, kThird, "{}")}, {}, nullptr, nullptr);
+    CHECK(other.status == Status::Clash && text_at(store_file(Store::Systems)) == before);
+    return 0;
+}
+
+/* A system that scan lists need goes once the user was told of each of them. */
+int
+needed_systems() {
+    make_library();
+    const auto entry = [](const std::string& uid, const std::string& more = "") {
+        return R"({"kind":"system","systemUid":")" + uid + "\"" + more + ",\"uid\":\"e" + uid + "\"}";
+    };
+    const auto list = [](const std::string& uid, const std::string& name, const std::string& entries) {
+        return R"({"entries":[)" + entries + R"(],"name":")" + name + R"(","uid":")" + uid + "\"}";
+    };
+    const std::string first = list("a", "First", entry(kSystem) + "," + entry(kSecond, R"(,"enabled":false)"));
+    const std::string second = list("b", "Second", entry(kSystem));
+    put_stores(three_systems(), first, "");
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    const Row system = *library.find(Store::Systems, wide(kSystem));
+    Saved saved = library.remove(Store::Systems, system);
+    CHECK(saved.status == Status::InUse && saved.used_by.empty() && saved.users.size() == 1);
+    CHECK(saved.users[0].uid == u"a" && saved.users[0].name == u"First");
+    CHECK(said(saved, "one")
+          == "The scan list First uses one. It cannot start until one is taken out of it or switched off there.");
+    /* Another one takes it up after the user agreed. */
+    saved = change_while([&]() { return library.remove(Store::Systems, system, {u"a"}); },
+                         [&]() { put_text(store_file(Store::ScanLists), "[" + first + "," + second + "]"); });
+    CHECK(saved.status == Status::InUse && saved.users.size() == 2);
+    CHECK(said(saved, "one")
+          == "2 scan lists use one. They cannot start until one is taken out of them or switched off there.");
+    CHECK(library.find(Store::Systems, system.uid) != nullptr);
+    CHECK(library.remove(Store::Systems, system, {u"b", u"a", u"gone"}).status == Status::Ok);
+    CHECK(narrow(dsd_library::read_scan_list(library.find(Store::ScanLists, u"b")->fields).entries.at(0).system_uid)
+          == kSystem);
+    /* Switched off, it stops no start. */
+    CHECK(library.remove(Store::Systems, *library.find(Store::Systems, wide(kSecond))).status == Status::Ok);
+    /* What a damaged store has is told as far as it goes; from one that cannot be read nobody can tell. */
+    const Row third = *library.find(Store::Systems, wide(kThird));
+    put_text(store_file(Store::ScanLists), std::string(17U << 20, ' '));
+    CHECK(library.remove(Store::Systems, third).status == Status::CannotRead);
+    put_text(store_file(Store::ScanLists), "[1," + list("c", "Third", entry(kThird)) + "]");
+    CHECK(library.remove(Store::Systems, third).status == Status::InUse);
+    CHECK(library.remove(Store::Systems, third, {u"c"}).status == Status::Ok);
+    return 0;
+}
+
+/* A start goes on only with the records it was made from. */
+int
+start_holding() {
+    make_library();
+    put_stores(three_systems(), "", profile("p", "p25"));
+    put_text(store_file(Store::Settings), R"({"decode/ppm":1})");
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    const std::vector<UsedRecord> used = {{Store::Systems, *library.find(Store::Systems, wide(kSystem))},
+                                          {Store::Profiles, *library.find(Store::Profiles, u"p")},
+                                          {Store::Settings, library.rows(Store::Settings).front()}};
+    CHECK(library.start_holds(used).status == Status::Ok && library.start_holds({}).status == Status::Ok);
+    /* What says nothing of the start, and other records. */
+    CHECK(peer.save(Store::Systems, kSystem, R"({"lastHeard":7})") == Status::Ok);
+    CHECK(peer.save(Store::Systems, kSecond, R"({"name":"other"})") == Status::Ok);
+    CHECK(peer.save(Store::Settings, "", R"({"listen/lastStartedUid":"x","rr/username":"tester"})") == Status::Ok);
+    CHECK(library.start_holds(used).status == Status::Ok);
+
+    const auto refused = [&](Store store, const std::string& uid, const std::string& draft) {
+        const std::string before = text_at(store_file(store));
+        CHECK(peer.save(store, uid, draft) == Status::Ok);
+        const Saved saved = library.start_holds(used);
+        CHECK(saved.uid == wide(uid) && said(saved) == "It was changed meanwhile. Start it again.");
+        put_text(store_file(store), before);
+        CHECK(library.start_holds(used).status == Status::Ok);
+        return saved.status;
+    };
+    CHECK(refused(Store::Systems, kSystem, R"({"freqMhz":"852.0"})") == Status::Clash);
+    CHECK(refused(Store::Settings, "", R"({"decode/ppm":2})") == Status::Clash);
+    CHECK(refused(Store::Profiles, "p", R"({"runtimeRef":"r9"})") == Status::Clash);
+    peer.hold_lock();
+    CHECK(Library(0).start_holds(used).status == Status::Busy);
+    peer.let_go();
+    CHECK(peer.remove(Store::Profiles, "p") == Status::Ok);
+    const Saved gone = library.start_holds(used);
+    CHECK(gone.status == Status::Deleted && said(gone) == "It was changed meanwhile. Start it again.");
+    /* A store that is used is whole, also when what is left of it has the record. */
+    CHECK(peer.add(Store::Profiles, "p", profile("p", "p25")) == Status::Ok);
+    CHECK(library.start_holds(used).status == Status::Ok);
+    const std::vector<UsedRecord> defaults = {{Store::Settings, record(kMark, "", "{}")}};
+    for (const Store store : {Store::Systems, Store::Profiles, Store::Settings}) {
+        const std::string before = text_at(store_file(store));
+        put_text(store_file(store), store == Store::Settings ? "{" : "[1," + before.substr(1));
+        CHECK(library.start_holds(store == Store::Settings ? defaults : used).status == Status::CannotRead);
+        put_text(store_file(store), before);
+    }
+    put_text(at("library/mark"), kOtherMark);
+    CHECK(said(library.start_holds(used)) == "Your lists were replaced. Nothing was changed. Choose again.");
+    return 0;
+}
+
+/* Every answer has a sentence. */
+int
+sentences() {
+    make_library();
+    put_stores("", "", profile("p", "p25") + "," + profile("p", "dmr") + "," + profile("q", "p25"));
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok);
+    const std::string before = text_at(store_file(Store::Profiles));
+    Saved saved = library.remove(Store::Profiles, library.rows(Store::Profiles)[0]);
+    CHECK(saved.status == Status::SameId && text_at(store_file(Store::Profiles)) == before);
+    CHECK(said(saved) == "Two decryption profiles have the same id. Nothing was removed.");
+    (void)peer.ask("use", Store::Systems, "//profile/q", "");
+    saved = library.remove(Store::Profiles, *library.find(Store::Profiles, u"q"));
+    CHECK(saved.status == Status::InUse && said(saved) == "Nothing was changed: it is in use by the desktop window.");
+    (void)peer.ask("end-session", Store::Systems, "", "");
+
+    CHECK(said(Saved()) == "It was not saved. The log says why.");
+    std::vector<std::string> all;
+    for (int status = static_cast<int>(Status::Ok) + 1; status <= static_cast<int>(Status::Failed); ++status) {
+        saved = Saved();
+        saved.status = static_cast<Status>(status);
+        const std::string text = said(saved);
+        CHECK(!text.empty() && text.find('%') == std::string::npos);
+        all.push_back(text);
+    }
+    std::sort(all.begin(), all.end());
+    CHECK(std::unique(all.begin(), all.end()) + 2 == all.end()); /* no library, and a mismatch without its message */
+    saved.status = Status::ProfileMismatch;
+    saved.message.id = MessageId::ProfileProtocol;
+    CHECK(said(saved).find("The decryption profile is for another protocol.") == 0);
+    saved = Saved();
+    saved.status = Status::Clash;
+    saved.clashes.emplace_back();
+    CHECK(said(saved) == "Another program changed this too. Nothing was changed here.");
+    saved.status = Status::Ok;
+    CHECK(said(saved).empty());
+    return 0;
+}
+
+} // namespace library_checks

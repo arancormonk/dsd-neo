@@ -139,7 +139,9 @@ attached(const Loaded& now, const Row& started, const PickedFile& list) {
     }
     const std::vector<Text> moved = moved_on(read_system(started.fields), read_system(present->fields));
     if (!moved.empty()) {
-        return only_clashes(clashes_of(Store::Systems, moved, present->fields), started.uid);
+        Change out = only_clashes(clashes_of(Store::Systems, moved, present->fields), started.uid);
+        out.saved.present = *present;
+        return out;
     }
     Fields fields = present->fields;
     fields[u"groupCsvPath"] = text_json(list.path);

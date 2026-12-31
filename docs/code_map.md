@@ -11251,9 +11251,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     is `ReadOnly`.
     - A save works on three records: the one that was opened, that with the edit, and the stored one
       (`library_merge.cpp`). `differing_fields()` says what each side changed and `fields_clash()` what does not go
-      together; a clash writes nothing and names the fields the other side changed. The edit is settled against the opened
-      record first, so what an editor does not know of an object is no change of its. The mark in the opened record is
-      compared with the one on disk, so a record of a library that was replaced meanwhile is `OtherLibrary`.
+      together; a clash writes nothing and names the fields the other side changed. The edit is settled against the
+      opened record first, so what an editor does not know of an object is no change of its. The answer has the record
+      as it is now (`Saved::present`): who saves over it says the edit again on that, for what follows from an edit (a
+      site's end, a compiled key) has to be worked out anew, and there is no other way past a clash. The mark in the
+      opened record is compared with the one on disk, so a record of a library that was replaced meanwhile is
+      `OtherLibrary`.
     - `commit()` (`library_commit.cpp`) is the one way to write: a change is worked out on the rows in memory, the new
       file is written and synced beside the old one, and only then the lock between the programs is taken, all stores are
       read again and compared by digest with what the change was worked out on. If one is another, it is read and the
@@ -11275,25 +11278,38 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       other program runs, in a private folder that is no link. So a program without a slot saves nothing (`ReadOnly`):
       others could not see it run. One that got none when it started asks again with every load and save
       (`dsd_managed_take_slot()`).
-    - Decryption profiles (`library_references.cpp`, `judge()`): a system whose profile or mode changes, and a scan entry
-      that is new or changed and switched on, against the profile it names, which has to be usable when it is named for
-      the first time; a profile whose protocol or kind changes, or that can no longer be used, against the systems and
-      entries that name it. A system whose mode changes is not held to the scan entries that name it: a start says that.
-      The rules are the start's (`profile_compatible()`, the scan target's sentences). What was wrong before does not
-      stand in the way of another change. A profile goes only while no system
-      names it, no entry that takes keys (whatever it chooses now, as in `DecryptionProfilesModel::useCount()`) and no
-      session uses it or a file below `library/decryption/<uid>`. Sessions register the runtime reference they began with,
-      so all of `runtimeRef`, `pastRuntimeRefs` and the one in the compiled form are asked for. A change of a stored profile's protocol or kind, its
-      compiled form or how a start picks one belongs here too.
+    - Decryption profiles (`library_references.cpp`, `judge()`): a system whose profile or mode changes, and a scan
+      entry that is new or changed and switched on, against the profile it names, which has to be usable when it is
+      named for the first time; a profile whose protocol or kind changes, or that can no longer be used, against the
+      systems and entries that name it. A system whose mode changes is not held to the scan entries that name it: a
+      start says that. The rules are the start's (`profile_compatible()`, the scan target's sentences). What was wrong
+      before does not stand in the way of another change. Of two profiles with one id neither goes (`SameId`). A profile
+      goes only while no system names it, no entry that takes keys (whatever it chooses now, as in
+      `DecryptionProfilesModel::useCount()`) and no session uses it or a file below `library/decryption/<uid>`. Sessions
+      register the runtime reference they began with, so all of `runtimeRef`, `pastRuntimeRefs` and the one in the
+      compiled form are asked for. A change of a stored profile's protocol or kind, its compiled form or how a start
+      picks one belongs here too.
+    - A saved system goes only once the user was told of each scan list with an entry for it that is switched on
+      (`lists_with()`, `Saved::users`): such a list cannot start then. Its entries stay.
     - Files: a record that names a file in `imports` or `library` for the first time comes with the file as it was picked
-      (`pick_file()`: which file, size and time), and the save finds the same one there or is `FileChanged`. An append
+      (`pick_file()`: which file and which import record, size and time), and the save finds the same ones there or is
+      `FileChanged`. One that was picked for a field (`PickedFile::key`) is looked at also when the record names it
+      already, and only picks for that field count then. An append
       by a session in between is a change too: pick again. That holds for the files a profile was compiled into. A new
       field with a path belongs in `files_of()`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.
     - `add()` of several records goes in with one save, each held to what one is. Its `Check` is asked whenever the
-      change is worked out, on the rows it is worked out on, so it holds when they go in.
+      change is worked out, on the rows it is worked out on, so it holds when they go in; `save()` and `save_all()` take
+      one too. Said again with the same ids and content it is `Ok`, before the `Check` is asked: so an add with an
+      uncertain end (`MaybeSaved`) is repeated as it was.
+    - `save_all()` is several edits of saved systems with one save; each that could not be saved alone is left out and
+      told. It takes no picked files, so a new one has to be the user's own.
+    - `start_holds()`: whether the records a start was made from are still what they were, byte for byte but for what
+      says nothing of the start (`start_fields()`). To be asked once `dsd_managed_session_begin()` answered 0.
+    - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in
+      `session_message.cpp`. A new `Status` needs its line there (`APP_CONTROL_LIBRARY_SENTENCES`).
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
       records and bundles. When the files are shared the terminal calls it through `library_imports.cpp`, and the
       window's removal is this (`shared_imports.cpp`). Order: all is worked out on the rows and the new stores are
@@ -11487,7 +11503,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     edit changes one, `settle()` writes what the other meant before or means now, or an old value comes back with a
     later edit. Members nobody knows stay in an object or a scan list's entry that an edit replaces, but not in the radio
     settings, because a start refuses them. A new app receiver keeps the stored settings of the other kinds, as
-    `app_receiver_to_stored()` does. A place that is imported again with ids alone gets its names and states from the
+    `app_receiver_to_stored()` does. `tuning_change_ends_site()` (`stored_system.cpp`) is the window's
+    `tuningChangeEndsSite()` for stored records; the window's cases ask both (`UI_QT_PERSISTENCE`,
+    `UI_QT_STORED_RECORD`). A place that is imported again with ids alone gets its names and states from the
     caller, as in `SavedSystemsModel::fillPlaceNames()`.
   - The grammar is `dsd_json_scan()`'s, which is strict. `QJsonDocument` also reads unknown escapes (`\x`), raw control
     characters in a text, `1.` and `.5`. The window never writes them, but a file edited by hand can hold them: here it
