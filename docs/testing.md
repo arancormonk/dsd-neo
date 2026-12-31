@@ -5482,8 +5482,16 @@ that registers tests, the directories above them and the top, so
 path holds a `"`, a `;` or (off Windows) a `\` cannot carry ctest's pre-test
 command, so configuring one with tests fails. Each test also gets
 `GIT_CEILING_DIRECTORIES` at `test-tmp`, so git run in a test's scratch
-repository never finds the checkout's own repository above it. Run the check
-yourself after a local ctest run:
+repository never finds the checkout's own repository above it. And
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` name directories in the
+test's own that are not there, as `DSD_NEO_CACHE_DIR` does, and `DSD_NEO_CONFIG` is
+empty, unless the test sets them itself: no test reaches
+the settings and data of the user who runs it, and one that writes some and
+leaves them is found by the check. Windows and macOS do not look there, and a
+test that is started by hand has none of this: a Qt test calls
+`dsd_test_qt_isolate_paths()` before it makes anything of the app.
+
+Run the check yourself after a local ctest run:
 
 ```sh
 ctest --preset dev-debug --output-on-failure

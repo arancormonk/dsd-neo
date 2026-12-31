@@ -10,6 +10,16 @@
 # inside the checkout, and git run in a test's scratch repository must not find
 # the checkout's own repository above it.
 #
+# XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME name folders in it that are
+# not there, so that no test reaches the settings and the data of the user who
+# runs it, and one that makes such a folder and leaves it is found. Windows and
+# macOS find these folders in other ways: there a Qt test is kept from them by
+# dsd_test_qt_isolate_paths() alone, as is one started without ctest.
+# DSD_NEO_CONFIG, with which somebody can name a config file for all programs, is
+# empty, and DSD_NEO_CACHE_DIR a folder of the same kind.
+# A test that compiles something does so without ccache, whose files would be
+# in one of these folders.
+#
 # dsd_neo_write_test_tmpdir_prepare(), called once after every directory's
 # tests are registered, writes CTestCustom.cmake into the build tree's top and
 # into each directory that registered tests, since ctest reads the one where it
@@ -42,7 +52,40 @@ function(dsd_neo_add_test_tmpdirs)
                     "TMP=${_native}"
                     "DSD_NEO_TEST_TMPDIR=${_native}"
                     "GIT_CEILING_DIRECTORIES=${_ceiling}"
+                    "CCACHE_DISABLE=1"
         )
+        # Not the user's own settings and data, unless the test names folders
+        # itself. An empty name is the user's own again. ctest takes the last value of a name.
+        get_property(_environment TEST ${_test} PROPERTY ENVIRONMENT)
+        foreach(_kind IN ITEMS CONFIG DATA CACHE)
+            if(NOT _environment MATCHES "(^|;)XDG_${_kind}_HOME=[^;]")
+                string(TOLOWER "xdg-${_kind}" _folder)
+                cmake_path(APPEND _dir "${_folder}" OUTPUT_VARIABLE _home)
+                cmake_path(NATIVE_PATH _home _home)
+                set_property(
+                    TEST ${_test}
+                    APPEND
+                    PROPERTY ENVIRONMENT "XDG_${_kind}_HOME=${_home}"
+                )
+            endif()
+        endforeach()
+        # The decoder's own two: an empty one names no config file.
+        if(NOT _environment MATCHES "(^|;)DSD_NEO_CONFIG=")
+            set_property(
+                TEST ${_test}
+                APPEND
+                PROPERTY ENVIRONMENT "DSD_NEO_CONFIG="
+            )
+        endif()
+        if(NOT _environment MATCHES "(^|;)DSD_NEO_CACHE_DIR=")
+            cmake_path(APPEND _dir "decoder-cache" OUTPUT_VARIABLE _home)
+            cmake_path(NATIVE_PATH _home _home)
+            set_property(
+                TEST ${_test}
+                APPEND
+                PROPERTY ENVIRONMENT "DSD_NEO_CACHE_DIR=${_home}"
+            )
+        endif()
         set_property(GLOBAL APPEND PROPERTY DSD_NEO_TEST_TMPDIR_NAMES ${_test})
     endforeach()
     if(_tests)
