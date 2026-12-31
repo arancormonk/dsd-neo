@@ -5527,6 +5527,9 @@ suite runs under this compiler.
     refused (1) when a list that stands for the file was loaded incomplete; an incomplete list for another file does
     not block it. An edit made outside dsd-neo before an append still differs at the next rewrite, because the hash
     covers the whole row sequence.
+  - `dsd_tg_policy_group_text_grew()`: whether a group file's text is an earlier one with nothing but learned aliases
+    appended. It writes each row once more as the append does, so a change of the append's form changes both. Without a
+    scope a learned row looks like the user's own.
   - Managed-file lock (`<dsd-neo/core/managed_file.h>`, `src/core/file/managed_file.c`, one lazily created
     process-wide mutex): taken by the decoder's check and replace (rewrite, export) and its append, by app-control's
     `dsd_app_import_install()` (the copies aside, the moves and any putting back) and
@@ -11364,6 +11367,19 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       options and compares every byte of `dsd_opts`: what may differ is named there
       (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
+    - A backup, for adding it to the library. **No program does that yet.**
+      - `backup_content.cpp` (`SameContent`): a record or an import of the backup is here when one here has the same
+        content now. `content_of()` leaves out what no backup brings; the references are taken out of both records,
+        `differing_fields()` compares the rest, and then each pair of references has to lead to the same: file to file,
+        profile to profile, system to system. Two that lead nowhere are the same. A profile is first put in one form,
+        with what its reader takes for a field that is missing (`kProfileFields`): **a new field of a profile with a
+        default belongs there**, a new reference in a record in `SameContent::work_out()`. Of two imports the
+        record counts by kind, name, system, sites and the answer on encrypted talkgroups; two recipes that differ make
+        two files, a missing one is no difference. A talkgroup list here may have grown by learned aliases, one way only
+        (`dsd_tg_policy_group_text_grew()`). A path outside of `imports` is never one of the backup's; but where a record
+        of the backup has no file, one here may name one out of the programs' folders (`Holding::elsewhere`), which no
+        backup carries. Only that way round, and never for a path in `imports`, whatever is there.
+      - Tests: `APP_CONTROL_BACKUP`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for
       scan lists what the settings remember of a scan's other lists goes first, in a write of its own, and while the settings
       cannot be read they are not saved.

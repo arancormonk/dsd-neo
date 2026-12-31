@@ -50,19 +50,25 @@ struct FileText {
     enum class State {
         Missing,
         Read,
-        /** It is there, or may be, and cannot be read, or is larger than any store. */
+        /** It is there, or may be, and cannot be read, or is too large. */
         Unreadable
     };
 
     State state = State::Unreadable;
+    /** Why it is not read: an errno, 0 for none. */
+    int error = 0;
     FileLook look;
     Json text;
     /** Tells one content from another; it guards against nobody. */
     std::uint64_t digest = 0;
 };
 
-/** @brief Reads the regular file at @p path, no link, whole; why it cannot be is in the log. */
-FileText read_file(const std::string& path);
+/** No store that can be read is larger (split_rows()). */
+constexpr std::int64_t kMostStoreBytes = std::int64_t{16} * 1024 * 1024;
+
+/** @brief Reads the regular file at @p path, no link, whole; why it cannot be is in the log. One with more than @p most
+ * bytes cannot be. */
+FileText read_file(const std::string& path, std::int64_t most = kMostStoreBytes);
 
 /** @brief read_file() for each of @p paths, in their order. */
 std::vector<FileText> read_files(const std::vector<std::string>& paths);

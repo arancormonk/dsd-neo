@@ -4927,6 +4927,112 @@ test_type_c_source_fallback(void) {
     return rc;
 }
 
+static int
+read_whole_text(const char* path, char* out, size_t out_sz, size_t* len) {
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    if (!fp) {
+        return 1;
+    }
+    *len = fread(out, 1, out_sz, fp);
+    return fclose(fp) != 0 || *len == out_sz;
+}
+
+static int
+grew(const char* before, const char* now) {
+    return dsd_tg_policy_group_text_grew(before, strlen(before), now, strlen(now));
+}
+
+/* Aliases that the decoder learns and appends to a group file are told from every other change of it. */
+static int
+test_group_text_grew(void) {
+    static const char* const texts[] = {
+        "id,mode,name\n100,A,Dispatch\n",
+        "id,mode,name,tags\n100,A,Dispatch,ops\n",
+        "id,mode,name,priority,preempt,audio,record,stream\n100,A,Dispatch,5,false,on,on,on\n",
+        "id,mode,name,priority,preempt,audio,record,stream,tags\n100,A,Dispatch,5,false,on,on,on,ops\n",
+        "id,mode,name\n100,A,Dispatch",
+    };
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (!opts) {
+        return 1;
+    }
+    char path[64];
+    char now[2048];
+    size_t len = 0;
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) {
+        const size_t before = strlen(texts[i]);
+        dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+        const dsd_alias_scope scope = {.valid = 1U, .kind = DSD_ALIAS_SCOPE_DMR, .a = 0x1AU, .b = 2U};
+        const dsd_alias_scope none = {0};
+        rc |= load_report_file(path, sizeof path, NULL);
+        rc |= expect_true("grew fixture", st && write_group_bytes(path, texts[i]) == 0);
+        DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", path);
+        rc |= expect_true("grew load", dsd_tg_policy_reload_group_file(opts, st) == 0);
+        rc |=
+            expect_true("grew learn",
+                        dsd_alias_learn_radio(opts, st, &scope, 300, "Unit, 1", "ALG:01") == DSD_TG_POLICY_LEARN_ADDED
+                            && dsd_alias_learn_radio(opts, st, &scope, 301, "Unit 2", "") == DSD_TG_POLICY_LEARN_ADDED);
+        rc |= expect_true("grew read", read_whole_text(path, now, sizeof now, &len) == 0);
+        rc |= expect_true("grew", dsd_tg_policy_group_text_grew(texts[i], before, now, len) == 1);
+        now[len < sizeof now ? len : 0U] = '\0';
+        rc |= expect_true("not the other way", grew(now, texts[i]) == 0);
+        /* A row that is not whole yet, and one learned without a scope: it looks like the user's own. */
+        rc |= expect_true("cut row", dsd_tg_policy_group_text_grew(texts[i], before, now, len - 1U) == 0);
+        rc |= expect_true("grew learn plain",
+                          dsd_alias_learn_radio(opts, st, &none, 302, "Unit 3", "") == DSD_TG_POLICY_LEARN_ADDED);
+        rc |= expect_true("plain read", read_whole_text(path, now, sizeof now, &len) == 0);
+        rc |= expect_true("plain", dsd_tg_policy_group_text_grew(texts[i], before, now, len) == 0);
+        free_test_state(st);
+        (void)remove(path);
+    }
+    free(opts);
+/* 256 letters: one more than an append writes of the metadata. */
+#define LETTERS "abcdefghijklmnopqrstuvwxyzabcdef"
+#define LONGEST LETTERS LETTERS LETTERS LETTERS LETTERS LETTERS LETTERS LETTERS
+#define GROWN   "id,mode,name\n100,A,Dispatch\n"
+    rc |= expect_true("by hand", grew(GROWN, GROWN "300,D,Unit,,scope=dmr:1A:2\n") == 1);
+    rc |=
+        expect_true("text stream",
+                    grew("id,mode,name\r\n1,A,x\r\n", "id,mode,name\r\n1,A,x\r\n300,D,Unit,,scope=dmr:1A:2\r\n") == 1);
+    static const char* const others[] = {
+        GROWN,
+        GROWN "\n",
+        GROWN "300,DE,Unit,,scope=dmr:1A:2\n",
+        GROWN "300,A,Unit,,scope=dmr:1A:2\n",
+        GROWN "300-301,D,Unit,,scope=dmr:1A:2\n",
+        GROWN "0,D,Unit,,scope=dmr:1A:2\n",
+        GROWN "300,D,Unit,,scope=dmr:1A\n",
+        GROWN "300,D,Unit,,scope=dmr:1a:2\n",
+        GROWN "300,D,Unit,scope=bad,scope=dmr:1A:2\n",
+        GROWN "300,D,Unit, scope=dmr:1:1,scope=dmr:1A:2\n",
+        GROWN "300,D,Unit,a\rb,scope=dmr:1A:2\n",
+        GROWN "300,D,Un\rit,,scope=dmr:1A:2\n",
+        GROWN "300,D,Unit," LONGEST ",scope=dmr:1A:2\n",
+        GROWN "+300,D,Unit,,scope=dmr:1A:2\n",
+        GROWN "0300,D,Unit,,scope=dmr:1A:2\n",
+        GROWN "300,D,Unit,\n",
+        GROWN "300,D,Unit,,scope=dmr:1A:2",
+        GROWN "300,D,Unit,,scope=dmr:1A:2\n301,A,Fire\n",
+        "id,mode,name\n100,A,Dispatch 1\n300,D,Unit,,scope=dmr:1A:2\n",
+        "id,mode,name\n300,D,Unit,,scope=dmr:1A:2\n",
+    };
+    for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
+        rc |= expect_true(others[i], grew(GROWN, others[i]) == 0);
+    }
+#undef GROWN
+#undef LONGEST
+#undef LETTERS
+    rc |= expect_true("in the middle of a row",
+                      grew("id,mode,name\n10", "id,mode,name\n100,A,x\n300,D,Unit,,scope=dmr:1A:2\n") == 0);
+    rc |= expect_true("another policy",
+                      grew("id,mode,name,priority\n1,A,x,5\n", "id,mode,name,priority\n1,A,x,5\n"
+                                                               "300,D,Unit,9,false,on,on,on,,scope=dmr:1A:2\n")
+                          == 0);
+    rc |= expect_true("from nothing", grew("", "id,mode,name,metadata,scope\n300,D,Unit,,scope=dmr:1A:2\n") == 0);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -4956,6 +5062,7 @@ main(void) {
     rc |= test_group_file_append_helper();
     rc |= test_append_metadata_not_tags();
     rc |= test_append_after_unterminated_line();
+    rc |= test_group_text_grew();
     rc |= test_preemption_helpers();
     rc |= test_preemption_same_call_by_class();
     rc |= test_route_equality_zero_channels_use_freq();

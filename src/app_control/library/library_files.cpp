@@ -27,9 +27,6 @@ namespace dsd_library {
 
 namespace {
 
-/* No store that can be read is larger (split_rows()). */
-constexpr std::int64_t kMostBytes = std::int64_t{16} * 1024 * 1024;
-
 #ifdef _WIN32
 constexpr const char* kSeparators = "/\\";
 #else
@@ -171,11 +168,12 @@ digest_of(const Json& text) {
 }
 
 FileText
-read_file(const std::string& path) {
+read_file(const std::string& path, std::int64_t most) {
     FileText out;
     std::FILE* const fp = dsd_fopen_existing_regular_file(path.c_str(), "rb");
     if (fp == nullptr) {
         const int error = errno;
+        out.error = error;
         if (is_absence(error)) {
             out.state = FileText::State::Missing;
             out.look.there = FileLook::There::No;
@@ -189,7 +187,7 @@ read_file(const std::string& path) {
     const std::int64_t size = out.look.mark.identity.size;
     bool read = false;
     errno = 0;
-    if (looked && size <= kMostBytes) {
+    if (looked && size <= most) {
         try {
             out.text.resize(static_cast<std::size_t>(size) + 1);
             read = do_step(FileStep::Read, path, [&]() { return read_whole(dsd_fileno(fp), &out.text); });
@@ -202,9 +200,10 @@ read_file(const std::string& path) {
     out.look.there = looked ? FileLook::There::Yes : FileLook::There::Unknown;
     if (!read) {
         LOG_ERROR("Library: %s cannot be read: %s\n", path.c_str(),
-                  size > kMostBytes ? "it is too large"
-                  : error != 0      ? std::strerror(error)
-                                    : "it changed meanwhile");
+                  size > most  ? "it is too large"
+                  : error != 0 ? std::strerror(error)
+                               : "it changed meanwhile");
+        out.error = error;
         out.text = Json();
         return out;
     }
@@ -217,7 +216,8 @@ read_file(const std::string& path) {
 std::vector<FileText>
 read_files(const std::vector<std::string>& paths) {
     std::vector<FileText> out;
-    std::transform(paths.begin(), paths.end(), std::back_inserter(out), read_file);
+    std::transform(paths.begin(), paths.end(), std::back_inserter(out),
+                   [](const std::string& path) { return read_file(path); });
     return out;
 }
 
