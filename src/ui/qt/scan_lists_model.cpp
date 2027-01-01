@@ -142,6 +142,7 @@ entryUidsMinted(const QJsonObject& stored, const QVariantMap& row) {
 }
 
 constexpr QLatin1String kOpened("opened");
+constexpr QLatin1String kForm("form");
 
 /* The row that the library's record @p stored is, with @p object from shared_objects(). */
 QVariantMap
@@ -247,7 +248,12 @@ ScanListsModel::data(const QModelIndex& index, int role) const {
 
 QVariantMap
 ScanListsModel::get(int row) const {
-    return row >= 0 && row < count() ? m_rows[row] : QVariantMap();
+    QVariantMap list = m_rows.value(row);
+    const auto stored = list.value(kOpened).value<SharedRow>();
+    if (stored) {
+        list[kOpened] = QVariant::fromValue(open_record(stored));
+    }
+    return list;
 }
 
 int
@@ -262,7 +268,11 @@ ScanListsModel::rowForUid(const QString& uid) const {
 
 QVariantMap
 ScanListsModel::newDraft() const {
-    return normalize({{"isDraft", true}});
+    QVariantMap draft = normalize({{"isDraft", true}});
+    if (m_lists != nullptr) {
+        draft[kForm] = QVariant::fromValue(open_record(nullptr));
+    }
+    return draft;
 }
 
 QString
@@ -276,6 +286,16 @@ ScanListsModel::newEntryId() const {
 }
 
 bool
+ScanListsModel::isSettled() {
+    if (m_lists->settle(dsd_library::Store::ScanLists)) {
+        return true;
+    }
+    dsd_library::Saved busy;
+    busy.status = dsd_library::Status::Busy;
+    return isSaved(busy);
+}
+
+bool
 ScanListsModel::isSaved(const dsd_library::Saved& saved) {
     m_lastSave = shared_answer(saved);
     if (saved.status == dsd_library::Status::MaybeSaved) {
@@ -286,10 +306,16 @@ ScanListsModel::isSaved(const dsd_library::Saved& saved) {
 
 QVariantMap
 ScanListsModel::openedRow(int* row, QVariantMap* edit) {
-    const SharedRow opened = take_opened(edit);
-    if (m_lists == nullptr || !opened) {
+    const OpenedRecord form = take_opened(edit);
+    const QString shown = m_rows.value(*row).value("uid").toString();
+    if (m_lists != nullptr && !isSettled()) {
+        return {};
+    }
+    if (m_lists == nullptr || !form) {
+        *row = m_lists != nullptr ? rowForUid(shown) : *row;
         return get(*row);
     }
+    const SharedRow opened = form->rows.front();
     const QString uid = to_qstring(opened->uid);
     if (rowForUid(uid) < 0 && !isWhole()) {
         m_lists->readAgain();
@@ -303,7 +329,9 @@ ScanListsModel::openedRow(int* row, QVariantMap* edit) {
         (void)isSaved(gone);
         return {};
     }
-    return sharedRow(opened);
+    QVariantMap was = sharedRow(opened);
+    was[kOpened] = QVariant::fromValue(form);
+    return was;
 }
 
 QVariantMap
@@ -322,9 +350,9 @@ ScanListsModel::savedRow(const QVariantMap& otherwise) const {
 bool
 ScanListsModel::storeRow(int row, const QVariantMap& was, const QVariantMap& edited,
                          const std::vector<dsd_library::PickedFile>& files) {
-    if (!isSaved(m_lists->edit(dsd_library::Store::ScanLists, was.value(kOpened).value<SharedRow>(),
-                               QJsonObject::fromVariantMap(was), QJsonObject::fromVariantMap(edited), files, nullptr,
-                               &m_triedEdits))) {
+    if (!isSaved(m_lists->edit(dsd_library::Store::ScanLists, was.value(kOpened).value<OpenedRecord>(),
+                               QJsonObject::fromVariantMap(was), QJsonObject::fromVariantMap(edited), files,
+                               nullptr))) {
         return false;
     }
     m_rows[row] = savedRow(edited);
@@ -334,13 +362,18 @@ ScanListsModel::storeRow(int row, const QVariantMap& was, const QVariantMap& edi
 
 bool
 ScanListsModel::addShared(const QVariantMap& list) {
+    if (!isSettled()) {
+        return false;
+    }
     m_lists->readIfUnread(dsd_library::Store::ScanLists);
     QVariantMap draft = list;
     const std::vector<dsd_library::PickedFile> files = take_picked(&draft);
-    const QString again = draft.take(QStringLiteral("again")).toString();
-    auto row = normalize(draft, {}, entryUids(m_rows, again.isEmpty() ? -1 : rowForUid(again)));
-    if (!again.isEmpty()) {
-        row["uid"] = again;
+    const auto form = draft.take(kForm).value<OpenedRecord>();
+    const bool there = form && !form->rows.empty(); // saved by now
+    const QString known = there ? to_qstring(form->rows.front()->uid) : QString();
+    auto row = normalize(draft, {}, entryUids(m_rows, rowForUid(known)));
+    if (there) {
+        row["uid"] = known;
     } else if (rowForUid(row.value("uid").toString()) >= 0) {
         row["uid"] = uuid();
     }
@@ -350,10 +383,9 @@ ScanListsModel::addShared(const QVariantMap& list) {
     if (!shared_fields(dsd_library::Store::ScanLists, QJsonObject::fromVariantMap(row), &record.fields)) {
         return isSaved({}); // Failed
     }
-    if (!isSaved(
-            m_lists->add(dsd_library::Store::ScanLists, {record}, files, nullptr, !again.isEmpty(), &m_triedAdd))) {
+    if (!isSaved(m_lists->add(dsd_library::Store::ScanLists, form, {record}, files, nullptr))) {
         m_lastSave.insert(QStringLiteral("uid"), uid);
-        if (!again.isEmpty()) {
+        if (there) {
             m_lists->readAgain(); // it can be there, without the edit
         }
         return false;
@@ -438,8 +470,14 @@ ScanListsModel::dropRow(int row, QList<QVariantMap>&& next) {
 }
 
 bool
-ScanListsModel::removeShared(int row, const SharedRow& opened) {
-    const SharedRow gone = opened ? opened : get(row).value(kOpened).value<SharedRow>();
+ScanListsModel::removeShared(int row, const OpenedRecord& opened) {
+    const QVariantMap shown = m_rows.value(row);
+    if (!isSettled()) {
+        return false;
+    }
+    const SharedRow asked = opened_row(opened);
+    // As the user saw it, whatever was read since.
+    const SharedRow gone = asked ? asked : shown.value(kOpened).value<SharedRow>();
     if (!gone) {
         if (isUnreadable()) {
             m_lists->readAgain();
@@ -449,7 +487,7 @@ ScanListsModel::removeShared(int row, const SharedRow& opened) {
         }
         return false;
     }
-    const dsd_library::Saved removed = m_lists->saves().remove(dsd_library::Store::ScanLists, *gone);
+    const dsd_library::Saved removed = m_lists->remove(dsd_library::Store::ScanLists, *gone);
     if (!isSaved(removed)) {
         if (removed.status == dsd_library::Status::Clash) {
             m_lists->readAgain(); // the next question is about what is there now
@@ -471,7 +509,7 @@ bool
 ScanListsModel::remove(int row, const QVariant& opened) {
     m_lastSave.clear();
     if (m_lists != nullptr) {
-        return removeShared(row, opened.value<SharedRow>());
+        return removeShared(row, opened.value<OpenedRecord>());
     }
     if (row < 0 || row >= count()) {
         return false;
@@ -491,12 +529,16 @@ ScanListsModel::touch(int row) {
         update(row, {{"lastHeard", realtimeSecsSinceEpoch()}});
         return;
     }
-    const SharedRow heard = get(row).value(kOpened).value<SharedRow>();
+    const QString uid = get(row).value("uid").toString();
+    if (!m_lists->settle(dsd_library::Store::ScanLists)) {
+        return;
+    }
+    row = rowForUid(uid);
+    const auto heard = m_rows.value(row).value(kOpened).value<SharedRow>();
     if (!heard) {
         return;
     }
-    const dsd_library::Status saved =
-        m_lists->saves().heard(dsd_library::Store::ScanLists, heard->mark, heard->uid, realtimeSecsSinceEpoch()).status;
+    const dsd_library::Status saved = m_lists->heard(dsd_library::Store::ScanLists, *heard, realtimeSecsSinceEpoch());
     if (saved == dsd_library::Status::MaybeSaved) {
         m_lists->readAgain();
     } else if (saved == dsd_library::Status::Ok) {

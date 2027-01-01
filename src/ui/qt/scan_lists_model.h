@@ -83,9 +83,9 @@ class ScanListsModel : public QAbstractListModel {
      * were.
      *
      * When the window works on the library that the programs share (shared_lists.h), @p list can have "pickedFiles"
-     * (take_picked()). After an uncertain save (lastSave()) a form that tries once more gives the list the uid it was
-     * told back as "again": what is there by then is not added a second time, and what the form says otherwise now is an
-     * edit of it (SharedLists::add()).
+     * (take_picked()), and "form", which newDraft() gave it: when nobody could tell whether it was saved (lastSave()),
+     * the form's next try does not add it a second time, and what it says otherwise then is an edit of it
+     * (SharedLists::add()).
      */
     Q_INVOKABLE bool add(const QVariantMap& list);
     /**
@@ -156,6 +156,9 @@ class ScanListsModel : public QAbstractListModel {
     bool save(const QList<QVariantMap>& rows) const;
     /** The lists of the library as they were read last. */
     void showShared();
+    /** SharedLists::settle(), before any change that the user asked for; false, with lastSave(), while it cannot be told
+     *  what became of the last one. The rows can be others after it. */
+    bool isSettled();
     /** Keep @p saved for lastSave(); true when it is saved. When nobody can tell, the lists are read again. */
     bool isSaved(const dsd_library::Saved& saved);
     /** The row that @p edit, whose "opened" it takes out, begins with, and in @p row where it is shown now; empty, with
@@ -167,7 +170,7 @@ class ScanListsModel : public QAbstractListModel {
     bool storeRow(int row, const QVariantMap& was, const QVariantMap& edited,
                   const std::vector<dsd_library::PickedFile>& files);
     bool addShared(const QVariantMap& list);
-    bool removeShared(int row, const SharedRow& opened);
+    bool removeShared(int row, const OpenedRecord& opened);
     /** Take row @p row out, which is saved, with the targets generated for it; @p next are the rows without it. */
     void dropRow(int row, QList<QVariantMap>&& next);
     /** Append @p row, which is saved. */
@@ -175,8 +178,6 @@ class ScanListsModel : public QAbstractListModel {
 
     SharedLists* m_lists; // null on the window's own lists
     QVariantMap m_lastSave;
-    TriedAdd m_triedAdd;
-    std::vector<TriedEdit> m_triedEdits;
     /* On the library each has the record it was made from as "opened" (shared_lists.h). */
     QList<QVariantMap> m_rows;
     /* scan_protocols_variant(), built once: what protocols gives QML, and the protocol*() lookups' answers. */

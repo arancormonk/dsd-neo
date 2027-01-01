@@ -26,6 +26,7 @@
 #include <QtGlobal>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -141,11 +142,16 @@ test_refusals() {
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
     const int row = model.rowForUid(uid);
-    const QVariantMap before = model.get(row);
+    const auto shown = [&model, row] {
+        QVariantMap map = model.get(row);
+        map.remove("opened"); // another one each time
+        return map;
+    };
+    const QVariantMap before = shown();
     expect("the other changes the name", other.change(uid, {{"name", "Theirs"}}) == Status::Ok);
     expect("a clash", !model.update(row, {{"name", "Mine"}}) && said(model, "reason") == "clash"
                           && !said(model, "text").isEmpty() && !model.lastSave().value("uncertain").toBool());
-    expect("nothing is changed", other.stored(uid).value("name") == "Theirs" && model.get(row) == before);
+    expect("nothing is changed", other.stored(uid).value("name") == "Theirs" && shown() == before);
     SharedLists::instance()->readAgain();
     expect("the answer is still that of the save", said(model, "reason") == "clash");
 
@@ -252,7 +258,7 @@ test_uncertain_and_unreadable() {
     (void)other.remove(uid);
 }
 
-/* The system reports an error, and the edit is in the store or not. */
+/* The system reports an error, and the edit is in the store or not: what is stored tells, and the answer is a plain one. */
 void
 test_uncertain() {
     for (const bool happens : {false, true}) {
@@ -265,10 +271,11 @@ test_uncertain() {
         form.insert("name", "Mine");
         {
             const UncertainSaves uncertain(happens);
-            expect("no yes", !model.update(row, form));
+            expect("as it is stored", model.update(row, form) == happens);
         }
-        expect("and no plain no",
-               model.lastSave().value("uncertain").toBool() && !model.lastSave().value("ok").toBool());
+        expect("a plain answer", model.lastSave().value("ok").toBool() == happens
+                                     && !model.lastSave().value("uncertain").toBool()
+                                     && said(model, "text").isEmpty() == happens);
         expect("the list shows what is there", model.get(row).value("name") == (happens ? "Mine" : "County — North"));
         expect("saving again is done", model.update(row, form) && other.stored(uid).value("name") == "Mine"
                                            && model.get(row).value("name") == "Mine");
@@ -347,8 +354,8 @@ test_add() {
     expect("none is left", other.count() == 0);
 }
 
-/* Nobody can tell whether an add is saved: the form tries once more with the ids it was told, and no second one is made.
- * A form that was closed in between knows of none, and makes a new one. */
+/* Nobody can tell whether an add is saved: the form that tries once more does not add it a second time. Another form knows
+ * nothing of it, and makes a new one. */
 void
 test_uncertain_add() {
     for (const bool happens : {false, true}) {
@@ -358,81 +365,75 @@ test_uncertain_add() {
         QVariantMap form = site().toVariantMap();
         {
             const UncertainSaves uncertain(happens);
-            expect("no yes", !model.add(form));
+            expect("it can be read", model.add(form) == happens && model.count() == (happens ? 1 : 0)
+                                         && !model.lastSave().value("uncertain").toBool());
         }
-        const QStringList uids = model.lastSave().value("uids").toStringList();
-        expect("uncertain", model.lastSave().value("uncertain").toBool() && uids.size() == 1);
-        expect("the list shows what is there", model.count() == (happens ? 1 : 0) && other.count() == model.count());
-        if (happens) {
-            model.touch(0);
+        while (model.count() != 0 && model.remove(0)) {}
+        form.insert("form", model.newForm());
+        {
+            const UnknownSave unknown(happens);
+            expect("no yes", !model.add(form) && model.lastSave().value("uncertain").toBool());
+            expect("nor to anything else before it is known", !model.add(site().toVariantMap())
+                                                                  && !model.lastSave().value("uncertain").toBool()
+                                                                  && !said(model, "text").isEmpty());
         }
-        form.insert("again", uids.value(0));
+        expect("one at most", other.count() == (happens ? 1 : 0));
         form.insert("name", "Another name");
         expect("once more", model.add(form) && model.lastSave().value("ok").toBool() && model.count() == 1);
-        expect("one, as the form is now",
-               other.count() == 1 && other.stored(uids.value(0)).value("name") == "Another name"
-                   && !other.stored(uids.value(0)).contains("again")
-                   && (other.stored(uids.value(0)).value("lastHeard").toInteger() > 0) == happens);
-        expect("the closed form", model.add(site().toVariantMap()) && other.count() == 2 && model.count() == 2);
+        const QString uid = model.get(0).value("uid").toString();
+        expect("one, as the form is now", other.count() == 1 && other.stored(uid).value("name") == "Another name"
+                                              && !other.stored(uid).contains("form"));
+        expect("another form", model.add(site().toVariantMap()) && other.count() == 2 && model.count() == 2);
 
         // Several at once, as the sites of an import are.
-        QVariantList both{site().toVariantMap(), site().toVariantMap()};
+        QVariantMap each = site().toVariantMap();
+        each.insert("form", model.newForm());
         {
-            const UncertainSaves uncertain(happens);
-            expect("no yes to both", model.addAll(both, QString()) < 0);
+            const UnknownSave unknown(happens);
+            expect("no yes to both", model.addAll({each, each}, QString()) < 0);
         }
+        const int first = model.addAll({each, each}, QString());
         const QStringList two = model.lastSave().value("uids").toStringList();
-        expect("two ids", two.size() == 2 && two.value(0) != two.value(1));
-        for (int i = 0; i < 2; ++i) {
-            QVariantMap map = both.at(i).toMap();
-            map.insert("again", two.value(i));
-            both[i] = map;
-        }
-        const int first = model.addAll(both, QString());
-        expect("both once more", first == 2 && model.get(first).value("uid") == two.value(0) && other.count() == 4);
+        expect("both once more", first == 2 && two.size() == 2 && two.value(0) != two.value(1)
+                                     && model.get(first).value("uid") == two.value(0) && other.count() == 4);
         while (model.count() != 0 && model.remove(0)) {}
     }
 }
 
-/* It went in, and the other program changed it before the form tries once more: only what the user changed since is an
- * edit, and for several systems it is one write. */
+/* It went in, and the other program changed one of them before the form tries once more: the other one tells that they
+ * arrived, and only what the user changed since is an edit. */
 void
 test_uncertain_add_and_another_change() {
     OtherProgram other(Store::Systems);
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
-    QVariantList both{site().toVariantMap(), site().toVariantMap()};
+    QVariantMap each = site().toVariantMap();
+    each.insert("form", model.newForm());
     {
-        const UncertainSaves uncertain(true);
-        expect("no yes", model.addAll(both, QString()) < 0);
+        const UnknownSave unknown(true);
+        expect("no yes", model.addAll({each, each}, QString()) < 0);
     }
     const QStringList uids = model.lastSave().value("uids").toStringList();
-    const auto again = [&](const QVariantMap& first, const QVariantMap& second) {
-        QVariantList drafts;
-        for (int i = 0; i < 2; ++i) {
-            QVariantMap map = site().toVariantMap();
-            map.insert(i == 0 ? first : second);
-            map.insert("again", uids.value(i));
-            drafts.append(map);
-        }
-        return model.addAll(drafts, QString());
-    };
-    (void)other.change(uids.value(0), {{"hangtime", "4"}});
-    (void)other.change(uids.value(1), {{"name", "Theirs"}});
-    SharedLists::instance()->readAgain();
-    expect("as they were tried they are there", again({}, {}) == 0 && model.lastSave().value("ok").toBool());
+    (void)other.change(uids.value(0), {{"hangtime", "4"}, {"name", "Theirs"}});
+    expect("they are there", model.addAll({each, each}, QString()) == 0 && model.lastSave().value("ok").toBool());
     expect("and nothing of the other's is lost", other.stored(uids.value(0)).value("hangtime") == "4"
-                                                     && other.stored(uids.value(1)).value("name") == "Theirs"
+                                                     && other.stored(uids.value(0)).value("name") == "Theirs"
                                                      && model.get(0).value("hangtime") == "4" && other.count() == 2);
+    QVariantMap mine = each;
+    mine.insert("extraArgs", "--mine");
+    expect("an edit of what was saved",
+           model.addAll({mine, each}, QString()) == 0 && other.stored(uids.value(0)).value("extraArgs") == "--mine"
+               && other.stored(uids.value(0)).value("name") == "Theirs" && other.count() == 2);
 
+    // One alone, which is another one by then: its id tells that it is the form's.
+    QVariantMap form{{"name", "Third"}, {"form", model.newForm()}};
     {
-        const UncertainSaves uncertain(true);
-        both[1] = QVariantMap{{"name", "Third"}};
-        expect("no yes again", !model.add(both.at(1).toMap()));
+        const UnknownSave unknown(true);
+        expect("no yes again", !model.add(form));
     }
     const QString third = model.lastSave().value("uids").toStringList().value(0);
     (void)other.change(third, {{"hangtime", "4"}, {"name", "Theirs"}});
-    QVariantMap form{{"name", "Third"}, {"again", third}, {"extraArgs", "--mine"}};
+    form.insert("extraArgs", "--mine");
     expect("an edit of what was tried", model.add(form) && other.stored(third).value("hangtime") == "4"
                                             && other.stored(third).value("name") == "Theirs"
                                             && other.stored(third).value("extraArgs") == "--mine"
@@ -441,78 +442,272 @@ test_uncertain_add_and_another_change() {
     expect("all are removed", other.count() == 0);
 }
 
-/* It did not go in, and its file is another one by then: what was tried cannot be said again, so the form is new. */
+/* It did not go in, and its file is another one by then. */
 void
 test_uncertain_add_with_another_file() {
     OtherProgram other(Store::Systems);
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
     const QString path = make_import(QStringLiteral("again.csv"), "id,mode,name\n1,A,One\n");
-    const auto form = [&path](const QString& again) {
+    const QVariant opened = model.newForm();
+    const auto form = [&path, &opened]() {
         QVariantMap map = site().toVariantMap();
         map.insert("srcCsvPath", path);
         map.insert("pickedFiles", QVariantMap{{"srcCsvPath", QVariantMap{{"path", path}, {"mark", mark_now(path)}}}});
-        if (!again.isEmpty()) {
-            map.insert("again", again);
-        }
+        map.insert("form", opened);
         return map;
     };
     {
-        const UncertainSaves uncertain(false);
-        expect("no yes", !model.add(form(QString())));
+        const UnknownSave unknown(false);
+        expect("no yes", !model.add(form()));
     }
-    const QString uid = model.lastSave().value("uids").toStringList().value(0);
     expect("another file", write_file(path, "id,mode,name\n2,A,Another\n"));
-    expect("added with it",
-           model.add(form(uid)) && other.count() == 1 && other.stored(uid).value("srcCsvPath") == path);
+    expect("added with it", model.add(form()) && other.count() == 1
+                                && other.stored(model.get(0).value("uid").toString()).value("srcCsvPath") == path);
     expect("removed", model.remove(0));
 }
 
-/* One of them was removed by the other program before the form tries once more: all of them are there then. */
+/* One of them was removed by the other program before the form tries once more: it stays removed, and the other one is not
+ * there twice. */
 void
 test_uncertain_batch_with_a_removal() {
     OtherProgram other(Store::Systems);
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
+    QVariantMap each = site().toVariantMap();
+    each.insert("form", model.newForm());
     {
-        const UncertainSaves uncertain(true);
-        expect("no yes", model.addAll({site().toVariantMap(), site().toVariantMap()}, QString()) < 0);
+        const UnknownSave unknown(true);
+        expect("no yes", model.addAll({each, each}, QString()) < 0);
     }
     const QStringList uids = model.lastSave().value("uids").toStringList();
-    (void)other.change(uids.value(0), {{"ppm", "1"}});
     (void)other.remove(uids.value(1));
-    QVariantList drafts;
-    for (const QString& uid : uids) {
-        QVariantMap map = site().toVariantMap();
-        map.insert("again", uid);
-        drafts.append(map);
+    QVariantMap edited = each;
+    edited.insert("ppm", "2");
+    expect("an edit of the one that is gone",
+           model.addAll({each, edited}, QString()) < 0 && said(model, "reason") == "deleted");
+    expect("once more", model.addAll({each, each}, QString()) == 0 && model.lastSave().value("ok").toBool());
+    expect("one is there, and shown", other.count() == 1 && model.count() == 1 && !other.stored(uids.value(0)).isEmpty()
+                                          && model.get(0).value("uid") == uids.value(0));
+    expect("removed", model.remove(0) && other.count() == 0);
+
+    // The first one is gone, and then both.
+    for (const int gone : {1, 2}) {
+        each.insert("form", model.newForm());
+        {
+            const UnknownSave unknown(true);
+            expect("no yes again", model.addAll({each, each}, QString()) < 0);
+        }
+        const QStringList two = model.lastSave().value("uids").toStringList();
+        for (int i = 0; i < gone; ++i) {
+            (void)other.remove(two.value(i));
+        }
+        const int first = model.addAll({each, each}, QString());
+        if (gone == 1) {
+            expect("it goes on with the one that is there", model.count() == 1 && first == 0
+                                                                && model.get(first).value("uid") == two.value(1)
+                                                                && model.remove(0));
+        } else {
+            // Nothing tells that they were ever there.
+            expect("both are added", first == 0 && model.count() == 2 && other.count() == 2);
+            while (model.count() != 0 && model.remove(0)) {}
+        }
     }
-    expect("once more", model.addAll(drafts, QString()) == 0 && model.count() == 2);
-    expect("both are there", other.count() == 2 && other.stored(uids.value(0)).value("ppm") == "1"
-                                 && !other.stored(uids.value(1)).isEmpty());
-    SharedLists::instance()->readAgain();
-    while (model.count() != 0 && model.remove(0)) {}
-    expect("all are removed", other.count() == 0);
 }
 
-/* A backup took the place of the library: what was tried for the old one does not go into the new one. */
+/* A backup took the place of the library: what was tried for the old one does not go into the new one, and is not looked for
+ * there. */
 void
 test_uncertain_add_and_another_library() {
+    {
+        // Another library is there as the write is looked at: a new form is for that one.
+        OtherProgram other(Store::Systems);
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        QVariantMap form = site().toVariantMap();
+        form.insert("form", model.newForm());
+        {
+            const AnotherLibraryAfterSave replaced;
+            expect("not for that one", !model.add(form) && said(model, "reason") == "other-library");
+        }
+        expect("a new form is for it", model.add(site().toVariantMap()) && model.remove(0) && other.count() == 0);
+        expect("the old one is not",
+               !model.add(form) && said(model, "reason") == "other-library" && other.count() == 0);
+    }
+    for (const bool happens : {false, true}) {
+        OtherProgram other(Store::Systems);
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        QVariantMap form = site().toVariantMap();
+        form.insert("form", model.newForm());
+        {
+            const UnknownSave unknown(happens);
+            expect("no yes", !model.add(form));
+        }
+        const QString mark = config_path(QStringLiteral("library/mark"));
+        expect("another library", write_file(mark, QByteArray(32, happens ? 'b' : 'c')));
+        for (int i = 0; i < 2; ++i) {
+            expect("not for that one", !model.add(form) && said(model, "reason") == "other-library");
+        }
+        expect("nothing went in", other.count() == (happens ? 1 : 0));
+        expect("another form is", model.add(site().toVariantMap()) && other.count() == (happens ? 2 : 1));
+        while (model.count() != 0 && model.remove(0)) {}
+    }
+}
+
+/* Who asks for a change by the place in the list means the system that was shown there, also when the lists are read for an
+ * open save first and it has another place then. */
+void
+test_rows_move_with_an_open_save() {
+    const auto try_it = [](const char* what, const std::function<bool(SavedSystemsModel&, int)>& ask,
+                           const std::function<bool(const QJsonObject&)>& is_done) {
+        OtherProgram other(Store::Systems);
+        const QString first = other.add({{"name", "First"}});
+        const QString last = other.add({{"name", "Last"}});
+        const QString uid = other.add({{"name", "County"},
+                                       {"place", QJsonObject{{"states", QJsonArray{QJsonObject{{"stid", 39}}}}}},
+                                       {"rrSid", 12},
+                                       {"rrSiteId", 3}});
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        {
+            const UnknownSave unknown(true);
+            expect("no yes", !model.update(1, {{"name", "Mine"}}));
+        }
+        (void)other.remove(first);
+        expect(what, ask(model, 2) && is_done(other.stored(uid)) && other.stored(last).value("name") == "Mine");
+        expect("the list shows it", model.rowForUid(first) < 0 && model.getByUid(last).value("name") == "Mine");
+        (void)other.remove(uid);
+        (void)other.remove(last);
+    };
+    try_it(
+        "an edit", [](SavedSystemsModel& model, int row) { return model.update(row, {{"ppm", "2"}}); },
+        [](const QJsonObject& stored) { return stored.value("ppm") == "2"; });
+    try_it(
+        "heard",
+        [](SavedSystemsModel& model, int row) {
+            model.touch(row);
+            return true;
+        },
+        [](const QJsonObject& stored) { return stored.value("lastHeard").toInteger() > 0; });
+    try_it(
+        "a removal", [](SavedSystemsModel& model, int row) { return model.remove(row); },
+        [](const QJsonObject& stored) { return stored.isEmpty(); });
+    try_it(
+        "what RadioReference says",
+        [](SavedSystemsModel& model, int row) {
+            return model.refreshSites({{model.get(row).value("uid").toString(), 12, 3, {{"siteName", "New"}}}}, nullptr)
+                   == 1;
+        },
+        [](const QJsonObject& stored) { return stored.value("siteName") == "New"; });
+    try_it(
+        "the name of a place",
+        [](SavedSystemsModel& model, int /*row*/) { return model.applyPlaceNames(39, "Ohio", {}); },
+        [](const QJsonObject& stored) {
+            return stored.value("place").toObject().value("states").toArray().at(0).toObject().value("name") == "Ohio";
+        });
+}
+
+/* A removal is of the system as its user saw it, also when the lists are read for an open save first: what the other program
+ * changed in it since, or a save of the window itself, is shown before it goes. */
+void
+test_removal_after_an_uncertain_edit() {
     OtherProgram other(Store::Systems);
+    (void)other.add({{"name", "First"}});
+    const QString uid = other.add(site());
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
-    QVariantMap form = site().toVariantMap();
     {
-        const UncertainSaves uncertain(false);
-        expect("no yes", !model.add(form));
+        const UnknownSave unknown(true);
+        expect("no yes", !model.update(0, {{"name", "Mine"}}));
     }
-    form.insert("again", model.lastSave().value("uids").toStringList().value(0));
-    const QString mark = config_path(QStringLiteral("library/mark"));
-    expect("another library", write_file(mark, QByteArray(32, 'b')));
+    expect("the other changes the second", other.change(uid, {{"name", "Theirs"}}) == Status::Ok);
+    expect("it stays, and is shown", !model.remove(1) && said(model, "reason") == "clash" && other.count() == 2
+                                         && model.get(1).value("name") == "Theirs");
+    expect("then it goes", model.remove(1) && other.stored(uid).isEmpty() && model.count() == 1);
+    expect("and so does the first", model.remove(0) && other.count() == 0);
+}
+
+/* Names come in for two systems, and the other program has the first one already: that says nothing of the second. */
+void
+test_an_uncertain_batch_with_nothing_to_change() {
+    for (const bool happens : {false, true}) {
+        OtherProgram other(Store::Systems);
+        const auto place = [](const char* name) {
+            QJsonObject state{{"stid", 39}};
+            if (name != nullptr) {
+                state.insert("name", name);
+            }
+            return QJsonObject{{"states", QJsonArray{state}}};
+        };
+        const auto is_named = [&other](const QString& uid) {
+            const QJsonArray states = other.stored(uid).value("place").toObject().value("states").toArray();
+            return states.at(0).toObject().value("name") == "Ohio";
+        };
+        const QString first = other.add({{"name", "One"}, {"place", place(nullptr)}});
+        const QString second = other.add({{"name", "Two"}, {"place", place(nullptr)}});
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        expect("the other has the first", other.change(first, {{"place", place("Ohio")}}) == Status::Ok);
+        {
+            const UncertainSaves uncertain(happens);
+            expect("as the second one is stored", model.applyPlaceNames(39, "Ohio", {}) == happens);
+        }
+        expect("stored", is_named(second) == happens);
+        SharedLists::instance()->readAgain();
+        expect("the next time it is", model.applyPlaceNames(39, "Ohio", {}) && is_named(second));
+        (void)other.remove(first);
+        (void)other.remove(second);
+    }
+}
+
+/* The lists are busy when an open save would be found out about: nothing is said to be gone. */
+void
+test_busy_is_not_gone() {
+    OtherProgram other(Store::Systems);
+    const QString uid = other.add(site());
     SharedLists::instance()->readAgain();
-    for (int i = 0; i < 2; ++i) {
-        expect("not for that one", !model.add(form) && said(model, "reason") == "other-library" && other.count() == 0);
+    SavedSystemsModel model;
+    model.setSavedRowCheck([](const QVariantMap&) { return QString(); });
+    model.setReceiverOptionCheck([](const QVariantMap&, const QString&) { return QVariantMap(); });
+    {
+        const UnknownSave unknown(false);
+        expect("uncertain", model.applyDmrChannelEdit(uid, 9, 1, 852012500).value("error") == "not-saved");
+        expect("still not saved", model.applyDmrChannelEdit(uid, 9, 1, 852012500).value("error") == "not-saved"
+                                      && !said(model, "text").isEmpty());
+        const QVariantMap receiver = model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "night"}});
+        expect("nor the receiver",
+               receiver.value("reason") == "not-saved" && receiver.value("message") == said(model, "text"));
     }
+    expect("then it is", model.applyDmrChannelEdit(uid, 9, 1, 852012500).value("ok").toBool());
+    (void)other.remove(uid);
+    SharedLists::instance()->readAgain();
+    expect("one that is gone is", model.applyDmrChannelEdit(uid, 9, 1, 852012500).value("error") == "no-system");
+}
+
+/* A site that is gone, or another one, once the lists were read for an open save is not told as refreshed. */
+void
+test_refreshed_sites_that_are_gone() {
+    OtherProgram other(Store::Systems);
+    QJsonObject second = site();
+    second.insert("rrSiteId", 4);
+    const QStringList uids{other.add({{"name", "Open"}}), other.add(site()), other.add(second)};
+    SharedLists::instance()->readAgain();
+    SavedSystemsModel model;
+    {
+        const UnknownSave unknown(true);
+        expect("no yes", !model.update(0, {{"name", "Mine"}}));
+    }
+    (void)other.remove(uids.at(1));
+    (void)other.change(uids.at(2), {{"rrSiteId", 5}});
+    QStringList left;
+    const QVariantMap news{{"siteName", "New"}};
+    const QList<SavedSystemsModel::SiteRefresh> refreshes{{uids.at(1), 12, 3, news}, {uids.at(2), 12, 4, news}};
+    expect("none of them is refreshed",
+           model.refreshSites(refreshes, &left) == 0 && left == QStringList({uids.at(1), uids.at(2)}));
+    expect("nor written", other.stored(uids.at(2)).value("siteName") == "North");
+    (void)other.remove(uids.at(0));
+    (void)other.remove(uids.at(2));
 }
 
 /* The system of a save that nobody can tell the end of plays a file, and the lists could not be read after it: the file
@@ -532,12 +727,11 @@ test_uncertain_files_stay_named() {
     QVariantMap two = file;
     two.insert("filePath", "/r/two.wav");
     {
-        const LockAfterSave busy;
-        const UncertainSaves uncertain(true);
+        const UnknownSave unknown(true);
         expect("no yes", !model.add(two));
     }
-    expect("another save", model.update(0, {{"name", "Mine"}}) && played().contains("/r/two.wav"));
-    SharedLists::instance()->readAgain();
+    expect("not known yet", played().contains("/r/two.wav"));
+    expect("another save finds it", model.update(0, {{"name", "Mine"}}) && played().contains("/r/two.wav"));
     expect("they were read", model.count() == 2 && model.remove(1) && played() == QStringList{"/r/one.wav"});
     expect("removed", model.remove(0) && other.count() == 0);
 }
@@ -549,31 +743,25 @@ test_uncertain_batch_with_a_clash() {
     OtherProgram other(Store::Systems);
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
+    QVariantMap each = site().toVariantMap();
+    each.insert("form", model.newForm());
     {
-        const UncertainSaves uncertain(true);
-        expect("no yes", model.addAll({site().toVariantMap(), site().toVariantMap()}, QString()) < 0);
+        const UnknownSave unknown(true);
+        expect("no yes", model.addAll({each, each}, QString()) < 0);
     }
     const QStringList uids = model.lastSave().value("uids").toStringList();
     (void)other.change(uids.value(0), {{"ppm", "1"}});
-    const auto again = [&](const QString& ppm) {
-        QVariantList drafts;
-        for (const QString& uid : uids) {
-            QVariantMap map = site().toVariantMap();
-            map.insert("ppm", ppm);
-            map.insert("again", uid);
-            drafts.append(map);
-        }
-        return model.addAll(drafts, QString());
-    };
-    expect("one clashes", again("2") < 0 && said(model, "reason") == "clash" && said(model, "uid") == uids.value(0));
+    each.insert("ppm", "2");
+    expect("one clashes", model.addAll({each, each}, QString()) < 0 && said(model, "reason") == "clash"
+                              && said(model, "uid") == uids.value(0));
     expect("the other is in, and shown", other.stored(uids.value(1)).value("ppm") == "2"
                                              && model.getByUid(uids.value(1)).value("ppm") == "2"
                                              && model.getByUid(uids.value(0)).value("ppm") == "1");
     (void)other.change(uids.value(1), {{"ppm", "3"}});
     (void)other.change(uids.value(0), {{"ppm", ""}});
-    expect("it is not said again", again("2") >= 0 && other.stored(uids.value(0)).value("ppm") == "2"
+    expect("it is not said again", model.addAll({each, each}, QString()) >= 0
+                                       && other.stored(uids.value(0)).value("ppm") == "2"
                                        && other.stored(uids.value(1)).value("ppm") == "3");
-    while (model.count() != 0 && model.remove(0)) {}
     SharedLists::instance()->readAgain();
     while (model.count() != 0 && model.remove(0)) {}
     expect("all are removed", other.count() == 0);
@@ -680,7 +868,7 @@ test_touch() {
         const UncertainSaves uncertain(true);
         model.touch(row);
     }
-    expect("nobody can tell: read again, and no answer of the user's is lost",
+    expect("it arrived, and no answer of the user's is lost",
            model.get(row).value("lastHeard") == 7000 && model.lastSave().isEmpty());
     model.setRealtimeClockForTest(nullptr);
     (void)other.remove(uid);
@@ -692,7 +880,7 @@ test_channels_from_the_decoder() {
     const QString uid = other.add(site());
     SharedLists::instance()->readAgain();
     SavedSystemsModel model;
-    const dsd_qt::SharedRow asked = model.sharedRecord(uid);
+    const dsd_qt::OpenedRecord asked = model.sharedRecord(uid);
     (void)other.change(uid, {{"dmrChannels", QJsonArray{QJsonObject{{"lpcn", 7}, {"hz", 851012500}}}}});
     SharedLists::instance()->readAgain();
     expect("not over the channels of the other",
@@ -701,7 +889,7 @@ test_channels_from_the_decoder() {
     {
         const FailingReads failing;
         SharedLists::instance()->readAgain();
-        for (const dsd_qt::SharedRow& record : {asked, dsd_qt::SharedRow()}) {
+        for (const dsd_qt::OpenedRecord& record : {asked, dsd_qt::OpenedRecord()}) {
             expect("unread is not removed",
                    model.applyDmrChannelEdit(uid, 8, 1, 852012500, record).value("error") == "not-saved"
                        && !said(model, "text").isEmpty());
@@ -717,10 +905,9 @@ test_channels_from_the_decoder() {
            model.applyDmrChannelEdit(uid, 8, 1, 852012500, asked).value("error") == "not-saved"
                && said(model, "reason") == "clash" && model.count() == 1);
     {
-        const UncertainSaves uncertain(true);
+        const UnknownSave unknown(true);
         expect("uncertain is not told as refused", !model.applyDmrChannelEdit(uid, 9, 1, 852012500).value("ok").toBool()
-                                                       && model.lastSave().value("uncertain").toBool()
-                                                       && model.dmrChannels(uid).size() == 2);
+                                                       && model.lastSave().value("uncertain").toBool());
     }
     expect("on what is there now", model.applyDmrChannelEdit(uid, 8, 1, 852012500).value("ok").toBool()
                                        && other.stored(uid).value("dmrChannels").toArray().size() == 3
@@ -891,7 +1078,7 @@ test_several_at_once() {
                         && other.stored(uid).value("filePath") == "/r/b.wav");
     {
         const UncertainSaves uncertain(true);
-        expect("perhaps moved", !model.moveFilePaths(second, &applied) && applied == QStringList{"/r/c.wav"});
+        expect("moved, as it is stored", model.moveFilePaths(second, &applied) && applied == QStringList{"/r/c.wav"});
     }
     expect("the list shows it", model.getByUid(uid).value("filePath") == "/r/c.wav" && model.lastSave().isEmpty());
     SharedLists::instance()->readAgain();
@@ -953,8 +1140,8 @@ test_whole_lists_are_refused() {
     (void)other.remove(uid);
 }
 
-/* After an edit that nobody can tell the end of, the form says something else of what was tried, with the same opened
- * system. What of it arrived is the user's own, and nobody else's change is lost. */
+/* After an edit that nobody can tell the end of, the form says something else of what was tried. What of it arrived is the
+ * user's own, and nobody else's change is lost. */
 void
 test_edit_after_an_uncertain_one() {
     struct Case {
@@ -969,6 +1156,7 @@ test_edit_after_an_uncertain_one() {
         {"arrived, and changed back", {}, "County — North", true, true},
         {"not arrived, and changed back", {}, "County — North", false, true},
         {"arrived, and another field is another's", {{"hangtime", "4"}}, "County — North", true, true},
+        {"arrived, and one of them is another's by now", {{"name", "Theirs"}}, "County — North", true, false},
         {"arrived, and written over", {{"name", "Theirs"}}, "Mine", true, false}};
     for (const Case& one : cases) {
         OtherProgram other(Store::Systems);
@@ -983,8 +1171,9 @@ test_edit_after_an_uncertain_one() {
         form.insert("freqMhz", "852.5"); // without the site's own fields it ends
         form.remove("rrSiteId");
         {
-            const UncertainSaves uncertain(one.happens);
+            const UnknownSave unknown(one.happens);
             expect(one.what, !model.update(0, form) && model.lastSave().value("uncertain").toBool());
+            expect("not while nobody can look", !model.update(0, opened) && !said(model, "text").isEmpty());
         }
         expect("tried", (other.stored(uid).value("rrSiteId") == 0) == one.happens);
         if (!one.others.isEmpty()) {
@@ -992,22 +1181,21 @@ test_edit_after_an_uncertain_one() {
         }
         form = opened;
         form.insert("name", one.name);
-        {
-            const HeldLock lock;
-            expect("not while nobody can look", !model.update(0, form) && !said(model, "text").isEmpty());
-        }
         expect(one.what, model.update(0, form) == one.saved && (one.saved || said(model, "reason") == "clash"));
+        if (!one.saved) {
+            form.insert("name", "Night"); // as it was tried, so that is the other's to say
+            expect("the rest of it", model.update(0, form));
+        }
         const QJsonObject stored = other.stored(uid);
-        expect(one.what,
-               stored.value("name") == (one.saved ? "County — North" : "Theirs")
-                   && stored.value("hangtime").toString() == one.others.value("hangtime").toString()
-                   && (!one.saved || (stored.value("freqMhz") == "851.0125" && stored.value("rrSiteId") == 3)));
+        expect(one.what, stored.value("name") == (one.saved ? "County — North" : "Theirs")
+                             && stored.value("hangtime").toString() == one.others.value("hangtime").toString()
+                             && stored.value("freqMhz") == "851.0125" && stored.value("rrSiteId") == 3);
 
         // The receiver, which has a form of its own.
         SharedLists::instance()->readAgain();
         QVariantMap serial{{"kind", "usb"}, {"rtlSerial", "night"}, {"opened", model.get(0).value("opened")}};
         {
-            const UncertainSaves uncertain(one.happens);
+            const UnknownSave unknown(one.happens);
             expect("no yes to a receiver", !model.updateReceiver(uid, serial).value("ok").toBool());
         }
         serial.insert("rtlSerial", "");
@@ -1017,7 +1205,33 @@ test_edit_after_an_uncertain_one() {
     }
 }
 
-/* Two answers of the decoder with one opened system: what the first one asked for stays when nobody can tell its end. */
+/* An uncertain edit is the form's that tried it: another form of the same system, or the same one opened again, begins with
+ * what is stored and says nothing of it. */
+void
+test_an_uncertain_edit_is_of_one_form() {
+    for (const bool happens : {false, true}) {
+        OtherProgram other(Store::Systems);
+        const QString uid = other.add(site());
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        QVariantMap form = model.get(0);
+        form.insert("name", "Night");
+        QVariantMap second = model.get(0);
+        {
+            const UnknownSave unknown(happens);
+            expect("no yes", !model.update(0, form));
+        }
+        second.insert("hangtime", "4");
+        expect("another form", model.update(0, second) && other.stored(uid).value("hangtime") == "4"
+                                   && other.stored(uid).value("name") == (happens ? "Night" : "County — North"));
+        form.insert("name", "Day");
+        expect("and the one that tried it", model.update(0, form) && other.stored(uid).value("name") == "Day"
+                                                && other.stored(uid).value("hangtime") == "4");
+        (void)other.remove(uid);
+    }
+}
+
+/* Two answers of the decoder with one opened system: the second one keeps what arrived of the first. */
 void
 test_two_requests_after_an_uncertain_one() {
     for (const bool happens : {false, true}) {
@@ -1027,16 +1241,44 @@ test_two_requests_after_an_uncertain_one() {
         SavedSystemsModel model;
         const QVariant opened = model.get(0).value("opened");
         {
-            const UncertainSaves uncertain(happens);
+            const UnknownSave unknown(happens);
             expect("no yes", !model.updateRadioSettings(uid, {{"decodeFlag", "-f1"}, {"opened", opened}}));
-            expect("nor to the second", !model.updateRadioSettings(uid, {{"squelch", "-60"}, {"opened", opened}}));
+            expect("nor to the second", !model.updateRadioSettings(uid, {{"squelch", "-60"}, {"opened", opened}})
+                                            && !model.clearRadioSetting(uid, "squelch"));
         }
         expect("the third", model.updateRadioSettings(uid, {{"modulation", 1}, {"opened", opened}}));
         const QJsonObject stored = other.stored(uid);
         const QJsonObject settings = stored.value("radioSettings").toObject();
-        expect("all of them are saved", stored.value("decodeFlag") == "-f1" && settings.value("decodeFlag") == "-f1"
-                                            && settings.value("squelch") == "-60" && settings.value("modulation") == 1);
+        expect("with what arrived", (stored.value("decodeFlag") == "-f1") == happens
+                                        && (settings.value("decodeFlag") == "-f1") == happens
+                                        && !settings.contains("squelch") && settings.value("modulation") == 1);
         (void)other.remove(uid);
+    }
+}
+
+/* A removal that nobody can tell the end of. */
+void
+test_uncertain_removal() {
+    for (const bool happens : {false, true}) {
+        OtherProgram other(Store::Systems);
+        const QString uid = other.add(site());
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        const QVariant asked = model.get(0).value("opened");
+        {
+            const UncertainSaves uncertain(happens);
+            expect("as it is stored", model.remove(0, {}, asked) == happens && model.count() == (happens ? 0 : 1)
+                                          && !model.lastSave().value("uncertain").toBool());
+        }
+        expect("gone", model.remove(0, {}, asked) && model.count() == 0 && other.count() == 0);
+        const QString second = other.add(site());
+        SharedLists::instance()->readAgain();
+        const QVariant again = model.get(0).value("opened");
+        {
+            const UnknownSave unknown(happens);
+            expect("no yes", !model.remove(0, {}, again) && model.lastSave().value("uncertain").toBool());
+        }
+        expect("then it is known", model.remove(0, {}, again) && other.stored(second).isEmpty() && model.count() == 0);
     }
 }
 
@@ -1092,6 +1334,11 @@ check_shared_systems() {
     test_uncertain_add_with_another_file();
     test_uncertain_batch_with_a_removal();
     test_uncertain_add_and_another_library();
+    test_rows_move_with_an_open_save();
+    test_removal_after_an_uncertain_edit();
+    test_an_uncertain_batch_with_nothing_to_change();
+    test_busy_is_not_gone();
+    test_refreshed_sites_that_are_gone();
     test_uncertain_files_stay_named();
     test_uncertain_batch_with_a_clash();
     test_remove();
@@ -1106,7 +1353,9 @@ check_shared_systems() {
     test_several_at_once();
     test_labels_of_copies();
     test_edit_after_an_uncertain_one();
+    test_an_uncertain_edit_is_of_one_form();
     test_two_requests_after_an_uncertain_one();
+    test_uncertain_removal();
     test_edit_of_what_cannot_be_shown();
     test_too_large();
     test_whole_lists_are_refused();

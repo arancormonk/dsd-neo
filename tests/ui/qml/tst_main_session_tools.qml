@@ -876,7 +876,7 @@ Item {
                 testContext.setLifecyclePhase(2);
                 compare(app.sessionRow, row);
                 verify(savedSystems.update(row, {freqMhz: "852.5"}));
-                findChild(app, "wizardScreen").saved(row);
+                findChild(app, "wizardScreen").saved(savedSystems.get(row).uid);
                 compare(app.sessionSystem.freqMhz, "852.5", "the monitor did not follow the edit");
                 findChild(app, "talkgroupsScreen").saveListRequested("7", 1);
                 verify(flow.pending !== null, "the request was not made");

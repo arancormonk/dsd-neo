@@ -38,6 +38,7 @@ class OtherProgram {
     dsd_library::Status remove(const QString& uid);
     /** Gives @p field of a record a value that Qt cannot read: a number beyond a double between @p before and @p after. */
     bool put_odd_number(const QString& uid, const char16_t* field, const QByteArray& before, const QByteArray& after);
+    /** With the id that @p record has, or a new one: that, or empty when it was refused. */
     QString add(const QJsonObject& record);
     /** The record as it is stored now; empty for none. */
     QJsonObject stored(const QString& uid);
@@ -71,8 +72,8 @@ class HeldLock {
     dsd_file_lock* m_lock = nullptr;
 };
 
-/** While there is one, another program takes the lock as soon as the next save lets go of it, so that the lists are not
- * read after it. It can come too late: then they are, and nothing else is different. */
+/** While there is one, another program takes the lock once the next save has let go of it and before anybody asks for it
+ * again, so that the lists are not read after that save. For a save of UncertainSaves. */
 class LockAfterSave {
   public:
     LockAfterSave();
@@ -88,6 +89,27 @@ class FailingReads {
     ~FailingReads();
     FailingReads(const FailingReads&) = delete;
     FailingReads& operator=(const FailingReads&) = delete;
+};
+
+/** While there is one, nobody can tell what became of a save: it is uncertain, and the lists cannot be read after it. */
+class UnknownSave {
+  public:
+    /** @param happen Whether the store is in place all the same. */
+    explicit UnknownSave(bool happen) : m_uncertain(happen) {}
+
+  private:
+    LockAfterSave m_busy;
+    UncertainSaves m_uncertain;
+};
+
+/** While there is one, another program puts another library in the place of this one once the next save was put in place,
+ * which fails and is not in. */
+class AnotherLibraryAfterSave {
+  public:
+    AnotherLibraryAfterSave();
+
+  private:
+    UncertainSaves m_uncertain;
 };
 
 void check_shared_systems();

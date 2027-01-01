@@ -33,9 +33,6 @@ Rectangle {
     property bool targetsRead: false
     // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
     property var pickedFiles: ({})
-    // The id of a new list of which nobody can tell whether it was saved: Save says it again, so that it is not there
-    // twice. Another draft knows nothing of it.
-    property string againUid: ""
     // Shared files: which version of the target file the preview is of. Another one while the targets are not a file's,
     // before the files were listed, and when the file or its record can be read again.
     readonly property string targetsVersion: {
@@ -395,7 +392,6 @@ Rectangle {
         scroll.contentY = 0;
         targetRows = [];
         pickedFiles = {};
-        againUid = "";
         if (csvMode && draft.targetsCsvPath)
             readTargets();
         scanAirspy.resetText();
@@ -537,7 +533,7 @@ Rectangle {
             showValidation(qsTr("Name this scan list."), nameField);
             return false;
         }
-        // "opened" is among what scanLists.get() gave the draft.
+        // "opened" is among what scanLists.get() gave the draft, and "form" among what newDraft() did.
         var value = Object.assign({}, selectedDraft(), {pickedFiles: pickedFiles});
         var row = editUid.length ? scanLists.rowForUid(editUid) : -1;
         // On the library the model knows why it is not there: removed, another library, or not read.
@@ -552,15 +548,12 @@ Rectangle {
             }
             row = scanLists.rowForUid(editUid);
         } else {
-            if (againUid.length)
-                value.again = againUid;
             if (!scanLists.add(value)) {
-                if (scanLists.lastSave().uncertain === true)
-                    againUid = scanLists.lastSave().uid;
                 showValidation(Util.saveText(scanLists.lastSave(), qsTr("Could not save the scan list.")));
                 return false;
             }
-            row = againUid.length ? scanLists.rowForUid(againUid) : scanLists.count - 1;
+            var uid = scanLists.lastSave().uid;
+            row = uid ? scanLists.rowForUid(uid) : scanLists.count - 1;
         }
         editRow = row;
         draft = scanLists.get(row);

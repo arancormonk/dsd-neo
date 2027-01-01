@@ -28610,10 +28610,25 @@ Qt Quick frontend (`src/ui/qt`):
 - The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
   null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
   that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
-  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. A row of a model keeps the library's record it was made from (`SharedRow`) and
-  gives it to a form as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked
-  with the marks they had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with
-  their sentence. All of it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
+  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. A row of a model
+  keeps the library's record it was made from (`SharedRow`). Each form that opens gets an `OpenedRecord` of its own from
+  it as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked with the marks they
+  had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with their sentence. All of
+  it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
+  - A save that the system says failed while nobody can tell whether it did (`Status::MaybeSaved`) has one place,
+    `SharedLists`. `saves()` is only to be read, and `add()`, `edit()`, `remove()`, `heard()` and `change()` are all
+    that writes. Each reads the store again right after such an answer, and what is stored makes it a plain one. A store
+    is replaced as a whole, so one thing in it that is as it was tried and was another one before tells that all of it
+    arrived: a field of an edit, a new record, a record that is gone. A record that had nothing to change tells nothing.
+    A new record is known by its id, which was made at random. The answer is then Ok. Without such a proof it is that of
+    a save that failed, and the next try says what another program changed. When it cannot be read either the answer is
+    uncertain and the save stays open, one for each store: `settle()` comes first in every change a model makes, and
+    refuses it as busy while the store cannot be read. The rows can be others after it: a model and its callers go on by
+    the id, `WizardScreen.saved(uid)` too, and a removal is of the record that was shown before it. The record with all
+    that was tried is from then on what the form that tried it opened (`Opened::rows`), so a field it sets back is a
+    change and a field that another program changed since is a clash only when the form says something else of it. A
+    form that is closed, or another form of the same record, has nothing of it. When another library took the place,
+    nothing is compared, and the form adds nothing to that one (`Opened::mark`).
   - `SavedSystemsModel` on the library: every change is the operation that says what it is. An edit (`update()`, the
     receiver, a radio setting, a channel of Tier III) is `save()` of the fields that the edit makes others than they were
     in the opened record, so the site it ends and the name it changes follow from that record; `updateIf()` adds a check
@@ -28627,14 +28642,12 @@ Qt Quick frontend (`src/ui/qt`):
   - `ScanListsModel` does the same with `add()`, `save()`, `remove()` and `heard()`. An entry keeps what the window does
     not know of it by its id.
   - The answers: QML gets the yes or no it gets on the window's own lists, and `lastSave()` has the rest until the next
-    change that somebody asks this model for. After an uncertain one the lists are read again, and nothing that was made
-    for it may be removed. An uncertain `add()` gives its ids in `lastSave().uids`; a form that saves again hands each
-    back as "again", and one that was closed in between does not, so it adds another system. `SharedLists::add()` then
-    says once more exactly what was tried (`TriedAdd`), adds what of it somebody removed since, and what the form has
-    otherwise by now is an edit of that in one write. An uncertain edit is kept with the record it began with
-    (`TriedEdit`): the next one of the same record, `SharedLists::edit()`, says each of its fields again as the form has
-    it by now, and what is stored exactly as it was tried is the base and no clash. The files that an uncertain save may
-    have named stay in `filePathsAnswer()` until the systems were read whole.
+    change that somebody asks this model for. After an uncertain one nothing that was made for it may be removed. A form
+    of new systems or of a new scan list has a "form" (`newForm()`, `newDraft()`), an `OpenedRecord` without a record:
+    what it added is in there, and what it says otherwise then is an edit of that, one system after the other. What a
+    form left unchanged is told by what its handle has now (`openedNow()`), not by what it kept when it opened. One that
+    another program removed since is not added again, and an edit of it is refused as removed. The files that an
+    uncertain save may have named stay in `filePathsAnswer()` until the systems were read whole.
   - What does not go through Qt: a value that Qt cannot read, such as a number beyond a double, is not shown, and an edit
     that touches its field is refused as not readable (`shared_changes()`); all other fields can be saved. A record larger
     than a store can be is refused before the library is asked (`shared_fields()`).
@@ -28647,20 +28660,21 @@ Qt Quick frontend (`src/ui/qt`):
     sound goes where the file says, its failure is told in the decoder's words, and the Monitor has "live" or "playing"
     from the decoder (`MetricsModel::playedInput()`). Every other start on the library is `DSD_START_LIBRARY`
     (`DecoderHostDesktop::start()`), so no config file has a part in it. Tests: `UI_QT_CONFIG_ENTRIES_MODEL`, `GUI_DECODER_HOST_LIBRARY`, `tst_config_entries.qml`.
-  - The forms: each hands back "opened" and the files picked in it, and says `Util.saveText()`: the library's sentence, or
-    the form's own where there is none. An id to say again is the form's until it is opened anew. A removal asks with the
-    name that is stored. That of a system that scan lists need asks a second time with the lists (`Util.neededText()`),
-    and once more when they are others by then, or when another program changed the record (`ConfirmDialog.askAgain()`:
-    the reason and then the question, read out and in view, the focus on Cancel). The lists that a scan was started with
-    are forgotten only when the scan lists were read whole (`ScanListsModel::isWhole()`, `Main.qml`
-    `pruneScanCompanions()`). Tests: `UI_QT_QML_SHARED_IMPORTS` (`tst_shared_forms.qml`).
+  - The forms: each hands back "opened" and the files picked in it, and says `Util.saveText()`: the library's sentence,
+    or the form's own where there is none. A removal asks with the name that is stored. That of a system that scan lists
+    need asks a second time with the lists (`Util.neededText()`), and once more when they are others by then, or when
+    another program changed the record (`ConfirmDialog.askAgain()`: the reason and then the question, read out and in
+    view, the focus on Cancel). The lists that a scan was started with are forgotten only when the scan lists were read
+    whole (`ScanListsModel::isWhole()`, `Main.qml` `pruneScanCompanions()`). Tests: `UI_QT_QML_SHARED_IMPORTS`
+    (`tst_shared_forms.qml`).
   - Limits: a listening session's list is attached, and an answer of the decoder kept, only while nobody else changed
     the same fields. Sites that are added take the files of the first one and a list that the card has under the names
     they have, also when such an import was renewed since. What another program does to the rest of a card in the moment
     before a save is not looked at: a second copy of a site on one receiver can come of it. A re-import that is open
-    while another program changes the same system can lose the site's details. After an uncertain import of several
-    sites no other files can be picked for them before they are saved, and sites that are imported anew instead are
-    there twice. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
+    while another program changes the same system can lose the site's details. Sites that are imported anew after an
+    uncertain import, instead of saved once more, are there twice. Of two answers of the decoder for one system the
+    second keeps what arrived of the first, and not what did not. When it was last heard is not noted while an uncertain
+    save is open. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
     `UI_QT_SHARED_MODELS` beside another program, and `UI_QT_PERSISTENCE_LIBRARY`, the cases of `UI_QT_PERSISTENCE` on
     the library.
 - Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,

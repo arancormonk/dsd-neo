@@ -122,6 +122,7 @@ test_add_and_remove() {
                                       && other.stored(uid).value("lastHeard") == 0
                                       && !other.stored(uid).contains("opened"));
     form.remove("groupCsvPath");
+    form.insert("form", model.newDraft().value("form"));
     expect("a copy is another list", model.add(form) && model.count() == 2 && model.get(1).value("uid") != uid);
 
     (void)other.change(uid, {{"name", "Theirs"}});
@@ -142,22 +143,25 @@ test_uncertain() {
         form.insert("entries", evening().value("entries").toArray().toVariantList());
         {
             const UncertainSaves uncertain(happens);
-            expect("no yes", !model.add(form));
+            QVariantMap first = form;
+            first.insert("form", model.newDraft().value("form"));
+            expect("it can be read", model.add(first) == happens && model.count() == (happens ? 1 : 0)
+                                         && !model.lastSave().value("uncertain").toBool());
         }
-        const QString uid = said(model, "uid");
-        expect("uncertain", model.lastSave().value("uncertain").toBool() && !uid.isEmpty());
-        expect("the list shows what is there", model.count() == (happens ? 1 : 0) && other.count() == model.count());
-        if (happens) {
-            model.touch(0);
+        while (model.count() != 0 && model.remove(0)) {}
+        {
+            const UnknownSave unknown(happens);
+            expect("no yes", !model.add(form) && model.lastSave().value("uncertain").toBool());
         }
-        form.insert("again", uid);
+        expect("one at most", other.count() == (happens ? 1 : 0));
         form.insert("name", "Another name");
         expect("once more", model.add(form) && model.count() == 1 && model.lastSave().value("ok").toBool());
+        const QString uid = said(model, "uid");
         const QJsonObject stored = other.stored(uid);
         expect("one, as the form is now",
                other.count() == 1 && stored.value("name") == "Another name"
                    && stored.value("entries").toArray().at(0).toObject().value("uid") == entry(1).value("uid")
-                   && (stored.value("lastHeard").toInteger() > 0) == happens && !stored.contains("again"));
+                   && !stored.contains("form"));
         QVariantMap closed = model.newDraft();
         closed.insert("name", "New");
         expect("the closed form", model.add(closed) && other.count() == 2 && model.count() == 2);
@@ -186,18 +190,19 @@ test_uncertain_add_and_another_change() {
     form.insert("name", "New");
     form.insert("entries", evening().value("entries").toArray().toVariantList());
     {
-        const UncertainSaves uncertain(true);
+        const UnknownSave unknown(true);
         expect("no yes", !model.add(form));
     }
     const QString uid = said(model, "uid");
+    form.insert("voiceOnly", true);
+    expect("only the edit", model.add(form) && other.stored(uid).value("voiceOnly") == true && other.count() == 1);
     (void)other.change(uid, {{"defaultDwellMs", 900}, {"name", "Theirs"}});
     SharedLists::instance()->readAgain();
-    form.insert("again", uid);
-    form.insert("voiceOnly", true);
-    expect("only the edit", model.add(form) && other.stored(uid).value("defaultDwellMs") == 900
-                                && other.stored(uid).value("name") == "Theirs"
-                                && other.stored(uid).value("voiceOnly") == true && model.count() == 1
-                                && model.get(0).value("name") == "Theirs");
+    form.insert("voiceOnly", false);
+    expect("and the next one", model.add(form) && other.stored(uid).value("defaultDwellMs") == 900
+                                   && other.stored(uid).value("name") == "Theirs"
+                                   && other.stored(uid).value("voiceOnly") == false && model.count() == 1
+                                   && model.get(0).value("name") == "Theirs");
 
     const QVariant asked = model.get(0).value("opened");
     (void)other.change(uid, {{"name", "Once more"}});
@@ -244,7 +249,7 @@ test_edit_after_an_uncertain_one() {
         form.insert("entries", entries);
         for (const char* const name : {"Night", "Midnight"}) { // the second is as uncertain, and begins with the first
             form.insert("name", name);
-            const UncertainSaves uncertain(one.happens);
+            const UnknownSave unknown(one.happens);
             expect(one.what, !model.update(0, form) && model.lastSave().value("uncertain").toBool());
         }
         expect("tried", other.stored(uid).value("name") == (one.happens ? "Midnight" : "Evening"));
@@ -261,6 +266,33 @@ test_edit_after_an_uncertain_one() {
                              && (!one.saved || (entry.value("name") != "Night" && entry.value("later") == "kept")));
         (void)other.remove(uid);
     }
+}
+
+/* The list that an open save was about, where it is by now: heard, edited, and removed by its user. */
+void
+test_an_open_save_comes_first() {
+    OtherProgram other(Store::ScanLists);
+    const QString before[] = {other.add({{"name", "First"}}), other.add({{"name", "Second"}})};
+    const QString uid = other.add(evening());
+    SharedLists::instance()->readAgain();
+    ScanListsModel model;
+    const auto open_save = [&model](int row, const char* name) {
+        const UnknownSave unknown(true);
+        expect("no yes", !model.update(row, {{"name", name}}) && model.lastSave().value("uncertain").toBool());
+    };
+    open_save(2, "Mine");
+    (void)other.remove(before[0]);
+    model.touch(2);
+    expect("heard", other.stored(uid).value("lastHeard").toInteger() > 0 && other.stored(uid).value("name") == "Mine"
+                        && model.count() == 2 && model.get(1).value("name") == "Mine");
+    open_save(1, "Night");
+    (void)other.remove(before[1]);
+    expect("edited", model.update(1, {{"voiceOnly", true}}) && other.stored(uid).value("voiceOnly") == true
+                         && other.stored(uid).value("name") == "Night" && model.count() == 1);
+    open_save(0, "Day");
+    expect("one that was shown as it was is shown first",
+           !model.remove(0) && said(model, "reason") == "clash" && model.get(0).value("name") == "Day");
+    expect("and removed", model.remove(0) && model.count() == 0 && other.count() == 0);
 }
 
 /* A number in one of its entries that Qt cannot read: the editor shows none of them, so it writes over none. */
@@ -348,6 +380,7 @@ check_shared_scan_lists() {
     test_uncertain();
     test_uncertain_add_and_another_change();
     test_edit_after_an_uncertain_one();
+    test_an_open_save_comes_first();
     test_edit_of_what_cannot_be_shown();
     test_too_large();
     test_changes_of_an_unread_list();

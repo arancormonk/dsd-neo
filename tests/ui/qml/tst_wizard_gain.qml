@@ -127,7 +127,7 @@ Item {
         function save() {
             var row = -1;
             var onSaved = function (saved) {
-                row = saved;
+                row = savedSystems.rowForUid(saved);
             };
             if (tc.wizard.nameText.length === 0)
                 tc.wizard.nameText = "Gain test";

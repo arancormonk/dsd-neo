@@ -80,6 +80,82 @@ Item {
             compare(stored()[0].name, "Theirs");
         }
 
+        // A name that is set back after a save that nobody could tell the end of is a change, and the session that runs is
+        // found whatever row its system has by then.
+        function test_wizard_goes_on_from_what_it_saved() {
+            testContext.useLifecycleHost(true);
+            for (var name of ["First", "County", "Last"])
+                verify(savedSystems.add(Object.assign({}, tc.usb, {name: name, sourceType: "rtltcp", host: "radio.example", port: 1234})));
+            var uid = savedSystems.get(1).uid;
+            var main = form("Main.qml");
+            main.requestActivate();
+            main.startSystem(1);
+            testContext.setLifecyclePhase(2);
+            compare(main.sessionSavedSystemUid, uid);
+            var wizard = findChild(main, "wizardScreen");
+            wizard.openForEdit(1);
+            main.wizardOpen = true;
+            wizard.nameText = "Night";
+            sharedFolder.setUncertain(true, true);
+            wizard.commit();
+            sharedFolder.setUncertain(false);
+            verify(wizard.saveProblem.length > 0);
+            var systems = stored();
+            compare(systems[1].name, "Night");
+            verify(sharedFolder.write("library/saved_systems.json", JSON.stringify(systems.slice(1))));
+            wizard.nameText = "County";
+            wizard.bwText = "24";
+            wizard.commit();
+            verify(savedSystems.lastSave().ok, savedSystems.lastSave().text);
+            compare(stored()[0].name, "County", "the name that was set back is lost");
+            compare(savedSystems.rowForUid(uid), 0);
+            compare(main.sessionSystem.uid, uid, "the session is another system");
+            compare(main.sessionSystem.name, "County");
+            compare(main.sessionSystem.bandwidthKhz, 24, "the session does not follow its system");
+            compare(main.sessionSavedSystemUid, uid);
+        }
+
+        // New systems arrived, and the other program removed all of them before their form asked once more: that is no
+        // failure, and there is none to go on with.
+        function test_saved_systems_that_are_all_gone_data() {
+            return [{tag: "one", sites: 0}, {tag: "the sites of an import", sites: 2}];
+        }
+        function test_saved_systems_that_are_all_gone(data) {
+            testContext.useLifecycleHost(true);
+            var main = form("Main.qml");
+            var wizard = findChild(main, "wizardScreen");
+            wizard.openForAdd(false);
+            main.wizardOpen = true;
+            wizard.sourceType = "usb";
+            wizard.freqText = "450";
+            wizard.nameText = "New";
+            if (data.sites) {
+                var rows = [];
+                for (var id = 1; id <= data.sites; ++id)
+                    rows.push({name: "County", siteName: "Site " + id, freqMhz: "85" + id, decodeFlag: "-ft", trunking: true,
+                               rrSid: 12, rrSiteId: id});
+                wizard.applyRadioReference({ok: true, rows: rows});
+            }
+            var saved = createTemporaryObject(spy, root, {target: wizard, signalName: "saved"});
+            sharedFolder.setUncertain(true, true);
+            wizard.commit();
+            sharedFolder.setUncertain(false);
+            compare(saved.count, 0);
+            compare(stored().length, Math.max(1, data.sites));
+            // Another form finds that they arrived; then they are removed, and seen to be by one more save.
+            verify(savedSystems.add(tc.usb), savedSystems.lastSave().text);
+            verify(sharedFolder.write("library/saved_systems.json", JSON.stringify(stored().slice(-1))));
+            sharedFolder.lookAgain();
+            verify(savedSystems.update(0, {name: "Other"}), savedSystems.lastSave().text);
+            wizard.commit();
+            compare(saved.count, 1, wizard.saveProblem);
+            compare(saved.signalArguments[0][0], "");
+            verify(!main.wizardOpen);
+            compare(stored().length, 1);
+            compare(stored()[0].name, "Other");
+            compare(savedSystems.count, 1);
+        }
+
         // Save once more makes no second system; a form that was closed in between makes another one.
         function test_wizard_adds_once_data() {
             return [{tag: "once more", closed: false}, {tag: "closed in between", closed: true}];
@@ -94,7 +170,7 @@ Item {
                 wizard.nameText = "New";
             }
             fill();
-            sharedFolder.setUncertain(true);
+            sharedFolder.setUncertain(true, true);
             wizard.commit();
             sharedFolder.setUncertain(false);
             compare(saved.count, 0);
@@ -106,7 +182,7 @@ Item {
             wizard.commit();
             compare(saved.count, 1, wizard.saveProblem);
             compare(stored().length, data.closed ? 2 : 1);
-            compare(saved.signalArguments[0][0], data.closed ? 1 : 0);
+            compare(saved.signalArguments[0][0], stored()[data.closed ? 1 : 0].uid);
             compare(stored()[data.closed ? 1 : 0].name, "New one");
         }
         Component {
@@ -206,7 +282,7 @@ Item {
         function test_scan_list_is_added_once(data) {
             var screen = form("ScanListScreen.qml");
             freshList(screen);
-            sharedFolder.setUncertain(true);
+            sharedFolder.setUncertain(true, true);
             screen.saveDraft();
             sharedFolder.setUncertain(false);
             verify(screen.validationText.length > 0);
@@ -293,14 +369,21 @@ Item {
             var dialog = findChild(home, "removeSystemConfirm");
             dialog.openFor(0);
             if (data.uncertain)
-                sharedFolder.setUncertain(true);
+                sharedFolder.setUncertain(true, true);
             else
                 otherSaves({name: "Theirs"});
             wizard.nameText = "Mine";
             wizard.commit();
             compare(wizard.saveProblem, data.said);
-            if (data.uncertain)
+            if (data.uncertain) {
+                // The next save finds that it arrived, and has nothing left to do.
+                sharedFolder.setUncertain(false);
+                wizard.commit();
+                verify(savedSystems.lastSave().ok, savedSystems.lastSave().text);
+                compare(stored()[0].name, "Mine");
                 dialog.openFor(0);
+                sharedFolder.setUncertain(true, true);
+            }
             dialog.confirm();
             var error = findChild(home, "systemRemovalError");
             compare(error.visible, data.uncertain);
@@ -402,7 +485,7 @@ Item {
             root.height = 900;
         }
 
-        // A save that nobody can tell the end of has the lists read again, in which another row has the place.
+        // A save that is refused has the site it was for, whatever row has the place by then.
         function test_avoid_is_told_beside_its_site() {
             testContext.useLifecycleHost(true);
             addSystem();
@@ -412,9 +495,10 @@ Item {
             sheet.openFor(1);
             var uid = savedSystems.get(1).uid;
             verify(sharedFolder.write("library/saved_systems.json", JSON.stringify(stored().slice(1))));
-            sharedFolder.setUncertain(true);
+            sharedFolder.setBusy(true);
             sheet.setAvoid(1, true);
-            sharedFolder.setUncertain(false);
+            sharedFolder.setBusy(false);
+            sharedFolder.lookAgain();
             compare(savedSystems.rowForUid(uid), 0);
             compare(sheet.avoidFailedUid, uid);
         }

@@ -574,7 +574,7 @@ Item {
             app.startSystem(row);
             testContext.setLifecyclePhase(2);
             verify(savedSystems.update(row, data.fields));
-            findChild(app, "wizardScreen").saved(row);
+            findChild(app, "wizardScreen").saved(savedSystems.get(row).uid);
             compare(savedSystems.get(row).sourceType, data.fields.sourceType, "the row keeps its edit");
             compare(app.sessionSystem.sourceType, "airspy", "the session runs on its Airspy");
             compare(app.sessionSystem.airspy.serial, airspyA);
@@ -609,7 +609,7 @@ Item {
             };
             expectSource("the start");
             verify(savedSystems.update(row, {sourceType: "rtltcp", host: "10.0.0.9", port: 1234}));
-            findChild(app, "wizardScreen").saved(row);
+            findChild(app, "wizardScreen").saved(savedSystems.get(row).uid);
             compare(savedSystems.get(row).sourceType, "rtltcp", "the row keeps its edit");
             expectSource("an edit to a radio");
             recreate();
