@@ -250,27 +250,191 @@ check_unknown_rename() {
     CHECK(library.load() == Status::Ok && edit(&library).status == Status::Ok);
 }
 
+using SystemsPtr = std::unique_ptr<dsd_app_systems, void (*)(dsd_app_systems*)>;
+using FormPtr = std::unique_ptr<dsd_app_editor, void (*)(dsd_app_editor*)>;
+
+/* The form of the first system, or with @p for_all of what is set for all. */
+FormPtr
+form_of(bool for_all) {
+    const SystemsPtr systems(dsd_app_systems_new(), dsd_app_systems_free);
+    CHECK(systems != nullptr && dsd_app_systems_read(systems.get()) == 1);
+    FormPtr form(for_all ? dsd_app_editor_new_for_all(systems.get()) : dsd_app_editor_new(systems.get(), 0),
+                 dsd_app_editor_free);
+    CHECK(form != nullptr && dsd_app_editor_look(form.get()) == 1);
+    return form;
+}
+
+const dsd_app_editor_field&
+field_of(const FormPtr& form, const std::string& label) {
+    for (std::size_t i = 0; i < dsd_app_editor_count(form.get()); ++i) {
+        const dsd_app_editor_field* const field = dsd_app_editor_field_at(form.get(), i);
+        if (field->label == label) {
+            return *field;
+        }
+    }
+    CHECK(false);
+    return *dsd_app_editor_field_at(form.get(), 0);
+}
+
+void
+choose(const FormPtr& form, const std::string& label, const std::string& text) {
+    std::size_t current = 0;
+    const std::size_t count = dsd_app_editor_choices(form.get(), field_of(form, label).id, &current);
+    std::size_t at = 0;
+    while (at < count && dsd_app_editor_choice(form.get(), at) != text) {
+        ++at;
+    }
+    CHECK(at < count && dsd_app_editor_choose(form.get(), at) == 1);
+}
+
+/* A save that happens if @p happens, and of which nobody can tell. */
+void
+save_untold(const FormPtr& form, bool happens, dsd_app_editor_how how = DSD_APP_EDITOR_ASK) {
+    bool renaming = false;
+    const Steps steps([&renaming, happens](FileStep step, int /*number*/) {
+        const bool is_it = step == FileStep::Replace && !renaming;
+        renaming = renaming || is_it;
+        errno = EIO;
+        return is_it && happens ? StepFate::DoneButFails : renaming ? StepFate::Fail : StepFate::Go;
+    });
+    CHECK(dsd_app_editor_save(form.get(), how) == DSD_APP_EDITOR_UNCERTAIN);
+}
+
+bool
+is_saved(const FormPtr& form) {
+    return dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_SAVED;
+}
+
+bool
+has_text(Store store, const std::string& text) {
+    return text_at(store_file(store)).find(text) != std::string::npos;
+}
+
 /* The terminal's form says so of its own, and goes on from there. */
 void
 check_uncertain_form() {
     start_with(kOld);
-    const std::unique_ptr<dsd_app_systems, void (*)(dsd_app_systems*)> systems(dsd_app_systems_new(),
-                                                                               dsd_app_systems_free);
-    CHECK(systems != nullptr && dsd_app_systems_read(systems.get()) == 1);
-    const std::unique_ptr<dsd_app_editor, void (*)(dsd_app_editor*)> form(dsd_app_editor_new(systems.get(), 0),
-                                                                          dsd_app_editor_free);
-    CHECK(form != nullptr && dsd_app_editor_look(form.get()) == 1 && dsd_app_editor_set(form.get(), 0, "new") == 1);
-    bool renaming = false;
-    {
-        const Steps steps([&renaming](FileStep step, int /*number*/) {
-            renaming = renaming || step == FileStep::Replace;
-            errno = EIO;
-            return renaming ? StepFate::Fail : StepFate::Go;
-        });
-        CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_UNCERTAIN);
-        CHECK(dsd_app_editor_said(form.get())[0] != '\0' && dsd_app_editor_changed(form.get()) == 1);
+    const FormPtr form = form_of(false);
+    CHECK(dsd_app_editor_set(form.get(), 0, "new") == 1);
+    save_untold(form, false);
+    CHECK(dsd_app_editor_said(form.get())[0] != '\0' && dsd_app_editor_changed(form.get()) == 1);
+    CHECK(is_saved(form));
+}
+
+/* What is set back after such a save is set back in the store as well, whether that save happened or not. */
+void
+check_set_back() {
+    const char* const on = R"("recording/recordCalls":true)";
+    start_with(kOld);
+    for (const bool happens : {true, false}) {
+        put_text(store_file(Store::Settings), "{}");
+        FormPtr form = form_of(true);
+        choose(form, "Record calls", "On");
+        save_untold(form, happens);
+        CHECK(has_text(Store::Settings, on) == happens);
+        choose(form, "Record calls", "Off");
+        CHECK(is_saved(form) && !has_text(Store::Settings, on));
+        /* Left as it is, it is saved for certain. */
+        form = form_of(true);
+        choose(form, "Record calls", "On");
+        save_untold(form, happens);
+        CHECK(is_saved(form) && has_text(Store::Settings, on));
+        /* Another program's is still one. */
+        form = form_of(true);
+        choose(form, "RTL bias tee", "On");
+        save_untold(form, happens);
+        put_text(store_file(Store::Settings),
+                 R"({"receiver/choice":"{\"kind\":\"usb\",\"rtlSerial\":\"3\"}","tuner/biasTee":false})");
+        CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_CLASH);
     }
-    CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_SAVED);
+}
+
+/* The same of a system, with what follows from a field: a serial goes with the RTL-SDR and comes back with it. */
+void
+check_system_set_back() {
+    const char* const usb = R"([{"name":"old","uid":"0a0b0c0d-0000-4000-8000-000000000001","sourceType":"usb",)"
+                            R"("rtlSerial":"77","freqMhz":"851.5","decodeFlag":"-ft"}])";
+    for (const bool happens : {true, false}) {
+        start_with(usb);
+        FormPtr form = form_of(false);
+        choose(form, "Receiver", "Airspy");
+        choose(form, "Heard groups", "Not remembered");
+        CHECK(dsd_app_editor_set(form.get(), field_of(form, "Hang time").id, "9") == 1);
+        save_untold(form, happens);
+        CHECK(has_text(Store::Systems, "airspy") == happens && has_text(Store::Systems, R"("77")") != happens);
+        choose(form, "Receiver", "RTL-SDR (USB)");
+        choose(form, "Heard groups", "Remembered"); /* which no record has to say */
+        CHECK(field_of(form, "Serial").value == std::string("77"));
+        CHECK(dsd_app_editor_set(form.get(), field_of(form, "Hang time").id, "") == 1);
+        CHECK(is_saved(form) && has_text(Store::Systems, R"("sourceType":"usb")"));
+        CHECK(has_text(Store::Systems, R"("rtlSerial":"77")") && !has_text(Store::Systems, R"("9")"));
+        CHECK(!has_text(Store::Systems, R"("rememberTalkgroups":false)"));
+        /* One that is gone by then is told as that. */
+        form = form_of(false);
+        CHECK(dsd_app_editor_set(form.get(), field_of(form, "Hang time").id, "8") == 1);
+        save_untold(form, happens);
+        put_text(store_file(Store::Systems), "[]");
+        CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_GONE);
+        CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_AS_NEW) == DSD_APP_EDITOR_SAVED);
+        CHECK(has_text(Store::Systems, R"("hangtime":"8")"));
+    }
+}
+
+/* The receiver is @p before with the power off. The form makes it another one, and another program does the same with the
+   power on, which is @p theirs. What nobody can tell of is not there then, though the receiver is. */
+void
+check_power_in_doubt(Store store, const std::string& before, const std::string& theirs, const std::string& off) {
+    put_text(store_file(store), before);
+    const FormPtr form = form_of(store == Store::Settings);
+    CHECK(dsd_app_editor_set(form.get(), field_of(form, "Serial").id, "2") == 1);
+    put_text(store_file(store), theirs);
+    CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_CLASH);
+    save_untold(form, false, DSD_APP_EDITOR_MINE);
+    CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_CLASH && !has_text(store, off));
+    CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_MINE) == DSD_APP_EDITOR_SAVED && has_text(store, off));
+}
+
+void
+check_powers_in_doubt() {
+    const std::string system = R"([{"name":"old","uid":"0a0b0c0d-0000-4000-8000-000000000001","sourceType":"usb",)"
+                               R"("freqMhz":"851.5","rtlSerial":)";
+    start_with(kOld);
+    check_power_in_doubt(Store::Settings,
+                         R"({"receiver/choice":"{\"kind\":\"usb\",\"rtlSerial\":\"1\"}","tuner/biasTee":false})",
+                         R"({"receiver/choice":"{\"kind\":\"usb\",\"rtlSerial\":\"2\"}","tuner/biasTee":true})",
+                         R"("tuner/biasTee":false)");
+    check_power_in_doubt(Store::Systems, system + R"("1","biasTee":0}])", system + R"("2","biasTee":1}])",
+                         R"("biasTee":0)");
+}
+
+/* What cannot be found after such a save is gone only where all could be read, and in the same library. */
+void
+check_not_found() {
+    const std::string mark = std::string(library_folder_config()) + "/library/mark";
+    const std::string was = text_at(mark);
+    for (const bool replaced : {false, true}) {
+        start_with(kOld);
+        const FormPtr form = form_of(false);
+        choose(form, "Heard groups", "Not remembered");
+        save_untold(form, false);
+        put_text(store_file(Store::Systems), replaced ? "[]" : "[7]");
+        put_text(mark, replaced ? "0b0c0d0e0b0c0d0e0b0c0d0e0b0c0d0e" : was);
+        CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_REFUSED);
+        CHECK(dsd_app_editor_said(form.get())[0] != '\0');
+        put_text(mark, was);
+    }
+}
+
+/* Only what was in such a save is in doubt: a name that was missing can be missing again. */
+void
+check_other_field() {
+    start_with(R"([{"uid":"0a0b0c0d-0000-4000-8000-000000000001","sourceType":"usb"}])");
+    const FormPtr form = form_of(false);
+    choose(form, "Heard groups", "Not remembered");
+    save_untold(form, false);
+    const int name = field_of(form, "Name").id;
+    CHECK(dsd_app_editor_set(form.get(), name, "new") == 1 && dsd_app_editor_set(form.get(), name, "") == 1);
+    CHECK(is_saved(form) && !has_text(Store::Systems, "name"));
 }
 
 /* One that fails where nothing was before, and still nothing is: that is not saved, and what was to be is thrown away. */
@@ -496,6 +660,11 @@ failures() {
     check_rename_to_nothing();
     check_name_given_up();
     check_uncertain_form();
+    check_set_back();
+    check_system_set_back();
+    check_powers_in_doubt();
+    check_not_found();
+    check_other_field();
     return rc;
 }
 

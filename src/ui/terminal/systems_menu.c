@@ -370,8 +370,12 @@ static void
 system_done(void* user, int sel) {
     static const char* const items[] = {"Edit...", "Start...", "Remove..."};
     const SystemsMenu* listed = menu_of(user);
-    if (listed == NULL || sel < 0 || (size_t)sel >= dsd_app_systems_count(listed->systems)) {
+    if (listed == NULL || sel < 0) {
         return; /* the chooser disposes of the context */
+    }
+    if ((size_t)sel >= dsd_app_systems_count(listed->systems)) {
+        systems_edit(listed->systems, (size_t)sel, "");
+        return;
     }
     SystemsMenu* m = (SystemsMenu*)ui_chooser_take_context();
     if (m == NULL) {
@@ -397,7 +401,8 @@ row_to_open(const SystemsMenu* m, size_t count) {
             return i;
         }
     }
-    return m->row < count ? m->row : count - 1U;
+    const size_t last = m->row == SYSTEMS_FOR_ALL || count == 0U ? count : count - 1U;
+    return m->row < count ? m->row : last;
 }
 
 /* The line for the end is that of the system as it is listed now, by another name too. One that is gone has none. */
@@ -435,17 +440,18 @@ list_done(void* job) {
     SystemsMenu* m = (SystemsMenu*)job;
     const char* said = dsd_app_systems_said(m->systems);
     const size_t count = m->listed ? dsd_app_systems_count(m->systems) : 0U;
+    const size_t rows = count + 1U; /* also without a system there is what is set for all: a scan list takes it too */
     if (m->listed && said[0] == '\0') { /* whole */
         renew_start_line(m, count);
     }
     say_listed(m, count);
-    if (count == 0U) {
+    if (!m->listed) {
         menu_free(m);
         return;
     }
-    char (*texts)[RR_SHARED_NAME_MAX] = (char (*)[RR_SHARED_NAME_MAX])calloc(count, sizeof *texts);
-    const char** items = (const char**)calloc(count, sizeof *items);
-    m->numbers = (size_t*)calloc(count, sizeof *m->numbers);
+    char (*texts)[RR_SHARED_NAME_MAX] = (char (*)[RR_SHARED_NAME_MAX])calloc(rows, sizeof *texts);
+    const char** items = (const char**)calloc(rows, sizeof *items);
+    m->numbers = (size_t*)calloc(rows, sizeof *m->numbers);
     if (texts == NULL || items == NULL || m->numbers == NULL || rows_show(m, count, texts) != 0) {
         ui_statusf("Out of memory");
         menu_free(m);
@@ -453,7 +459,8 @@ list_done(void* job) {
         for (size_t i = 0; i < count; i++) {
             items[i] = texts[i];
         }
-        ui_chooser_start_owned("Systems", items, (int)count, (int)row_to_open(m, count), system_done, m, menu_free);
+        items[count] = "For all systems...";
+        ui_chooser_start_owned("Systems", items, (int)rows, (int)row_to_open(m, count), system_done, m, menu_free);
     }
     free(texts);
     free((void*)items);

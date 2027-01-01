@@ -28,8 +28,8 @@ struct Merged {
     Fields fields;
 };
 
-/** @brief Puts what @p draft changes of @p opened into @p present. */
-Merged merge(Store store, const Fields& opened, const Fields& draft, const Fields& present);
+/** @brief Puts what @p draft changes of @p opened into @p present. @p insists: Library::save(). */
+Merged merge(Store store, const Fields& opened, const Fields& draft, const Fields& present, bool insists = false);
 
 /** @brief @p keys as clashes, with the values of @p present that may be shown. */
 std::vector<Clash> clashes_of(Store store, const std::vector<Text>& keys, const Fields& present);

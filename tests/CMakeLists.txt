@@ -37364,6 +37364,12 @@ if(DSD_ENABLE_TERMINAL_UI)
         form_gone
         form_leave
         form_renamed
+        form_for_all
+        form_for_all_clash
+        form_for_all_power
+        form_for_all_damaged
+        form_power
+        form_mine_whole
         field_name
         field_receiver
         field_serial
@@ -37375,9 +37381,11 @@ if(DSD_ENABLE_TERMINAL_UI)
         field_gain
         field_ppm
         field_bandwidth
+        field_bias_tee
         field_hang_time
         field_channel_map
         field_talkgroups
+        field_heard_groups
         field_band_plan
         field_radio_ids
         field_decryption

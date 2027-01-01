@@ -22,6 +22,9 @@ bool systems_offered(const void* ctx);
 /** @brief Open the list. */
 void act_systems(void* v);
 
+/** The row behind the systems, with what is set for all of them. */
+#define SYSTEMS_FOR_ALL ((size_t)-1)
+
 /** @brief Back to the list, which is read again, on the system @p uid, or on row @p row where that is gone. @p answered:
  * the status line says what the user's answer came to, which stays. */
 void systems_reopen(const char* uid, size_t row, int answered);
@@ -34,8 +37,8 @@ void systems_forget_line(void);
  * names that begin alike differ at their end. */
 void systems_put_cells(const char* text, int width, int fill, char* out, size_t out_sz);
 
-/** @brief Open the form of the system @p index of @p systems, which the user calls @p name. It copies what it needs, and
- * ends with systems_reopen(). */
+/** @brief Open the form of the system @p index of @p systems, which the user calls @p name; with the count of them as
+ * @p index, the form of what is set for all. It copies what it needs, and ends with systems_reopen(). */
 void systems_edit(const dsd_app_systems* systems, size_t index, const char* name);
 
 #ifdef DSD_NEO_TEST_HOOKS

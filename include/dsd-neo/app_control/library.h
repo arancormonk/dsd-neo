@@ -324,9 +324,11 @@ class Library {
      *
      * @param check What else has to be so in the library that the change goes into, as that a profile is there; null
      *              for nothing.
+     * @param insists Every field of @p draft is to be stored as it says, also one that @p opened has the same: another
+     *                value there by now is a Clash, and not left alone.
      */
     Saved save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files = {},
-               const Check& check = nullptr);
+               const Check& check = nullptr, bool insists = false);
 
     /**
      * @brief save() of all @p edits with one save. For saved systems alone: for any other @p store it is Failed.

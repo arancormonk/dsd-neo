@@ -3,7 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* The form of a saved system for the terminal, which is C. What a change comes to is decided in library.cpp. */
+/* The form of a saved system, and of what is set for all, for the terminal, which is C. What a change comes to is decided
+   in library.cpp. */
 
 #include <dsd-neo/app_control/library_editor.h>
 
@@ -58,7 +59,7 @@ namespace {
 /* What the form says now: the record as it would be stored, read. */
 struct Now {
     StoredSystem system;
-    StoredSettings settings; /* what is set for all systems */
+    StoredSettings settings; /* those of the form, or those that are set for all */
 };
 
 /* One thing to choose, and what it writes. */
@@ -95,6 +96,9 @@ struct Field {
 
 constexpr const char* kHere = "in the desktop window";
 constexpr const char* kForAll = "as set for all systems";
+constexpr const char* kBiasTee = "Bias tee: power on the antenna input, for an amplifier there";
+constexpr const char16_t* kReceiverForAll = u"receiver/choice";
+constexpr const char16_t* kBiasTeeForAll = u"tuner/biasTee"; /* of an RTL-SDR: an Airspy has its own in the choice */
 
 /* ---- Receivers ---- */
 
@@ -142,6 +146,30 @@ runs_on(const Text& flag, const Text& source, const Text& file_path) {
     return flag == u"-fT" && source == u"file" && (kind == u".bin" || kind == u".raw" || kind == u".sym");
 }
 
+/* The receiver that is set for all systems, as the settings store it. */
+Fields
+receiver_edit(const dsd_session::AppReceiver& receiver) {
+    Fields airspy;
+    for (std::size_t i = 0; i < dsd_session::kAirspyKeyCount; ++i) {
+        const dsd_session::OptionalText& setting = receiver.airspy.settings[i];
+        if (setting.present) {
+            airspy[from_c_text(dsd_session::kAirspyKeys[i])] = text_json(setting.text);
+        }
+    }
+    Fields choice;
+    choice[u"kind"] = text_json(receiver.kind);
+    choice[u"rtlSerial"] = text_json(receiver.rtl_serial);
+    if (!receiver.host.empty()) { /* an empty one would damage the choice, whatever its kind */
+        choice[u"host"] = text_json(receiver.host);
+    }
+    choice[u"port"] = dsd_library::whole_json(receiver.port);
+    choice[u"airspy"] = dsd_library::object_json(airspy);
+    const dsd_library::Json json = dsd_library::object_json(choice);
+    Fields edit;
+    edit[kReceiverForAll] = text_json(from_c_text(std::string(json.begin(), json.end())));
+    return edit;
+}
+
 /* ---- When a field is shown ---- */
 
 bool
@@ -183,6 +211,27 @@ on_port(const Now& now) {
     return on_server(now) || now.system.source == u"udp";
 }
 
+bool
+all_on_usb(const Now& now) {
+    return now.settings.receiver.kind == u"usb";
+}
+
+bool
+all_on_server(const Now& now) {
+    return now.settings.receiver.kind == u"rtltcp";
+}
+
+bool
+all_on_airspy(const Now& now) {
+    return now.settings.receiver.kind == u"airspy";
+}
+
+/* Whether a start can use the bias tee of an RTL-SDR that is set for all systems. */
+bool
+all_on_rtl(const Now& now) {
+    return !all_on_airspy(now);
+}
+
 /* ---- What a text says, and what it may ---- */
 
 template <Text StoredSystem::* Member>
@@ -199,6 +248,21 @@ read_port(const Now& now) {
 Text
 read_gain(const Now& now) {
     return now.system.gain_db >= 0 ? dsd_session::number(now.system.gain_db) : Text();
+}
+
+Text
+read_all_serial(const Now& now) {
+    return now.settings.receiver.rtl_serial;
+}
+
+Text
+read_all_host(const Now& now) {
+    return now.settings.receiver.host;
+}
+
+Text
+read_all_port(const Now& now) {
+    return dsd_session::number(now.settings.receiver.port);
 }
 
 std::string
@@ -305,7 +369,8 @@ write_host(const Text& typed, const Now& /*now*/, Fields* edit) {
 
 std::string
 port_refusal(const Text& typed, int* port) {
-    return sentence(whole_within(typed, 1, 65535, port) ? MessageId::None : MessageId::EndpointPort);
+    const bool is_plain = typed.find_first_not_of(u"0123456789") == Text::npos; /* no sign, as in the window */
+    return sentence(is_plain && whole_within(typed, 1, 65535, port) ? MessageId::None : MessageId::EndpointPort);
 }
 
 std::string
@@ -355,6 +420,30 @@ std::string
 write_options(const Text& typed, const Now& /*now*/, Fields* edit) {
     (*edit)[u"extraArgs"] = text_json(dsd_session::trim(typed));
     return std::string();
+}
+
+std::string
+write_all_serial(const Text& typed, const Now& now, Fields* edit) {
+    dsd_session::AppReceiver receiver = now.settings.receiver;
+    receiver.rtl_serial = typed;
+    *edit = receiver_edit(receiver);
+    return serial_refusal(typed);
+}
+
+std::string
+write_all_host(const Text& typed, const Now& now, Fields* edit) {
+    dsd_session::AppReceiver receiver = now.settings.receiver;
+    receiver.host = typed;
+    *edit = receiver_edit(receiver);
+    return sentence(dsd_session::endpoint_error(typed, {true, 1}));
+}
+
+std::string
+write_all_port(const Text& typed, const Now& now, Fields* edit) {
+    dsd_session::AppReceiver receiver = now.settings.receiver;
+    const std::string refusal = port_refusal(typed, &receiver.port);
+    *edit = receiver_edit(receiver);
+    return refusal;
 }
 
 /* ---- Choices ---- */
@@ -411,6 +500,31 @@ source_choices(const Now& now) {
     return out;
 }
 
+/* Whether @p receiver lacks nothing but its host, which is the next thing to type. */
+bool
+wants_host(const dsd_session::AppReceiver& receiver) {
+    return receiver.kind == u"rtltcp" && receiver.host.empty();
+}
+
+Choices
+all_source_choices(const Now& now) {
+    const dsd_session::AppReceiver& set = now.settings.receiver;
+    Choices out;
+    const auto add = [&](const char* text, const char16_t* kind) {
+        dsd_session::AppReceiver receiver = set;
+        receiver.kind = kind;
+        out.push_back({text, receiver_edit(receiver), (!set.damaged || wants_host(set)) && set.kind == kind});
+    };
+    add("As saved in each system", u"");
+    for (const Receiver& each : kReceivers) {
+        if (dsd_session::is_radio(each.source)) {
+            add(each.name, each.source);
+        }
+    }
+    keep_current(&out, "Cannot be used");
+    return out;
+}
+
 Choices
 mode_choices(const Now& now) {
     const Text flag = dsd_session::trim(now.system.decode_flag);
@@ -430,6 +544,34 @@ mode_choices(const Now& now) {
 Choices
 follow_choices(const Now& now) {
     return yes_or_no(u"trunking", now.system.trunking);
+}
+
+Choices
+bias_choices(const Now& now) {
+    return yes_or_no(kBiasTeeForAll, now.settings.bias_tee);
+}
+
+Choices
+record_choices(const Now& now) {
+    return yes_or_no(u"recording/recordCalls", now.settings.record_calls);
+}
+
+/* A stored yes or no is an older store's, and reads as one of these. */
+Choices
+own_bias_choices(const Now& now) {
+    const auto bias = [&now](const char* text, int mode) {
+        return Choice{text, one(u"biasTee", dsd_library::whole_json(mode)), now.system.bias_tee == mode, false};
+    };
+    return {bias(kForAll, -1), bias("On", 1), bias("Off", 0)};
+}
+
+Choices
+memory_choices(const Now& now) {
+    const auto keeps = [&now](const char* text, bool yes) {
+        return Choice{text, one(u"rememberTalkgroups", dsd_library::flag_json(yes)),
+                      now.system.remember_talkgroups == yes, false};
+    };
+    return {keeps("Remembered", true), keeps("Not remembered", false)};
 }
 
 Choices
@@ -525,12 +667,16 @@ constexpr Field kSystemFields[] = {
      "Correction in ppm: empty for the one set for all systems", write_ppm, nullptr, nullptr},
     {"Bandwidth", DSD_APP_FIELD_CHOICE, u"bandwidthKhz", on_radio, nullptr, nullptr, "DSP bandwidth", nullptr,
      bandwidth_choices, nullptr},
+    {"Bias tee", DSD_APP_FIELD_CHOICE, u"biasTee", on_rtl, nullptr, nullptr, kBiasTee, nullptr, own_bias_choices,
+     nullptr},
     {"Hang time", DSD_APP_FIELD_TEXT, u"hangtime", always, reads_text<&StoredSystem::hangtime>, say_hang,
      "Hang time in seconds: empty for the one set for all systems", write_hang, nullptr, nullptr},
     {"Channel map", DSD_APP_FIELD_FILE, u"chanCsvPath", always, reads_text<&StoredSystem::channel_csv>, say_file,
      "Channel map", nullptr, nullptr, "chan"},
     {"Talkgroup list", DSD_APP_FIELD_FILE, u"groupCsvPath", always, reads_text<&StoredSystem::group_csv>, say_file,
      "Talkgroup list", nullptr, nullptr, "group"},
+    {"Heard groups", DSD_APP_FIELD_CHOICE, u"rememberTalkgroups", always, nullptr, nullptr,
+     "Talkgroups heard on this system, for its Talkgroups screen in the window", nullptr, memory_choices, nullptr},
     {"Band plan", DSD_APP_FIELD_FILE, u"p25BandplanCsvPath", always, reads_text<&StoredSystem::bandplan_csv>, say_file,
      "P25 band plan", nullptr, nullptr, "iden"},
     {"Radio IDs", DSD_APP_FIELD_FILE, u"srcCsvPath", always, reads_text<&StoredSystem::source_csv>, say_file,
@@ -539,6 +685,23 @@ constexpr Field kSystemFields[] = {
      "Decryption: \"None\" also takes away the key or key file that the system has", nullptr, nullptr, nullptr},
     {"Extra options", DSD_APP_FIELD_TEXT, u"extraArgs", always, reads_text<&StoredSystem::extra_args>, say_options,
      "All extra options, in place of those that it has: empty for none", write_options, nullptr, nullptr},
+};
+
+constexpr Field kSharedFields[] = {
+    {"Receiver", DSD_APP_FIELD_CHOICE, kReceiverForAll, always, nullptr, nullptr, "Receiver that every start uses",
+     nullptr, all_source_choices, nullptr},
+    {"Serial", DSD_APP_FIELD_TEXT, kReceiverForAll, all_on_usb, read_all_serial, say_serial,
+     "Serial of the RTL-SDR, empty for the first one", write_all_serial, nullptr, nullptr},
+    {"Host", DSD_APP_FIELD_TEXT, kReceiverForAll, all_on_server, read_all_host, say_missing,
+     "Host name or IPv4 address", write_all_host, nullptr, nullptr},
+    {"Port", DSD_APP_FIELD_TEXT, kReceiverForAll, all_on_server, read_all_port, say_missing, "Port", write_all_port,
+     nullptr, nullptr},
+    {"RTL bias tee", DSD_APP_FIELD_CHOICE, kBiasTeeForAll, all_on_rtl, nullptr, nullptr,
+     "Bias tee of an RTL-SDR: power on the antenna input, for an amplifier there", nullptr, bias_choices, nullptr},
+    {"Bias tee", DSD_APP_FIELD_LOCKED, kReceiverForAll, all_on_airspy, nullptr, nullptr,
+     "The antenna power of an Airspy is set in the desktop window.", nullptr, nullptr, nullptr},
+    {"Record calls", DSD_APP_FIELD_CHOICE, u"recording/recordCalls", always, nullptr, nullptr,
+     "Record the calls of every start", nullptr, record_choices, nullptr},
 };
 
 /* ---- The form ---- */
@@ -562,10 +725,12 @@ fits_prompt(const Text& text) {
 
 struct dsd_app_editor {
     Library library{dsd_library::terminal_wait_ms()};
+    Store store = Store::Systems;
     Row opened;
     /* What the form says otherwise than the opened record, without what follows from that. */
     Fields edit;
-    /* A serial that was typed, while the receiver is one that has none. */
+    /* What was typed of a receiver and is not saved now: a serial, while the receiver is one that has none, and what the
+       receiver for all systems would be as another kind. */
     Fields aside;
     std::vector<PickedFile> files;
     /* The files that the opened record names, and those of the present one, as they were then. */
@@ -574,6 +739,9 @@ struct dsd_app_editor {
     std::vector<Row> profiles;
     /* What is set for all systems; the defaults when nobody can tell. */
     StoredSettings settings;
+    /* What a save said of which nobody can tell whether it is stored, and the record as it would be then. */
+    Fields in_doubt;
+    Fields tried;
     /* What is stored now, after a clash. */
     Row present;
     Now now;
@@ -588,24 +756,107 @@ namespace {
 
 /* What is stored once @p edit of @p base is saved, but for what ends with it. */
 Fields
-edited(const Fields& base, const Fields& edit) {
+edited(Store store, const Fields& base, const Fields& edit) {
     Fields next = base;
     for (const auto& field : edit) {
         next[field.first] = field.second;
     }
-    dsd_library::settle(Store::Systems, base, edit, &next);
+    dsd_library::settle(store, base, edit, &next);
     return next;
+}
+
+constexpr const char16_t* kReceiverKeys[] = {u"sourceType", u"rtlSerial", u"host", u"port", u"airspy"};
+
+/* What switches the antenna power on that the form shows. */
+const char16_t*
+power_key(Store store) {
+    return store == Store::Systems ? u"biasTee" : kBiasTeeForAll;
+}
+
+bool
+is_receiver_key(Store store, const Text& key) {
+    return store == Store::Systems
+               ? std::find(std::begin(kReceiverKeys), std::end(kReceiverKeys), key) != std::end(kReceiverKeys)
+               : key == kReceiverForAll;
+}
+
+/* Whether @p key is part of the receiver or of its power, which are one choice. */
+bool
+is_powered(Store store, const Text& key) {
+    return is_receiver_key(store, key) || key == power_key(store);
+}
+
+bool
+says_powered(Store store, const Fields& edit) {
+    return std::any_of(edit.begin(), edit.end(),
+                       [store](const Fields::value_type& field) { return is_powered(store, field.first); });
+}
+
+/* The same of one system: @p edit, and with a part of its receiver or its bias tee all of both that the form shows. */
+Fields
+whole_receiver_edit(const Fields& opened, const Fields& edit) {
+    Fields draft = edit;
+    if (!says_powered(Store::Systems, edit)) {
+        return draft;
+    }
+    Now now;
+    now.system = dsd_library::read_system(edited(Store::Systems, opened, edit));
+    if (!on_rtl(now)) {
+        draft.erase(power_key(Store::Systems)); /* not shown, so not agreed to */
+        return draft;
+    }
+    const auto as_opened = [&](const char16_t* key) {
+        const auto stored = opened.find(key);
+        if (stored != opened.end()) {
+            draft.insert(*stored);
+        }
+    };
+    as_opened(u"sourceType");
+    as_opened(u"biasTee");
+    draft.insert({u"sourceType", text_json(now.system.source)});
+    draft.insert({u"biasTee", dsd_library::whole_json(now.system.bias_tee)});
+    if (on_usb(now)) {
+        as_opened(u"rtlSerial");
+        draft.insert({u"rtlSerial", text_json(now.system.rtl_serial)});
+    } else {
+        as_opened(u"host");
+        as_opened(u"port");
+    }
+    return draft;
+}
+
+/* @p edit of what is set for all systems, made of @p opened. The receiver and the bias tee that the form shows for it are
+   one choice: with either of them both are said, so that no receiver gets the antenna power of another one. */
+Fields
+whole_shared_edit(const Fields& opened, const Fields& edit) {
+    Fields draft = edit;
+    if (!says_powered(Store::Settings, edit)) {
+        return draft;
+    }
+    Now now;
+    now.settings = dsd_library::read_settings(edited(Store::Settings, opened, edit));
+    if (all_on_rtl(now)) {
+        const auto stored = opened.find(kReceiverForAll);
+        draft.insert(stored != opened.end() ? *stored : *receiver_edit(now.settings.receiver).begin());
+        draft.insert({kBiasTeeForAll, dsd_library::flag_json(now.settings.bias_tee)});
+    } else {
+        draft.erase(kBiasTeeForAll); /* not shown, so not agreed to */
+    }
+    return draft;
 }
 
 /* What is saved over @p base for @p edit, which was made of @p opened, with what follows from it: a serial is an RTL-SDR's
    alone, no key of its own stays with a profile or with none, and another tuning is no longer the site. */
 Fields
-whole_edit(const Fields& opened, const Fields& base, const Fields& edit) {
-    Fields draft = edit;
-    const StoredSystem now = dsd_library::read_system(edited(opened, edit));
+whole_edit(Store store, const Fields& opened, const Fields& base, const Fields& edit) {
+    if (store != Store::Systems) {
+        return whole_shared_edit(opened, edit);
+    }
+    Fields draft = whole_receiver_edit(opened, edit);
+    const StoredSystem now = dsd_library::read_system(edited(store, opened, edit));
     const auto touches = [&edit](const Text& key) { return edit.count(key) != 0; };
     if ((touches(u"sourceType") || touches(u"rtlSerial"))
-        && dsd_library::read_system(edited(base, edit)).source != u"usb") {
+        && dsd_library::read_system(edited(store, base, draft)).source != u"usb") {
         draft.erase(u"rtlSerial");
         if (base.count(u"rtlSerial") != 0) {
             draft[u"rtlSerial"] = text_json(Text());
@@ -633,7 +884,11 @@ Now
 read_now(const dsd_app_editor& editor, const Fields& record) {
     Now now;
     now.settings = editor.settings;
-    now.system = dsd_library::read_system(record);
+    if (editor.store == Store::Systems) {
+        now.system = dsd_library::read_system(record);
+    } else {
+        now.settings = dsd_library::read_settings(record);
+    }
     return now;
 }
 
@@ -646,7 +901,8 @@ choices_of(const dsd_app_editor& editor, const Field& field, const Now& now) {
    shown. */
 bool
 is_withheld(const Field& field, const Text& text, const Now& now) {
-    const bool can_be = field.writes == write_host || field.writes == write_serial;
+    const bool can_be = field.writes == write_host || field.writes == write_serial || field.writes == write_all_host
+                        || field.writes == write_all_serial;
     Fields ignored;
     return can_be && !text.empty() && !field.writes(text, now, &ignored).empty();
 }
@@ -654,6 +910,9 @@ is_withheld(const Field& field, const Text& text, const Now& now) {
 /* What the form says of @p field in @p now. */
 std::string
 value_of_field(const dsd_app_editor& editor, const Field& field, const Now& now) {
+    if (field.edit == DSD_APP_FIELD_LOCKED) {
+        return kHere;
+    }
     if (field.reads != nullptr) {
         const Text text = field.reads(now);
         return is_withheld(field, text, now) ? "cannot be used" : field.says(text);
@@ -679,6 +938,7 @@ lines_of(const dsd_app_editor& editor, const Field (&fields)[Count]) {
         line.value = value_of_field(editor, field, editor.now);
         line.shown.id = static_cast<int>(i);
         line.shown.edit = field.edit;
+        line.shown.ask = field.ask;
         if (field.edit == DSD_APP_FIELD_TEXT) {
             const Text text = field.reads(editor.now);
             if (field.says == say_options || is_withheld(field, text, editor.now)) {
@@ -687,6 +947,7 @@ lines_of(const dsd_app_editor& editor, const Field (&fields)[Count]) {
                 line.text = c_text(text);
             } else {
                 line.shown.edit = DSD_APP_FIELD_LOCKED;
+                line.shown.ask = "This cannot be shown whole here. Change it in the desktop window.";
                 line.value = std::string(kHere) + ": " + c_text(text);
             }
         }
@@ -695,7 +956,6 @@ lines_of(const dsd_app_editor& editor, const Field (&fields)[Count]) {
     for (Line& line : lines) { /* where they stay now */
         line.shown.label = line.field->label;
         line.shown.value = line.value.c_str();
-        line.shown.ask = line.field->ask;
         line.shown.text = line.text.c_str();
         line.shown.file_kind = line.field->file_kind != nullptr ? line.field->file_kind : "";
     }
@@ -704,13 +964,23 @@ lines_of(const dsd_app_editor& editor, const Field (&fields)[Count]) {
 
 void
 refresh(dsd_app_editor* editor) {
+    const Store store = editor->store;
     const Fields& opened = editor->opened.fields;
-    editor->now = read_now(*editor, edited(opened, whole_edit(opened, opened, editor->edit)));
-    editor->lines = lines_of(*editor, kSystemFields);
+    Fields record = edited(store, opened, whole_edit(store, opened, opened, editor->edit));
+    if (store == Store::Settings) { /* as it was typed, also what the kind that is chosen does not have */
+        for (const Fields* const typed : {&editor->aside, &editor->edit}) {
+            for (const auto& field : *typed) {
+                record[field.first] = field.second;
+            }
+        }
+    }
+    editor->now = read_now(*editor, record);
+    editor->lines = store == Store::Systems ? lines_of(*editor, kSystemFields) : lines_of(*editor, kSharedFields);
 }
 
 /* Takes @p more into the form, in the place of what the fields @p anew say. What means the same as in the opened record
-   then is no edit: it could go over what another program saves meanwhile. */
+   then is no edit: it could go over what another program saves meanwhile. What is in doubt stays one until the next save
+   has seen what is stored. */
 void
 take(dsd_app_editor* editor, const Fields& more, const std::vector<Text>& anew = {}) {
     const Fields& opened = editor->opened.fields;
@@ -722,19 +992,23 @@ take(dsd_app_editor* editor, const Fields& more, const std::vector<Text>& anew =
     for (const Text& key : anew) {
         edit.erase(key);
     }
+    const Store store = editor->store;
     const std::vector<Text> differ =
-        dsd_library::differing_fields(Store::Systems, opened, edited(opened, whole_edit(opened, opened, edit)));
+        dsd_library::differing_fields(store, opened, edited(store, opened, whole_edit(store, opened, opened, edit)));
     editor->edit.clear();
     std::copy_if(edit.begin(), edit.end(), std::inserter(editor->edit, editor->edit.end()),
-                 [&differ](const Fields::value_type& field) {
-                     return std::find(differ.begin(), differ.end(), field.first) != differ.end();
+                 [&](const Fields::value_type& field) {
+                     return editor->in_doubt.count(field.first) != 0
+                            || std::find(differ.begin(), differ.end(), field.first) != differ.end();
                  });
-    refresh(editor);
     editor->aside.clear();
-    const auto serial = edit.find(u"rtlSerial");
-    if (serial != edit.end() && editor->now.system.source != u"usb") {
-        editor->aside.insert(*serial);
+    const auto typed = edit.find(store == Store::Systems ? u"rtlSerial" : kReceiverForAll);
+    if (typed != edit.end()
+        && (store == Store::Settings
+            || dsd_library::read_system(edited(store, opened, editor->edit)).source != u"usb")) {
+        editor->aside.insert(*typed);
     }
+    refresh(editor);
 }
 
 /* The stored fields that a choice of @p field decides on. */
@@ -766,7 +1040,7 @@ offered(const dsd_app_editor& editor, const Field& field) {
         return each.text == first->text && profile(each) == profile(*first);
     });
     if (here != choices.end()) {
-        here->is_opened = true;
+        here->is_opened = editor.store == Store::Systems; /* the receiver for all is one field of several rows */
     } else {
         const bool is_source = field.key == Text(u"sourceType");
         choices.insert(
@@ -790,7 +1064,7 @@ field_of(const dsd_app_editor& editor, int id) {
 
 /* What @p key is called in a sentence. */
 std::string
-word_for(const Field* field, const Text& key) {
+word_for(Store store, const Field* field, const Text& key) {
     if (field != nullptr) {
         return c_text(dsd_session::lower_ascii(from_c_text(field->label)));
     }
@@ -803,7 +1077,7 @@ word_for(const Field* field, const Text& key) {
                    {dsd_library::kSiteGroup, "site"},
                    {dsd_library::kKeysGroup, "keys"}};
 
-    const unsigned group = dsd_library::field_rule(Store::Systems, key).group;
+    const unsigned group = dsd_library::field_rule(store, key).group;
     const auto* const known =
         std::find_if(std::begin(kGroups), std::end(kGroups), [group](const auto& each) { return each.group == group; });
     return known != std::end(kGroups) ? known->word : "another setting";
@@ -818,18 +1092,48 @@ joined(const std::vector<std::string>& words) {
     return out;
 }
 
+/* The fields of @p saved that another program changed. The receiver and the bias tee that the form shows for it are named
+   together, whichever of them it was. */
+std::vector<dsd_library::Clash>
+told_clashes(const dsd_app_editor& editor, const Saved& saved) {
+    const Store store = editor.store;
+    std::vector<dsd_library::Clash> clashes = saved.clashes;
+    const bool is_shown = store == Store::Systems ? on_rtl(editor.now) : all_on_rtl(editor.now);
+    if (!is_shown || !says_powered(store, editor.edit)) {
+        return clashes;
+    }
+    const auto is_one = [store](const dsd_library::Clash& clash) { return is_powered(store, clash.key); };
+    std::vector<dsd_library::Clash> both;
+    std::copy_if(clashes.begin(), clashes.end(), std::back_inserter(both), is_one);
+    if (both.empty()) {
+        return clashes;
+    }
+    clashes.erase(std::remove_if(clashes.begin(), clashes.end(), is_one), clashes.end());
+    const auto add = [store, &both](const char16_t* key) {
+        both.push_back({key, dsd_library::field_rule(store, key).may_show, Text()});
+    };
+    const auto is_power = [store](const dsd_library::Clash& clash) { return clash.key == power_key(store); };
+    both.erase(std::remove_if(both.begin(), both.end(), is_power), both.end());
+    if (both.empty()) {
+        add(store == Store::Systems ? u"sourceType" : kReceiverForAll);
+    }
+    add(power_key(store));
+    clashes.insert(clashes.end(), both.begin(), both.end());
+    return clashes;
+}
+
 /* What another program changed of what was changed here, each once; with @p values also to what, where that is shown. */
 std::vector<std::string>
 clash_words(const dsd_app_editor& editor, const Saved& saved, bool values) {
     const Now theirs = read_now(editor, saved.present.fields);
-    const Field* const begin = std::begin(kSystemFields);
-    const Field* const end = std::end(kSystemFields);
+    const Field* const begin = editor.store == Store::Systems ? std::begin(kSystemFields) : std::begin(kSharedFields);
+    const Field* const end = editor.store == Store::Systems ? std::end(kSystemFields) : std::end(kSharedFields);
     std::vector<std::string> words;
-    for (const dsd_library::Clash& clash : saved.clashes) {
+    for (const dsd_library::Clash& clash : told_clashes(editor, saved)) {
         const auto* const field =
             std::find_if(begin, end, [&clash](const Field& each) { return clash.key == each.key; });
-        std::string word = word_for(field != end ? field : nullptr, clash.key);
-        if (values && field != end && clash.shown) {
+        std::string word = word_for(editor.store, field != end ? field : nullptr, clash.key);
+        if (values && field != end && clash.shown && field->shown(theirs)) {
             word += " (now " + dsd_library::short_text(value_of_field(editor, *field, theirs)) + ")";
         }
         if (std::find(words.begin(), words.end(), word) == words.end()) {
@@ -964,11 +1268,31 @@ refusal_of(const dsd_app_editor& editor, const Fields& base, const Fields& draft
                                                                                          : dsd_session::Message();
 }
 
+/* Why the form is not saved as @p next, which @p whole makes of @p base; "" when it is. */
+std::string
+why_not(const dsd_app_editor& editor, const Fields& base, const Fields& whole, const Fields& next) {
+    const std::vector<Text> changed = dsd_library::differing_fields(editor.store, base, next);
+    Fields draft; /* what was wrong before, and is only said again, keeps nothing from being saved */
+    std::copy_if(whole.begin(), whole.end(), std::inserter(draft, draft.end()),
+                 [&changed](const Fields::value_type& field) {
+                     return std::find(changed.begin(), changed.end(), field.first) != changed.end();
+                 });
+    if (editor.store == Store::Settings) {
+        const dsd_session::AppReceiver receiver = dsd_library::read_settings(next).receiver;
+        if (!receiver.damaged || draft.count(kReceiverForAll) == 0) {
+            return std::string();
+        }
+        return wants_host(receiver) ? sentence(MessageId::EndpointHost) : "Choose the receiver first.";
+    }
+    const dsd_session::Message refusal = refusal_of(editor, base, draft, next);
+    return c_text(dsd_session::message_text(dsd_session::message_source(refusal.id), refusal.args));
+}
+
 /* ---- Saving ---- */
 
 std::vector<PickedFile>
-marks_of(const Fields& record) {
-    const std::vector<dsd_library::NamedFile> named = dsd_library::files_of(Store::Systems, record);
+marks_of(Store store, const Fields& record) {
+    const std::vector<dsd_library::NamedFile> named = dsd_library::files_of(store, record);
     std::vector<PickedFile> files;
     std::transform(named.begin(), named.end(), std::back_inserter(files),
                    [](const dsd_library::NamedFile& file) { return dsd_library::pick_file(file.path, file.key); });
@@ -996,32 +1320,101 @@ read_others(const Library& library, dsd_app_editor* editor) {
                            : StoredSettings();
 }
 
+/* Reads the lists again, and the record of the form in @p stored, null when it is gone for certain. */
+Status
+read_stored(dsd_app_editor* editor, const Row** stored) {
+    Library& library = editor->library;
+    const Status status = library.load();
+    if (status != Status::Ok) {
+        return status;
+    }
+    if (library.mark() != editor->opened.mark) {
+        return Status::OtherLibrary;
+    }
+    *stored = library.find(editor->store, editor->opened.uid);
+    const StoredRows::State state = library.state(editor->store);
+    const bool is_told =
+        *stored != nullptr ? state != StoredRows::State::CannotRead : state == StoredRows::State::Whole;
+    return is_told ? Status::Ok : Status::CannotRead; /* it can be in what is damaged */
+}
+
+/* After a save of which nobody could tell whether it is stored: what of it is, counts as opened, and the form says all else
+   anew. Any other value there is another program's, for the save to find. */
 dsd_app_editor_outcome
-save(dsd_app_editor* editor, dsd_app_editor_how how) {
-    const Row base = how == DSD_APP_EDITOR_MINE ? editor->present : editor->opened;
-    const Fields draft = whole_edit(editor->opened.fields, base.fields, editor->edit);
-    Row next = base;
-    next.fields = edited(base.fields, draft);
-    const dsd_session::Message refusal = refusal_of(*editor, base.fields, draft, next.fields);
-    if (refusal.id != MessageId::None) {
-        editor->said = c_text(dsd_session::message_text(dsd_session::message_source(refusal.id), refusal.args));
+settle_doubt(dsd_app_editor* editor) {
+    const Row* stored = nullptr;
+    Saved read;
+    read.status = read_stored(editor, &stored);
+    if (read.status != Status::Ok) {
+        editor->said = dsd_library::said_of(read);
         return DSD_APP_EDITOR_REFUSED;
     }
-    const Saved saved = how == DSD_APP_EDITOR_AS_NEW ? editor->library.add(Store::Systems, next, all_files(*editor))
-                                                     : editor->library.save(Store::Systems, base, draft, editor->files);
+    if (stored == nullptr) {
+        return DSD_APP_EDITOR_GONE;
+    }
+    const Store store = editor->store;
+    Fields& opened = editor->opened.fields;
+    const Fields form = edited(store, opened, whole_edit(store, opened, opened, editor->edit));
+    const std::vector<Text> others = dsd_library::differing_fields(store, editor->tried, stored->fields);
+    const auto is_other = [&others](const Text& key) {
+        return std::find(others.begin(), others.end(), key) != others.end();
+    };
+    /* The receiver and its power are there together or not at all. */
+    const bool is_powered_so =
+        std::none_of(editor->in_doubt.begin(), editor->in_doubt.end(), [&](const Fields::value_type& field) {
+            return is_powered(store, field.first) && is_other(field.first);
+        });
+    for (const auto& field : editor->in_doubt) {
+        const auto now = stored->fields.find(field.first);
+        if (now == stored->fields.end() || is_other(field.first)
+            || (is_powered(store, field.first) && !is_powered_so)) {
+            continue;
+        }
+        opened[field.first] = now->second;
+        const auto said = form.find(field.first);
+        if (said != form.end()) {
+            editor->edit.insert(*said);
+        }
+    }
+    editor->in_doubt.clear();
+    take(editor, Fields());
+    return DSD_APP_EDITOR_SAVED;
+}
+
+dsd_app_editor_outcome
+save(dsd_app_editor* editor, dsd_app_editor_how how) {
+    if (how != DSD_APP_EDITOR_AS_NEW && !editor->in_doubt.empty()) {
+        const dsd_app_editor_outcome settled = settle_doubt(editor);
+        if (settled != DSD_APP_EDITOR_SAVED) {
+            return settled;
+        }
+    }
+    const Row base = how == DSD_APP_EDITOR_MINE ? editor->present : editor->opened;
+    const Fields draft = whole_edit(editor->store, editor->opened.fields, base.fields, editor->edit);
+    Row next = base;
+    next.fields = edited(editor->store, base.fields, draft);
+    editor->said = why_not(*editor, base.fields, draft, next.fields);
+    if (!editor->said.empty()) {
+        return DSD_APP_EDITOR_REFUSED;
+    }
+    const Saved saved = how == DSD_APP_EDITOR_AS_NEW
+                            ? editor->library.add(Store::Systems, next, all_files(*editor))
+                            : editor->library.save(editor->store, base, draft, editor->files, nullptr, true);
     if (saved.status == Status::Ok) {
         return DSD_APP_EDITOR_SAVED;
     }
-    if (saved.status == Status::Clash && !saved.present.fields.empty() && how != DSD_APP_EDITOR_AS_NEW) {
+    if (saved.status == Status::Clash && how != DSD_APP_EDITOR_AS_NEW) {
         read_others(editor->library, editor); /* as the save has just read them */
         refresh(editor);
         editor->said = clash_text(*editor, saved);
         editor->present = saved.present;
-        editor->present_files = marks_of(saved.present.fields);
+        editor->present_files = marks_of(editor->store, saved.present.fields);
         return DSD_APP_EDITOR_CLASH;
     }
     editor->said = dsd_library::said_of(saved);
     if (saved.status == Status::MaybeSaved) {
+        editor->in_doubt = draft;
+        editor->tried = next.fields;
         return DSD_APP_EDITOR_UNCERTAIN;
     }
     return saved.status == Status::Deleted ? DSD_APP_EDITOR_GONE : DSD_APP_EDITOR_REFUSED;
@@ -1040,6 +1433,18 @@ guarded_call(dsd_app_editor* editor, Result failed, const Work& work) {
     return failed;
 }
 
+/* Whether @p edit says of the receiver for all what a damaged choice in @p opened does, as far as that can be read. */
+bool
+is_damaged_choice(Store store, const Fields& opened, const Fields& edit) {
+    if (store != Store::Settings || edit.count(kReceiverForAll) == 0) {
+        return false;
+    }
+    const dsd_session::AppReceiver was = dsd_library::read_settings(opened).receiver;
+    const dsd_session::AppReceiver is = dsd_library::read_settings(edit).receiver;
+    return was.damaged && is.kind == was.kind && is.rtl_serial == was.rtl_serial && is.host == was.host
+           && is.port == was.port;
+}
+
 /* Writes @p text into @p field of the form, unless that refuses it. */
 int
 write(dsd_app_editor* editor, const Field& field, const Text& text) {
@@ -1048,14 +1453,16 @@ write(dsd_app_editor* editor, const Field& field, const Text& text) {
     if (!editor->said.empty()) {
         return 0;
     }
-    take(editor, edit);
+    const bool comes_back = is_damaged_choice(editor->store, editor->opened.fields, edit);
+    take(editor, edit, comes_back ? std::vector<Text>{kReceiverForAll} : std::vector<Text>());
     return 1;
 }
 
-/* The form on @p row, with what the list read. */
+/* The form of @p store on @p row, with what the list read. */
 dsd_app_editor*
-new_editor(const dsd_app_systems& systems, const Row& row) {
+new_editor(const dsd_app_systems& systems, Store store, const Row& row) {
     std::unique_ptr<dsd_app_editor> editor(new dsd_app_editor());
+    editor->store = store;
     editor->opened = row;
     read_others(systems.library, editor.get());
     refresh(editor.get());
@@ -1067,9 +1474,22 @@ new_editor(const dsd_app_systems& systems, const Row& row) {
 dsd_app_editor*
 dsd_app_editor_new(const dsd_app_systems* systems, std::size_t index) {
     try {
-        return new_editor(*systems, systems->rows.at(index).row);
+        return new_editor(*systems, Store::Systems, systems->rows.at(index).row);
     } catch (const std::exception& error) {
         LOG_ERROR("Library: a saved system cannot be edited: %s\n", error.what());
+    }
+    return nullptr;
+}
+
+dsd_app_editor*
+dsd_app_editor_new_for_all(const dsd_app_systems* systems) {
+    if (systems->library.state(Store::Settings) != StoredRows::State::Whole) {
+        return nullptr;
+    }
+    try {
+        return new_editor(*systems, Store::Settings, systems->library.rows(Store::Settings).front());
+    } catch (const std::exception& error) {
+        LOG_ERROR("Library: what is set for all systems cannot be edited: %s\n", error.what());
     }
     return nullptr;
 }
@@ -1082,7 +1502,7 @@ dsd_app_editor_free(dsd_app_editor* editor) {
 int
 dsd_app_editor_look(dsd_app_editor* editor) {
     return guarded_call(editor, 0, [&]() {
-        editor->opened_files = marks_of(editor->opened.fields);
+        editor->opened_files = marks_of(editor->store, editor->opened.fields);
         return 1;
     });
 }
@@ -1133,7 +1553,15 @@ dsd_app_editor_set(dsd_app_editor* editor, int id, const char* text) {
             editor->said = "Only plain letters, digits and signs can be typed here.";
             return 0;
         }
-        if (typed == opened || (field.writes == write_name && trimmed == dsd_session::trim(opened))) {
+        const Fields& record = editor->opened.fields;
+        if (typed == stored && !is_withheld(field, stored, editor->now)) {
+            return 1;
+        }
+        if (editor->in_doubt.count(field.key) != 0 && record.count(field.key) == 0) {
+            return write(editor, field, typed); /* there can be another one by now, and no stored one to come back */
+        }
+        if ((editor->store == Store::Systems && typed == opened)
+            || (field.writes == write_name && trimmed == dsd_session::trim(opened))) {
             take(editor, Fields(), {field.key});
             return 1;
         }
@@ -1151,7 +1579,12 @@ dsd_app_editor_choose(dsd_app_editor* editor, std::size_t choice) {
     return guarded_call(editor, 0, [&]() {
         const Choice& chosen = editor->choices.at(choice);
         if (!chosen.current) {
-            take(editor, chosen.edit, chosen.is_opened ? editor->chosen_keys : std::vector<Text>());
+            /* What is in doubt is said in full. */
+            const std::vector<Text>& keys = editor->chosen_keys;
+            const bool is_in_doubt = std::any_of(
+                keys.begin(), keys.end(), [editor](const Text& key) { return editor->in_doubt.count(key) != 0; });
+            const bool comes_back = chosen.is_opened && (!is_in_doubt || chosen.edit.empty());
+            take(editor, chosen.edit, comes_back ? keys : std::vector<Text>());
         }
         return 1;
     });
@@ -1197,6 +1630,7 @@ dsd_app_editor_take_theirs(dsd_app_editor* editor) {
         editor->opened_files = editor->present_files;
         editor->edit.clear();
         editor->aside.clear();
+        editor->in_doubt.clear();
         editor->files.clear();
         refresh(editor);
         return 1;
