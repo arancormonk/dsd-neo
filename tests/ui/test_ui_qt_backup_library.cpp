@@ -1099,6 +1099,9 @@ case_unreadable() {
     expect_unreadable({QStringLiteral("library/scan_lists.json"), QStringLiteral("library/settings.json")});
     CHECK(QFile::remove(config(QStringLiteral("library/scan_lists.json")))
           && QFile::remove(config(QStringLiteral("library/settings.json"))));
+    expect_unreadable({QStringLiteral("library/scan_lists.json"), QStringLiteral("library/settings.json")});
+    write(config(QStringLiteral("library/scan_lists.json")), "[]");
+    write(config(QStringLiteral("library/settings.json")), "{}");
     CHECK(QDir().rename(config(QStringLiteral("imports")), config(QStringLiteral("moved"))));
     write(config(QStringLiteral("imports")), "no folder");
     expect_unreadable({QStringLiteral("imports")});

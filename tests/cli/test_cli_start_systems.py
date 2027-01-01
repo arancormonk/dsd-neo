@@ -317,6 +317,13 @@ def of_the_setup(place, program, has_terminal_ui):
         check("setup: a damaged list stays as it is", code == 0 and not left and store.read() == damaged
               and "Not saved in your list: it cannot be read whole now." in out and "Name for your list" not in out, out)
     place.save("saved_systems", list(saved.values()))
+    note = os.path.join(place.config, "library", "incomplete")
+    with open(note, "w", encoding="utf-8") as store:
+        store.write('{"id":"1","lost":[{"id":"2","store":"systems","why":"gone"}]}')
+    code, out, left = place.ask(program, something_new + answers_of("8", file(), []))
+    check("setup: nothing is added while systems are lost", code == 0 and not left and systems() == before
+          and "Not saved in your list: it cannot be read whole now." in out and "Name for your list" not in out, out)
+    os.remove(note)
 
     def other_library():
         with open(os.path.join(place.config, "library", "mark"), encoding="utf-8") as mark:

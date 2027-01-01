@@ -86,6 +86,8 @@ enum class Status {
     ReadOnly,
     /** The library has no mark that can be read, or the store cannot be read now. Neither is ever taken for empty. */
     CannotRead,
+    /** Something of the lists was lost (damage()), so nobody can tell who uses what is to go. */
+    Lost,
     /** The system said that it is not saved, and nobody can tell whether that is so: load() again, and look. */
     MaybeSaved,
     /** Not saved, and the log says why. */
@@ -109,9 +111,7 @@ struct ListUser {
     Text name;
 };
 
-/** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed. What the settings
- * remember of a scan's other lists may be gone all the same, when the scan lists had ids that were missing or came
- * twice. */
+/** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed. */
 struct Saved {
     Status status = Status::Failed;
     /** The record that was added or changed. */
@@ -424,6 +424,10 @@ class Library {
 
     /** @brief What was lost of the lists, as they were read last. */
     Damage damage() const;
+
+    /** @brief Whether @p store was read just now and is whole, and nothing of the lists was lost (damage()): what is
+     * not in it somebody removed, or it was never there. For what a program saves or forgets without being asked. */
+    bool is_complete(Store store) const;
 
     /**
      * @brief Goes on with what is here: what was lost is not waited for any more, and owners() can be Certain again.

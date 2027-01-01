@@ -71,6 +71,11 @@ store_file(Store store) {
     return at(std::string("library" SEP) + kNames[static_cast<int>(store)] + ".json");
 }
 
+std::string
+loss_note_file() {
+    return at("library" SEP "incomplete");
+}
+
 void
 put_text(const std::string& path, const std::string& text) {
     /* Another file each time: one of the same size, written over within a tick of the clock, would look like the old one. */
@@ -861,7 +866,7 @@ damaged() {
     return 0;
 }
 
-/* Every record gets an id, both programs see the same, and what is left of a scan's lists is forgotten. */
+/* Every record gets an id, both programs see the same, and it is noted that some had another one. */
 int
 missing_ids() {
     make_library();
@@ -877,7 +882,11 @@ missing_ids() {
     share();
     Library library(kPatientMs);
     CHECK(library.load() == Status::Ok);
-    CHECK(text_at(store_file(Store::Settings)) == R"({"listen/lastStartedUid":"a"})");
+    CHECK(text_at(store_file(Store::Settings))
+          == R"({"listen/lastStartedCompanions":["a"],"listen/lastStartedUid":"a"})");
+    const std::string noted = text_at(loss_note_file());
+    CHECK(noted.find(R"("store":"systems","why":"otherId"},{)") != std::string::npos);
+    CHECK(noted.find(R"("store":"scanLists","why":"otherId"}]})") != std::string::npos);
     const std::vector<Row> systems = library.rows(Store::Systems);
     std::set<Text> ids;
     for (const Row& row : systems) {
@@ -906,20 +915,6 @@ missing_ids() {
     /* A profile without an id can be named by nothing; it stays as it is. */
     CHECK(library.rows(Store::Profiles)[0].uid.empty() && library.rows(Store::Profiles)[3].uid.empty());
     CHECK(text_at(store_file(Store::Profiles)) == R"([{"label":"one"},{"uid":"p"},{"uid":"p"},{"uid":"not/one"}])");
-
-    /* Lists are not told apart anew while nobody can say what the settings remember of them. */
-    const std::string doubled = R"([{"uid":"a"},{"uid":"a"}])";
-    const std::string lists = text_at(store_file(Store::ScanLists));
-    const std::string settings = text_at(store_file(Store::Settings));
-    put_text(store_file(Store::ScanLists), doubled);
-    put_text(store_file(Store::Settings), std::string(17U << 20, ' '));
-    CHECK(library.load() == Status::Ok && library.state(Store::Settings) == State::CannotRead);
-    CHECK(library.save(Store::ScanLists, library.rows(Store::ScanLists)[0], fields(R"({"name":"x"})")).status
-          == Status::CannotRead);
-    CHECK(text_at(store_file(Store::ScanLists)) == doubled);
-    put_text(store_file(Store::ScanLists), lists);
-    put_text(store_file(Store::Settings), settings);
-    CHECK(library.load() == Status::Ok);
 
     /* The other program finds the same id. */
     CHECK(peer.save(Store::Systems, narrow(systems[1].uid), R"({"name":"three"})") == Status::Ok);
@@ -1478,10 +1473,14 @@ busy() {
     share();
     Library library(20);
     CHECK(library.load() == Status::Ok);
-    peer.hold_lock();
-    CHECK(library.load() == Status::Busy);
     const Row* const row = library.find(Store::Systems, wide(kSystem));
-    CHECK(row != nullptr); /* what was read before stays */
+    CHECK(row != nullptr && library.is_complete(Store::Systems));
+    peer.hold_lock();
+    /* A save tells as well that the library could not be read. */
+    CHECK(library.save(Store::Systems, *row, fields(R"({"name":"x"})")).status == Status::Busy);
+    CHECK(library.reading() == Status::Busy && !library.is_complete(Store::Systems));
+    CHECK(library.load() == Status::Busy);
+    CHECK(library.find(Store::Systems, wide(kSystem)) == row); /* what was read before stays */
     CHECK(library.save(Store::Systems, *row, fields(R"({"name":"x"})")).status == Status::Busy);
     CHECK(library.save(Store::Systems, *row, Fields()).status == Status::Busy);
     CHECK(!library.changed(true));
@@ -1498,7 +1497,8 @@ busy() {
     dsd_managed_session_running(0);
     peer.let_go();
     dsd_managed_session_end();
-    CHECK(patient.save(Store::Systems, *row, fields(R"({"name":"x"})")).status == Status::Ok);
+    CHECK(library.save(Store::Systems, *row, fields(R"({"name":"x"})")).status == Status::Ok);
+    CHECK(library.reading() == Status::Ok && library.is_complete(Store::Systems));
     return 0;
 }
 
@@ -1802,6 +1802,17 @@ const Named kCases[] = {{"unshared", unshared},
                         {"protected_recordings", protected_recordings},
                         {"owners_told", owners_told},
                         {"owners_no_lock", owners_no_lock},
+                        {"losses_noted", losses_noted},
+                        {"losses_again", losses_again},
+                        {"losses_written", losses_written},
+                        {"losses_known", losses_known},
+                        {"losses_unknown", losses_unknown},
+                        {"losses_stopped", losses_stopped},
+                        {"losses_without_room", losses_without_room},
+                        {"losses_of_ids", losses_of_ids},
+                        {"losses_accepted", losses_accepted},
+                        {"losses_accepted_halfway", losses_accepted_halfway},
+                        {"losses_of_settings", losses_of_settings},
                         {"sentences", sentences},
                         {"session_started", session_started},
                         {"session_settings", session_settings},

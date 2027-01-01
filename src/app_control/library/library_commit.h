@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "library_files.h"
+#include "library_losses.h"
 #include "library_merge.h"
 
 namespace dsd_library {
@@ -39,7 +40,7 @@ struct LoadedStore {
 struct Loaded {
     /** Ok, or why nothing could be read. */
     Status status = Status::CannotRead;
-    /** What the last try to read came to: on Busy all else is from the one before. */
+    /** What the last try to read came to, one before a save included: on Busy all else is from the one before. */
     Status last = Status::CannotRead;
     /** Another one each time the rows are others. */
     std::uint64_t revision = 0;
@@ -51,6 +52,8 @@ struct Loaded {
     /** It may not be changed. */
     bool read_only = true;
     std::array<LoadedStore, 4> stores;
+    /** What was noted of losses. */
+    LossNote note;
 
     const LoadedStore&
     at(Store store) const {
@@ -79,6 +82,8 @@ struct Change {
     std::function<bool(Saved* saved)> condition;
     /** What is done last, under the same lock. */
     std::function<bool()> finish;
+    /** The user goes on without what was lost: the note has no loss any more, after everything else. */
+    bool accepts = false;
 };
 
 /** Works a change out from the rows. Asked again when it turns out that they are not what is stored. */
@@ -96,8 +101,8 @@ bool same_ids(const StoredRows& stored, const std::vector<Row>& rows);
 /** @brief The name of @p store's file. */
 const char* name_of(Store store);
 
-/** @brief The library in the folder @p dir, wherever that is, as its files have it: a record without an id has none
- * here. For who made that folder, or keeps others from it: no lock is taken, and nothing is written. */
+/** @brief The library in the folder @p dir, wherever that is, each record with an id, as a Library reads it.
+ * For who made that folder, or keeps others from it: no lock is taken, and nothing is written. */
 Loaded read_folder(const std::string& dir);
 
 /** @brief Leaves no rows, as if nothing had been read. */
@@ -111,7 +116,8 @@ bool files_changed(const Loaded& loaded, bool read_again);
 
 /**
  * @brief Saves what @p prepare makes of the rows. An answer other than a write is given only on rows that were read
- * during this call, and a write goes in only when all stores still hold what it was worked out on.
+ * during this call, and a write goes in only when all stores and the note still hold what it was worked out on. A write
+ * over a store that is damaged or gone, or whose records lost their ids, is noted first (library_losses.h).
  * @param mark The library the change is meant for; null for whichever is there.
  */
 Saved commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const Prepare& prepare);

@@ -170,7 +170,7 @@ class Replacement {
         stores.push_back({Store::Settings, std::vector<Row>(1)});
         stores.back().rows.front().fields = settings_of(m_backup, m_adding, m_now);
         std::string made = beside(config_dir, "library.sessions/new");
-        if (build_new(config_dir, stores).reason != DSD_APP_LISTS_NO_REASON) {
+        if (build_new(config_dir, stores, {}).reason != DSD_APP_LISTS_NO_REASON) {
             return Status::Failed;
         }
         m_made = std::move(made);

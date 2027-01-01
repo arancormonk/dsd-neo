@@ -67,6 +67,14 @@ give_entry_ids(std::set<Text>* taken, Fields* list) {
     return given;
 }
 
+/* Whether @p id is null or an empty text. */
+bool
+is_none(const Json& id) {
+    const Kind kind = value_of(id).kind;
+    return kind == Kind::String ? text_of(value_of(id)).empty()
+                                : kind == Kind::Nothing && std::string(id.begin(), id.end()) == "null";
+}
+
 } // namespace
 
 Text
@@ -103,9 +111,13 @@ give_ids(Store store, std::vector<Row>* rows, std::size_t last) {
     std::set<Text> records;
     for (Row& row : *rows) {
         Text uid;
+        const auto was = row.fields.find(u"uid");
+        /* Null and an empty text are none; a number too large to be read is one. */
+        const bool had_one = was != row.fields.end() && !is_none(was->second);
         if (give_id(row.uid, &records, &row.fields, &uid)) {
             row.uid = uid;
             out.records = true;
+            out.lost = out.lost || had_one;
         }
     }
     if (store == Store::ScanLists) {

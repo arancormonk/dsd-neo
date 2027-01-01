@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
-#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,9 @@
 namespace dsd_library {
 
 namespace {
+
+/* Before the number of a note that was moved aside. */
+constexpr const char* kAside = ".unreadable-";
 
 /* In the order of Store, and read in it. */
 constexpr const char* kFiles[] = {"saved_systems.json", "scan_lists.json", "decryption_profiles.json", "settings.json"};
@@ -82,6 +86,7 @@ struct LibraryText {
     std::string mark;
     FileLook mark_look;
     std::vector<FileText> stores;
+    FileText note;
 };
 
 LibraryText
@@ -102,6 +107,12 @@ read_library(const std::string& dir) {
     std::transform(std::begin(kFiles), std::end(kFiles), std::back_inserter(paths),
                    [&dir](const char* name) { return path_in(dir, name); });
     out.stores = read_files(paths);
+    const std::string note = path_in(dir, kLossNoteName);
+    out.note = read_file(note);
+    if (out.note.state == FileText::State::Missing
+        && dsd_path_exists_nofollow((note + kAside + "1").c_str()) != 0) { /* move_aside() got no further */
+        out.note.state = FileText::State::Unreadable;
+    }
     out.status = Status::Ok;
     return out;
 }
@@ -109,7 +120,7 @@ read_library(const std::string& dir) {
 /* Whether @p text is what @p loaded was made of. */
 bool
 same_content(const LibraryText& text, const Loaded& loaded) {
-    return text.mark == loaded.mark
+    return text.mark == loaded.mark && loss_note(text.note).id == loaded.note.id
            && std::equal(text.stores.begin(), text.stores.end(), loaded.stores.begin(), loaded.stores.end(),
                          [](const FileText& now, const LoadedStore& then) {
                              return now.state == then.file && now.digest == then.digest;
@@ -126,13 +137,15 @@ split(Store store, const Json& text, const std::string& mark) {
     return out;
 }
 
+/* The rows of @p store, each with an id. */
 LoadedStore
 load_store(Store store, const FileText& text, const std::string& mark) {
     LoadedStore out;
     if (text.state == FileText::State::Read) {
         out = split(store, text.text, mark);
     } else if (text.state == FileText::State::Missing) {
-        out.stored.state = StoredRows::State::Whole;
+        LOG_ERROR("Library: %s is gone\n", kFiles[static_cast<std::size_t>(store)]);
+        out.stored.state = StoredRows::State::Missing;
         out.file = text.state;
     }
     out.look = text.look;
@@ -140,6 +153,7 @@ load_store(Store store, const FileText& text, const std::string& mark) {
         out.stored.rows.emplace_back();
         out.stored.rows.back().mark = mark;
     }
+    out.given = give_ids(store, &out.stored.rows, out.stored.rows.size());
     return out;
 }
 
@@ -182,18 +196,17 @@ adopt(const std::string& dir, const LibraryText& text, Loaded* loaded) {
     if (text.status == Status::Ok) {
         next.mark = text.mark;
         next.read_only = may_change(dir) != Status::Ok;
+        next.note = loss_note(text.note);
         const auto stays = [&](Store store) {
             return text.mark == loaded->mark
                    && is_unchanged(text.stores[static_cast<std::size_t>(store)], loaded->at(store));
         };
         for (const Store store : kStores) {
             if (!stays(store)) {
-                LoadedStore& read = next.at(store);
-                read = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
-                read.given = give_ids(store, &read.stored.rows, read.stored.rows.size());
+                next.at(store) = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
             }
         }
-        if (std::all_of(std::begin(kStores), std::end(kStores), stays)) {
+        if (next.note.id == loaded->note.id && std::all_of(std::begin(kStores), std::end(kStores), stays)) {
             next.revision = loaded->revision;
         }
         for (const Store store : kStores) { /* once nothing can fail any more */
@@ -220,25 +233,6 @@ struct StagedStore {
     StagedFile file;
 };
 
-/* Scan lists whose ids were given here are other lists than those a scan was started with, so what the settings remember
-   of them goes first. False when that cannot be read: then they are not saved. */
-bool
-forget_companions(const Loaded& loaded, std::vector<Change::Write>* writes) {
-    const Text key = u"listen/lastStartedCompanions";
-    const bool lists = std::any_of(writes->begin(), writes->end(),
-                                   [](const Change::Write& write) { return write.store == Store::ScanLists; });
-    const std::vector<Row>& settings = loaded.at(Store::Settings).stored.rows;
-    if (!lists || !loaded.at(Store::ScanLists).given.records) {
-        return true;
-    }
-    if (!settings.empty() && settings.front().fields.count(key) != 0) {
-        Change::Write write = {Store::Settings, settings};
-        write.rows.front().fields.erase(key);
-        writes->insert(writes->begin(), std::move(write));
-    }
-    return loaded.at(Store::Settings).stored.state != StoredRows::State::CannotRead;
-}
-
 /* What the errno @p error of a new file says of the library: the folder went, or takes no files from this user. */
 Status
 unwritten(int error) {
@@ -254,10 +248,7 @@ unwritten(int error) {
 
 /* Writes the new files. When one could not be, or is not read again as what it was to be, none stays. */
 Status
-stage(const Loaded& loaded, std::vector<Change::Write> writes, std::vector<StagedStore>* staged) {
-    if (!forget_companions(loaded, &writes)) {
-        return Status::CannotRead;
-    }
+stage(const Loaded& loaded, const std::vector<Change::Write>& writes, std::vector<StagedStore>* staged) {
     staged->reserve(writes.size());
     for (const Change::Write& write : writes) {
         const std::string path = path_of(loaded.dir, write.store);
@@ -275,20 +266,170 @@ stage(const Loaded& loaded, std::vector<Change::Write> writes, std::vector<Stage
     return Status::Ok;
 }
 
-/* Keeps copies of the damaged stores that @p staged replaces. False when one could not be. */
-bool
-keep_damaged(const LibraryText& now, const std::vector<StagedStore>& staged, const Loaded& loaded,
-             std::string* kept_as) {
-    for (const StagedStore& next : staged) {
-        if (loaded.at(next.store).stored.state == StoredRows::State::Damaged) {
-            StagedFile copy(next.file.path(), now.stores[static_cast<std::size_t>(next.store)].text);
-            *kept_as = copy.written() ? copy.keep_aside() : std::string();
-            if (kept_as->empty()) {
-                return false;
-            }
+/* Copies of damaged stores. They go again with this object, unless the stores were replaced. */
+class Copies {
+  public:
+    Copies() = default;
+
+    ~Copies() {
+        for (const std::string& path : m_paths) {
+            (void)dsd_remove_file(path.c_str());
         }
     }
+
+    Copies(const Copies&) = delete;
+    Copies& operator=(const Copies&) = delete;
+
+    /* Keeps one of @p text, which is what is at @p store now. @return Its name, empty when it could not be kept. */
+    std::string
+    add(const std::string& store, const Json& text) {
+        m_paths.reserve(m_paths.size() + 1); /* so that none is there which nobody knows */
+        StagedFile copy(store, text);
+        std::string kept = copy.written() ? copy.keep_aside() : std::string();
+        if (kept.empty()) {
+            return kept;
+        }
+        m_paths.push_back(std::move(kept));
+        return m_paths.back().substr(m_paths.back().find_last_of("/\\") + 1);
+    }
+
+    void
+    stay() {
+        m_paths.clear();
+    }
+
+  private:
+    std::vector<std::string> m_paths;
+};
+
+/* A note on its way: its file, written beside the old one, and what it says. */
+struct NextNote {
+    NextNote(const std::string& path, const std::vector<Damage::One>& lost) : NextNote(path, loss_text(lost)) {}
+
+    NextNote(const std::string& path, const Json& text) : file(path, text) {
+        FileText read;
+        read.state = FileText::State::Read;
+        read.text = text;
+        note = loss_note(read);
+    }
+
+    StagedFile file;
+    LossNote note;
+};
+
+/* Puts @p next in place. What was put there counts, also when it cannot be read again. Asks for no memory. */
+bool
+put_note(NextNote* next, std::uint64_t deadline_ns, Loaded* loaded) {
+    if (!next->file.written() || next->file.replace(deadline_ns) != StagedFile::Arrival::Yes) {
+        LOG_ERROR("Library: what was lost cannot be noted in %s\n", next->file.path().c_str());
+        return false;
+    }
+    next->note.look = look_at(next->file.path());
+    loaded->note = std::move(next->note);
     return true;
+}
+
+/* What goes with stores that show a loss, or with an approval. */
+struct Losses {
+    Copies copies;
+    /* The name of the last one. */
+    std::string kept_as;
+    /* The note for when the stores are in place: with the names of the copies, or without anything lost. */
+    std::unique_ptr<NextNote> after;
+};
+
+/* Keeps copies of the damaged stores that @p staged replaces, and puts their names into @p lost. */
+bool
+keep_damaged(const LibraryText& now, const std::vector<StagedStore>& staged, const Loaded& loaded, Losses* out,
+             std::vector<Damage::One>* lost) {
+    for (const StagedStore& next : staged) {
+        if (loaded.at(next.store).stored.state != StoredRows::State::Damaged) {
+            continue;
+        }
+        const std::string name =
+            out->copies.add(next.file.path(), now.stores[static_cast<std::size_t>(next.store)].text);
+        if (name.empty()) {
+            return false;
+        }
+        /* A copy that had this name is not there any more, and so nothing of that loss. */
+        lost->erase(std::remove_if(lost->begin(), lost->end(),
+                                   [&next, &name](const Damage::One& one) {
+                                       return one.store == next.store && one.why == Damage::Why::Damaged
+                                              && one.kept == name;
+                                   }),
+                    lost->end());
+        const auto known = std::find_if(lost->begin(), lost->end(), [&next](const Damage::One& one) {
+            return one.store == next.store && one.why == Damage::Why::Damaged && one.kept.empty();
+        });
+        if (known != lost->end()) {
+            known->kept = name;
+        }
+        out->kept_as = name;
+    }
+    return true;
+}
+
+/* Gives what is at the name @p path of the note, and cannot be read as one, the first free name beside it: it can be
+   somebody's. Until the new note is there that name stands for it (read_library()). */
+bool
+move_aside(const std::string& path) {
+    constexpr int kMost = 99;
+    dsd_path_type type = DSD_PATH_TYPE_FILE;
+    int error = EEXIST;
+    if (dsd_path_type_nofollow(path.c_str(), &type) == 0) {
+        return true;
+    }
+    for (int n = 1; n <= kMost && error == EEXIST; ++n) {
+        const std::string aside = path + kAside + std::to_string(n);
+        error = dsd_move_to_free(path.c_str(), aside.c_str(),
+                                 type == DSD_PATH_TYPE_DIR ? DSD_PATH_TYPE_DIR : DSD_PATH_TYPE_FILE)
+                        == 0
+                    ? 0
+                    : errno;
+    }
+    if (error != 0) {
+        LOG_ERROR("Library: %s cannot be moved: %s\n", path.c_str(), std::strerror(error));
+    }
+    return error == 0;
+}
+
+/* Writes the note @p next anew, before a store is replaced: it outlives what follows, and no approval of before fits
+   it. One that cannot be read is moved out of its way, once it is written and only needs its name. */
+bool
+note_anew(const std::string& path, LossNote* next, std::uint64_t deadline_ns, Loaded* loaded) {
+    const bool is_in_the_way = next->is_unknown;
+    take_over(next);
+    NextNote first(path, next->lost);
+    return first.file.written() && (!is_in_the_way || move_aside(path)) && put_note(&first, deadline_ns, loaded);
+}
+
+/* All that comes before stores are replaced that show a loss, or before an approval: the new note of all that is lost,
+   and copies of the damaged ones. Nothing of a store is kept aside while there is no room for the note, or each try
+   would leave another copy. A note that cannot be read says as well that something was lost, and only @p accepts goes
+   over such stores beside it, or over it. */
+bool
+prepare_losses(const LibraryText& now, const std::vector<StagedStore>& staged, std::uint64_t deadline_ns, bool accepts,
+               Loaded* loaded, Losses* out) {
+    const std::string path = path_in(loaded->dir, kLossNoteName);
+    LossNote note = loaded->note;
+    bool any = false;
+    for (const StagedStore& next : staged) {
+        any = add_losses_of(next.store, loaded->at(next.store), true, &note) || any;
+    }
+    if (!any && (!accepts || note.lost.empty())) {
+        return true;
+    }
+    if (note.is_unknown && !accepts) {
+        LOG_ERROR("Library: nothing is saved over what was lost while the note of earlier losses cannot be read\n");
+        return false;
+    }
+    if (!note_anew(path, &note, deadline_ns, loaded) || !keep_damaged(now, staged, *loaded, out, &note.lost)) {
+        return false;
+    }
+    if (accepts || !out->kept_as.empty()) {
+        out->after.reset(new NextNote(path, accepts ? std::vector<Damage::One>() : note.lost));
+    }
+    return !accepts || out->after->file.written();
 }
 
 /* Puts the new files in place, one after the other, with the lock held. Nothing but a rename can fail here. */
@@ -307,6 +448,34 @@ put(std::vector<StagedStore>* staged, std::uint64_t deadline_ns, Loaded* loaded)
     return Status::Ok;
 }
 
+/* Puts @p staged and what goes with it in place, with the lock held, and says in Change::saved what became of it. Once
+   a store is in place nothing is asked for that could fail for want of memory. */
+void
+put_change(const LibraryText& now, std::vector<StagedStore>* staged, std::uint64_t deadline_ns, Loaded* loaded,
+           Change* change) {
+    Losses losses;
+    if (!prepare_losses(now, *staged, deadline_ns, change->accepts, loaded, &losses)) {
+        change->saved = answer(Status::Failed);
+        return;
+    }
+    const std::uint64_t before = loaded->revision;
+    change->saved.status = put(staged, deadline_ns, loaded);
+    if (change->saved.status == Status::Failed && loaded->revision == before) {
+        return;
+    }
+    losses.copies.stay();
+    /* The record and what was kept are named also when nobody can tell. */
+    change->saved.kept_as = std::move(losses.kept_as);
+    if (change->saved.status == Status::Ok && change->finish && !change->finish()) {
+        change->saved.status = Status::Failed;
+    }
+    const bool is_noted = losses.after == nullptr || (change->accepts && change->saved.status != Status::Ok)
+                          || put_note(losses.after.get(), deadline_ns, loaded);
+    if (!is_noted && change->accepts) {
+        change->saved.status = Status::Failed;
+    }
+}
+
 enum class Attempt {
     /* Change::saved is what became of it. */
     Answered,
@@ -322,7 +491,7 @@ try_once(Loaded* loaded, std::uint64_t deadline_ns, Change* change) {
     (void)dsd_managed_take_slot(deadline_ns);
     std::vector<StagedStore> staged;
     const Status may = may_change(loaded->dir);
-    const Status ready = may == Status::Ok ? stage(*loaded, std::move(change->writes), &staged) : may;
+    const Status ready = may == Status::Ok ? stage(*loaded, change->writes, &staged) : may;
     if (ready == Status::Absent) {
         return Attempt::Gone;
     }
@@ -338,6 +507,7 @@ try_once(Loaded* loaded, std::uint64_t deadline_ns, Change* change) {
             LOG_ERROR("Library: %s is %s\n", loaded->dir.c_str(), dsd_managed_refusal());
         }
         change->saved = answer(locked == DSD_MANAGED_BUSY ? Status::Busy : Status::Failed);
+        loaded->last = locked == DSD_MANAGED_BUSY ? Status::Busy : Status::CannotRead;
         return Attempt::Answered;
     }
     (void)do_step(FileStep::Locked, loaded->dir, []() { return true; });
@@ -347,18 +517,11 @@ try_once(Loaded* loaded, std::uint64_t deadline_ns, Change* change) {
         adopt(loaded->dir, now, loaded);
         return Attempt::Outdated;
     }
+    loaded->last = now.status;
     if (change->condition && !change->condition(&change->saved)) {
         return Attempt::Answered;
     }
-    if (!keep_damaged(now, staged, *loaded, &change->saved.kept_as)) {
-        change->saved = answer(Status::Failed);
-        return Attempt::Answered;
-    }
-    /* The record and what was kept are named also when nobody can tell. */
-    change->saved.status = put(&staged, dsd_managed_is_decoding() != 0 ? 0 : deadline_ns, loaded);
-    if (change->saved.status == Status::Ok && change->finish && !change->finish()) {
-        change->saved.status = Status::Failed;
-    }
+    put_change(now, &staged, dsd_managed_is_decoding() != 0 ? 0 : deadline_ns, loaded, change);
     return Attempt::Answered;
 }
 
@@ -399,6 +562,7 @@ read_folder(const std::string& dir) {
     out.dir = dir;
     out.mark = text.mark;
     out.mark_look = text.mark_look;
+    out.note = loss_note(text.note);
     for (const Store store : kStores) {
         if (text.status == Status::Ok) {
             out.at(store) = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
@@ -451,6 +615,9 @@ files_changed(const Loaded& loaded, bool read_again) {
     if (loaded.status != Status::Ok) {
         return read_again;
     }
+    if (!same_look(look_at(path_in(loaded.dir, kLossNoteName)), loaded.note.look)) {
+        return true;
+    }
     if (std::any_of(std::begin(kStores), std::end(kStores), [&loaded, read_again](Store store) {
             return !same_look(look_at(path_of(loaded.dir, store)), loaded.at(store).look)
                    || (read_again && loaded.at(store).stored.state == StoredRows::State::CannotRead);
@@ -481,7 +648,7 @@ commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const
         } else {
             change.saved.status = Status::OtherLibrary;
         }
-        if (!change.writes.empty() || change.finish) {
+        if (!change.writes.empty() || change.finish || change.accepts) {
             const Attempt attempt = try_once(loaded, deadline_ns, &change);
             if (attempt == Attempt::Gone) {
                 /* With the lock nobody is in the middle of putting another library there. */

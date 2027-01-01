@@ -287,6 +287,8 @@ read_rows(dsd_app_systems* systems) {
     }
     if (library.state(Store::Systems) == StoredRows::State::Damaged) {
         systems->said = "The store of the saved systems is damaged. What could be read of it is listed.";
+    } else if (library.state(Store::Systems) == StoredRows::State::Missing) {
+        systems->said = "The store of the saved systems could not be found.";
     }
     return true;
 }

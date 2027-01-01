@@ -11314,11 +11314,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       before.
     - Only the file lock is held, never the mutex of `managed_file.h`. The stores are no managed files that a session has
       open, so an ordinary save asks no lease (`dsd_managed_lock()`, not `dsd_managed_claim()`).
-    - A store that is damaged (`Damaged`) is copied to the first free `<store>.unreadable-N` before a save replaces it; one
-      that cannot be read (`CannotRead`) is not touched. Neither proves that a record is not there or that something is
-      not used. All copies are made before the first store is replaced. A rename that is reported as failed is checked by
-      reading the path; when that cannot tell, the new file stays beside it and the answer is `MaybeSaved`. A rename that
-      worked without its folder being synced is a success with a warning.
+    - A store that is damaged (`Damaged`) is copied to the first free `<store>.unreadable-N` before a save replaces it;
+      one that cannot be read (`CannotRead`) is not touched. A library always has its four stores, so one without a
+      file is lost (`Missing`), and saved like a damaged one. None of them proves that a record is not there or that
+      something is not used. All copies are made before the first store is replaced. A rename that is reported as
+      failed is checked by reading the path; when that cannot tell, the new file stays beside it and the answer is
+      `MaybeSaved`. A rename that worked without its folder being synced is a success with a warning.
     - A refresh keeps the rows of a store that is the same, and with them ids that could not be saved yet. Before a store
       is written its text is read back, and it goes in only with the same ids in the same order.
     - What a program that was stopped left half written (`<store>.tmp.XXXXXX`) is removed by `dsd_managed_share()` when no
@@ -11344,12 +11345,27 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       already, and only picks for that field count then. An append
       by a session in between is a change too: pick again. That holds for the files a profile was compiled into. A new
       field with a path belongs in `files_of()`.
-    - `library_owners.cpp` (`include/dsd-neo/app_control/library_owners.h`): whether the lists have all who own something
-      (`Library::owners()`), for whoever removes what nobody names, and the same with the lock right before a removal
-      and for the very rows by which that was chosen (`owners_hold()`, `revision()`). A system that is missing in a
-      damaged store is no deleted one. `reading()` says whether the rows are those of now: on `Busy` they are those
-      before, which are shown and decide nothing. `library_notices.cpp`
-      (`library_notices.h`) is for what each program says once. Tests: `APP_CONTROL_LIBRARY_OWNERS_*`.
+    - `library_owners.cpp` (`include/dsd-neo/app_control/library_owners.h`): whether the lists have all who own
+      something (`Library::owners()`), for whoever removes what nobody names, and the same with the lock right before
+      a removal and for the very rows by which that was chosen (`owners_hold()`, `revision()`). A system that is
+      missing in a damaged store is no deleted one. What was lost outlives the save that makes the stores whole again:
+      that save writes it into `library/incomplete` first, or fails (`library_losses.h`, `prepare_losses()`). So does
+      a maker, for what the window's stores had lost, also long ago (`<store>.unreadable-N` beside them), and for an
+      empty library in the place of one that was removed. A record whose id was replaced counts too, for what was kept
+      under it has no owner any more (`IdsGiven::lost`). The note has a random id, another one each time it is written,
+      and each loss in it has one of its own (`Damage::One`): a warning can come twice and never stays away, and an
+      approval fits nothing but what was shown. A save that loses nothing leaves the note as it is. Copies of damaged
+      stores that were made for a save which then replaced nothing go again. Until the user accepts one that cannot be
+      read, nothing is saved over another loss beside it; then it is moved to the first free `incomplete.unreadable-N`,
+      and while no note is there such a file stands for it. The user can go on with what is here (`accept()`): first the
+      note is written anew, with which no earlier approval fits, then the stores as they could be read, the settings
+      first, and at the end the note without a loss, and when the settings were lost, or may have been, no limit of the
+      recordings is set unless there is a valid one. Inside the library what removes a file or a profile because nobody
+      names it asks in its own change (`who_names()`, the answer `Status::Lost`), again after its last lock.
+      What a program saves or forgets by itself, as an import that becomes a system, waits for `is_complete()`.
+      `reading()` says whether the rows are those of now: on `Busy` they are those before, which are shown and decide
+      nothing. `library_notices.cpp` (`library_notices.h`) is for what each program says once. Tests:
+      `APP_CONTROL_LIBRARY_OWNERS_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.

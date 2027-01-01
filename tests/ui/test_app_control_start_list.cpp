@@ -10,6 +10,7 @@
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/start_list.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <string>
 #include <vector>
 
@@ -126,10 +127,18 @@ listed() {
     put_text(store_file(Store::Settings), std::string(std::size_t{17} << 20, ' '));
     list = start_list(&library);
     CHECK(list.entries.size() == 8 && narrow(list.entries[3].receiver) == "unknown");
+    /* Nor while they are gone. */
+    CHECK(dsd_remove_file(store_file(Store::Settings).c_str()) == 0);
+    list = start_list(&library);
+    CHECK(list.entries.size() == 8 && narrow(list.entries[3].receiver) == "unknown"
+          && narrow(list.entries[2].obstacle) == "your lists cannot be read whole");
     put_text(store_file(Store::Settings), "{}");
 
     /* What is damaged is missing and said; without a library there are the configs. */
     put_text(store_file(Store::ScanLists), "[1]");
+    list = start_list(&library);
+    CHECK(list.status == Status::Ok && !list.whole && list.entries.size() == 6);
+    CHECK(dsd_remove_file(store_file(Store::ScanLists).c_str()) == 0);
     list = start_list(&library);
     CHECK(list.status == Status::Ok && !list.whole && list.entries.size() == 6);
     put_text(at("library/mark"), "");

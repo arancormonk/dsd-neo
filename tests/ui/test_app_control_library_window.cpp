@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
@@ -313,6 +314,14 @@ window_nothing() {
     CHECK(dsd_library::make_folders(window_folder()) == 0);
     put_store("scan_lists.json", "no list");
     WindowBrought brought;
+    /* Not with a note of the one loss that cannot be read again. */
+    dsd_library::step_hook_for_test([](FileStep step, const char* path) {
+        errno = EIO;
+        return step == FileStep::Read && std::strstr(path, "incomplete") != nullptr ? StepFate::Fail : StepFate::Go;
+    });
+    (void)start_now(&brought, DSD_APP_LISTS_UNREADABLE);
+    dsd_library::step_hook_for_test(nullptr);
+    dsd_library::start_forget_for_test();
     CHECK(start_now(&brought).made == DSD_APP_LISTS_MADE);
     CHECK(brought.systems == 0 && brought.files == 0
           && brought.damaged == std::vector<std::string>({"scan_lists.json"}));

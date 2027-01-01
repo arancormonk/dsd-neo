@@ -72,8 +72,8 @@ Pairing pair_folder(const std::string& data_dir, const std::string& config_dir);
 /** @brief The user says that the lists in @p config_dir are those that count for @p data_dir. */
 Pairing take_folder(const std::string& data_dir, const std::string& config_dir);
 
-/** What was lost of the lists. Two are equal when it is the same incident of the same library: a store that was damaged
- * once more since is another one. */
+/** What was lost of the lists. Two are equal when nothing of it is another one by now: the library, what is noted, and
+ * what is wrong with each store. */
 struct Damage {
     enum class Why {
         /** The store is damaged, or was when somebody saved over it. */
@@ -99,19 +99,25 @@ struct Damage {
         Why why = Why::Damaged;
         /** The name under which the file as it was is kept; empty for none. */
         std::string kept;
+        /** Which loss it is: another text for each. Once somebody has saved over the store it has another one, so
+         * the same loss can be told twice, and none is taken for one before it. */
+        std::string which;
     };
 
     std::vector<One> all;
     /** The library, and what was noted and stored in it when this was read. */
     std::string mark;
-    std::uint64_t content = 0;
+    std::string content;
+    /** Going on leaves the recordings without a storage limit: that was lost, or may have been, and no valid one is
+     * there. */
+    bool unsets_limit = false;
 
     bool
     empty() const {
         return all.empty();
     }
 
-    /** @brief Whether the settings are among it: then no limit of the recordings is set any more. */
+    /** @brief Whether the settings are among it, or may be: then no limit of the recordings is set any more. */
     bool has_settings() const;
 };
 

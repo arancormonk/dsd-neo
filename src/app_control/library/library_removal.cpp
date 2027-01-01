@@ -532,8 +532,9 @@ picked_removed(const Loaded& now, const std::shared_ptr<Removal>& removal) {
     removal->begun = false;
     removal->namings = Namings();
     removal->out = Removed();
-    if (!all_whole(now)) {
-        return only(Status::CannotRead); /* who knows what it names */
+    const Status told = who_names(now);
+    if (told != Status::Ok) {
+        return only(told);
     }
     const Status looked = look_at_all(now, removal.get());
     if (looked != Status::Ok) {
@@ -707,6 +708,12 @@ remove_left(Loaded* loaded, std::uint64_t deadline_ns) {
     const std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)> lock(taken, dsd_file_lock_release);
     if (locked != DSD_MANAGED_OK) {
         return locked == DSD_MANAGED_BUSY ? Status::Busy : Status::Failed;
+    }
+    /* What was asked before the lock was had can be different by now. */
+    const Loaded now = read_folder(loaded->dir);
+    const Status still = now.status == Status::Ok ? who_names(now) : now.status;
+    if (still != Status::Ok) {
+        return still;
     }
     return take_left(left, change.get()) ? Status::Ok : Status::Failed;
 }

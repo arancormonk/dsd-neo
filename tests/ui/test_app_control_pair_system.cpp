@@ -167,7 +167,14 @@ import_saved() {
     put_text(store_file(Store::Systems), "{");
     CHECK(saved_as(other) == "Not in your systems: your lists cannot be read whole now.");
     CHECK(text_at(store_file(Store::Systems)) == "{");
+    /* Nor when it is gone, or was: the system can be one of those that were lost. */
+    CHECK(dsd_remove_file(store_file(Store::Systems).c_str()) == 0);
+    CHECK(saved_as(other) == "Not in your systems: your lists cannot be read whole now.");
+    CHECK(!is_there(store_file(Store::Systems)));
     put_text(store_file(Store::Systems), "[]");
+    put_text(loss_note_file(), R"({"id":"1","lost":[{"id":"2","store":"systems","why":"gone"}]})");
+    CHECK(saved_as(other) == "Not in your systems: your lists cannot be read whole now.");
+    CHECK(text_at(store_file(Store::Systems)) == "[]" && dsd_remove_file(loss_note_file().c_str()) == 0);
     put_text(dsd_user_config_default_path(),
              "[input]\nsource = \"rtltcp\"\nrtltcp_host = \"192.0.2.9\"\nrtl_gain = 12\n");
     CHECK(saved_as(other) == name && systems() == "rtltcp,192.0.2.9,12,851.0125,map,list;");

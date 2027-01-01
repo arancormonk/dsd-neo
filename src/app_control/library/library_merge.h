@@ -44,6 +44,8 @@ Text new_id();
 struct IdsGiven {
     bool records = false;
     bool entries = false;
+    /** A record had one: what was kept under it has no owner any more. */
+    bool lost = false;
 };
 
 /** @brief Gives a new id to each saved system, scan list and entry of a scan list that has none or one that came before.

@@ -208,13 +208,16 @@ look_at(const std::string& path) {
         out.there = FileLook::There::Yes;
     } else if (is_absence(errno)) {
         out.there = FileLook::There::No;
+    } else {
+        (void)dsd_path_type_nofollow(path.c_str(), &out.kind);
     }
     return out;
 }
 
 bool
 same_look(const FileLook& a, const FileLook& b) {
-    return a.there == b.there && (a.there != FileLook::There::Yes || dsd_file_mark_same(&a.mark, &b.mark) == 1);
+    return a.there == b.there && a.kind == b.kind
+           && (a.there != FileLook::There::Yes || dsd_file_mark_same(&a.mark, &b.mark) == 1);
 }
 
 std::uint64_t
@@ -400,8 +403,7 @@ std::string
 StagedFile::keep_aside() {
     constexpr int kMost = 99;
     for (int n = 1; n <= kMost; ++n) {
-        const std::string kept = m_path + ".unreadable-" + std::to_string(n);
-        std::string name = kept.substr(kept.find_last_of("/\\") + 1);
+        std::string kept = m_path + ".unreadable-" + std::to_string(n);
         int left = 0;
         if (do_step(FileStep::Aside, kept,
                     [&]() { return dsd_rename_noreplace(m_name.c_str(), kept.c_str(), &left) == 0; })) {
@@ -410,8 +412,9 @@ StagedFile::keep_aside() {
                 m_name.clear();
             }
             remove();
-            LOG_WARN("WARNING: Library: %s was damaged; it is kept as %s\n", m_path.c_str(), name.c_str());
-            return name;
+            LOG_WARN("WARNING: Library: %s was damaged; it is kept as %s\n", m_path.c_str(),
+                     kept.c_str() + kept.find_last_of("/\\") + 1);
+            return kept;
         }
         if (errno != EEXIST) {
             break;

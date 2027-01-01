@@ -5503,6 +5503,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_losses.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_namings.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_notices.cpp
@@ -5661,6 +5662,17 @@ foreach(
         protected_recordings
         owners_told
         owners_no_lock
+        losses_noted
+        losses_again
+        losses_written
+        losses_known
+        losses_unknown
+        losses_stopped
+        losses_without_room
+        losses_of_ids
+        losses_accepted
+        losses_accepted_halfway
+        losses_of_settings
         sentences
         session_started
         session_settings

@@ -52,6 +52,7 @@ put_stores(const std::string& systems, const std::string& lists, const std::stri
     put_text(store_file(Store::Systems), "[" + systems + "]");
     put_text(store_file(Store::ScanLists), "[" + lists + "]");
     put_text(store_file(Store::Profiles), "[" + profiles + "]");
+    (void)dsd_remove_file(loss_note_file().c_str());
 }
 
 std::string
@@ -431,7 +432,12 @@ profile_removal() {
     const std::string of_system = std::string(R"("kind":"system","systemUid":")") + kSystem + "\"";
     CHECK(try_with(system_with(R"("decodeFlag":"-ft")"), entry(of_system)) == Status::InUse);
     CHECK(try_with(system_with(R"("decodeFlag":"-fA")"), entry(of_system)) == Status::Ok);
-    CHECK(try_with("1", "") == Status::CannotRead && try_with("", "1") == Status::CannotRead);
+    CHECK(try_with("1", "") == Status::Lost && try_with("", "1") == Status::Lost);
+    /* It can have been used in what was lost, though all is whole by now. */
+    put_stores("1", "", profile("p", "p25"));
+    CHECK(library.add(Store::Systems, record(kMark, "", "{}")).status == Status::Ok);
+    CHECK(library.load() == Status::Ok && library.state(Store::Systems) == State::Whole);
+    CHECK(remove(&library, Store::Profiles, "p").status == Status::Lost && !on_disk(Store::Profiles, "p").empty());
 
     /* Sessions, by the profile and by a file that was made for it. */
     const std::string made_dir = at("library") + "/decryption/p";

@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../session/text_rules.h"
+#include "library_change.h"
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_merge.h"
@@ -415,7 +416,7 @@ judge_removal(const Loaded& now, const Text& uid) {
     if (used) {
         return Status::InUse;
     }
-    return whole(now, Store::Systems) && whole(now, Store::ScanLists) ? Status::Ok : Status::CannotRead;
+    return who_names(now);
 }
 
 std::vector<ListUser>

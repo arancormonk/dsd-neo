@@ -171,27 +171,44 @@ name_them(dsd_app_library_removal* removal, std::vector<FileUser> users, const s
     removal->named_by = removal->library.mark();
 }
 
+/* What an answer comes to that is the same for every removal; DSD_APP_LIBRARY_ASK for any other. */
+dsd_app_library_outcome
+plain_outcome(Status status) {
+    static const struct {
+        Status status;
+        dsd_app_library_outcome outcome;
+    } kPlain[] = {{Status::OtherLibrary, DSD_APP_LIBRARY_REPLACED},
+                  {Status::FileChanged, DSD_APP_LIBRARY_CHANGED},
+                  {Status::Busy, DSD_APP_LIBRARY_BUSY},
+                  {Status::Absent, DSD_APP_LIBRARY_NOT_READ},
+                  {Status::Lost, DSD_APP_LIBRARY_NOT_READ},
+                  {Status::CannotRead, DSD_APP_LIBRARY_NOT_READ},
+                  {Status::ReadOnly, DSD_APP_LIBRARY_READ_ONLY},
+                  {Status::NotShared, DSD_APP_LIBRARY_READ_ONLY}};
+
+    const auto* const known = std::find_if(std::begin(kPlain), std::end(kPlain),
+                                           [status](const auto& plain) { return plain.status == status; });
+    return known != std::end(kPlain) ? known->outcome : DSD_APP_LIBRARY_ASK;
+}
+
 dsd_app_library_outcome
 outcome_of(dsd_app_library_removal* removal, Removed answer, const std::vector<FileUser>& before) {
     removal->left = answer.left;
-    switch (answer.status) {
-        case Status::Ok: return answer.files.empty() ? DSD_APP_LIBRARY_REMOVED : DSD_APP_LIBRARY_UNFINISHED;
-        case Status::InUse:
-            if (answer.users.empty()) { /* a session does, and the refusal of the removal itself says whose */
-                removal->refusal = dsd_managed_refusal();
-                return dsd_managed_refused_by_own() != 0 ? DSD_APP_LIBRARY_USED_HERE : DSD_APP_LIBRARY_USED_ELSEWHERE;
-            }
-            name_them(removal, std::move(answer.users), before);
-            return DSD_APP_LIBRARY_ASK;
-        case Status::OtherLibrary: return DSD_APP_LIBRARY_REPLACED;
-        case Status::FileChanged: return DSD_APP_LIBRARY_CHANGED;
-        case Status::Busy: return DSD_APP_LIBRARY_BUSY;
-        case Status::Absent:
-        case Status::CannotRead: return DSD_APP_LIBRARY_NOT_READ;
-        case Status::ReadOnly:
-        case Status::NotShared: return DSD_APP_LIBRARY_READ_ONLY;
-        default: return answer.let_go || answer.left.count > 0U ? DSD_APP_LIBRARY_UNFINISHED : DSD_APP_LIBRARY_FAILED;
+    if (answer.status == Status::Ok) {
+        return answer.files.empty() ? DSD_APP_LIBRARY_REMOVED : DSD_APP_LIBRARY_UNFINISHED;
     }
+    if (answer.status == Status::InUse) {
+        if (answer.users.empty()) { /* a session does, and the refusal of the removal itself says whose */
+            removal->refusal = dsd_managed_refusal();
+            return dsd_managed_refused_by_own() != 0 ? DSD_APP_LIBRARY_USED_HERE : DSD_APP_LIBRARY_USED_ELSEWHERE;
+        }
+        name_them(removal, std::move(answer.users), before);
+        return DSD_APP_LIBRARY_ASK;
+    }
+    const dsd_app_library_outcome plain = plain_outcome(answer.status);
+    return plain != DSD_APP_LIBRARY_ASK              ? plain
+           : answer.let_go || answer.left.count > 0U ? DSD_APP_LIBRARY_UNFINISHED
+                                                     : DSD_APP_LIBRARY_FAILED;
 }
 
 /* What the library answers to @p ask. Another program that holds the lock or changes something at the same moment is no

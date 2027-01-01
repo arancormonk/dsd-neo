@@ -273,6 +273,7 @@ constexpr MessageRow kMessages[] = {
     {MessageId::LibraryNotShared, "The lists that the programs share are not there."},
     {MessageId::LibraryReadOnly, "Your lists can be read, but not changed now. The log says why."},
     {MessageId::LibraryCannotRead, "Your lists cannot be read now. Nothing was changed."},
+    {MessageId::LibraryLost, "Some of your lists were lost, so it cannot be told who uses this. Nothing was changed."},
     {MessageId::LibraryMaybeSaved,
      "The system reported an error, and it cannot be told whether this was saved. Look before you save it again."},
     {MessageId::LibraryFailed, "It was not saved. The log says why."},

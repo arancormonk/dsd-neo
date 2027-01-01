@@ -639,7 +639,9 @@ case_not_told() {
     tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
     put_text(mark, "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
     CHECK(left("A") == "1 2 3 4 5");
-    CHECK(dsd_remove_file((config() + "/library/saved_systems.json").c_str()) == 0); /* there are none */
+    CHECK(dsd_remove_file((config() + "/library/saved_systems.json").c_str()) == 0);
+    tidy(3999, DSD_APP_TIDY_HELD_BACK, 0); /* there is always a store: this one was lost */
+    save_systems("[]");
     tidy(3999, DSD_APP_TIDY_DONE, 2);
     CHECK(left("A") == "3 4 5");
     return 0;

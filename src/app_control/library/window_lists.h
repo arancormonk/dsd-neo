@@ -30,6 +30,7 @@
 #ifndef DSD_NEO_SRC_APP_CONTROL_LIBRARY_WINDOW_LISTS_H_
 #define DSD_NEO_SRC_APP_CONTROL_LIBRARY_WINDOW_LISTS_H_
 
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -61,6 +62,8 @@ struct WindowLists {
     Fields settings;
     /** The stores that are damaged. */
     std::vector<std::string> damaged;
+    /** What may be missing for that, or because an unreadable store was kept beside one that is here now. */
+    std::vector<Damage::One> lost;
     /** The files of the list of imported files, and others in `imports` that a record names, that are not copied: one that
      * is in no list, not in `imports`, no regular file, over 64 MB, of a type that is not known, whose path has "..", or a
      * `~` or a `$` that is filled in when it is opened, whose bundle has such a file or a link in it, or a list that is
@@ -80,11 +83,12 @@ WindowLists window_lists(const std::string& data_dir, Fields settings);
  * that names a file which a system of the window names then too. Of the settings in
  * config.ini those that the window has none for, or an empty one.
  *
- * Systems, scan lists and their entries without an id, or with one that came before, get a new one; when a scan list
- * does, the lists that were last started together are forgotten.
+ * Systems, scan lists and their entries without an id, or with one that came before, get a new one; that a record had one
+ * is added to @p lost.
  * @param path_of Where the file at a place in WindowLists::holding is in the library.
  */
 std::vector<Change::Write> first_stores(const WindowLists& window, const TerminalSystems& terminal,
+                                        std::vector<Damage::One>* lost,
                                         const std::function<Text(const ImportPlace& place)>& path_of);
 
 } // namespace dsd_library

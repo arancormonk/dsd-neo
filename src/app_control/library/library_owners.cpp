@@ -16,8 +16,14 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "library_change.h"
 #include "library_commit.h"
+#include "library_losses.h"
+#include "library_merge.h"
+#include "stored_json.h"
 
 namespace dsd_library {
 
@@ -44,16 +50,13 @@ can_be_read(const Loaded& loaded, OwnerUse use) {
 
 bool
 Damage::has_settings() const {
-    return std::any_of(all.begin(), all.end(), [](const One& one) { return one.store == Store::Settings; });
+    return std::any_of(all.begin(), all.end(),
+                       [](const One& one) { return one.store == Store::Settings || one.why == Why::Unknown; });
 }
 
 bool
 operator==(const Damage& a, const Damage& b) {
-    return a.mark == b.mark && a.content == b.content
-           && std::equal(a.all.begin(), a.all.end(), b.all.begin(), b.all.end(),
-                         [](const Damage::One& x, const Damage::One& y) {
-                             return x.store == y.store && x.why == y.why && x.kept == y.kept;
-                         });
+    return a.mark == b.mark && a.content == b.content && a.unsets_limit == b.unsets_limit;
 }
 
 /* Nothing is noted in a data folder yet, so no other library is known there. */
@@ -99,29 +102,71 @@ Library::owners_hold(const Pairing& data, OwnerUse use, std::uint64_t seen, dsd_
     return false;
 }
 
+bool
+Library::is_complete(Store store) const {
+    return reading() == Status::Ok && state(store) == StoredRows::State::Whole && damage().empty();
+}
+
 Damage
 Library::damage() const {
-    Damage out;
-    out.mark = mark();
-    for (const Store store : kStores) {
-        const LoadedStore& read = m_loaded->at(store);
-        if (read.stored.state == StoredRows::State::Damaged) {
-            out.all.push_back({store, Damage::Why::Damaged, std::string()});
-            out.content = out.content * 31 + read.digest;
+    return losses_of(*m_loaded);
+}
+
+namespace {
+
+/* What is saved when the user goes on with what is here: each store that is damaged, gone or has new ids as it was read.
+   Of settings that were lost no limit of the recordings is known, and none is better than one that nobody chose. */
+std::vector<Change::Write>
+what_is_here(const Loaded& now, const Damage& lost) {
+    std::vector<Change::Write> out;
+    /* The settings first: what they forget follows from what the others lost, which those do not show once they are
+       written. */
+    for (const Store store : {Store::Settings, Store::Systems, Store::ScanLists, Store::Profiles}) {
+        const LoadedStore& read = now.at(store);
+        std::vector<Row> rows = read.stored.rows;
+        bool is_new = read.stored.state != StoredRows::State::Whole || read.given.lost;
+        if (store == Store::Settings) {
+            if (rows.empty()) {
+                rows.emplace_back();
+            }
+            Fields& fields = rows.front().fields;
+            if (lost.unsets_limit) {
+                fields[u"recording/limitMb"] = whole_json(0);
+                is_new = true;
+            }
+            /* A list with another id can be another one than that which a scan was started with. */
+            const bool is_other = std::any_of(lost.all.begin(), lost.all.end(), [](const Damage::One& one) {
+                return one.store == Store::ScanLists && one.why == Damage::Why::OtherId;
+            });
+            is_new = (is_other && fields.erase(u"listen/lastStartedCompanions") != 0) || is_new;
+        }
+        if (is_new) {
+            out.push_back({store, std::move(rows)});
         }
     }
     return out;
 }
 
-/* Nothing can be accepted yet. */
+} // namespace
+
 Saved
 Library::accept(const Damage& shown) {
-    Saved out;
-    out.status = load();
-    if (out.status == Status::Ok) {
-        out.status = shown == damage() ? Status::Failed : Status::Clash;
-    }
-    return out;
+    return guarded([&]() {
+        return commit(m_loaded.get(), deadline_in(m_wait_ms), &shown.mark, [&shown](const Loaded& now) {
+            if (std::any_of(std::begin(kStores), std::end(kStores),
+                            [&now](Store store) { return unreadable(now, store); })) {
+                return only(Status::CannotRead);
+            }
+            const Damage lost = losses_of(now);
+            if (!(lost == shown)) {
+                return only(Status::Clash);
+            }
+            Change out = only(Status::Ok);
+            out.writes = what_is_here(now, lost);
+            out.accepts = true;
+            return out;
+        });
+    });
 }
 
 } // namespace dsd_library

@@ -10,6 +10,7 @@
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
@@ -150,8 +151,9 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     if (failed.reason != DSD_APP_LISTS_NO_REASON) {
         return failed;
     }
+    std::vector<Damage::One> lost = window.lost;
     const std::vector<Change::Write> stores = first_stores(
-        window, terminal, [&](const ImportPlace& place) { return path_here(sources, here, arrivals, place); });
+        window, terminal, &lost, [&](const ImportPlace& place) { return path_here(sources, here, arrivals, place); });
     WindowBrought out;
     out.systems = window.holding.of(Store::Systems).size();
     out.scan_lists = window.holding.of(Store::ScanLists).size();
@@ -162,7 +164,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     out.terminal_systems = stores.front().rows.size() - out.systems;
     out.terminal_staying = terminal.staying;
     ManagedLock lock(nullptr, dsd_file_lock_release); /* from before the files go in until the library is in place */
-    failed = make_whole(config_dir, stores, [&]() {
+    failed = make_whole(config_dir, stores, lost, [&]() {
         dsd_file_lock* taken = nullptr;
         const dsd_managed_status locked = dsd_managed_lock(0, dsd_realtime_mono_ns() + kLockWaitNs, &taken);
         lock.reset(taken);

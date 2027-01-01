@@ -12,6 +12,7 @@
 #define DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_WHOLE_H_
 
 #include <cstdint>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <functional>
@@ -58,9 +59,11 @@ Trouble check_sessions(const std::string& config_dir, bool make);
 /** @brief Whether the folder @p dir has the mark of a library. That it has none is certain. */
 Trouble check_mark(const std::string& dir);
 
-/** @brief Makes `library.sessions/new` with a new mark and @p stores, syncs it and reads it back. A store that is not
- * in @p stores has no file. What a program that was stopped left there goes first. */
-Obstacle build_new(const std::string& config_dir, const std::vector<Change::Write>& stores);
+/** @brief Makes `library.sessions/new` with a new mark, all four stores, with nothing in those that are not in
+ * @p stores, and a note of @p lost if there is something (library_losses.h); syncs it and reads it back. What a program
+ * that was stopped left there goes first. */
+Obstacle build_new(const std::string& config_dir, const std::vector<Change::Write>& stores,
+                   const std::vector<Damage::One>& lost);
 
 /** @brief Renames `library.sessions/new` to `library`, if nothing is there. When it cannot, that stays. */
 Obstacle put_new(const std::string& config_dir);
@@ -69,7 +72,10 @@ Obstacle put_new(const std::string& config_dir);
  * look. Unless it comes to a library `library.sessions/new` is removed, also when something is thrown. What cannot be
  * removed then, as a file that somebody holds open on Windows, goes when a library is made the next time. */
 Obstacle make_whole(const std::string& config_dir, const std::vector<Change::Write>& stores,
-                    const std::function<Obstacle()>& last_look);
+                    const std::vector<Damage::One>& lost, const std::function<Obstacle()>& last_look);
+
+/** @brief Makes an empty library in the place of one that is gone, and notes that all of it was lost. */
+Obstacle make_anew(const std::string& config_dir);
 
 /** `library.lock`, the lock between the programs, or none. */
 using ProgramsLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)>;

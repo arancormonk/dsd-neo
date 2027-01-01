@@ -1026,11 +1026,17 @@ removed_damaged() {
         put_stores("", "", "");
         for (const char* const text : {"[1]", "{", ""}) {
             put_text(store_file(store), text);
-            CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::CannotRead
-                  && is_whole("a.csv"));
-            CHECK(library.users_of(entries({"a.csv"})).status == Status::CannotRead);
+            CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Lost && is_whole("a.csv"));
+            CHECK(library.users_of(entries({"a.csv"})).status == Status::Lost);
             CHECK(text_at(store_file(store)) == text && staged() == 0);
         }
+        /* Nor of one that is gone, nor once somebody saved over it. */
+        CHECK(dsd_remove_file(store_file(store).c_str()) == 0);
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Lost && is_whole("a.csv"));
+        CHECK(library.add(store, record(kMark, "", "{}")).status == Status::Ok && library.state(store) == State::Whole);
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::Lost && is_whole("a.csv"));
+        put_text(store_file(store), std::string(17U << 20, ' '));
+        CHECK(library.remove_files(kMark, entries({"a.csv"}), {}).status == Status::CannotRead && is_whole("a.csv"));
     }
     /* The settings name none. */
     put_stores("", "", "");
@@ -1142,7 +1148,26 @@ removed_left_named() {
     /* Nor who names what, in a store that is damaged or in a library that is not there. */
     put_left("", "", "");
     put_text(store_file(Store::ScanLists), "[1]");
-    CHECK(library.remove_left_records() == Status::CannotRead && is_left("gone.csv") && is_left("other.csv"));
+    CHECK(library.remove_left_records() == Status::Lost && is_left("gone.csv") && is_left("other.csv"));
+    put_stores("", "", "");
+    /* Another program saves over a store that was lost, or puts one there in which ids are lost, after it was asked and
+       before the lock is had. */
+    const std::string one = std::string(R"({"uid":")") + kSystem + R"("})";
+    const std::string twice = "[" + one + "," + one + "]";
+    for (const bool is_noted : {true, false}) {
+        bool is_asked = false;
+        const Steps steps([&is_asked, &twice, is_noted](FileStep step, int /*number*/) {
+            if (step == FileStep::Lock && !is_asked) {
+                is_asked = true;
+                put_text(is_noted ? loss_note_file() : store_file(Store::Systems),
+                         is_noted ? R"({"id":"1","lost":[{"id":"2","store":"systems","why":"gone"}]})" : twice);
+            }
+            return StepFate::Go;
+        });
+        CHECK(library.remove_left_records() == Status::Lost && is_asked);
+        CHECK(is_left("gone.csv") && is_left("other.csv"));
+        put_stores("", "", "");
+    }
     put_stores("", "", "");
     CHECK(dsd_remove_file(at(std::string("library") + kSeparator + "mark").c_str()) == 0);
     CHECK(library.remove_left_records() != Status::Ok && is_left("gone.csv") && is_left("other.csv"));
@@ -1243,7 +1268,7 @@ removed_left_many() {
         put_text(path(i), kSiteRecord);
         systems += (i == 0 ? "" : ",")
                    + system_naming({{u"groupCsvPath", "left-" + std::to_string(i) + ".csv"}}, "",
-                                   ("s" + std::to_string(i)).c_str());
+                                   ("0a0b0c0d-0000-4000-8000-000000000" + std::to_string(100 + i)).c_str());
     }
     put_stores(systems, "", "");
     put_text(here("z.csv") + ".rr", kSiteRecord);
