@@ -14,6 +14,7 @@
 #include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/start_list.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/core/utf16.h>
 #include <dsd-neo/runtime/config.h>
 #include <functional>
 #include <iterator>
@@ -162,6 +163,34 @@ is_control(char16_t c) {
            || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
 }
 
+/* @p profile, a name as its file has it, so that no other name gives the same and a screen shows all of it: each byte of
+   what shown_text() shows otherwise is "\xNN", and so is the '\' of an "\x" that the name has itself. */
+Text
+profile_id(const std::string& profile) {
+    static const char kDigits[] = "0123456789ABCDEF";
+    Text out;
+    for (std::size_t at = 0; at < profile.size();) {
+        const std::size_t length = std::max<std::size_t>(
+            dsd_utf8_sequence_len(profile.data() + at, profile.size() - at), 1U); /* 0 for no UTF-8 */
+        const std::string bytes = profile.substr(at, length);
+        const Text text = dsd_session::from_c_text(bytes);
+        const bool is_plain = !text.empty() && dsd_session::c_text(text) == bytes
+                              && std::none_of(text.begin(), text.end(), is_control)
+                              && profile.compare(at, 2, "\\x") != 0;
+        if (is_plain) {
+            out += text;
+        }
+        for (std::size_t i = 0; !is_plain && i < bytes.size(); ++i) {
+            const auto byte = static_cast<unsigned char>(bytes[i]);
+            out += u"\\x";
+            out += static_cast<char16_t>(kDigits[byte >> 4U]);
+            out += static_cast<char16_t>(kDigits[byte & 15U]);
+        }
+        at += length;
+    }
+    return out;
+}
+
 /* Whether the typed @p options choose the input, or which Airspy it is. */
 bool
 chooses_receiver(const std::vector<Text>& options, const Text& source) {
@@ -285,9 +314,8 @@ config_start_entry(const ConfigEntry& config) {
     const std::size_t leaf = config.path.find_last_of("/\\");
     entry.name = dsd_session::from_c_text(leaf == std::string::npos ? config.path : config.path.substr(leaf + 1));
     if (!config.profile.empty()) {
-        const Text profile = u':' + dsd_session::from_c_text(config.profile);
-        entry.id += profile;
-        entry.name += profile;
+        entry.id += u':' + profile_id(config.profile);
+        entry.name += u':' + dsd_session::from_c_text(config.profile);
     }
     entry.mode = config_mode_name(config.mode);
     entry.receiver = config_receiver_name(config.source);
@@ -328,7 +356,11 @@ std::vector<std::size_t>
 entries_named(const std::vector<StartEntry>& entries, const Text& asked) {
     const Text folded = dsd_session::lower_ascii(asked);
     /* A config is not asked for by the name of its file, which can be that of a system. */
-    const auto called = [](const StartEntry& entry) { return entry.kind == StartKind::Config ? entry.id : entry.name; };
+    const auto called = [](const StartEntry& entry) {
+        return entry.kind != StartKind::Config ? entry.name
+               : entry.config_profile.empty() ? entry.id
+                                              : Text(kConfigId) + u':' + dsd_session::from_c_text(entry.config_profile);
+    };
     const std::function<bool(const StartEntry& entry)> rules[] = {
         [&asked](const StartEntry& entry) { return !entry.id.empty() && full_id(entry) == asked; },
         [&asked](const StartEntry& entry) { return !entry.id.empty() && entry.id == asked; },

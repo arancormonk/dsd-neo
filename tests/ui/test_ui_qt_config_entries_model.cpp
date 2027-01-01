@@ -195,12 +195,23 @@ test_rows() {
                            && text(model, 2, "detail") == QString::fromUtf8("SoapySDR \xC2\xB7 No sound")
                            && text(model, 3, "refusal").isEmpty());
 
+    /* Two names that a screen shows alike are two rows. */
+    file.set({entry("a\tb", DSDCFG_INPUT_UNSET, DSDCFG_MODE_DMR), entry("a\\tb", DSDCFG_INPUT_UNSET, DSDCFG_MODE_YSF)});
+    model.refresh();
+    settle(model, file, 3);
+    host.accepts = true;
+    expect("shown alike", text(model, 0, "name") == text(model, 1, "name"));
+    for (const int row : {0, 1}) {
+        expect("each is started itself",
+               model.start(text(model, row, "entryId"), &host) && host.profile == (row == 0 ? "a\tb" : "a\\tb"));
+    }
+
     /* Another look that is asked for while one runs comes after it. */
     file.set({});
     model.refresh();
     model.refresh();
-    settle(model, file, 4);
-    expect("gone", model.rowCount() == 0 && changes == 2 && model.fileName().isEmpty());
+    settle(model, file, 5);
+    expect("gone", model.rowCount() == 0 && changes == 3 && model.fileName().isEmpty());
 }
 
 void
