@@ -11547,9 +11547,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     edit changes one, `settle()` writes what the other meant before or means now, or an old value comes back with a
     later edit. Members nobody knows stay in an object or a scan list's entry that an edit replaces, but not in the radio
     settings, because a start refuses them. A new app receiver keeps the stored settings of the other kinds, as
-    `app_receiver_to_stored()` does. `tuning_change_ends_site()` (`stored_system.cpp`) is the window's
-    `tuningChangeEndsSite()` for stored records; the window's cases ask both (`UI_QT_PERSISTENCE`,
-    `UI_QT_STORED_RECORD`). A place that is imported again with ids alone gets its names and states from the
+    `app_receiver_to_stored()` does. `tuning_change_ends_site()` (`stored_system.cpp`) is the one rule by
+    which a retune ends a site; the window asks it with `tuningChangeEndsSite()`, on its own lists too (cases in
+    `UI_QT_PERSISTENCE` and `UI_QT_STORED_RECORD`). A place that is imported again with ids alone gets its names and states from the
     caller, as in `SavedSystemsModel::fillPlaceNames()`.
   - The grammar is `dsd_json_scan()`'s, which is strict. `QJsonDocument` also reads unknown escapes (`\x`), raw control
     characters in a text, `1.` and `.5`. The window never writes them, but a file edited by hand can hold them: here it
@@ -28387,8 +28387,7 @@ Qt Quick frontend (`src/ui/qt`):
   `freq_mhz_hz(text)` trims, needs a finite number above 0, then reads `"<text>M"` with the runtime's
   `dsd_parse_freq_hz()` (exact decimal rounding, 1..UINT32_MAX), the way the start splices it into the rtl spec, so
   "851.0125", "851.01250" and "+851.0125" are one frequency and "851.0125M" or "" are none; 0 is none.
-  `session_args_freq_hz()` delegates to it, and `SavedSystemsModel` (`tuningChangeEndsSite()`, `groupListAttachable()`)
-  uses it without linking the session builder. `kSiteFreqMinHz`/`kSiteFreqMaxHz` (100000..2147483647, the import
+  `session_args_freq_hz()` delegates to it, and `SavedSystemsModel` (`groupListAttachable()`) uses it without linking the session builder. `kSiteFreqMinHz`/`kSiteFreqMaxHz` (100000..2147483647, the import
   generator's range; `radio_reference_model.cpp` static_asserts the ceiling against `DSD_TRUNK_FREQ_MAX_HZ`) bound
   `rrSiteFreqsHz`.
 - `saved_system_cards.{h,cpp}` (`savedSystemCards`, `SavedSystemCards : QAbstractListModel`) is what Listen's Systems

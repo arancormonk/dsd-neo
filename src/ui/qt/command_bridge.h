@@ -27,11 +27,8 @@
 #include <QtGlobal>
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/recording_view.h>
-#include <memory>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 class QTemporaryFile;
-
-#include "shared_lists.h"
 
 namespace dsd_qt {
 class DecryptionProfileProvider;
@@ -574,7 +571,7 @@ class CommandBridge : public QObject {
         int op = 0;
         qint64 hz = 0;
         QString systemUid;
-        SharedRow opened; // the system as it was then (SavedSystemsModel::sharedRecord())
+        QVariant opened; // the system as it was then, a SharedRow (SavedSystemsModel::sharedRecord())
     };
 
     /* saveDmrChannelEdit() of the edit @p q, on the system as it was when it was asked for. */

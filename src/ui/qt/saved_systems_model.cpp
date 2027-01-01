@@ -387,57 +387,33 @@ constexpr const char* kReceiverKeys[] = {"sourceType", "host", "port", "filePath
 /** update()'s and addAll()'s key for what an edit is (SavedSystemsModel::update()); never stored. */
 constexpr const char kImportIntentKey[] = "importIntent";
 
-/** How a draft's freqMhz compares with the row's (tuningChangeEndsSite()). */
-enum class FreqChange {
-    Same,    /* the same text, or another spelling of the same Hz */
-    Moved,   /* another Hz, both tuned */
-    Unknown, /* a text that tunes nothing on either side */
-};
-
-/** @p draft's freqMhz against @p previous's; @p hz gets the Hz the draft tunes when both do. */
-FreqChange
-freq_change(const QVariantMap& previous, const QVariantMap& draft, quint32* hz) {
-    const QString before = previous.value(QStringLiteral("freqMhz")).toString();
-    const QString after = draft.value(QStringLiteral("freqMhz")).toString();
-    if (after == before) {
-        return FreqChange::Same;
-    }
-    const quint32 from = freq_mhz_hz(before);
-    *hz = freq_mhz_hz(after);
-    if (from == 0U || *hz == 0U) {
-        return FreqChange::Unknown;
-    }
-    return from == *hz ? FreqChange::Same : FreqChange::Moved;
-}
-
-/** Whether @p hz is one of the frequencies RadioReference lists for @p site's site (its rrSiteFreqsHz). */
+/** Whether two texts tune the same: one text, or another spelling of the same Hz. */
 bool
-site_lists_hz(const QVariantMap& site, quint32 hz) {
-    const QVariantList freqs = SavedSystemsModel::validSiteFreqsHz(site.value(QStringLiteral("rrSiteFreqsHz")));
-    return std::any_of(freqs.cbegin(), freqs.cend(),
-                       [hz](const QVariant& freq) { return freq.toLongLong() == static_cast<qint64>(hz); });
+same_frequency(const QString& a, const QString& b) {
+    const quint32 hz = freq_mhz_hz(a);
+    return a == b || (hz != 0U && hz == freq_mhz_hz(b));
 }
 
-/** SavedSystemsModel::tuningChangeEndsSite(). */
+/** What the rule of a site's end reads of @p system. */
+dsd_library::Fields
+site_tuning(const QVariantMap& system) {
+    QJsonObject tuning;
+    const auto take = [&system, &tuning](const QString& name) {
+        if (system.contains(name)) {
+            tuning.insert(name, QJsonValue::fromVariant(system.value(name)));
+        }
+    };
+    for (const char* key : kTuningProvenanceKeys) {
+        take(QLatin1String(key));
+    }
+    take(QStringLiteral("rrSiteFreqsHz"));
+    return shared_fields(dsd_library::Store::Systems, tuning);
+}
+
+/** SavedSystemsModel::tuningChangeEndsSite(): the library's rule, which every program has. */
 bool
 tuning_change_ends_site(const QVariantMap& previous, const QVariantMap& draft) {
-    const QString freqKey = QStringLiteral("freqMhz");
-    for (const char* key : kTuningProvenanceKeys) {
-        const QString name = QLatin1String(key);
-        if (name != freqKey && draft.contains(name) && draft.value(name) != previous.value(name)) {
-            return true;
-        }
-    }
-    if (!draft.contains(freqKey)) {
-        return false;
-    }
-    quint32 hz = 0U;
-    switch (freq_change(previous, draft, &hz)) {
-        case FreqChange::Same: return false;
-        case FreqChange::Moved: return !site_lists_hz(previous, hz);
-        case FreqChange::Unknown:
-        default: return true;
-    }
+    return dsd_library::tuning_change_ends_site(site_tuning(previous), site_tuning(draft));
 }
 
 /**
@@ -1836,10 +1812,9 @@ SavedSystemsModel::groupListAttachable(const QString& uid, const QVariantMap& tu
     const bool sameTuning =
         std::all_of(std::begin(kTuningProvenanceKeys), std::end(kTuningProvenanceKeys), [&](const char* key) {
             const QString name = QLatin1String(key);
-            quint32 hz = 0U;
             return tuning.contains(name)
                    && (name == QLatin1String("freqMhz")
-                           ? freq_change(stored, tuning, &hz) == FreqChange::Same
+                           ? same_frequency(stored.value(name).toString(), tuning.value(name).toString())
                            : tuning.value(name).toString() == stored.value(name).toString());
         });
     // Still the RadioReference site the session started: a re-import of another site at the same tuning is not.

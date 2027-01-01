@@ -57,12 +57,14 @@
 #include <cstring>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include <memory>
 #include "decode_mode_flag.h"
 #include "decryption_profile_provider.h"
 #include "recording_status.h"
 #include "saved_systems_model.h"
 #include "scan_avoid_list_model.h"
 #include "session_args.h"
+#include "shared_lists.h"
 #include "shown_action_token.h"
 
 namespace dsd_qt {
@@ -1425,8 +1427,9 @@ CommandBridge::setDmrChannel(int lpcn, int op, qint64 hz, qint64 expectedHz, int
     if (m_dmrChannelRequests.size() >= kDmrChannelRequestsMax) {
         m_dmrChannelRequests.removeFirst();
     }
-    m_dmrChannelRequests.append({payload.request, lpcn, op, payload.hz, systemUid,
-                                 m_savedSystems ? m_savedSystems->sharedRecord(systemUid) : nullptr});
+    m_dmrChannelRequests.append(
+        {payload.request, lpcn, op, payload.hz, systemUid,
+         m_savedSystems ? QVariant::fromValue(m_savedSystems->sharedRecord(systemUid)) : QVariant()});
     m_lastDmrChannelRequest = payload.request;
     Q_EMIT lastDmrChannelRequestChanged();
     return true;
@@ -1434,7 +1437,7 @@ CommandBridge::setDmrChannel(int lpcn, int op, qint64 hz, qint64 expectedHz, int
 
 QVariantMap
 CommandBridge::saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz, const QVariant& opened) {
-    return keepDmrChannelEdit({0, lpcn, op, hz, systemUid, opened.value<SharedRow>()});
+    return keepDmrChannelEdit({0, lpcn, op, hz, systemUid, opened});
 }
 
 QVariantMap
@@ -1445,14 +1448,15 @@ CommandBridge::keepDmrChannelEdit(const DmrChannelRequest& q) {
     if (q.systemUid.isEmpty()) {
         saveError = QStringLiteral("no-system");
     } else if (m_savedSystems) {
+        const auto asked = q.opened.value<SharedRow>();
         const QVariantMap kept = m_savedSystems->applyDmrChannelEdit(q.systemUid, q.lpcn, q.op,
-                                                                     q.op == DSD_UI_DMR_T3_OP_SET ? q.hz : 0, q.opened);
+                                                                     q.op == DSD_UI_DMR_T3_OP_SET ? q.hz : 0, asked);
         saved = kept.value(QStringLiteral("ok")).toBool();
         if (saved) {
             // What waits for its answer still begins with the system as this edit left it.
             for (DmrChannelRequest& waiting : m_dmrChannelRequests) {
                 if (waiting.systemUid == q.systemUid) {
-                    waiting.opened = m_savedSystems->sharedRecord(q.systemUid);
+                    waiting.opened = QVariant::fromValue(m_savedSystems->sharedRecord(q.systemUid));
                 }
             }
         }
@@ -1460,7 +1464,7 @@ CommandBridge::keepDmrChannelEdit(const DmrChannelRequest& q) {
         const QVariantMap said = m_savedSystems->lastSave();
         if (!said.isEmpty()) {
             const SharedRow present = m_savedSystems->sharedRecord(q.systemUid);
-            const SharedRow opened = saved || !q.opened ? present : q.opened;
+            const SharedRow opened = saved || !asked ? present : asked;
             shared = {{QStringLiteral("saveText"), said.value(QStringLiteral("text")).toString()},
                       {QStringLiteral("opened"), QVariant::fromValue(opened)}};
             if (present && said.value(QStringLiteral("reason")) == QLatin1String("clash")) {

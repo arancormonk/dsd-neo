@@ -15,6 +15,10 @@
 
 class QByteArray;
 
+namespace dsd_library {
+enum class Store;
+}
+
 /** Counts a failure, and says what failed. */
 void expect(const char* what, bool ok);
 
