@@ -15,6 +15,7 @@
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/core/id_pattern.h>
+#include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/runtime/config.h>
 #include <stddef.h>
@@ -1030,6 +1031,14 @@ int dsd_app_command_import_delete(const dsd_app_import_delete_payload* payload);
 /** Copy the newest result of a DSD_APP_CMD_IMPORT_DELETE. Returns 1 if there is one, 0 otherwise (out is zeroed). */
 int dsd_app_import_delete_result_get(dsd_app_import_delete_result* out);
 int dsd_app_command_set_rr_account(const dsd_app_rr_account_payload* payload);
+
+/** Told of each command that runs, on the decoder thread: right before it, with NULL for @p opts, which it may change, and
+ * right after it, with the options it left. */
+typedef void (*dsd_app_command_ran_fn)(const dsd_opts* opts, void* user);
+
+/** @brief Has @p ran told of each command from now on; NULL for nobody. There is one. On the decoder thread, or while none
+ * runs. */
+void dsd_app_command_watch(dsd_app_command_ran_fn ran, void* user);
 
 #ifdef __cplusplus
 }

@@ -13786,6 +13786,30 @@ target_link_libraries(
         dsd-neo_test_support
 )
 add_test(NAME CLI_START_PROMPT COMMAND dsd-neo_test_cli_start_prompt)
+# The thread that keeps the storage limit of the recordings. The pass is the test's, and a minute is 20 ms.
+add_executable(
+    dsd-neo_test_cli_storage_limit
+    cli/test_cli_storage_limit.c
+    ${PROJECT_SOURCE_DIR}/apps/dsd-cli/storage_limit.c
+)
+target_compile_definitions(
+    dsd-neo_test_cli_storage_limit
+    PRIVATE
+        DSD_STORAGE_LIMIT_PERIOD_MS=20U
+        dsd_app_recording_tidy=test_recording_tidy
+        dsd_mutex_init=test_mutex_init
+        dsd_cond_init_monotonic=test_cond_init_monotonic
+        dsd_path_file_mark=test_path_file_mark
+)
+target_include_directories(
+    dsd-neo_test_cli_storage_limit
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/apps/dsd-cli
+)
+target_link_libraries(
+    dsd-neo_test_cli_storage_limit
+    PRIVATE dsd-neo_runtime dsd-neo_platform dsd-neo_test_support
+)
+add_test(NAME CLI_STORAGE_LIMIT COMMAND dsd-neo_test_cli_storage_limit)
 if(UNIX)
     add_test(
         NAME CLI_LAUNCH_DESKTOP_ENTRY
@@ -13812,6 +13836,72 @@ if(Python3_Interpreter_FOUND)
             ${PROJECT_SOURCE_DIR}/packaging/macos/dsd-neo-gui.sh
     )
     set_tests_properties(CLI_LAUNCH_WINDOW PROPERTIES TIMEOUT 300)
+endif()
+
+# The same program on a shared library, which dsd-neo itself does not work on: what it starts by number, name and id.
+if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_cli_dir ${PROJECT_SOURCE_DIR}/apps/dsd-cli)
+    add_executable(
+        dsd-neo_test_cli_on_a_library
+        cli/cli_on_a_library.c
+        ${_cli_dir}/main.c
+        ${_cli_dir}/frontend.c
+        ${_cli_dir}/launch_rule.c
+        ${_cli_dir}/launch_window_posix.c
+        ${_cli_dir}/start_options.c
+        ${_cli_dir}/start_prompt.cpp
+        ${_cli_dir}/start_session.cpp
+        ${_cli_dir}/storage_limit.c
+    )
+    set_source_files_properties(
+        ${_cli_dir}/start_session.cpp
+        PROPERTIES
+            COMPILE_DEFINITIONS
+                "dsd_start_session_choose=real_start_session_choose;dsd_cli_frontend_on_start=test_on_start;dsd_storage_limit_end=test_storage_limit_end"
+    )
+    set_source_files_properties(
+        ${_cli_dir}/storage_limit.c
+        PROPERTIES
+            COMPILE_DEFINITIONS dsd_app_recording_tidy=test_recording_tidy
+    )
+    target_compile_definitions(
+        dsd-neo_test_cli_on_a_library
+        PRIVATE DSD_CLI_HAS_API=0 DSD_CLI_HAS_TERMINAL_UI=0
+    )
+    target_include_directories(
+        dsd-neo_test_cli_on_a_library
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${_cli_dir}
+    )
+    target_link_libraries(
+        dsd-neo_test_cli_on_a_library
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_app_control
+            dsd-neo_engine
+            dsd-neo_feature_rtlsdr
+            dsd-neo_feature_codec2
+            ${LIBS}
+    )
+    foreach(
+        _case
+        IN
+        ITEMS listed asked config signal refused last_pass switched no_answer
+    )
+        string(TOUPPER ${_case} _case_upper)
+        add_test(
+            NAME CLI_START_SYSTEMS_${_case_upper}
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_start_systems.py
+                $<TARGET_FILE:dsd-neo>
+                $<TARGET_FILE:dsd-neo_test_cli_on_a_library> ${_case}
+                $<BOOL:${DSD_ENABLE_TERMINAL_UI}>
+        )
+        set_tests_properties(
+            CLI_START_SYSTEMS_${_case_upper}
+            PROPERTIES TIMEOUT 300
+        )
+    endforeach()
 endif()
 
 # Issue #1023: the errors the terminal UI hid while stderr pointed at the null device (a short run's start failures, an

@@ -59,15 +59,31 @@ constexpr unsigned kFilesBetweenStops = 64;
 
 /* ---- What is said once ---- */
 
-std::mutex g_said_mutex;
-std::string g_said_lock;
-std::string g_said_unread;
-std::string g_said_played;
-std::string g_said_refused;
+struct AllSaid {
+    std::mutex mutex;
+    std::string lock;
+    std::string unread;
+    std::string played;
+    std::string refused;
+};
+
+/* Never destroyed: a pass that nobody waits for any more can still run while the program ends. */
+union KeptSaid {
+    AllSaid all;
+
+    KeptSaid() noexcept : all() {}
+
+    ~KeptSaid() {}
+
+    KeptSaid(const KeptSaid&) = delete;
+    KeptSaid& operator=(const KeptSaid&) = delete;
+};
+
+KeptSaid g_kept;
 
 void
 forget_said(std::string* said) {
-    const std::lock_guard<std::mutex> guard(g_said_mutex);
+    const std::lock_guard<std::mutex> guard(g_kept.all.mutex);
     said->clear();
 }
 
@@ -75,7 +91,7 @@ forget_said(std::string* said) {
 void
 say_once(std::string* said, const char* text, const std::string& path, int error) {
     const std::string now = path + ": " + std::strerror(error);
-    const std::lock_guard<std::mutex> guard(g_said_mutex);
+    const std::lock_guard<std::mutex> guard(g_kept.all.mutex);
     if (*said != now) {
         *said = now;
         LOG_ERROR("Call recordings: %s: %s\n", text, now.c_str());
@@ -171,17 +187,18 @@ struct Published {
    ".wav" or not; empty when it is none. */
 std::string
 unfinished_token(std::string name) {
-    static const std::string kShape = "TEMP_dddddddd_dddddd_xxxxxxxxxxxxxxxx_";
+    static constexpr char kShape[] = "TEMP_dddddddd_dddddd_xxxxxxxxxxxxxxxx_"; /* as g_kept, never destroyed */
+    constexpr std::size_t kShapeSize = sizeof kShape - 1;
     constexpr std::size_t kToken = 21;
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     if (name.size() > 4 && name.compare(name.size() - 4, 4, ".wav") == 0) {
         name.resize(name.size() - 4);
     }
     const bool fits =
-        name.size() > kShape.size() && std::equal(kShape.begin(), kShape.end(), name.begin(), [&](char shape, char c) {
+        name.size() > kShapeSize && std::equal(kShape, kShape + kShapeSize, name.begin(), [&](char shape, char c) {
             return shape == 'd' ? is_digit(c) : shape == 'x' ? is_digit(c) || (c >= 'A' && c <= 'F') : c == shape;
         });
-    const auto number = name.begin() + static_cast<std::ptrdiff_t>(std::min(kShape.size(), name.size()));
+    const auto number = name.begin() + static_cast<std::ptrdiff_t>(std::min(kShapeSize, name.size()));
     return fits && std::all_of(number, name.end(), is_digit) ? name.substr(kToken, 16) : std::string();
 }
 
@@ -588,7 +605,7 @@ class Pass {
         if (step != Step::Through) {
             return step;
         }
-        forget_said(&g_said_unread);
+        forget_said(&g_kept.all.unread);
         /* One that went away while it was counted is not one with fewer recordings. */
         return root_is_there() ? Step::Through : Step::HeldBack;
     }
@@ -597,7 +614,7 @@ class Pass {
     cannot_read(const std::string& path) const {
         const int error = errno;
         if (root_is_there()) {
-            say_once(&g_said_unread, "the storage limit removes nothing while this cannot be read", path, error);
+            say_once(&g_kept.all.unread, "the storage limit removes nothing while this cannot be read", path, error);
         }
         return Step::HeldBack;
     }
@@ -791,8 +808,8 @@ class Pass {
                 }
             }
             if (!told) {
-                say_once(&g_said_played, "the storage limit removes nothing: a file that is played cannot be looked at",
-                         path, errno);
+                say_once(&g_kept.all.played,
+                         "the storage limit removes nothing: a file that is played cannot be looked at", path, errno);
                 return Step::HeldBack;
             }
         }
@@ -839,7 +856,7 @@ class Pass {
         if (step != Step::Through) {
             return step;
         }
-        forget_said(&g_said_played);
+        forget_said(&g_kept.all.played);
         m_passes = false;
         for (dsd_app_limit_recording& each : *list) {
             if (stop_among_files()) {
@@ -893,7 +910,7 @@ class Pass {
             }
             const dsd_app_limit_outcome outcome = remove_one(recording, count.name(recording));
             if (outcome == kCountAgain) {
-                return Step::Again;
+                return m_stop_seen ? Step::Stopped : Step::Again;
             }
             m_removed += outcome == DSD_APP_LIMIT_REMOVED ? 1U : 0U;
             m_passes = m_passes || outcome != DSD_APP_LIMIT_REMOVED;
@@ -926,8 +943,9 @@ class Pass {
         }
         dsd_file_lock* taken = nullptr;
         const bool holds = m_library.protection_holds(&taken);
-        HeldLock no_save(taken); /* until it is removed, and no longer */
-        if (!holds) {
+        HeldLock no_save(taken);       /* until it is removed, and no longer */
+        m_stop_seen = holds && stop(); /* all of that can have taken long */
+        if (!holds || m_stop_seen) {
             return kCountAgain;
         }
         const int error = dsd_remove_file(path.c_str()) == 0 ? 0 : errno;
@@ -938,7 +956,7 @@ class Pass {
         if (error == ENOENT) {
             return kCountAgain;
         }
-        say_once(&g_said_refused, "a recording over the storage limit cannot be removed", path, error);
+        say_once(&g_kept.all.refused, "a recording over the storage limit cannot be removed", path, error);
         return DSD_APP_LIMIT_FAILED;
     }
 
@@ -961,6 +979,8 @@ class Pass {
     mutable unsigned m_looked = 0;
     /* Something stays for a reason that can pass. */
     bool m_passes = false;
+    /* The caller said so right before a removal. */
+    bool m_stop_seen = false;
 };
 
 dsd_app_tidy_answer
@@ -979,11 +999,11 @@ tidy(const dsd_app_tidy_request& request, std::size_t* removed) {
         case DSD_FILE_LOCK_UNSUPPORTED: return DSD_APP_TIDY_NO_LOCKS;
         case DSD_FILE_LOCK_FAILED:
         default:
-            say_once(&g_said_lock, "the storage limit cannot be applied without this file",
+            say_once(&g_kept.all.lock, "the storage limit cannot be applied without this file",
                      without_end(request.root) + "/tidy.lock", errno);
             return DSD_APP_TIDY_HELD_BACK;
     }
-    forget_said(&g_said_lock);
+    forget_said(&g_kept.all.lock);
     dsd_app_tidy_answer answer = DSD_APP_TIDY_HELD_BACK;
     try {
         answer = pass.run();

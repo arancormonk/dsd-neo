@@ -56,9 +56,17 @@ Generated (do not edit/commit):
     POSIX both are one job, so the terminal stops, continues and hangs up both; `dsd-neo` passes on what it is sent, and
     the window takes the same signal twice within `kOneSignalMs` (`quit_signals.h`) for one, since a Ctrl+C reaches it both
     ways and a second one means "close now". On Windows a semaphore says who has the start, the window or Ctrl+C. No Qt is linked into `dsd-neo`, which must start where Qt cannot.
-  - `start_options.*` reads `--systems`, `--system NAME` and `--list-systems` by the parser's own tables, and what may
-    stand beside them. `start_prompt.*` is the numbered list of what can be started, as text, and what an answer means.
-    **Nothing calls them yet.** Tests: `CLI_START_OPTIONS`, `CLI_START_PROMPT`.
+  - What is saved in the shared library is started without a command line of its own (`start_session.*`, asked right
+    after the window): `--system NAME`, `--systems` with the numbered list, `--list-systems`, and the same list in the
+    place of the setup's questions. Only while `dsd_app_library_source()` is the library; else the three are unknown
+    options and nothing is asked. **Nothing in the program decides that it is, so none of it can be reached yet.**
+    `start_options.*` reads the three by the parser's own tables, and what may stand beside them. `start_prompt.*` is
+    the list as text and what an answer means; it reads and prints nothing. The session is a `LibrarySession`; the run's
+    start hook (`dsd_cli_frontend_on_start()`) tells it that the input is open. `storage_limit.*` keeps the limit of the
+    recordings on a thread of its own, which never holds the end of the program up for longer than was said. A
+    command that leaves another input than the session began with (`dsd_app_command_watch()`) ends the limit for this
+    session: what is played then is not followed. Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the
+    program on a library (`cli_on_a_library.c`).
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
@@ -11361,7 +11369,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       own front end and output come first), the file of the DMR channels and the recording folder. `bootstrap()` asks
       `start_holds()` and goes on into `dsd_runtime_bootstrap_as()`, once for each `prepare()`. `opened()` notes the
       start. Whatever refuses, and `end()`, gives all of it back. The window has a way of its own (`session_args.cpp`),
-      with the same rules and sentences. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_SESSION_*`,
+      with the same rules and sentences. Tests: `APP_CONTROL_LIBRARY_SESSION_*`,
       `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SESSION_CXX`.
     - `include/dsd-neo/app_control/start_list.h` (`start_list.cpp`): systems, scan lists and configs as one list, with
       what each says in its line (`look_of()`, `heard_ago()`), why one cannot start, and which one a name or an id asks

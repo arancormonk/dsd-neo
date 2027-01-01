@@ -492,8 +492,9 @@ Choices
 source_choices(const Now& now) {
     Choices out;
     for (const Receiver& each : kReceivers) {
-        if (each.source != Text(u"file")) {
-            out.push_back({each.name, source_edit(now, each.source), now.system.source == each.source});
+        const Text source = each.source;
+        if (source != u"file") {
+            out.push_back({each.name, source_edit(now, source), now.system.source == source});
         }
     }
     keep_current(&out, receiver_name(now.system.source));

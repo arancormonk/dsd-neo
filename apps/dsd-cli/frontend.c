@@ -37,6 +37,9 @@ static int g_api_enabled = 0;
 static int g_own_runtime = 0;
 #endif
 
+static dsd_cli_started_fn g_started;
+static void* g_started_user;
+
 #if DSD_CLI_HAS_TERMINAL_UI
 static int
 dsd_cli_terminal_start(dsd_opts* opts, dsd_state* state, void* context) {
@@ -69,7 +72,6 @@ api_take_config(dsd_opts* opts, dsd_api_config* cfg) {
 }
 #endif
 
-#if DSD_CLI_HAS_TERMINAL_UI || DSD_CLI_HAS_API
 /* One start/stop pair drives the terminal frontend and/or the API server. Both need the app-control frontend
  * runtime (command session and telemetry hooks) open for the run; the terminal opens it itself, and the API opens it
  * here when it runs without the terminal. */
@@ -104,7 +106,9 @@ dsd_cli_run_start(dsd_opts* opts, dsd_state* state, void* context) {
         }
     }
 #endif
-    (void)opts;
+    if (g_started != NULL) {
+        g_started(opts, g_started_user);
+    }
     (void)state;
     return 0;
 }
@@ -140,7 +144,12 @@ static const dsd_engine_lifecycle_hooks g_run_hooks = {
     .stop = dsd_cli_run_stop,
     .context = NULL,
 };
-#endif
+
+void
+dsd_cli_frontend_on_start(dsd_cli_started_fn started, void* user) {
+    g_started = started;
+    g_started_user = user;
+}
 
 int
 dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
@@ -148,7 +157,7 @@ dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
 
-    const dsd_engine_lifecycle_hooks* run_hooks = NULL;
+    const dsd_engine_lifecycle_hooks* run_hooks = g_started != NULL ? &g_run_hooks : NULL;
 
     if (dsd_opts_frontend_active(opts)) {
         if (!dsd_opts_frontend_is_terminal(opts)) {

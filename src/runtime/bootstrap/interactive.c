@@ -69,6 +69,12 @@ read_answer_line(char* buf, int size) {
     return buf;
 }
 
+char*
+dsd_bootstrap_ask_line(const char* question, char* buf, int size) {
+    DSD_FPRINTF(stderr, "%s", question);
+    return read_answer_line(buf, size);
+}
+
 static int
 prompt_yes_no(const char* q, int def_yes) {
     char buf[32];

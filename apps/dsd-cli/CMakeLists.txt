@@ -1,6 +1,16 @@
 add_executable(dsd-neo)
 
-target_sources(dsd-neo PRIVATE main.c frontend.c launch_rule.c)
+target_sources(
+    dsd-neo
+    PRIVATE
+        main.c
+        frontend.c
+        launch_rule.c
+        start_options.c
+        start_prompt.cpp
+        start_session.cpp
+        storage_limit.c
+)
 if(WIN32)
     target_sources(dsd-neo PRIVATE launch_window_win32.c)
     target_link_libraries(dsd-neo PRIVATE user32)
@@ -14,7 +24,13 @@ endif()
 # Link against modular libraries
 target_link_libraries(
     dsd-neo
-    PRIVATE dsd-neo_engine dsd-neo_feature_rtlsdr dsd-neo_feature_codec2 ${LIBS}
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_app_control
+        dsd-neo_engine
+        dsd-neo_feature_rtlsdr
+        dsd-neo_feature_codec2
+        ${LIBS}
 )
 
 if(DSD_ENABLE_API)
