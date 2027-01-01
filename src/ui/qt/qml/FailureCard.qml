@@ -11,6 +11,8 @@ UiPanel {
     // Says where Edit goes (issue #1044): "Edit arguments" when it opens the
     // app's Extra decoder arguments in Settings.
     property string editText: qsTr("Edit source")
+    // False for what is not edited in the window: a config file's entry.
+    property bool canEdit: true
     Accessible.role: Accessible.AlertMessage
     Accessible.name: !navigationAllowed || !visible ? "" : message
     Accessible.description: !navigationAllowed || !visible ? "" : source
@@ -64,13 +66,15 @@ UiPanel {
             spacing: 8
             OutlineButton {
                 objectName: "failureRetry"
-                width: (parent.width - 8) / 2
+                width: card.canEdit ? (parent.width - 8) / 2 : parent.width
                 text: card.retryText
                 enabled: card.canRetry
                 onClicked: card.retry()
             }
             OutlineButton {
+                objectName: "failureEdit"
                 width: (parent.width - 8) / 2
+                visible: card.canEdit
                 text: card.editText
                 onClicked: card.edit()
             }

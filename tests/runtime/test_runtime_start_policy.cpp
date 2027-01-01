@@ -449,12 +449,13 @@ check_entries() {
 
     /* The named file goes before the usual one. */
     const std::string named = at("named.ini");
-    put(named, "[input]\nsource = \"rtltcp\"\nrtltcp_host = \"192.0.2.1\"\n[profile.car]\nmode.decode = \"dmr\"\n");
+    put(named, "[input]\nsource = \"rtltcp\"\nrtltcp_host = \"192.0.2.1\"\n[output]\nbackend = \"pulse\"\n"
+               "[profile.car]\nmode.decode = \"dmr\"\noutput.backend = \"null\"\n");
     name_config(named);
     entries = dsd_session::config_entries();
     CHECK(shown(entries)
           == of("", DSDCFG_INPUT_RTLTCP, DSDCFG_MODE_UNSET) + of("car", DSDCFG_INPUT_RTLTCP, DSDCFG_MODE_DMR));
-    CHECK(entries[1].path == named);
+    CHECK(entries[1].path == named && !entries[0].silent && entries[1].silent);
     const dsd_start_policy listed = {DSD_START_LISTED_CONFIG, entries[1].path.c_str(), entries[1].profile.c_str()};
     Session session;
     session.start(&listed, program_args());

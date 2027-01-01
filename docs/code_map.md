@@ -28638,6 +28638,15 @@ Qt Quick frontend (`src/ui/qt`):
   - What does not go through Qt: a value that Qt cannot read, such as a number beyond a double, is not shown, and an edit
     that touches its field is refused as not readable (`shared_changes()`); all other fields can be saved. A record larger
     than a store can be is refused before the library is asked (`shared_fields()`).
+  - The entries of the user's config file (`ConfigEntriesModel`, `config_entries_model.{h,cpp}`; `ConfigEntriesSection.qml`
+    on Listen, below the saved systems): the rows that the terminal's list has for it (`config_entries()`,
+    `config_start_entry()`), read on a thread of its own when Listen comes up, when the window comes forward and after a
+    start that was not taken. Only on the library; on the window's own lists and on Android there are none. A start
+    (`Main.qml` `startConfigEntry()`, `DecoderHost::startConfig()`) is the file's alone: no setting, receiver or recording
+    folder of the window has a part in it, nothing is saved into the file, and it is not remembered as last started. Its
+    sound goes where the file says, its failure is told in the decoder's words, and the Monitor has "live" or "playing"
+    from the decoder (`MetricsModel::playedInput()`). Every other start on the library is `DSD_START_LIBRARY`
+    (`DecoderHostDesktop::start()`), so no config file has a part in it. Tests: `UI_QT_CONFIG_ENTRIES_MODEL`, `GUI_DECODER_HOST_LIBRARY`, `tst_config_entries.qml`.
   - The forms: each hands back "opened" and the files picked in it, and says `Util.saveText()`: the library's sentence, or
     the form's own where there is none. An id to say again is the form's until it is opened anew. A removal asks with the
     name that is stored. That of a system that scan lists need asks a second time with the lists (`Util.neededText()`),

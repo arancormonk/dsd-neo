@@ -49,6 +49,7 @@ target_sources(
         heard_talkgroup_owners.cpp # Issue #903
         heard_talkgroup_store.cpp # Issue #903
         command_bridge.cpp
+        config_entries_model.cpp
         decoder_host.cpp
         decryption_profiles_model.cpp
         diagnostics_log.cpp
@@ -214,6 +215,7 @@ qt_add_resources(
         qml/ActivityScreen.qml
         qml/HomeScreen.qml
         qml/SavedSystemsControls.qml
+        qml/ConfigEntriesSection.qml
         qml/ScanListScreen.qml
         qml/ScanListCard.qml
         qml/ScanEntryRow.qml

@@ -31,6 +31,8 @@ Item {
     signal replayAgain
     signal addScanList
     signal playScanList(int row)
+    // An entry of the user's config file (ConfigEntriesModel).
+    signal playConfigEntry(string entryId)
     // Issue #697: start the list at @a row with the lists @a companionUids
     // name, in that order, as one session.
     signal playScanLists(int row, var companionUids)
@@ -171,6 +173,12 @@ Item {
         heldPinFont = Theme.pinLabelFont;
     }
     readonly property font pinLabelFont: Theme.pinLabelFont
+    // The config file is changed elsewhere: it is read when Listen shows and when the window comes forward.
+    readonly property bool looksAtConfig: visible && Application.state === Qt.ApplicationActive
+    onLooksAtConfigChanged: {
+        if (looksAtConfig)
+            configEntries.refresh();
+    }
     onVisibleChanged: {
         takePins();
         if (!visible) {
@@ -256,7 +264,7 @@ Item {
         placeChase.active = false;
         revealFocusTimer.stop();
         focusRevealHeld = false;
-        if (holdsFocus(sectionItem(section)) && !listenTabs.focusCurrent())
+        if ((holdsFocus(sectionItem(section)) || holdsFocus(configSection)) && !listenTabs.focusCurrent())
             scrollBody.forceActiveFocus();
         if (section === "systems")
             leaveSystems();
@@ -1171,6 +1179,7 @@ Item {
                 canRetry: screen.failure.canRetry === true
                 retryText: screen.failure.retryText || qsTr("Retry")
                 editText: screen.failure.editText || qsTr("Edit source")
+                canEdit: screen.failure.canEdit !== false
                 onRetry: screen.retryFailure()
                 onEdit: screen.editFailure()
                 onDismiss: screen.dismissFailure()
@@ -1817,6 +1826,16 @@ Item {
                         }
                     }
                     SavedSystemEntry {}
+                }
+            }
+
+            ConfigEntriesSection {
+                id: configSection
+                width: parent.width
+                current: screen.section === "systems"
+                query: savedSystemCards.query
+                onPlay: function (entryId) {
+                    screen.playConfigEntry(entryId);
                 }
             }
 

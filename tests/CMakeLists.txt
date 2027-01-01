@@ -9328,6 +9328,7 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/decryption_profiles_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/config_entries_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_starter.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
             # Issue #644: the known-frequency index Main offers Listen with its settings from.
@@ -36374,6 +36375,43 @@ if(DSD_ENABLE_QT_UI)
     add_test(
         NAME UI_QT_SCAN_LIST_ROUNDTRIP
         COMMAND dsd-neo_test_ui_qt_scan_list_roundtrip
+    )
+
+    # The config file's entries as rows of the window.
+    add_executable(
+        dsd-neo_test_ui_qt_config_entries_model
+        ui/test_ui_qt_config_entries_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/config_entries_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_config_entries_model
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_config_entries_model
+        PRIVATE
+            dsd-neo_library
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_config_entries_model
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_config_entries_model
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_config_entries_model)
+    add_test(
+        NAME UI_QT_CONFIG_ENTRIES_MODEL
+        COMMAND dsd-neo_test_ui_qt_config_entries_model
     )
 
     # What the window makes of stored scan lists: arguments, target files, refusals, and the names and widths it takes

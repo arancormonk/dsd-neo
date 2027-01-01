@@ -75,6 +75,7 @@ read_entry(const std::string& path, const std::string& profile, ConfigEntry* ent
         entry->source =
             dsd_user_config_input_sets_device(config.get()) != 0 ? config->input_source : DSDCFG_INPUT_UNSET;
         entry->mode = config->has_mode != 0 ? config->decode_mode : DSDCFG_MODE_UNSET;
+        entry->silent = config->has_output != 0 && config->output_backend == DSDCFG_OUTPUT_NULL;
     }
     return rc;
 }

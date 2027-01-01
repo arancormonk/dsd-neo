@@ -26,6 +26,10 @@
 #include <string>
 #include <vector>
 
+namespace dsd_session {
+struct ConfigEntry;
+} // namespace dsd_session
+
 namespace dsd_library {
 
 /* ---- What a saved system looks like in a list ---- */
@@ -77,6 +81,9 @@ struct StartEntry {
     std::string config_path;
     std::string config_profile;
 };
+
+/** @brief @p config as the list has it. */
+StartEntry config_start_entry(const dsd_session::ConfigEntry& config);
 
 struct StartList {
     /** Of Library::load(). Unless it is Ok, only configs are listed. */

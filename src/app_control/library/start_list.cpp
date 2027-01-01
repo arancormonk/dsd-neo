@@ -144,26 +144,6 @@ config_receiver_name(dsdneoUserInputSource source) {
     return u"";
 }
 
-StartEntry
-config_entry(const ConfigEntry& config) {
-    StartEntry entry;
-    entry.kind = StartKind::Config;
-    entry.id = kConfigId;
-    const std::size_t leaf = config.path.find_last_of("/\\");
-    entry.name = dsd_session::from_c_text(leaf == std::string::npos ? config.path : config.path.substr(leaf + 1));
-    if (!config.profile.empty()) {
-        const Text profile = u':' + dsd_session::from_c_text(config.profile);
-        entry.id += profile;
-        entry.name += profile;
-    }
-    entry.mode = config_mode_name(config.mode);
-    entry.receiver = config_receiver_name(config.source);
-    entry.obstacle = dsd_session::from_c_text(config.refusal);
-    entry.config_path = config.path;
-    entry.config_profile = config.profile;
-    return entry;
-}
-
 std::vector<std::size_t>
 places(const std::vector<StartEntry>& entries, const std::function<bool(const StartEntry& entry)>& wanted) {
     std::vector<std::size_t> out;
@@ -297,6 +277,26 @@ heard_ago(std::int64_t when, std::int64_t now) {
     return days < 720 ? ago(days / 30, "month") : ago(std::max<std::int64_t>(days / 365, 1), "year");
 }
 
+StartEntry
+config_start_entry(const ConfigEntry& config) {
+    StartEntry entry;
+    entry.kind = StartKind::Config;
+    entry.id = kConfigId;
+    const std::size_t leaf = config.path.find_last_of("/\\");
+    entry.name = dsd_session::from_c_text(leaf == std::string::npos ? config.path : config.path.substr(leaf + 1));
+    if (!config.profile.empty()) {
+        const Text profile = u':' + dsd_session::from_c_text(config.profile);
+        entry.id += profile;
+        entry.name += profile;
+    }
+    entry.mode = config_mode_name(config.mode);
+    entry.receiver = config_receiver_name(config.source);
+    entry.obstacle = dsd_session::from_c_text(config.refusal);
+    entry.config_path = config.path;
+    entry.config_profile = config.profile;
+    return entry;
+}
+
 StartList
 start_list(Library* library) {
     StartList out;
@@ -320,7 +320,7 @@ start_list(Library* library) {
                          [&heard](const StartEntry& a, const StartEntry& b) { return heard(a) > heard(b); });
     }
     const std::vector<ConfigEntry> configs = dsd_session::config_entries();
-    std::transform(configs.begin(), configs.end(), std::back_inserter(out.entries), config_entry);
+    std::transform(configs.begin(), configs.end(), std::back_inserter(out.entries), config_start_entry);
     return out;
 }
 
