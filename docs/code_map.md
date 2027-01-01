@@ -11374,6 +11374,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       Nothing goes when that cannot be told, for a library that is absent or not whole or a path that nobody can place.
       One whose bundle is there stays, since a file in that can be named. Who names them is asked before the lock is
       taken alone: a reference that is saved in between is not seen, a choice made here.
+    - `library_systems.cpp` (`include/dsd-neo/app_control/library_systems.h`, C) is the saved systems for the terminal:
+      each as a start would run it now, with the receiver and the options that are set for all systems (`describe()`),
+      the command line that starts it, and its removal once the user was told which scan lists need it (`lists_with()`).
+      The line has the name only where every shell takes it as it is, it is short, and nothing else in the library is
+      called so, by name or by id; else `system:<id>`. What a start reads of the typed options is read as
+      `typed_start()` has it, and an address or a serial that no start takes is not shown, as it can be a password. No
+      text there has a key in it. `kModes` has the modes of the window's picker (`DECODE_MODES` in `Util.js`,
+      `capture_decode_flags()`).
     - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
       removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
       with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
@@ -23498,6 +23506,15 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
       `UI_CHOOSER_NAVIGATION` (the wrapped question on a real screen, also a low one), `UI_MENU_CALLBACKS` (a refused
       import). `tests/test_support/shared_imports_stub.c` stands in for both in the tests of the others,
       `shared_wizard_stub.c` for the wizard's jobs in `UI_RR_WIZARD`.
+  - "Systems..." (`systems_menu.{h,c}`) lists the saved systems of the shared library over `library_systems.h`. The row
+    is hidden while `dsd_app_library_source()` names no library. Every list is read anew, in a job, and has a context of
+    its own that goes on to the next chooser or job; whatever closes comes back to a new list with the bar on the same
+    system (`menu_list()`), and what the user's answer came to stays on the status line then. Names are cut in the
+    middle, in cells; rows or names that are the same as they are drawn get their place, "#3 "
+    (`rr_shared_number_same()`). On a narrow screen the last columns go, never the frequency; below about 40 columns two
+    rows can still look the same. "Start..." ends nothing: it shows the command line, which `ui_stop()` prints once the
+    screen is gone (`ui_say_at_end()`). Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second program of
+    `UI_SHARED_IMPORTS_*`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.
@@ -30103,7 +30120,8 @@ Key public headers:
     the Airspy rows' handlers are `ui_airspy_*`, since seven of them once carried libairspy's names and took the
     adapter's gain calls in the CLI (issue #806). Tests: `UI_AIRSPY_SYMBOL_CLASH`, `UI_AIRSPY_MENU_SHADOW`
     (`docs/testing.md`, "Symbols a library exports").
-- Find the row's home. The root (`src/ui/terminal/menus/menu_defs.c`) is the receiver's signal chain — Input, Decoder,
+- Find the row's home. The root (`src/ui/terminal/menus/menu_defs.c`) begins with "Systems...", where the programs share
+  a library: what is saved, not what runs. Then comes the receiver's signal chain — Input, Decoder,
   Trunking, Encryption, Audio, Recording & logs — then Display, Config, Advanced. A setting goes where the signal it
   acts on lives, not where the module that implements it lives; every concept has exactly one home.
   - Within a submenu: a status row first (if any), the primary on/off switch, the settings people change often, then

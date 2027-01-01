@@ -42,7 +42,8 @@
 #include "dsd-neo/core/safe_api.h"
 #include "menu_actions.h"
 #include "menu_items.h"
-#include "menu_labels.h" // IWYU pragma: keep (prototypes for the label and predicate stubs)
+#include "menu_labels.h"  // IWYU pragma: keep (prototypes for the label and predicate stubs)
+#include "systems_menu.h" // IWYU pragma: keep (prototypes for its stubs)
 #include "test_ui_menu_tree_audit_stubs.h"
 #include "ui_mouse.h" // IWYU pragma: keep (prototype for the wheel predicate stub)
 

@@ -41,6 +41,7 @@ target_sources(
         rr_shared_library.c
         rr_shared_wizard.c
         scan_list_modal.c
+        systems_menu.c
         csv_picker.c
         csv_shared_picker.c
         panels/header.c
