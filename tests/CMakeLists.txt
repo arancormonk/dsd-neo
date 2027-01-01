@@ -2020,6 +2020,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library_window.h
   CXX
 )
+# What can be started of it, as a list. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_start_list_cxx
+  HEADERS_PUBLIC_APP_CONTROL_START_LIST_CXX
+  dsd-neo/app_control/start_list.h
+  CXX
+)
 # What a start of a scan list does beyond the session plan. C++ only.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_scan_start_cxx
@@ -5469,6 +5476,7 @@ add_executable(
     ui/test_app_control_library_session.cpp
     ui/test_app_control_library_start.cpp
     ui/test_app_control_library_window.cpp
+    ui/test_app_control_start_list.cpp
     ui/library_folder.c
     test_support/second_process.c
     test_support/withheld_file.c
@@ -5645,6 +5653,10 @@ foreach(
         session_bootstrap_fails
         session_config
         session_memory
+        listed
+        looks
+        obstacles
+        asked_for
         replacing_all
         replacing_refused
         replacing_no_slot
@@ -13732,6 +13744,44 @@ target_include_directories(
 )
 target_link_libraries(dsd-neo_test_cli_launch_rule PRIVATE dsd-neo_test_support)
 add_test(NAME CLI_LAUNCH_RULE COMMAND dsd-neo_test_cli_launch_rule)
+
+# What starts something from the list: its options and the numbered list.
+add_executable(
+    dsd-neo_test_cli_start_options
+    cli/test_cli_start_options.c
+    ${PROJECT_SOURCE_DIR}/apps/dsd-cli/start_options.c
+)
+target_include_directories(
+    dsd-neo_test_cli_start_options
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/apps/dsd-cli
+)
+target_link_libraries(
+    dsd-neo_test_cli_start_options
+    PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+)
+add_test(NAME CLI_START_OPTIONS COMMAND dsd-neo_test_cli_start_options)
+add_executable(
+    dsd-neo_test_cli_start_prompt
+    cli/test_cli_start_prompt.cpp
+    ${PROJECT_SOURCE_DIR}/apps/dsd-cli/start_prompt.cpp
+)
+target_include_directories(
+    dsd-neo_test_cli_start_prompt
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/apps/dsd-cli
+)
+target_link_libraries(
+    dsd-neo_test_cli_start_prompt
+    PRIVATE
+        dsd-neo_library
+        dsd-neo_app_control
+        dsd-neo_engine
+        dsd-neo_core
+        dsd-neo_runtime
+        dsd-neo_platform
+        ${LIBS}
+        dsd-neo_test_support
+)
+add_test(NAME CLI_START_PROMPT COMMAND dsd-neo_test_cli_start_prompt)
 if(UNIX)
     add_test(
         NAME CLI_LAUNCH_DESKTOP_ENTRY

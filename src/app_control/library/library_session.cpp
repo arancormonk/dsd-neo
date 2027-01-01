@@ -31,6 +31,7 @@
 #include "../session/text_rules.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "start_plan.h"
 
 namespace dsd_library {
 
@@ -38,9 +39,7 @@ namespace {
 
 using dsd_session::Message;
 using dsd_session::MessageId;
-using dsd_session::SessionArgsError;
 using dsd_session::StartPrefs;
-using dsd_session::SystemInput;
 
 /* What the decoder has room for. */
 constexpr auto kChannelsPathBytes = sizeof(dsd_opts::dmr_chan_overrides_file);
@@ -90,53 +89,6 @@ struct ArgumentBytes {
     ArgumentBytes(const ArgumentBytes&) = delete;
     ArgumentBytes& operator=(const ArgumentBytes&) = delete;
 };
-
-Message
-profile_message(ProfileRefusal refusal) {
-    switch (refusal) {
-        case ProfileRefusal::None: break;
-        case ProfileRefusal::Missing: return {MessageId::ProfileMissing, {}};
-        case ProfileRefusal::SaveAgain: return {MessageId::ProfileSaveAgain, {}};
-        case ProfileRefusal::KeyFile: return {MessageId::ProfileKeyFile, {}};
-    }
-    return {};
-}
-
-StartPrefs
-start_prefs(const StoredSettings& settings) {
-    StartPrefs prefs;
-    prefs.gain_db = settings.gain_db;
-    prefs.ppm = settings.ppm;
-    prefs.bandwidth_khz = settings.bandwidth_khz;
-    prefs.bias_tee = settings.bias_tee;
-    prefs.skip_encrypted = settings.skip_encrypted;
-    prefs.persist_lockouts = settings.persist_lockouts;
-    prefs.auto_ppm = settings.auto_ppm;
-    prefs.relaxed_crc = settings.relaxed_crc;
-    prefs.hangtime_sec = settings.hangtime_sec;
-    prefs.extra_args = settings.extra_args;
-    prefs.squelch_default = settings.squelch;
-    prefs.record_calls = settings.record_calls;
-    prefs.record_unknown_only = settings.record_unknown_only;
-    prefs.analog_max_gap_ms = settings.analog_max_gap_ms;
-    prefs.analog_preroll_ms = settings.analog_preroll_ms;
-    prefs.app_receiver = settings.receiver;
-    prefs.library_start = true;
-    prefs.host_options_apart = true;
-    return prefs;
-}
-
-/* The arguments of @p system, or why there are none. */
-Message
-build(const SystemInput& system, const StartPrefs& prefs, PlannedArguments* out) {
-    dsd_session::StartArgs built = dsd_session::build_start(system, prefs); /* without arguments when it is refused */
-    dsd_session::erase_args(&out->args);
-    out->args.swap(built.args);
-    if (built.refusal.error == SessionArgsError::ExtraStructure) {
-        return dsd_session::structure_message(built.fault, system.name);
-    }
-    return dsd_session::refusal_message(built.refusal);
-}
 
 /* A name for a file made of @p uid, which a hand can have written. */
 std::string
@@ -229,8 +181,7 @@ LibrarySession::is_whole(Store store) const {
 
 /* The records of the start, each kept in m_used as it was read. */
 Message
-LibrarySession::read_records(const ChosenSystem& chosen, SystemInput* system,
-                             std::vector<dsd_session::DmrChannel>* channels, StartPrefs* prefs) {
+LibrarySession::read_records(const ChosenSystem& chosen, StartPlan* plan) {
     const Status loaded = m_library.load();
     if (loaded != Status::Ok) {
         return said(loaded);
@@ -245,28 +196,15 @@ LibrarySession::read_records(const ChosenSystem& chosen, SystemInput* system,
     if (row == nullptr) {
         return said(Status::Deleted);
     }
-    const Row& settings = m_library.rows(Store::Settings).front();
-    m_used = {{Store::Systems, *row}, {Store::Settings, settings}};
-    const StoredSystem stored = read_system(row->fields);
-    if (stored.avoid_site) {
-        return {MessageId::SiteAvoided, {stored.name}};
+    m_used = {{Store::Systems, *row}, {Store::Settings, m_library.rows(Store::Settings).front()}};
+    const Message refusal = plan_start(m_library, *row, plan);
+    if (refusal.id == MessageId::LibraryStartUnreadable) {
+        (void)is_whole(Store::Profiles); /* the log says that it is this one */
     }
-    *system = system_input(stored);
-    *channels = stored.dmr_channels;
-    *prefs = start_prefs(read_settings(settings.fields));
-    /* In the order of the window: the receiver and the input first. */
-    const dsd_session::Refusal refusal = dsd_session::preflight(*system, *prefs);
-    if (refusal.error != SessionArgsError::None || stored.profile_uid.empty()) {
-        return dsd_session::refusal_message(refusal);
+    if (plan->profile != nullptr) {
+        m_used.push_back({Store::Profiles, *plan->profile});
     }
-    if (!is_whole(Store::Profiles)) {
-        return said(Status::CannotRead);
-    }
-    const ProfileRefusal refused = use_profile(m_library.rows(Store::Profiles), stored.profile_uid, system);
-    if (refused == ProfileRefusal::None) {
-        m_used.push_back({Store::Profiles, *m_library.find(Store::Profiles, stored.profile_uid)});
-    }
-    return profile_message(refused);
+    return refusal;
 }
 
 void
@@ -299,21 +237,19 @@ LibrarySession::begin_arguments(const SessionHost& host) {
 
 Message
 LibrarySession::prepare_system(const ChosenSystem& chosen, const SessionHost& host) {
-    SystemInput system;
-    std::vector<dsd_session::DmrChannel> channels;
-    StartPrefs prefs;
-    Message refusal = read_records(chosen, &system, &channels, &prefs);
+    StartPlan plan;
+    Message refusal = read_records(chosen, &plan);
     if (refusal.id != MessageId::None) {
         return refusal;
     }
     m_chosen = chosen;
     /* Once before anything is made for it, and again with what was made. */
     PlannedArguments planned;
-    refusal = build(system, prefs, &planned);
+    refusal = plan_arguments(plan, &planned.args);
     if (refusal.id == MessageId::None) {
-        system.dmr_overrides_path = write_channels(channels, chosen.uid);
-        take_recording_folder(host, system.name, &prefs);
-        refusal = build(system, prefs, &planned);
+        plan.system.dmr_overrides_path = write_channels(plan.channels, chosen.uid);
+        take_recording_folder(host, plan.system.name, &plan.prefs);
+        refusal = plan_arguments(plan, &planned.args);
     }
     if (refusal.id == MessageId::None) {
         begin_arguments(host);

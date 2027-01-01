@@ -56,6 +56,9 @@ Generated (do not edit/commit):
     POSIX both are one job, so the terminal stops, continues and hangs up both; `dsd-neo` passes on what it is sent, and
     the window takes the same signal twice within `kOneSignalMs` (`quit_signals.h`) for one, since a Ctrl+C reaches it both
     ways and a second one means "close now". On Windows a semaphore says who has the start, the window or Ctrl+C. No Qt is linked into `dsd-neo`, which must start where Qt cannot.
+  - `start_options.*` reads `--systems`, `--system NAME` and `--list-systems` by the parser's own tables, and what may
+    stand beside them. `start_prompt.*` is the numbered list of what can be started, as text, and what an answer means.
+    **Nothing calls them yet.** Tests: `CLI_START_OPTIONS`, `CLI_START_PROMPT`.
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
@@ -11360,6 +11363,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       start. Whatever refuses, and `end()`, gives all of it back. The window has a way of its own (`session_args.cpp`),
       with the same rules and sentences. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_SESSION_*`,
       `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SESSION_CXX`.
+    - `include/dsd-neo/app_control/start_list.h` (`start_list.cpp`): systems, scan lists and configs as one list, with
+      what each says in its line (`look_of()`, `heard_ago()`), why one cannot start, and which one a name or an id asks
+      for. Why is what the start itself would say first: `start_plan.cpp` (`plan_start()`, `plan_arguments()`) is the code
+      of both. What a name has in it goes to a terminal through `shown_text()` alone. Tests: `APP_CONTROL_LIBRARY_LISTED`,
+      `APP_CONTROL_LIBRARY_LOOKS`, `APP_CONTROL_LIBRARY_OBSTACLES`, `APP_CONTROL_LIBRARY_ASKED_FOR`.
     - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in
       `session_message.cpp`. A new `Status` needs its line there (`APP_CONTROL_LIBRARY_SENTENCES`).
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their
