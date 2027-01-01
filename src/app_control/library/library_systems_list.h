@@ -34,6 +34,7 @@ struct ListedSystem {
     std::string frequency;
     std::string receiver;
     std::string start_line;
+    std::string apart;
     dsd_app_system_row shown = {};
 };
 
@@ -50,9 +51,29 @@ const std::array<ModeName, 13>& mode_names();
  * its beginning and its end. */
 std::string short_text(const std::string& text);
 
-/** @brief The name of the file @p path. "not known" for an address, which can have a password in it; what is behind a "?",
- * which can be a key, is left out. */
+/** @brief The name of the file @p path as it may be shown (shown_file()); "not known" when it may not. */
 std::string file_name_of(const Text& path);
+
+struct OwnReceiver {
+    /** Equal for the same receiver alone (dsd_session::receiver_identity()). Never to be shown. */
+    Text identity;
+    /** "USB 00000001", "RTL-TCP 192.0.2.1:1234", as it may be shown. */
+    std::string text;
+};
+
+/** @brief The receiver that @p system names itself, whatever is set for all systems. */
+OwnReceiver own_receiver(const StoredSystem& system);
+
+/**
+ * @brief What stands behind the name of each of @p systems, in their order, in a list of them: its own receiver where
+ * others of its name have another one, and "from the terminal" where it alone of those on its receiver is from there.
+ * Empty for one that no other is called like, and where nothing of that tells it from another. Names are compared in any
+ * case of A to Z, as --system looks for one (entries_named()).
+ *
+ * It is the rule of the window for the sites of a card (site_disambiguations() in site_groups.h), which also counts those
+ * that are left.
+ */
+std::vector<std::string> told_apart(const std::vector<Row>& systems);
 
 /** @brief The path of an import as the programs store it: with '/' where the system has @p separator. */
 Text shared_path(Text path, char16_t separator = kPathSeparator);

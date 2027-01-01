@@ -220,7 +220,9 @@ find(const StartList& list, const char* name, dsd_start_session* chosen) {
     if (found.size() > 1) {
         say("Several " + (is_shown ? "are called " + shown : "have " + shown) + ". Ask for one by its id:\n");
         for (const std::size_t place : found) {
-            say("  " + dsd_library::shown_text(dsd_library::full_id(list.entries[place])) + "\n");
+            const StartEntry& entry = list.entries[place];
+            say("  " + dsd_library::shown_text(dsd_library::full_id(entry))
+                + (entry.apart.empty() ? "" : "  (" + dsd_library::shown_text(entry.apart) + ")") + "\n");
         }
         return false;
     }

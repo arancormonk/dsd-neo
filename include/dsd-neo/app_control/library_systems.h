@@ -40,6 +40,8 @@ typedef struct {
     const char* receiver;  /**< "USB 00000001", "RTL-TCP 192.0.2.1:1234", a recording's file name; "by its options";
                                 "not known" when what is set for all systems cannot be read, or for an address or a
                                 serial that no start takes */
+    const char* apart;     /**< behind its name where another system has the same one: its own receiver, "from the
+                                terminal", or both with a comma; "" when neither tells them apart */
     int64_t last_heard;    /**< seconds since the Unix epoch; 0 for never */
 } dsd_app_system_row;
 

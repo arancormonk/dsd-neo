@@ -5725,6 +5725,7 @@ foreach(
         session_scan_changed
         session_scan_memory
         listed
+        told_apart
         looks
         obstacles
         scan_obstacles
@@ -37696,6 +37697,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     # The wizard reads the recorded answers of RadioReference, which takes expat.
     set(_shared_systems_cases
         list
+        list_told_apart
         modes
         receivers
         names_alike

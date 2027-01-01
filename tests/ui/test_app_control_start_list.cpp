@@ -313,4 +313,62 @@ asked_for() {
     return 0;
 }
 
+/* What tells a system from another one of its name, as the window does it: its own receiver, and who made it. */
+int
+told_apart() {
+    CHECK(dsd_test_isolate_env(library_folder_marks()) == 0);
+    make_library();
+    share();
+    Library library(kPatientMs);
+    const auto apart = [&library](const std::vector<std::string>& systems) {
+        std::string store;
+        for (std::size_t i = 0; i < systems.size(); ++i) {
+            store += (i == 0 ? "" : ",") + record(std::to_string(i).c_str(), R"("freqMhz":"450",)" + systems[i]);
+        }
+        put_stores(store, "", "");
+        std::string out;
+        for (const StartEntry& entry : start_list(&library).entries) {
+            out += narrow(entry.apart) + "|";
+        }
+        return out;
+    };
+    const std::string usb = R"("name":"County","sourceType":"usb")";
+    const std::string terminal = usb + R"(,"addedBy":"terminal")";
+    const std::string server = R"("name":"County","sourceType":"rtltcp","host":"192.0.2.1","port":1234)";
+    CHECK(apart({terminal, R"("name":"Town","sourceType":"usb")"}) == "||");
+    CHECK(apart({usb, terminal}) == "|from the terminal|");
+    CHECK(apart({usb, server}) == "USB|RTL-TCP 192.0.2.1:1234|");
+    CHECK(apart({usb + R"(,"rtlSerial":"7")", terminal}) == "USB 7|USB|");
+    CHECK(apart({usb, terminal, server}) == "USB|USB, from the terminal|RTL-TCP 192.0.2.1:1234|");
+    /* Nothing tells these apart, so nothing is said. */
+    CHECK(apart({usb, usb}) == "||" && apart({terminal, terminal}) == "||");
+    /* A receiver for all systems runs both, and what each has of its own still tells them apart. */
+    put_text(store_file(Store::Settings), R"({"receiver/choice":"{\"kind\":\"usb\",\"rtlSerial\":\"9\"}"})");
+    CHECK(apart({usb, server}) == "USB|RTL-TCP 192.0.2.1:1234|");
+    /* A name is asked for in any case of its letters, and an address and an Airspy's serial are written in any. */
+    CHECK(apart({usb, R"("name":"COUNTY","sourceType":"udp","port":7355)"}) == "USB|UDP 7355|");
+    const auto at_host = [](const std::string& host) {
+        return R"("name":"County","sourceType":"rtltcp","port":1234,"host":")" + host + "\"";
+    };
+    const std::string made = R"(,"addedBy":"terminal")";
+    CHECK(apart({at_host("Radio.Example"), at_host("radio.example") + made}) == "|from the terminal|");
+    const std::string airspy = R"("name":"County","sourceType":"airspy","airspy":{"serial":"00000000000000)";
+    CHECK(apart({airspy + "AB\"}", airspy + "ab\"}" + made}) == "|from the terminal|");
+    CHECK(apart({usb, at_host("Radio.Example"), at_host("radio.example")})
+          == "USB|RTL-TCP Radio.Example:1234|RTL-TCP Radio.Example:1234|");
+    /* Two that are called the same are two, and that tells nothing. */
+    const auto at_path = [](const std::string& path) {
+        return R"("name":"County","sourceType":"file","filePath":")" + path + "\"";
+    };
+    CHECK(apart({at_path("/a/a.wav"), at_path("/b/a.wav") + made}) == "|from the terminal|");
+    CHECK(apart({at_path("/a/a.wav"), at_path("/b/b.wav?key=secret")}) == "a.wav|b.wav|");
+    /* What no start takes, and a path that can be an address, can have a name and a password. */
+    for (const std::string& hidden : {std::string(R"("name":"County","sourceType":"usb","rtlSerial":"my:secret")"),
+                                      at_host("me:secret@192.0.2.1"), at_path(" //me:secret@192.0.2.1"),
+                                      at_path("https://me:secret@192.0.2.1?a=b"), at_path("/a//me:secret@192.0.2.1")}) {
+        CHECK(apart({usb, hidden}) == "USB|not known|");
+    }
+    return 0;
+}
+
 } // namespace library_checks

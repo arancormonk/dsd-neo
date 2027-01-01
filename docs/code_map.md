@@ -11513,6 +11513,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `typed_start()` has it, and an address or a serial that no start takes is not shown, as it can be a password. No
       text there has a key in it. `mode_names()` has the modes of the window's picker (`DECODE_MODES` in `Util.js`,
       `capture_decode_flags()`).
+    - `told_apart.cpp` (`told_apart()` in `library_systems_list.h`) says what stands behind the name of a system that
+      another one is called like, in "Systems...", in the numbered list and with the ids offered for a name: the receiver
+      that each record names, or "from the terminal" for the one that is. It is the window's rule for the sites of a card
+      (`site_disambiguations()` in `site_groups.cpp`), so a change of one changes both. Receivers are the same by
+      `receiver_identity()` and are shown by `shown_receiver()` (`receiver_shown.cpp`): **whatever names a receiver to the
+      user has its text from there**, since a host or a path can hold a name and a password. Tests:
+      `APP_CONTROL_LIBRARY_TOLD_APART`, `UI_SHARED_SYSTEMS_LIST_TOLD_APART`, `CLI_START_PROMPT`.
     - `library_editor.cpp` (`include/dsd-neo/app_control/library_editor.h`, C) is the form of one saved system for the
       terminal, and that of what is set for all of them: a table of fields for each (`kSystemFields`, `kSharedFields`),
       every one with when it is shown, how it reads, what it takes and what it writes. The receiver that every start

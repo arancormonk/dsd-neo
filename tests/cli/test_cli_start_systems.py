@@ -182,6 +182,20 @@ def by_option(place, program):
         check("refused: {}".format(options), code == 1 and all(word in err for word in words) and "\x1b" not in err and "secret" not in err and "oken=" not in err, err)
     check("refused: nothing was made", place.recordings() == [])
 
+    systems = place.saved("saved_systems")
+    place.save("saved_systems", [place.system(A, "Two"), place.system(B, "Two", addedBy="terminal")])
+    code, _, err = place.run(program, "--system", "two")
+    check("refused: two of one name", code == 1 and "system:" + A + "\n" in err
+          and "system:" + B + "  (from the terminal)\n" in err, err)
+    place.save("saved_systems", [place.system(A, "Two", filePath=" //me:secret@192.0.2.1"), place.system(B, "TWO"),
+                                 place.system(C, "Two", sourceType="tcp", host="me:secret@192.0.2.1", port=1)])
+    code, out, err = place.run(program, "--system", "tWo")
+    _, page, _ = place.ask(program, [("> ", None)])
+    check("refused: a password is not shown", code == 1 and "system:" + A + "  (not known)\n" in err
+          and "system:" + B + "  (a.wav)\n" in err and "      a.wav\n" in page and "      not known\n" in page
+          and "secret" not in out + err + page, err + page)
+    place.save("saved_systems", systems)
+
     place.save("scan_lists", [{"uid": A, "name": "Night", "sourceType": "usb"}])
     _, out, _ = place.run(program, "--list-systems")
     check("printed: an id that two have", "system\tsystem:" + A + "\tCounty" in out and "scan\tscan:" + A + "\tNight" in out
