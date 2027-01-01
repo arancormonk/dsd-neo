@@ -476,7 +476,7 @@ row_squelch(const Target& target, bool* rounded) {
     (void)dsd_squelch_setting_parse(c_text(saved.text).c_str(), &setting, nullptr, 0); /* find_mode() checked it. */
     const bool dynamic = dsd_squelch_setting_is_dynamic(&setting) != 0;
     if (dsd_squelch_setting_is_off(&setting) != 0 || (dynamic && target.protocol->analog_kind < 0)) {
-        return u"off";
+        return Text(u"off", 3); /* with its length, or GCC 15 warns of an overlong read when it links */
     }
     if (dynamic) {
         const bool noise =

@@ -2864,8 +2864,8 @@ test_dmr_channel_bridge() {
     controller.setDmrChannels(&channels);
     controller.setPollIntervalMs(50);
     const auto tick = [&]() {
-        dsd_app_telemetry_publish_opts_snapshot(&opts);
-        dsd_app_telemetry_publish_snapshot(&state);
+        dsd_app_telemetry_publish_opts_snapshot(optsHolder.get());
+        dsd_app_telemetry_publish_snapshot(stateHolder.get());
         dsd_app_request_redraw();
         QEventLoop loop;
         QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);

@@ -1568,6 +1568,12 @@ dsd_apply_start_environment_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* op
     }
 }
 
+extern "C" void
+dsd_apply_environment_to_start(const dsdneoRuntimeConfig* cfg, dsd_opts* opts, dsd_state* state) {
+    dsd_apply_runtime_config_to_opts(cfg, opts, state);
+    dsd_apply_start_environment_to_opts(cfg, opts);
+}
+
 namespace {
 struct StartVariable {
     const char* name;

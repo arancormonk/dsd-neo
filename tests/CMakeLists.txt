@@ -5476,6 +5476,7 @@ add_executable(
     ui/test_app_control_library_session.cpp
     ui/test_app_control_library_start.cpp
     ui/test_app_control_library_window.cpp
+    ui/test_app_control_setup_system.cpp
     ui/test_app_control_start_list.cpp
     ui/library_folder.c
     test_support/second_process.c
@@ -5663,6 +5664,14 @@ foreach(
         listed
         looks
         obstacles
+        setup_kept
+        setup_record
+        setup_not_kept
+        setup_differences
+        setup_saved
+        setup_saved_as_compared
+        setup_for_all_systems
+        setup_paths
         asked_for
         replacing_all
         replacing_refused
@@ -13892,7 +13901,16 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     foreach(
         _case
         IN
-        ITEMS listed asked config signal refused last_pass switched no_answer
+        ITEMS
+            listed
+            asked
+            setup
+            config
+            signal
+            refused
+            last_pass
+            switched
+            no_answer
     )
         string(TOUPPER ${_case} _case_upper)
         add_test(

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/library.h>
@@ -15,6 +16,7 @@
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/recording_folder.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/setup_system.h>
 #include <dsd-neo/app_control/start_list.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
@@ -60,8 +62,20 @@ struct dsd_start_session {
     /** The library that the entry is from. */
     std::string mark;
     dsd_library::SessionHost host;
-    /** Nothing of the list, but the setup's questions. */
+    /** Nothing of the list, but the setup's questions, with this command line for the bootstrap: the one that was typed,
+     * or one of its own beside an option of the list. */
     bool something_new = false;
+    int typed_argc = 0;
+    char** typed_argv = nullptr;
+    std::vector<std::string> setup_line;
+    /** What the setup came to, to be saved in the library under that name once the input is open. */
+    dsd_library::SetupSystem answers;
+    dsd_library::Text answers_name;
+    /** It was in the library before, so that nobody was asked for the name. */
+    bool is_there = false;
+    /** For the list, and for what is saved into it. */
+    dsd_library::Library library;
+    std::vector<StartEntry> entries;
     dsd_library::LibrarySession session;
     dsd_storage_limit* limit = nullptr;
     /** The kind and the name of the input that the session was started with. */
@@ -265,13 +279,37 @@ not_done(const dsd_start_asked& asked, const dsd_launch_facts& facts) {
     return somebody_is_there() ? nullptr : "--systems asks what to start, which takes a terminal. Use --system.";
 }
 
+/* Whether the setup is asked for by its option, which no other option takes for its value. */
+bool
+asks_for_setup(int argc, char** argv) {
+    return std::any_of(argv + std::min(argc, 1), argv + argc,
+                       [](const char* arg) { return std::strcmp(arg, "--interactive-setup") == 0; });
+}
+
+/* Has @p chosen run the setup with the command line that was typed, and what it comes to go where @p list is from. */
+void
+take_setup(int argc, char** argv, const StartList& list, dsd_start_session* chosen) {
+    chosen->something_new = true;
+    chosen->typed_argc = argc;
+    chosen->typed_argv = argv;
+    chosen->entries = list.entries;
+    const bool can_save = list.status == dsd_library::Status::Ok && dsd_library::takes_systems(chosen->library);
+    chosen->mark = can_save ? list.mark : std::string();
+}
+
 /* @return Whether that was all, with what to exit with. */
 bool
 choose(int argc, char** argv, const dsd_launch_facts& facts, std::unique_ptr<dsd_start_session>* out, int* exit_rc) {
     std::vector<char*> host(static_cast<std::size_t>(argc) + 1);
     const dsd_start_asked asked = dsd_start_read_options(argc, argv, host.data());
     const bool by_option = asked.question != DSD_START_ASKS_NOTHING;
-    if (!by_option && (dsd_launch_asks(&facts) == 0 || !somebody_is_there())) {
+    const bool is_bare = dsd_launch_asks(&facts) != 0;
+    if (!by_option && (!(is_bare || asks_for_setup(argc, argv)) || !somebody_is_there())) {
+        return false;
+    }
+    if (!by_option && !is_bare) {
+        out->reset(new dsd_start_session());
+        take_setup(argc, argv, dsd_library::start_list(&(*out)->library), out->get());
         return false;
     }
     *exit_rc = 1;
@@ -285,8 +323,7 @@ choose(int argc, char** argv, const dsd_launch_facts& facts, std::unique_ptr<dsd
     if (!options_are_sound(chosen->host.args, exit_rc)) {
         return true;
     }
-    dsd_library::Library library;
-    const StartList list = dsd_library::start_list(&library);
+    const StartList list = dsd_library::start_list(&chosen->library);
     chosen->mark = list.mark;
     if (asked.question == DSD_START_ASKS_PRINT) {
         *exit_rc = print(list);
@@ -302,16 +339,19 @@ choose(int argc, char** argv, const dsd_launch_facts& facts, std::unique_ptr<dsd
     }
     say_what_is_missing(list);
     const Answered answer = ask(list.entries, &chosen->entry);
-    chosen->something_new = answer == Answered::SomethingNew;
-    if (chosen->something_new && !by_option) {
-        return false; /* the command line goes on as it is, and the setup asks */
-    }
     if (answer == Answered::EndOfInput) {
         *exit_rc = 0;
         return true;
     }
-    if (answer == Answered::Entry) {
+    if (answer != Answered::SomethingNew) {
         add_front_end(asked, chosen.get());
+    } else {
+        take_setup(argc, argv, list, chosen.get());
+        if (by_option) { /* the option of the setup in the place of that of the list */
+            chosen->setup_line = chosen->host.args;
+            chosen->setup_line.insert(chosen->setup_line.begin(), "dsd-neo");
+            chosen->setup_line.emplace_back("--interactive-setup");
+        }
     }
     *out = std::move(chosen);
     return false;
@@ -319,17 +359,88 @@ choose(int argc, char** argv, const dsd_launch_facts& facts, std::unique_ptr<dsd
 
 /* ---- The session ---- */
 
-/* `--systems`, and then something new: the setup's questions, beside the options that were typed. */
+/* @p typed without what is no character of a name, and without blanks at its ends. */
+dsd_library::Text
+name_in(const char* typed) {
+    dsd_library::Text name = dsd_library::text_from_utf8(typed);
+    name.erase(std::remove_if(name.begin(), name.end(), [](char16_t c) { return c < u' ' || c == 0x7F; }), name.end());
+    name.erase(0, std::min(name.find_first_not_of(u' '), name.size()));
+    name.erase(name.find_last_not_of(u' ') + 1);
+    return name;
+}
+
+/* The last question of the setup, if what it came to can be kept and is not in the list: what to call it there. */
+void
+ask_name(dsd_start_session* chosen, const dsd_opts& opts, const dsd_state& state) {
+    if (chosen->mark.empty()) {
+        say("Not saved in your list: it cannot be read whole now.\n");
+        return;
+    }
+    chosen->answers = dsd_library::system_of_setup(chosen->library, opts, state);
+    if (!chosen->answers.obstacle.empty()) {
+        say("Not in your list: " + chosen->answers.obstacle + " cannot be kept there.\n");
+        return;
+    }
+    dsd_library::Text proposed = chosen->answers.name;
+    for (int i = 2; !dsd_library::entries_named(chosen->entries, proposed).empty(); ++i) {
+        proposed = chosen->answers.name + dsd_library::text_from_utf8(" " + std::to_string(i));
+    }
+    if (dsd_library::has_system(chosen->library, chosen->answers.row.fields)) {
+        chosen->is_there = true; /* somebody can have changed it by the time the input is open */
+        chosen->answers_name = proposed;
+        return;
+    }
+    say("Name for your list [" + dsd_library::shown_text(proposed) + "]: ");
+    char typed[256];
+    const char* const line = dsd_bootstrap_ask_line("", typed, static_cast<int>(sizeof typed));
+    chosen->answers_name = name_in(line != nullptr ? line : "");
+    if (chosen->answers_name.empty()) {
+        chosen->answers_name = proposed;
+    }
+}
+
+/* The setup's questions, beside the options that were typed. */
 int
 bootstrap_setup(dsd_start_session* chosen, dsd_opts* opts, dsd_state* state, int* exit_rc) {
-    std::vector<std::string>& options = chosen->host.args;
-    options.insert(options.begin(), "dsd-neo");
-    options.emplace_back("--interactive-setup");
     std::vector<char*> argv;
-    std::transform(options.begin(), options.end(), std::back_inserter(argv),
+    std::transform(chosen->setup_line.begin(), chosen->setup_line.end(), std::back_inserter(argv),
                    [](std::string& option) { return &option[0]; });
     argv.push_back(nullptr);
-    return dsd_runtime_bootstrap(static_cast<int>(options.size()), argv.data(), opts, state, nullptr, exit_rc);
+    const bool is_typed = chosen->setup_line.empty();
+    const int rc = dsd_runtime_bootstrap(is_typed ? chosen->typed_argc : static_cast<int>(argv.size()) - 1,
+                                         is_typed ? chosen->typed_argv : argv.data(), opts, state, nullptr, exit_rc);
+    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+        try {
+            ask_name(chosen, *opts, *state);
+        } catch (const std::exception& error) { /* the session goes on without */
+            DSD_FPRINTF(stderr, "Not in your list: %s\n", error.what());
+            chosen->answers_name.clear();
+        }
+    }
+    return rc;
+}
+
+/* dsd_cli_started_fn: the input is open, so what the setup came to is a start that works. */
+void
+save_answers(const dsd_opts* /*opts*/, void* user) {
+    auto* const chosen = static_cast<dsd_start_session*>(user);
+    if (chosen->answers_name.empty()) {
+        return;
+    }
+    try {
+        bool is_there = false;
+        const dsd_library::Saved saved =
+            dsd_library::save_setup(&chosen->library, chosen->mark, chosen->answers, chosen->answers_name, &is_there);
+        if (is_there && chosen->is_there) {
+            return;
+        }
+        say((saved.status == dsd_library::Status::Ok
+                 ? "Saved in your list as \"" + dsd_library::shown_text(chosen->answers_name) + "\"."
+                 : dsd_library::not_saved_text("Not saved in your list.", saved))
+            + "\n");
+    } catch (const std::exception& error) {
+        DSD_FPRINTF(stderr, "Not in your list: %s\n", error.what());
+    }
 }
 
 Message
@@ -407,11 +518,13 @@ dsd_start_session_bootstrap(dsd_start_session* chosen, dsd_opts* opts, dsd_state
     int rc = DSD_BOOTSTRAP_ERROR;
     *exit_rc = 1;
     try {
+        Message refusal;
         if (chosen->something_new) {
-            return bootstrap_setup(chosen, opts, state, exit_rc);
+            rc = bootstrap_setup(chosen, opts, state, exit_rc);
+        } else {
+            refusal = prepare(chosen);
         }
-        Message refusal = prepare(chosen);
-        if (refusal.id == MessageId::None) {
+        if (!chosen->something_new && refusal.id == MessageId::None) {
             refusal = chosen->session.bootstrap(opts, state, &rc, exit_rc);
         }
         if (refusal.id != MessageId::None) {
@@ -424,7 +537,9 @@ dsd_start_session_bootstrap(dsd_start_session* chosen, dsd_opts* opts, dsd_state
         DSD_FPRINTF(stderr, "It cannot start: %s\n", error.what());
         rc = DSD_BOOTSTRAP_ERROR;
     }
-    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+    if (rc == DSD_BOOTSTRAP_CONTINUE && chosen->something_new) {
+        dsd_cli_frontend_on_open(save_answers, chosen);
+    } else if (rc == DSD_BOOTSTRAP_CONTINUE) {
         dsd_cli_frontend_on_start(started, chosen);
     }
     return rc;
@@ -436,6 +551,7 @@ dsd_start_session_end(dsd_start_session* chosen) {
         return;
     }
     dsd_cli_frontend_on_start(nullptr, nullptr);
+    dsd_cli_frontend_on_open(nullptr, nullptr);
     dsd_app_command_watch(nullptr, nullptr);
     dsd_storage_limit_end(chosen->limit, kLastPassMs);
     if (chosen->something_new) {

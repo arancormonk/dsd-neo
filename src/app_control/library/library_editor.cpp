@@ -1214,8 +1214,8 @@ sound_but_for(const Fields& record, const std::vector<Text>& keys) {
     out[u"port"] = dsd_library::whole_json(1234);
     out[u"freqMhz"] = text_json(u"100");
     const StoredSystem system = dsd_library::read_system(record);
-    out[u"sourceType"] = text_json(is_receiver(system.source) ? system.source : Text(u"usb"));
-    out[u"filePath"] = text_json(runs_on(u"-fT", u"file", system.file_path) ? u"x.bin" : u"x.wav");
+    out[u"sourceType"] = is_receiver(system.source) ? text_json(system.source) : text_json(u"usb");
+    out[u"filePath"] = runs_on(u"-fT", u"file", system.file_path) ? text_json(u"x.bin") : text_json(u"x.wav");
     for (const Text& key : keys) {
         const auto field = record.find(key);
         if (field != record.end()) {

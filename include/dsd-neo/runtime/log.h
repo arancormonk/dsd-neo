@@ -70,6 +70,10 @@ void dsd_neo_log_capture_error(char* buf, size_t size);
 /** @brief Empty the calling thread's capture, if it has one: what it holds was got over, and the next error counts. */
 void dsd_neo_log_capture_forget(void);
 
+/** @brief Whether this thread's log says nothing from here on: for a second look at what was told already. @return What it
+ * was before, for the call that ends it. */
+int dsd_neo_log_hush(int on);
+
 /**
  * @brief Write a formatted log message to the active log sink.
  *

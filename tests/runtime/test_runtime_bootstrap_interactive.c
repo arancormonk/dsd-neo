@@ -660,6 +660,78 @@ test_am_entry_needs_an_iq_source(void) {
     return rc;
 }
 
+/* TETRA decodes at a DSP bandwidth of 72 kHz alone, which the setup asks for before the mode, proposing 48: chosen on a
+ * radio at another one, it gets 72 in the spec and in the options, and that is said. A spec that was typed as a file stays,
+ * whatever its third field from the end is, and what TETRA needs is said. Any other source and any other mode keep what
+ * was answered. */
+typedef struct {
+    const char* tag;
+    const char* script;
+    const char* want_spec;
+    int found_bw_khz; /* in the options, which an rtl_tcp source without a frequency keeps */
+    int want_bw_khz;
+    int want_source;
+    const char* want_said; /* after the sentence's beginning; NULL for no sentence */
+} tetra_bandwidth_case;
+
+static int
+test_tetra_entry_sets_its_dsp_bandwidth(void) {
+    static const char k_need[] = "TETRA needs a DSP bandwidth of 72 kHz";
+    static const char k_is_set[] = ": it is set to that.\n";
+    static const char k_is_not_there[] = ", which this input does not have.\n";
+    static const tetra_bandwidth_case cases[] = {
+        {"rtl-proposed-48k", "2\n420.1M\n0\n22\n-3\n\n-40\n2\n16\nn\nn\nn\nn\n", "rtl:0:420.1M:22:-3:72:-40:2", 48, 72,
+         DSD_RTL_DSP_BW_SOURCE_EXPLICIT, k_is_set},
+        {"rtl-serial-24k", "2\n420.1M\nserial=1090\n22\n0\n24\n0\n1\n16\nn\nn\nn\nn\n",
+         "rtl:serial=1090:420.1M:22:0:72:0:1", 48, 72, DSD_RTL_DSP_BW_SOURCE_EXPLICIT, k_is_set},
+        {"rtl-72k", "2\n420.1M\n0\n22\n0\n72\n0\n1\n16\nn\nn\nn\nn\n", "rtl:0:420.1M:22:0:72:0:1", 48, 72,
+         DSD_RTL_DSP_BW_SOURCE_EXPLICIT, NULL},
+        {"rtltcp-48k", "3\nhost.example\n2345\n420.1M\n22\n0\n48\n0\n1\n16\nn\nn\nn\nn\n",
+         "rtltcp:host.example:2345:420.1M:22:0:72:0:1", 48, 72, DSD_RTL_DSP_BW_SOURCE_EXPLICIT, k_is_set},
+        {"rtltcp-no-freq", "3\n\n\n\n16\nn\nn\nn\nn\n", "rtltcp:127.0.0.1:1234", 48, 72, DSD_RTL_DSP_BW_SOURCE_PRESET,
+         k_is_set},
+        {"rtltcp-no-freq-72k", "3\n\n\n\n16\nn\nn\nn\nn\n", "rtltcp:127.0.0.1:1234", 72, 72,
+         DSD_RTL_DSP_BW_SOURCE_DEFAULT, NULL},
+        {"typed-without-one", "4\nrtltcp:host.example:1234:450M\n\n16\nn\nn\nn\n", "rtltcp:host.example:1234:450M", 48,
+         48, DSD_RTL_DSP_BW_SOURCE_DEFAULT, NULL},
+        {"typed-48k", "4\nrtltcp:host.example:1234:450M:22:0:48\n\n16\nn\nn\nn\n",
+         "rtltcp:host.example:1234:450M:22:0:48", 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT, k_is_not_there},
+        {"typed-72k", "4\nrtl:0:450M:22:0:72\n\n16\nn\nn\nn\n", "rtl:0:450M:22:0:72", 48, 48,
+         DSD_RTL_DSP_BW_SOURCE_DEFAULT, NULL},
+        {"no-radio", "4\ntetra.bin\n\n16\nn\nn\nn\n", "tetra.bin", 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT, NULL},
+        {"another-mode", "2\n420.1M\n0\n22\n0\n\n0\n1\n4\nn\nn\nn\nn\n", "rtl:0:420.1M:22:0:48:0:1", 48, 48,
+         DSD_RTL_DSP_BW_SOURCE_EXPLICIT, NULL},
+    };
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    static char said[16384];
+    char tag[96];
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        reset_harness();
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        DSD_MEMSET(&state, 0, sizeof state);
+        opts.rtl_dsp_bw_khz = cases[i].found_bw_khz;
+        rc |= with_stdin_text_capturing_stderr(cases[i].script, dsd_bootstrap_interactive, &opts, &state, said,
+                                               sizeof said);
+        DSD_SNPRINTF(tag, sizeof tag, "tetra-%s-audio-in", cases[i].tag);
+        rc |= expect_str(tag, opts.audio_in_dev, cases[i].want_spec);
+        DSD_SNPRINTF(tag, sizeof tag, "tetra-%s-dsp-bw", cases[i].tag);
+        rc |= expect_int(tag, opts.rtl_dsp_bw_khz, cases[i].want_bw_khz);
+        DSD_SNPRINTF(tag, sizeof tag, "tetra-%s-dsp-bw-source", cases[i].tag);
+        rc |= expect_int(tag, opts.rtl_dsp_bw_source, cases[i].want_source);
+        DSD_SNPRINTF(tag, sizeof tag, "tetra-%s-said", cases[i].tag);
+        const char* need = strstr(said, k_need);
+        const char* want = cases[i].want_said;
+        rc |= expect_int(tag, need != NULL, want != NULL);
+        if (need != NULL && want != NULL) {
+            rc |= expect_int(tag, strncmp(need + sizeof k_need - 1U, want, strlen(want)), 0);
+        }
+    }
+    return rc;
+}
+
 /* AM's channel has to fit the DSP bandwidth the source runs at (issue #524), which startup holds it to before the device
  * opens. At 4 or 6 kHz no AM width fits, so the pick is refused and asked again, here answered with Analog; at 8 kHz
  * the 6 kHz default fits. A configured AM width is held the same way, and a bandwidth startup does not run (5) runs at
@@ -1436,6 +1508,7 @@ main(void) {
     rc |= test_tetra_entry_selects_tetra();
     rc |= test_rtl_device_takes_an_index_or_a_serial();
     rc |= test_tetra_entry_asks_about_trunking();
+    rc |= test_tetra_entry_sets_its_dsp_bandwidth();
     rc |= test_rtltcp_trunking_imports_group_allow_list_and_null_output();
     rc |= test_rtltcp_trunking_stops_when_the_channel_map_fails();
     rc |= test_tcp_trunking_enables_default_rigctl_and_skips_missing_csv();

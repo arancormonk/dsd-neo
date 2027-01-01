@@ -65,8 +65,10 @@ Generated (do not edit/commit):
     start hook (`dsd_cli_frontend_on_start()`) tells it that the input is open. `storage_limit.*` keeps the limit of the
     recordings on a thread of its own, which never holds the end of the program up for longer than was said. A
     command that leaves another input than the session began with (`dsd_app_command_watch()`) ends the limit for this
-    session: what is played then is not followed. Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the
-    program on a library (`cli_on_a_library.c`).
+    session: what is played then is not followed. What the setup's questions came to is offered for the list
+    (`system_of_setup()`): the name is asked with them, and it is saved once the input is open, before the terminal's
+    front end takes the screen. Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the program on a
+    library (`cli_on_a_library.c`).
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
@@ -11387,6 +11389,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       for. Why is what the start itself would say first: `start_plan.cpp` (`plan_start()`, `plan_arguments()`) is the code
       of both. What a name has in it goes to a terminal through `shown_text()` alone. Tests: `APP_CONTROL_LIBRARY_LISTED`,
       `APP_CONTROL_LIBRARY_LOOKS`, `APP_CONTROL_LIBRARY_OBSTACLES`, `APP_CONTROL_LIBRARY_ASKED_FOR`.
+    - `include/dsd-neo/app_control/setup_system.h` (`setup_system.cpp`): the setup's options as a saved system, when a
+      start of it gives the same ones. A record is made of them, its start's arguments go through the decoder's own
+      parser into options of their own (without a word in the log, `dsd_neo_log_hush()`), and all of `dsd_opts` is
+      compared but for the fields of one table, `kOptions`: **a new option is a difference until it has a line there.**
+      The same table has the user's words for what cannot be kept. That start has the shared settings and the
+      environment as every start has them, so a receiver for all systems counts, and options for all of them are a
+      difference unread; automatic ppm does not count. `save_setup()` saves only while the settings are still those of
+      the comparison. Every file goes in by its canonical path, since `has_system()` compares texts. Two answers count
+      as the setup's own proposal, not as a wish: a monitor gain of 1, where a saved start has 2, and a squelch at or
+      below the level where the decoder begins, which cuts nothing. Nothing is saved into a damaged list. The program
+      offers it for `--interactive-setup`, too. Tests: `APP_CONTROL_LIBRARY_SETUP_*`, `CLI_START_SYSTEMS_SETUP`.
     - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in
       `session_message.cpp`. A new `Status` needs its line there (`APP_CONTROL_LIBRARY_SENTENCES`).
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their

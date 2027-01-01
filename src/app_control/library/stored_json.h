@@ -70,6 +70,15 @@ bool flag_of(const Value& value);
 OptionalInt optional_int(const Value& value);
 
 Json text_json(const Text& text);
+
+/** @brief The same of a literal, with the length that it has. Of a text made of it the compiler knows none, and GCC 15 warns
+ * of an overlong read when it links. */
+template <std::size_t Size>
+Json
+text_json(const char16_t (&text)[Size]) {
+    return text_json(Text(text, Size - 1));
+}
+
 Json whole_json(std::int64_t value);
 Json real_json(double value);
 Json flag_json(bool value);

@@ -13,12 +13,16 @@
 extern "C" {
 #endif
 
-/** Called on the decoder thread once the session's input is open and its frontends run, before the first of it is
- * decoded. With -r, which opens its files one by one, before the first of them: that one may not be there. */
+/** Called on the decoder thread once the session's input is open, before the first of it is decoded. With -r, which
+ * opens its files one by one, before the first of them: that one may not be there. */
 typedef void (*dsd_cli_started_fn)(const dsd_opts* opts, void* user);
 
-/** @brief Has @p started called by the next dsd_cli_frontend_run(); NULL for nobody. */
+/** @brief Has @p started called by the next dsd_cli_frontend_run() once its frontends run too; NULL for nobody. */
 void dsd_cli_frontend_on_start(dsd_cli_started_fn started, void* user);
+
+/** @brief Has @p opened called by the next dsd_cli_frontend_run() before its frontends start, while what it says is still
+ * to be seen. One of them can fail after that, and then the session does not run. NULL for nobody. */
+void dsd_cli_frontend_on_open(dsd_cli_started_fn opened, void* user);
 
 int dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state);
 

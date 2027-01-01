@@ -230,6 +230,114 @@ def by_number(place, program):
     check("not asked: no terminal", "Your systems" not in out and "interactive setup" not in out, out)
 
 
+def answers_to(mode, source, name, has_terminal_ui):
+    """What is typed in the setup for the input source and the mode, and then for the name."""
+    follows = [("Is this a trunked system?", "n")] if source[0][1] == "3" and mode == "16" else []
+    front_end = [("Enable terminal frontend", "n")] if has_terminal_ui else []  # a build without one does not ask for it
+    return (source + [("Selection [1]: ", mode)] + follows
+            + [("Use PulseAudio for output?", "n"), ("Mute audio output", "y")] + front_end + name)
+
+
+def of_the_setup(place, program, has_terminal_ui):
+    def answers_of(mode, source, name):
+        return answers_to(mode, source, name, has_terminal_ui)
+
+    def file(rate=""):
+        return [("Selection [1]: ", "4"), ("Path to WAV", place.audio), ("Sample rate", rate)]
+
+    def name(text):
+        return [("Name for your list [", text)]
+
+    def systems():
+        return {row["name"]: row for row in place.saved("saved_systems")}
+
+    place.run(program, "--list-systems")
+    names = []
+    for mode in range(1, 15):
+        place.save("saved_systems", [])  # without one the setup asks at once
+        _, out, left = place.ask(program, answers_of(str(mode), file(), [] if mode == 7 else name(None)))
+        check("setup: mode {}".format(mode), not left and ("Not in your list: X2-TDMA cannot be kept there." in out) == (mode == 7)
+              and ("Saved in your list as" in out) == (mode != 7), out)
+        names += systems()
+    check("setup: saved with the proposed names", len(names) == 13 and "DMR a.wav" in names, str(names))
+
+    place.save("saved_systems", [])
+    place.ask(program, answers_of("4", file(), name("")))
+    row = systems().get("DMR a.wav", {})
+    check("setup: what was set", row.get("filePath") == place.audio and row.get("decodeFlag") == "-fs", str(row))
+    something_new = [("> ", "n")]
+    code, out, left = place.ask(program, something_new + answers_of("4", file(), []))
+    check("setup: it is there already", code == 0 and not left and "Name for your list" not in out
+          and "aved in your list" not in out and len(systems()) == 1, out)
+
+    def taken_away():
+        place.save("saved_systems", [])
+        return "y"
+
+    typed = answers_of("4", file(), [])
+    _, out, left = place.ask(program, something_new + [(text, taken_away if "Mute" in text else answer) for text, answer in typed])
+    check("setup: it was there before the questions", not left and "Name for your list" not in out
+          and "Saved in your list as" in out and len(systems()) == 1, out)
+    place.save("saved_systems", [])
+    code, out, left = place.ask(program, answers_of("4", file(), name("")), "--interactive-setup")
+    check("setup: asked for by its option", code == 0 and not left and "Your systems" not in out
+          and "Saved in your list as" in out and list(systems()) == ["DMR a.wav"], out)
+    _, out, left = place.ask(program, answers_of("5", file(), name("B")), "--interactive-setup", "--enc-lockout",
+                             extra={"DSD_NEO_NO_BOOTSTRAP": "1"})
+    check("setup: its option beside another one", not left and "B" in systems(), out)
+    code, out, _ = place.ask(program, [], "-i", place.audio, "-fs", "-o", "null", "--wav-journal", "--interactive-setup")
+    check("setup: the option as a value asks nothing", "interactive setup" not in out and "our list" not in out, out)
+    place.save("saved_systems", [place.system(A, "DMR a.wav", decodeFlag="-fy")])
+    _, out, left = place.ask(program, something_new + answers_of("4", file(), name("")), "--systems", "-o", "null")
+    check("setup: a name that is taken", not left and "[DMR a.wav 2]: " in out and "DMR a.wav 2" in systems(), out)
+    _, out, left = place.ask(program, something_new + answers_of("5", file(), name("  My\u00a0own\x01 ")))
+    check("setup: a name of one's own", not left and "My\u00a0own" in systems(), out + str(list(systems())))
+    _, out, left = place.ask(program, something_new + answers_of("6", file("96000"), []))
+    check("setup: another rate", not left and "a sample rate other than 48000 cannot be kept there." in out, out)
+
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    radio = [("Selection [1]: ", "3"), ("rtl_tcp host", ""), ("rtl_tcp port", str(taken.getsockname()[1])),
+             ("Center frequency", "450.5M"), ("RTL gain", ""), ("PPM", ""), ("DSP bandwidth", ""), ("Squelch", ""),
+             ("Monitor gain", "")]
+    before = systems()
+    for mode, proposed in (("15", "AM 450.5 MHz"), ("16", "TETRA 450.5 MHz")):
+        code, out, left = place.ask(program, something_new + answers_of(mode, radio, name("")))
+        check("setup: an input that does not open is not saved", code != 0 and not left and "[" + proposed + "]: " in out
+              and "aved in your list" not in out and systems() == before, out)
+    taken.close()
+
+    damaged = '[{{"uid":"{}","name":"A"}},null]'.format(A)
+    saved = before
+    with open(place.store("saved_systems"), "w", encoding="utf-8") as store:
+        store.write(damaged)
+    code, out, left = place.ask(program, something_new + answers_of("8", file(), []))
+    with open(place.store("saved_systems"), encoding="utf-8") as store:
+        check("setup: a damaged list stays as it is", code == 0 and not left and store.read() == damaged
+              and "Not saved in your list: it cannot be read whole now." in out and "Name for your list" not in out, out)
+    place.save("saved_systems", list(saved.values()))
+
+    def other_library():
+        with open(os.path.join(place.config, "library", "mark"), encoding="utf-8") as mark:
+            text = mark.read()
+        with open(os.path.join(place.config, "library", "mark"), "w", encoding="utf-8") as mark:
+            mark.write(text.translate(str.maketrans("0123456789", "1234567890")))
+        return ""
+
+    def other_receiver():
+        place.save("settings", {"receiver/choice": json.dumps({"kind": "usb", "rtlSerial": "0042"})})
+        return ""
+
+    place.save("settings", {})
+    code, out, left = place.ask(program, something_new + answers_of("9", file(), [("Name for your list [", other_receiver)]))
+    check("setup: compared with other settings", code == 0 and not left and systems() == before
+          and "Not saved in your list. Your lists have changed meanwhile." in out, out)
+    place.save("settings", {})
+    code, out, left = place.ask(program, something_new + answers_of("9", file(), [("Name for your list [", other_library)]))
+    check("setup: one that cannot be saved", code == 0 and not left and "Not saved in your list. " in out
+          and systems() == before, out)
+
+
 def of_a_config(place, program):
     config = os.path.join(place.config, "config.ini")
     text = ("[input]\nsource = \"file\"\nfile_path = \"{0}/a.wav\"\n[mode]\ndecode = \"dmr\"\n"
@@ -411,6 +519,7 @@ def main():
         "listed": lambda place: (without_a_library(place, dsd_neo), an_empty_one(place, on_a_library),
                                  by_option(place, on_a_library)),
         "asked": lambda place: (by_option(place, on_a_library), by_number(place, on_a_library)),
+        "setup": lambda place: of_the_setup(place, on_a_library, sys.argv[4] == "1"),
         "config": lambda place: of_a_config(place, on_a_library),
         "signal": lambda place: ended_by_a_signal(place, on_a_library),
         "refused": lambda place: (refused(place, on_a_library), without_an_engine(place, on_a_library, sys.argv[4] == "1")),

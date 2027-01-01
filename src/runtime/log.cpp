@@ -42,6 +42,8 @@ thread_local bool g_in_tap = false;
 /* dsd_neo_log_capture_error()'s buffer for this thread, or none. */
 thread_local char* g_error_capture = nullptr;
 thread_local size_t g_error_capture_size = 0;
+/* dsd_neo_log_hush() */
+thread_local int g_hushed = 0;
 
 std::atomic<int> g_log_sink{kLogSinkUnresolved};
 
@@ -132,6 +134,13 @@ dsd_neo_log_capture_forget(void) {
     }
 }
 
+extern "C" int
+dsd_neo_log_hush(int on) {
+    const int before = g_hushed;
+    g_hushed = on;
+    return before;
+}
+
 extern "C" void
 dsd_neo_log_set_sink(dsd_neo_log_sink_t sink) {
     g_log_sink.store((int)sink, std::memory_order_relaxed);
@@ -157,6 +166,9 @@ void log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* 
 
 void
 log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, va_list args) {
+    if (g_hushed != 0) {
+        return;
+    }
     /* Format into a temporary buffer first so we can apply ASCII fallback if needed. */
     char buf[4096];
     DSD_VSNPRINTF(buf, sizeof(buf), format, args);

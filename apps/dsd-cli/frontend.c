@@ -37,6 +37,8 @@ static int g_api_enabled = 0;
 static int g_own_runtime = 0;
 #endif
 
+static dsd_cli_started_fn g_opened;
+static void* g_opened_user;
 static dsd_cli_started_fn g_started;
 static void* g_started_user;
 
@@ -78,6 +80,9 @@ api_take_config(dsd_opts* opts, dsd_api_config* cfg) {
 static int
 dsd_cli_run_start(dsd_opts* opts, dsd_state* state, void* context) {
     (void)context;
+    if (g_opened != NULL) {
+        g_opened(opts, g_opened_user);
+    }
 #if DSD_CLI_HAS_TERMINAL_UI
     if (dsd_opts_frontend_is_terminal(opts) && dsd_cli_terminal_start(opts, state, NULL) != 0) {
         return -1;
@@ -146,6 +151,12 @@ static const dsd_engine_lifecycle_hooks g_run_hooks = {
 };
 
 void
+dsd_cli_frontend_on_open(dsd_cli_started_fn opened, void* user) {
+    g_opened = opened;
+    g_opened_user = user;
+}
+
+void
 dsd_cli_frontend_on_start(dsd_cli_started_fn started, void* user) {
     g_started = started;
     g_started_user = user;
@@ -157,7 +168,7 @@ dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
 
-    const dsd_engine_lifecycle_hooks* run_hooks = g_started != NULL ? &g_run_hooks : NULL;
+    const dsd_engine_lifecycle_hooks* run_hooks = g_started != NULL || g_opened != NULL ? &g_run_hooks : NULL;
 
     if (dsd_opts_frontend_active(opts)) {
         if (!dsd_opts_frontend_is_terminal(opts)) {
