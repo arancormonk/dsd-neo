@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "library_commit.h"
+#include "library_made.h"
 #include "library_merge.h"
 #include "library_whole.h"
 #include "terminal_systems.h"
@@ -129,6 +131,10 @@ make_of_terminal(const std::string& config_dir, const std::string& window_dir, T
     }
     TerminalBrought out;
     out.systems = all.systems.size();
+    Made made;
+    made.of_terminal = static_cast<std::int64_t>(all.systems.size());
+    made.left.imports = std::move(all.left);
+    note_made(made, &all.settings);
     out.staying = all.staying;
     Obstacle failed =
         make_whole(config_dir, stores_of(std::move(all)), {}, [&]() { return terminal_may_make(window_dir); });

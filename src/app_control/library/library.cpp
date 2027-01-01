@@ -28,6 +28,7 @@
 #include "../session/text_rules.h"
 #include "library_change.h"
 #include "library_commit.h"
+#include "library_made.h"
 #include "library_merge.h"
 #include "library_references.h"
 #include "stored_json.h"
@@ -225,7 +226,8 @@ start_fields(const UsedRecord& used) {
     Fields out = used.row.fields;
     out.erase(u"lastHeard");
     for (auto field = out.begin(); used.store == Store::Settings && field != out.end();) {
-        const bool is_other = field->first.compare(0, 7, u"listen/") == 0 || field->first.compare(0, 3, u"rr/") == 0;
+        const bool is_other = field->first.compare(0, 7, u"listen/") == 0 || field->first.compare(0, 3, u"rr/") == 0
+                              || is_of_making(field->first);
         field = is_other ? out.erase(field) : std::next(field);
     }
     return out;

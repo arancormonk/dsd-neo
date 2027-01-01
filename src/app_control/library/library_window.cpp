@@ -10,6 +10,7 @@
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -32,6 +33,7 @@
 #include "library_arrivals.h"
 #include "library_commit.h"
 #include "library_files.h"
+#include "library_made.h"
 #include "library_whole.h"
 #include "terminal_systems.h"
 #include "window_lists.h"
@@ -152,7 +154,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
         return failed;
     }
     std::vector<Damage::One> lost = window.lost;
-    const std::vector<Change::Write> stores = first_stores(
+    std::vector<Change::Write> stores = first_stores(
         window, terminal, &lost, [&](const ImportPlace& place) { return path_here(sources, here, arrivals, place); });
     WindowBrought out;
     out.systems = window.holding.of(Store::Systems).size();
@@ -163,6 +165,12 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     out.staying = std::move(window.staying);
     out.terminal_systems = stores.front().rows.size() - out.systems;
     out.terminal_staying = terminal.staying;
+    Made made;
+    made.by = Program::Window;
+    made.of_terminal = static_cast<std::int64_t>(out.terminal_systems);
+    made.of_window = static_cast<std::int64_t>(out.systems + out.scan_lists + out.profiles);
+    made.left = {terminal.left, out.staying};
+    note_made(made, &stores.back().rows.front().fields);
     ManagedLock lock(nullptr, dsd_file_lock_release); /* from before the files go in until the library is in place */
     failed = make_whole(config_dir, stores, lost, [&]() {
         dsd_file_lock* taken = nullptr;

@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <string>
@@ -27,6 +28,8 @@ struct TerminalSystems {
     std::vector<Row> systems;
     /** How many imports stay files, a pair counting once, by StaysFile. */
     std::array<std::size_t, kStaysFileReasons> staying{};
+    /** The same by their names, but for those of StaysFile::OtherKind: a list is no system that is missing. */
+    std::vector<LeftOut::Import> left;
     /** Fields of the settings that config.ini states: automatic ppm, and the RadioReference name and key. None when it
         could not be read whole. */
     Fields settings;

@@ -1175,7 +1175,8 @@ namespace {
 
 constexpr const char* kOldSystem = "0a0b0c0d-0000-4000-8000-00000000000a";
 constexpr const char* kOldSystems = R"([{"name":"old","uid":"0a0b0c0d-0000-4000-8000-00000000000a"}])";
-constexpr const char* kOldSettings = R"({"decode/skipEncrypted":false,"newer/thing":7,"tuner/ppm":3})";
+constexpr const char* kOldSettings =
+    R"({"decode/skipEncrypted":false,"made/by":"window","newer/thing":7,"tuner/ppm":3})";
 
 /* The folder @p name of those that are on their way in or out. */
 std::string

@@ -16,6 +16,7 @@
 #ifndef DSD_NEO_APP_CONTROL_LIBRARY_NOTICES_H
 #define DSD_NEO_APP_CONTROL_LIBRARY_NOTICES_H
 
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <string>
@@ -23,9 +24,7 @@
 
 namespace dsd_library {
 
-/* <dsd-neo/app_control/library_owners.h> */
-enum class Owners;
-struct Pairing;
+class Library;
 
 enum class Program { Terminal, Window };
 
@@ -37,6 +36,8 @@ enum class Notice {
     SharedNow,
     /** Imports that could not become saved systems (LeftOut). */
     LeftOut,
+    /** Files of the window that no library can have (LeftOut). */
+    FilesLeft,
     /** In the window: a session of a saved system does not take the settings of DSD_NEO_CONFIG any more. */
     ConfigVariable,
     /** There are lists in another folder too, or old ones that were left as they are. */
@@ -48,13 +49,17 @@ enum class Notice {
 /** One that was not said yet, with its sentence. */
 struct Owed {
     Notice what = Notice::Brought;
-    /** Which incident it is about: what was lost after one was told of is told again. Empty for what can be only once. */
-    std::string incident;
+    /** What it is about: each loss that was not told yet, or the data folder. One that is empty for what can be only
+     * once. */
+    std::vector<std::string> incidents;
+    /** The library of which it is said. */
+    std::string mark;
     dsd_session::Message said;
 };
 
 /** What did not become a part of the library when it was made, and stays where it is. */
 struct LeftOut {
+    /** One import, or the two files of a pair. None that is no more than a list, which nobody takes for a system. */
     struct Import {
         /** As the list of imports calls it. */
         std::string name;
@@ -68,6 +73,33 @@ struct LeftOut {
 
 /** @brief Why nothing is removed now that has no owner; none for Certain. */
 dsd_session::Message owners_said(Owners owners, const Pairing& data);
+
+/** @brief What the user agrees to by going on with what is here (go_on()), a sentence each. Every other folder that
+ * @p data is used with is named, however long that is: nobody is put out whom the user was not shown. */
+std::vector<dsd_session::Message> accept_said(const Damage& damage, const Pairing& data);
+
+/** What came of going on with what is here. */
+struct WentOn {
+    /** Nothing is lost any more, and the data folder is this library's alone. */
+    bool done = false;
+    Pairing data;
+    /** Why it is not done; none when it is. */
+    dsd_session::Message said;
+};
+
+/**
+ * @brief Goes on with what is here, as the user agreed to when @p shown and @p data were shown: reads the library and
+ * asks for the data folder anew, accepts the losses, and then takes the folder (take_folder()). What is another one by
+ * now is not agreed to. What was accepted stays so when the folder could not be taken.
+ */
+WentOn go_on(Library* library, const Damage& shown, const Pairing& data);
+
+/** @brief What @p one was lost of, in a sentence: "scan lists". */
+const char* lost_name(const Damage::One& one);
+
+/** @brief Why @p why kept an import from being a saved system, for one import: "config.ini names the receiver by its
+ * number". */
+const char* left_out_reason(StaysFile why);
 
 } // namespace dsd_library
 

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "library_files.h"
+#include "library_made.h"
 #include "second_process.h"
 #include "stored_record_checks.h"
 
@@ -79,6 +80,8 @@ constexpr const char* kOwnRecord = "kind = group\nsid = 0\n";
 std::string profile(const std::string& uid, const std::string& protocol, const std::string& mode = "automatic");
 /** @brief The system kSystem with the members @p more. */
 std::string system_with(const std::string& more);
+/** @brief The fields of settings without what the maker of a library noted in them, which is in @p made then. */
+std::string settings_of_user(const Fields& settings, dsd_library::Made* made);
 /** @brief The path of the note of what was lost. */
 std::string loss_note_file();
 /** @brief Writes three stores, each with the records that are in it, of which nothing was lost. */
@@ -252,6 +255,13 @@ int folder_held();
 int folder_names();
 int folder_once_a_run();
 int folder_shared_with();
+int notices_of_making();
+int notices_told();
+int notices_of_losses();
+int notices_fit();
+int notices_go_on();
+int notices_of_owners();
+int notices_in_c();
 int sentences();
 int session_started();
 int session_settings();
