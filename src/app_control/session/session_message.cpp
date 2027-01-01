@@ -224,18 +224,23 @@ constexpr MessageRow kMessages[] = {
     {MessageId::ScanListSource, "Choose RTL USB, Airspy or RTL-TCP for the scan list."},
     {MessageId::ScanListEmpty, "Enable at least one scan-list entry."},
     /* Why a list cannot start, whatever its targets are (<dsd-neo/app_control/scan_start.h>). */
+    {MessageId::ScanTargetSource, "Choose either manual entries or an imported target CSV."},
     {MessageId::ScanDraft, "This scan list is a draft. Edit and save it before listening."},
     {MessageId::ScanListId, "Invalid scan-list ID."},
     {MessageId::ScanSideFile, "A CSV file is missing or unreadable. Select an existing imported CSV."},
     {MessageId::ScanFileNone, "Choose a target CSV for this list: import one, or select one you imported before."},
     {MessageId::ScanFileGone,
      "The selected target CSV is unavailable. Import it again or select another imported target CSV."},
+    /* %1: the name of the import. */
+    {MessageId::ScanFileUnreadable, "%1 cannot be read."},
     {MessageId::ScanFallbackFiles, "The list's fallback talkgroup or source-alias CSV is missing or invalid."},
     {MessageId::ScanEntryDecryption, "Choose an inherited profile, a selected profile, or no keys for this entry."},
     /* %1: what the decoder's reader says of the targets. */
     {MessageId::ScanRejected, "Scan list rejected: %1"},
     /* What the decoder's reader says of a file that was imported, alone. */
     {MessageId::ReaderSaid, "%1"},
+    /* Who an entry is that has no name and no frequency. %1: its place in the list, from 1 on. */
+    {MessageId::ScanEntryPlace, "Entry number %1"},
     {MessageId::ScanNotSaved, "Cannot save the scan-list CSV."},
     /* %1: the first target and why. %2: how many more. */
     {MessageId::ScanRateSkip, "Skipped at every visit at this bandwidth: %1."},

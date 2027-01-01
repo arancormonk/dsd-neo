@@ -252,7 +252,8 @@ absolutePaths(QVariantMap map) {
         const QString path = map.value(field).toString();
         // Leave invalid text intact for the pure generator's rejection. Resolve
         // legitimate relative saved paths before changing the CSV's directory.
-        if (!path.isEmpty() && dsd_session::scan_path_fits(to_text(path))) {
+        // On macOS that loses half of a surrogate pair, and names another file.
+        if (!path.isEmpty() && path.isValidUtf16() && dsd_session::scan_path_fits(to_text(path))) {
             map[field] = QFileInfo(path).absoluteFilePath();
         }
     }
@@ -1086,7 +1087,7 @@ ScanListStarter::prepare(const QVariantMap& list, const SessionArgPrefs& prefs, 
         return prepareCsv(list, prefs, materialize, tetraTargets, companionPaths, listNumber);
     }
     if (source != "entries" || !list.value("targetsCsvPath").toString().isEmpty()) {
-        return fail(QStringLiteral("Choose either manual entries or an imported target CSV."));
+        return fail(session_sentence({dsd_session::MessageId::ScanTargetSource, {}}));
     }
     QString preparationError;
     const auto systems = resolveSystems(list, &preparationError);

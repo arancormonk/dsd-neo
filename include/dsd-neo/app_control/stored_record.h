@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_plan.h>
 #include <functional>
 #include <map>
@@ -268,6 +269,9 @@ enum class ProfileRefusal {
     /** A key file of it, or its talkgroup key map, is no file that can be read. */
     KeyFile
 };
+
+/** @brief The sentence for @p refusal; None for none. */
+dsd_session::Message profile_refused(ProfileRefusal refusal);
 
 /** What a running session is asked for a profile, beyond the key fields and the profile of a SystemInput. */
 struct LiveProfile {

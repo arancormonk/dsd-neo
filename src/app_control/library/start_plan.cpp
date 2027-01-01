@@ -49,17 +49,6 @@ start_prefs(const StoredSettings& settings) {
     return prefs;
 }
 
-Message
-profile_message(ProfileRefusal refusal) {
-    switch (refusal) {
-        case ProfileRefusal::None: break;
-        case ProfileRefusal::Missing: return {MessageId::ProfileMissing, {}};
-        case ProfileRefusal::SaveAgain: return {MessageId::ProfileSaveAgain, {}};
-        case ProfileRefusal::KeyFile: return {MessageId::ProfileKeyFile, {}};
-    }
-    return {};
-}
-
 bool
 is_whole(const Library& library, Store store) {
     return library.state(store) == StoredRows::State::Whole;
@@ -90,7 +79,7 @@ plan_start(const Library& library, const Row& row, StartPlan* plan) {
     if (refused == ProfileRefusal::None) {
         plan->profile = library.find(Store::Profiles, stored.profile_uid);
     }
-    return profile_message(refused);
+    return profile_refused(refused);
 }
 
 Message

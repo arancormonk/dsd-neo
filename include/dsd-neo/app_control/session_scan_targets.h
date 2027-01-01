@@ -56,11 +56,16 @@ struct BuiltScanTargets {
 
     /** The file, in UTF-8. It can hold keys: never show it. */
     std::string csv;
-    /** Why there is no file; its message is None when there is one. Only the warnings are given with it. */
+    /** Why there is no file; its message is None when there is one. Only the warnings are given with it, and whose it
+     * is. */
     ScanNote refusal;
+    /** The entry that is refused, by its place in the list; -1 when it is none of them. Given with a refusal too. */
+    int refused_entry = -1;
     std::vector<ScanNote> warnings;
     /** The files the list and its targets name, each once, as they are written. Nobody has looked for them. */
     std::vector<Text> paths;
+    /** The entry that names each of @c paths first, by its place in the list; -1 for the list itself. */
+    std::vector<int> path_entries;
     /** The frequency field of the first target, for ScanTargets::first_freq_mhz. */
     Text first_freq_mhz;
     /** The frequency of each target, in the order of the rows. */

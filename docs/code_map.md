@@ -11356,8 +11356,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `include/dsd-neo/app_control/scan_start.h` (`scan_start.cpp`): what a start of a scan list does with files, for
       the window (`ScanListStarter`) and without Qt: `read_scan_file()` reads an imported target file once for its
       frequencies, analog targets and TETRA, `copy_scan_file()` copies one under the list's name with each file that it
-      names seen from there, and two checks ask whether the files of a list are there. Tests:
-      `APP_CONTROL_SCAN_START`; the window's own tests hold the same functions to what its starts have always made.
+      names seen from there, and two checks ask whether the files of a list are there. `plan_scan()` (`scan_plan.cpp`)
+      works a whole start out of the library's records, writing nothing: the list, the saved systems and profiles that
+      its entries name, and the text of its target file, or the refusal that the window gives, in the window's order
+      and with the name of the entry. An imported file counts only with a record of the kind `targets`.
+      Tests: `APP_CONTROL_SCAN_START`; the window's own tests hold the same functions to what its starts have always
+      made, and `UI_QT_SCAN_START_KNOWN` runs each of its lists through `plan_scan()` too.
     - `recording_protection()` has what the storage limit needs: the limit, what saved systems play, and each file that
       a typed `-i` opens, read from a system's options and those for all as a start reads them (`typed_input_files()`).
       One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
