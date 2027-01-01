@@ -10,7 +10,7 @@
  * leaves alone, and the three answers about encrypted talkgroups, while another real program changes or uses the files.
  * One case per run, named by the first argument.
  *
- * Two of its parts are the terminal beside the real window (UI_SHARED_TOGETHER, both_programs_check.py).
+ * Two of its parts are the terminal beside the real window (UI_QT_SHARED_TOGETHER, both_programs_check.py).
  */
 
 #include <assert.h>

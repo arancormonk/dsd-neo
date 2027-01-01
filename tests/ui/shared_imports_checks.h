@@ -147,7 +147,7 @@ void check_changes();
 void check_actions();
 void check_bundles();
 void check_radioreference();
-/** @brief The window beside the terminal's real wizard (UI_SHARED_TOGETHER), in a run of its own. */
+/** @brief The window beside the terminal's real wizard (UI_QT_SHARED_TOGETHER), in a run of its own. */
 void check_together();
 
 } // namespace shared_imports_checks

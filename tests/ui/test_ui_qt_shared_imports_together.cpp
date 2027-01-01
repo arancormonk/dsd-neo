@@ -3,7 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* UI_SHARED_TOGETHER: the window's part. The terminal's real wizard and browser (test_ui_shared_wizard.c) are another
+/* UI_QT_SHARED_TOGETHER: the window's part. The terminal's real wizard and browser (test_ui_shared_wizard.c) are another
  * program on the same folder, both at once, and each does its next part when the other one is through with its own
  * (both_programs_check.py): what one imports the other one lists, takes for its session,
  * refreshes and removes. */

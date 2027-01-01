@@ -28567,7 +28567,7 @@ Qt Quick frontend (`src/ui/qt`):
     need a file in there. `reclaimRevisions()` cleans up the window's own folder only: it is reached from the index
     alone, which is not used while sharing.
   - Tests: `UI_QT_SHARED_IMPORTS` (a second real process is the terminal program: `shared_imports_checks.h`),
-    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_SHARED_TOGETHER` (the
+    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_QT_SHARED_TOGETHER` (the
     terminal's
     real wizard and browser beside the window's models, two programs at once that take turns: `both_programs_check.py`),
     `tst_talkgroup_save_flow.qml`.

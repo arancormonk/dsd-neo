@@ -37132,7 +37132,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         AND Python3_Interpreter_FOUND
     )
         add_test(
-            NAME UI_SHARED_TOGETHER
+            NAME UI_QT_SHARED_TOGETHER
             COMMAND
                 ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/ui/both_programs_check.py
@@ -37140,7 +37140,7 @@ if(DSD_ENABLE_TERMINAL_UI)
                 $<TARGET_FILE:dsd-neo_test_ui_shared_wizard>
         )
         set_tests_properties(
-            UI_SHARED_TOGETHER
+            UI_QT_SHARED_TOGETHER
             PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
         )
     endif()
@@ -37920,6 +37920,9 @@ if(DSD_ENABLE_QT_UI)
             add_dependencies(dsd-neo_qt_ui_tests ${_dsd_test_target})
         endif()
     endforeach()
+    if(TEST UI_QT_SHARED_TOGETHER) # the terminal's half of it
+        add_dependencies(dsd-neo_qt_ui_tests dsd-neo_test_ui_shared_wizard)
+    endif()
 endif()
 
 # Every test here gets a temp folder of its own in the build tree, emptied
