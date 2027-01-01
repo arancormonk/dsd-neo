@@ -46,8 +46,8 @@ Verdict judge(const Loaded& now, Store store, const Text& uid, const Fields& bef
 /** @brief Whether the profile @p uid may go: InUse while a system names it, or a scan entry that takes keys. */
 Status judge_removal(const Loaded& now, const Text& uid);
 
-/** @brief The scan lists that need the saved system @p uid (ListUser), as far as they could be read. */
-std::vector<ListUser> lists_with(const Loaded& now, const Text& uid);
+/** @brief Those of @p lists, rows of Store::ScanLists, that need the saved system @p uid (ListUser). */
+std::vector<ListUser> lists_with(const std::vector<Row>& lists, const Text& uid);
 
 /** A field that names a file. */
 struct NamedFile {

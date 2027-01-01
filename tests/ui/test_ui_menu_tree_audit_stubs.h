@@ -18,6 +18,7 @@
    declares. */
 
 #define AUDIT_ACTIONS(X)                                                                                               \
+    X(act_systems)                                                                                                     \
     X(act_allow_toggle)                                                                                                \
     X(act_analog_record_max_gap)                                                                                       \
     X(act_analog_record_preroll)                                                                                       \
@@ -354,6 +355,7 @@
 #define AUDIT_PREDICATES(X)                                                                                            \
     X(is_nfm_width_editable)                                                                                           \
     X(is_am_width_editable)                                                                                            \
+    X(systems_offered)                                                                                                 \
     X(const_view_active)                                                                                               \
     X(eye_view_active)                                                                                                 \
     X(io_rtl_active)                                                                                                   \

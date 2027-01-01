@@ -31,8 +31,12 @@ extern "C" {
  */
 int ui_start(const dsd_opts* opts, const dsd_state* state);
 
-/** @brief Stop the async UI subsystem and join the UI thread. */
+/** @brief Stop the async UI subsystem and join the UI thread. Then ui_say_at_end()'s line is printed. */
 void ui_stop(void);
+
+/** @brief Print the command line @p line once the screen is gone, for the user to copy; only the last one that was given.
+ * UI thread. */
+void ui_say_at_end(const char* line);
 
 /**
  * @brief Returns non-zero when executing in the UI thread context.

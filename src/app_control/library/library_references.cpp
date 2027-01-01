@@ -419,9 +419,9 @@ judge_removal(const Loaded& now, const Text& uid) {
 }
 
 std::vector<ListUser>
-lists_with(const Loaded& now, const Text& uid) {
+lists_with(const std::vector<Row>& lists, const Text& uid) {
     std::vector<ListUser> out;
-    for (const Row& row : rows_of(now, Store::ScanLists)) {
+    for (const Row& row : lists) {
         const StoredScanList list = read_scan_list(row.fields);
         if (std::any_of(list.entries.begin(), list.entries.end(), [&uid](const StoredScanEntry& entry) {
                 return entry.enabled && entry.kind == u"system" && entry.system_uid == uid;

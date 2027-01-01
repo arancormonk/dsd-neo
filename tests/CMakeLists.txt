@@ -2020,6 +2020,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_systems
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SYSTEMS
+  dsd-neo/app_control/library_systems.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_systems_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SYSTEMS_CXX
+  dsd-neo/app_control/library_systems.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_pairs
   HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS
   dsd-neo/app_control/library_pairs.h
@@ -4266,6 +4278,15 @@ if(DSD_ENABLE_TERMINAL_UI)
             PRIVATE CURSES_LIBRARY
         )
     endif()
+    # To read what it prints. The library has the real sleep.
+    target_compile_definitions(
+        dsd-neo_test_ui_async_lifecycle
+        PRIVATE dsd_sleep_ms=test_sleep_ms
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_async_lifecycle
+        PRIVATE dsd-neo_platform
+    )
     add_test(NAME UI_ASYNC_LIFECYCLE COMMAND dsd-neo_test_ui_async_lifecycle)
 endif()
 
@@ -37104,7 +37125,19 @@ if(DSD_ENABLE_TERMINAL_UI)
                 "dsd_app_import_installed=test_import_installed;dsd_fopen_existing_regular_file=test_open_for_copy"
     )
     # The wizard reads the recorded answers of RadioReference, which takes expat.
-    set(_shared_tests imports)
+    set(_shared_systems_cases
+        list
+        modes
+        receivers
+        names_alike
+        narrow
+        start
+        remove
+        remove_needed
+        remove_beside
+        end
+    )
+    set(_shared_tests imports systems)
     if(DSD_HAS_EXPAT)
         list(APPEND _shared_tests wizard)
     endif()
@@ -37113,6 +37146,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         add_executable(
             ${_shared_target}
             ui/test_ui_shared_${_shared}.c
+            $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_menu.c>
             test_support/second_process.c
             ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
             ${PROJECT_SOURCE_DIR}/src/app_control/import_change.c

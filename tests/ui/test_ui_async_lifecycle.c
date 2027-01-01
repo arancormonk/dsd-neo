@@ -37,6 +37,7 @@
 #include "dsd-neo/core/state.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "rr_panel.h"
+#include "test_support.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
 #include "ui_shown.h"
@@ -189,10 +190,15 @@ dsd_thread_create_impl(dsd_thread_t* thread, void* arg, dsd_thread_fn func) {
     return 0;
 }
 
+static int g_join_says;
+
 int
 dsd_thread_join(dsd_thread_t thread) {
     (void)thread;
     g_join_calls++;
+    if (g_join_says) {
+        DSD_FPRINTF(stderr, "(the thread is joined)\n");
+    }
     return 0;
 }
 
@@ -788,13 +794,35 @@ test_ui_start_stop_idempotency_and_control_pump(void) {
     g_control_pump(&opts, &state);
 
     dsd_app_request_redraw();
+    /* The line for the user to copy comes after the thread was joined, which closes its screen before it ends. Only the
+       last one comes, and once. */
+    ui_say_at_end("dsd-neo --system first");
+    ui_say_at_end("dsd-neo --system \"County - Site A\"");
+    char said[512] = "";
+    dsd_test_capture_stderr cap;
+    rc |= expect_int("stop-capture", dsd_test_capture_stderr_begin(&cap, "ui_stop"), 0);
+    g_join_says = 1;
     ui_stop();
-    rc |= expect_int("stop-join-count", g_join_calls, 1);
+    ui_stop();
+    /* Nor has another session anything to say. */
+    rc |= expect_int("start-again", ui_start(&opts, &state), 0);
+    ui_stop();
+    g_join_says = 0;
+    rc |= expect_int("stop-capture-end", dsd_test_capture_stderr_end(&cap), 0);
+    rc |= expect_int("stop-capture-read", dsd_test_capture_stderr_read(&cap, said, sizeof said), 0);
+    if (strcmp(said, "(the thread is joined)\n"
+                     "\nTo start the system you chose:\n  dsd-neo --system \"County - Site A\"\n\n"
+                     "(the thread is joined)\n")
+        != 0) {
+        DSD_FPRINTF(stderr, "stop said '%s'\n", said);
+        rc |= 1;
+    }
+    rc |= expect_int("stop-join-count", g_join_calls, 2);
     rc |= expect_pump_null("stop-control-pump", g_control_pump);
     rc |= expect_start_sync_released("stop-sync");
 
     ui_stop();
-    rc |= expect_int("second-stop-no-join", g_join_calls, 1);
+    rc |= expect_int("second-stop-no-join", g_join_calls, 2);
     return rc;
 }
 

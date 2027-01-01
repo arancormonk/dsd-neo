@@ -200,7 +200,7 @@ needed(const Loaded& now, const Text& uid, const std::vector<Text>& agreed) {
     Saved out;
     out.status = unreadable(now, Store::ScanLists) ? Status::CannotRead : Status::Ok;
     out.uid = uid;
-    std::vector<ListUser> users = lists_with(now, uid);
+    std::vector<ListUser> users = lists_with(now.at(Store::ScanLists).stored.rows, uid);
     if (std::any_of(users.begin(), users.end(), [&agreed](const ListUser& user) {
             return std::find(agreed.begin(), agreed.end(), user.uid) == agreed.end();
         })) {

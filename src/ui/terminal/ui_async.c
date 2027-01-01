@@ -22,6 +22,7 @@
 #include <dsd-neo/ui/ui_prims.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -52,6 +53,8 @@ static atomic_int g_ui_in_context = 0;
 // UI thread only: when the last wheel notch stepped the channel.
 static uint64_t g_ui_wheel_step_ns = 0;
 static int g_ui_wheel_stepped = 0;
+/* UI thread, and ui_stop() once that has ended. */
+static char g_ui_last_line[512];
 
 /* The UI thread's start report: whether its terminal opened, failed, or was not needed. ui_start() waits for it, so its
    success means the terminal is open, and a terminal that cannot open fails the start before the run goes on. The lock
@@ -556,4 +559,13 @@ ui_stop(void) {
     ui_start_sync_destroy();
     atomic_store(&g_ui_running, 0);
     g_ui_opts = NULL;
+    if (g_ui_last_line[0] != '\0') {
+        DSD_FPRINTF(stderr, "\nTo start the system you chose:\n  %s\n\n", g_ui_last_line);
+        g_ui_last_line[0] = '\0';
+    }
+}
+
+void
+ui_say_at_end(const char* line) {
+    (void)DSD_SNPRINTF(g_ui_last_line, sizeof g_ui_last_line, "%s", line);
 }
