@@ -11420,14 +11420,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       Tests: `UI_SHARED_WIZARD_*`, `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS[_CXX]`.
     - `terminal_systems.cpp` (`terminal_systems.h`) makes a saved system of each RadioReference import of the terminal
       that says how to receive its system: of a pair (`dsd_app_import_pairs()`) one, with the recipe's frequency, decode
-      flag and trunking (`dsd_rr_recipe_to_plan()`) and, for exactly one site id, the site. The receiver is that of
-      the config.ini at the default path. What stays a file is counted by why (`StaysFile`): an RTL-SDR named by its
-      number, a refused serial, a SoapySDR device, a config with an include that was left out, or a finished record
-      that `saved_row_error()` refuses. Automatic ppm and the RadioReference account come apart, as fields of the
-      settings, and are never logged. It takes the list it is given, writes nothing and takes no lock;
-      `make_of_terminal()` calls it. The test runs each system's start and the terminal's "Use this system" on real
-      options and compares every byte of `dsd_opts`: what may differ is named there
-      (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
+      flag and trunking (`dsd_rr_recipe_to_plan()`) and, for exactly one site id, the site. The receiver is that of the
+      config.ini at the default path. What stays a file is counted by why (`StaysFile`): an RTL-SDR named by its number,
+      a refused serial, a SoapySDR device, a config with an include that was left out, or a finished record that
+      `saved_row_error()` refuses. Automatic ppm and the RadioReference account come apart, as fields of the settings,
+      and are never logged. A path has `/` on every system, as the window writes and compares it. It takes the list it
+      is given, writes nothing and takes no lock; `make_of_terminal()` calls it. The test runs each system's start and
+      the terminal's "Use this system" on real options and compares every byte of `dsd_opts`: what may differ is named
+      there (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
     - A backup (`include/dsd-neo/app_control/library_backup.h`, C++ only): `read_backup()` reads what a restore has
       staged, `Library::plan_add()` says what adding it comes to and `Library::add_all()` does it. **No program calls

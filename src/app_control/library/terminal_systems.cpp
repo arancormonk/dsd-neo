@@ -266,10 +266,14 @@ site_of(const dsd_app_import_entry& entry) {
     return one ? site : 0;
 }
 
-/* Puts the path of @p entry into @p fields; false when a text cannot hold it. */
+/* Puts the path of @p entry into @p fields, with '/' on every system as the window writes it, which compares paths by
+   their text; false when a text cannot hold it. */
 bool
 add_file(const dsd_app_import_entry& entry, Fields* fields) {
-    const std::string path = entry.path;
+    std::string path = entry.path;
+#ifdef _WIN32
+    std::replace(path.begin(), path.end(), '\\', '/');
+#endif
     const Text text = from_c_text(path);
     (*fields)[std::string(entry.record.rr.kind) == "chan" ? u"chanCsvPath" : u"groupCsvPath"] = text_json(text);
     return dsd_session::c_text(text) == path;
