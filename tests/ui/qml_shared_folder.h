@@ -28,16 +28,18 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <memory>
 
+#include "../test_support/qt_library_start.h"
+
 class QmlSharedFolder : public QObject {
     Q_OBJECT
 
   public:
-    /** Makes the folder and shares it: before any model is made. */
+    /** Makes the folder with a library in it and has the window work on that: before any model is made. */
     QmlSharedFolder() {
         if (!m_temp.isValid() || !QDir().mkpath(path(QStringLiteral("imports")))
             || !QDir().mkpath(path(QStringLiteral("library")))
             || !write(QStringLiteral("library/mark"), QStringLiteral("0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d"))
-            || dsd_managed_share(m_temp.path().toUtf8().constData(), "desktop window") != DSD_MANAGED_SHARED) {
+            || !dsd_test_start_on_library(m_temp.path())) {
             qFatal("the shared folder could not be made");
         }
         // For the first case: three imports, and nobody can read them before setBusy(false).

@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
@@ -34,6 +35,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 #include <QVariant>
 #include <QVariantList>
@@ -48,6 +50,7 @@
 #include <stdio.h>
 #include <thread>
 #include <utility>
+#include "../test_support/qt_library_start.h"
 #include "../test_support/qt_test_paths.h"
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -60,6 +63,7 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/csv_validate.h>
@@ -73,6 +77,7 @@
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <functional>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
@@ -2968,7 +2973,7 @@ test_async_nested_target_bundle() {
     model.remove(model.rowForPath(path));
 }
 
-/* The lock between two programs fails (DSD_MANAGED_BROKEN): the window goes on with its index and changes nothing that
+/* The lock between two programs fails (DSD_MANAGED_BROKEN), so that the window could make no library: it goes on with its index and changes nothing that
  * is there. In a run of its own: that lasts for the process. Files that are shared are UI_QT_SHARED_IMPORTS's. */
 void
 test_broken_lock_changes_nothing() {
@@ -3013,9 +3018,11 @@ test_broken_lock_changes_nothing() {
                                                 && again.fromRadioReference(0) && read_file(store) == index);
 }
 
-/* A file system without locks (DSD_MANAGED_NO_LOCKS): nothing is shared, and the window's own imports go on as ever. */
+/* The window wanted to make the first library, for which it has to share, and could not: it works on its own lists, and its
+ * own imports go on as ever. With @p locks the files are shared all the same, else there can be none
+ * (DSD_MANAGED_NO_LOCKS). In a run of its own. */
 void
-test_no_locks_shares_nothing() {
+test_own_lists_after_sharing(bool locks) {
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
     QTemporaryDir source;
     const QString config = source.filePath("config");
@@ -3025,9 +3032,10 @@ test_no_locks_shares_nothing() {
                                     && write_file(theirs + ".rr", record)
                                     && write_file(source.filePath("a.csv"), "id,mode,name\n123,A,Original\n")
                                     && write_file(source.filePath("b.csv"), "id,mode,name\n321,B,Replacement\n"));
-    g_no_locks = true;
-    expect("there are no locks",
-           dsd_managed_share(config.toUtf8().constData(), "desktop window") == DSD_MANAGED_NO_LOCKS);
+    g_no_locks = !locks;
+    expect("the files are shared, or there are no locks",
+           dsd_managed_share(config.toUtf8().constData(), "desktop window")
+               == (locks ? DSD_MANAGED_SHARED : DSD_MANAGED_NO_LOCKS));
     TestHost host;
     dsd_qt::ImportService service(host.importTransport());
     dsd_qt::ImportedFilesModel model(&host, &service);
@@ -3043,6 +3051,62 @@ test_no_locks_shares_nothing() {
            read_file(theirs + ".rr") == record
                && QDir(config + "/imports").entryList(QDir::Files, QDir::Name)
                       == QStringList({"theirs.csv", "theirs.csv.rr"}));
+}
+
+/* Nobody can tell which lists this run may work on, as while another program is making the library: it has no imports, and
+ * touches neither its own nor the shared ones. In a run of its own. */
+void
+test_no_lists_no_imports() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    dsd_qt::ImportService service(host.importTransport());
+    const QTemporaryDir source;
+    const QString config = source.filePath("config");
+    const QByteArray rows("id,mode,name\n123,A,Original\n");
+    expect("no lists fixtures", QDir().mkpath(config) && write_file(source.filePath("a.csv"), rows));
+    QString list;
+    QString left;
+    {
+        dsd_qt::ImportedFilesModel own(&host, &service);
+        list = importAndWait(own, source.filePath("a.csv"), "a.csv", "group").value("path").toString();
+        left = dsd_qt::ImportedFilesModel::libraryRoot() + "/left.csv";
+        expect("what a stopped import left", write_file(left, rows) && dsd_qt::ImportService::journalAdd({left}));
+    }
+    const QString index = dsd_qt::json_store_path("imported_files.json");
+    const QByteArray before = read_file(index);
+
+    dsd_file_lock* lock = nullptr;
+    const QByteArray takeover = QDir::toNativeSeparators(config + "/library.takeover.lock").toUtf8();
+    expect("another program is making a library",
+           dsd_file_lock_take(takeover.constData(), 0, dsd_realtime_mono_ns() + 20000000000ULL, &lock)
+               == DSD_FILE_LOCK_OK);
+    expect("no lists", !dsd_test_start_on_library(config) && dsd_library::source() == DSD_APP_LISTS_NONE);
+    dsd_file_lock_release(lock);
+    // A program can share its files all the same.
+    expect("the files are shared",
+           dsd_managed_share(config.toUtf8().constData(), "desktop window") == DSD_MANAGED_SHARED
+               && QDir().mkpath(config + "/imports") && write_file(config + "/imports/theirs.csv", rows)
+               && write_file(config + "/imports/theirs.csv.rr", "kind = group\nsid = 0\n"));
+
+    dsd_qt::ImportedFilesModel model(&host, &service);
+    QEventLoop loop;
+    QObject::connect(&model, &dsd_qt::ImportedFilesModel::readStateChanged, &loop, [&] {
+        if (!model.readError().isEmpty()) {
+            loop.quit();
+        }
+    });
+    QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+    loop.exec();
+    expect("no imports, which is said", model.count() == 0 && !model.readError().isEmpty());
+    expect("none is taken in", !importAndWait(model, source.filePath("a.csv"), "b.csv", "group").value("ok").toBool()
+                                   && model.newTalkgroupListPath().isEmpty()
+                                   && dsd_qt::ImportedFilesModel::libraryRoot().isEmpty());
+    bool known = false;
+    expect("its own are as they were", read_file(index) == before && read_file(list) == rows && read_file(left) == rows
+                                           && dsd_qt::ImportService::journalEntries(&known) == QStringList{left});
+    expect("and nothing is new in the shared folder", QDir(config + "/imports").entryList(QDir::Files, QDir::Name)
+                                                          == QStringList({"theirs.csv", "theirs.csv.rr"}));
+    dsd_test_leave_library(config);
 }
 
 /* Each copy of a bundle is at most 32 MiB and all of them together at most 64 MiB; a failed copy is a read failure,
@@ -6357,7 +6421,11 @@ main(int argc, char** argv) {
 
     if (argc == 2) {
         if (qstrcmp(argv[1], "--no-locks") == 0) {
-            test_no_locks_shares_nothing();
+            test_own_lists_after_sharing(false);
+        } else if (qstrcmp(argv[1], "--own-lists") == 0) {
+            test_own_lists_after_sharing(true);
+        } else if (qstrcmp(argv[1], "--no-lists") == 0) {
+            test_no_lists_no_imports();
         } else {
             test_broken_lock_changes_nothing();
         }

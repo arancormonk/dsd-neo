@@ -45,6 +45,7 @@
 
 #include "import_service.h"
 #include "imported_files_model.h"
+#include "qt_library_start.h"
 #include "qt_test_paths.h"
 #include "second_process.h"
 #include "shared_imports_probe.h"
@@ -585,19 +586,6 @@ make_own_files() {
     expect("what a stopped import left", put_file(left, "x") && dsd_qt::ImportService::journalAdd({left}));
 }
 
-/* Windows removes no file that is open, and a program that shares holds its slot until it ends: let it go, as a
-   session's end does when the lock is busy. */
-void
-leave_folder() {
-#ifdef Q_OS_WIN
-    dsd_file_lock* lock = nullptr;
-    (void)dsd_file_lock_take(in_config(QStringLiteral("library.lock")).toUtf8().constData(), 0, 0U, &lock);
-    dsd_managed_session_begin();
-    dsd_managed_session_end();
-    dsd_file_lock_release(lock);
-#endif
-}
-
 void
 be_a_window() {
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
@@ -609,9 +597,7 @@ be_a_window() {
 
 void
 share_files() {
-    expect("the files are shared",
-           dsd_managed_share(temp_path(QStringLiteral("config")).toUtf8().constData(), "desktop window")
-               == DSD_MANAGED_SHARED);
+    expect("the window works on the library", dsd_test_start_on_library(temp_path(QStringLiteral("config"))));
 }
 
 int
@@ -635,7 +621,7 @@ run_together(int argc, char** argv, const QByteArray& made) {
     be_a_window();
     share_files();
     check_together();
-    leave_folder();
+    dsd_test_leave_library(temp_path(QStringLiteral("config")));
     return result();
 }
 
@@ -686,7 +672,7 @@ run_tests(int argc, char** argv) {
            own.size() > 3 && data_texts() == own);
     ask({"end"});
     expect("the other program ended well", dsd_test_process_wait(g_other) == 0);
-    leave_folder();
+    dsd_test_leave_library(temp_path(QStringLiteral("config")));
     expect("the folder is removed", g_temp->remove());
     return result();
 }

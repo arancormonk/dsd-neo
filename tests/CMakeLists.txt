@@ -7283,9 +7283,10 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
     )
+    # The window's lists ask the library that the programs share, when it is there.
     target_link_libraries(
         dsd-neo_test_qt_session_rules
-        INTERFACE Qt6::Core dsd-neo_session_plan
+        INTERFACE Qt6::Core dsd-neo_library dsd-neo_session_plan
     )
 
     add_executable(
@@ -8264,6 +8265,10 @@ if(DSD_ENABLE_QT_UI)
     add_test(
         NAME UI_QT_IMPORTED_FILES_NO_LOCKS
         COMMAND dsd-neo_test_ui_qt_imported_files_model --no-locks
+    )
+    add_test(
+        NAME UI_QT_IMPORTED_FILES_OWN_LISTS
+        COMMAND dsd-neo_test_ui_qt_imported_files_model --own-lists
     )
 
     # The same list over files that the terminal program has too: a second real process is that one. One program for

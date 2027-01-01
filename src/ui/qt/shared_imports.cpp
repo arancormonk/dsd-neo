@@ -39,6 +39,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/import_naming.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_file.h>
@@ -246,10 +247,19 @@ count_rows(SharedImport* import, const QHash<QString, Counts>& before, QHash<QSt
     }
 }
 
+/* Whether this run has no lists at all (DSD_APP_LISTS_NONE): then it has no imports either, and changes none. */
+bool
+without_lists() {
+    return dsd_library::source() == DSD_APP_LISTS_NONE;
+}
+
 /* Reads the list. @p folders and @p read_once say what was read last. */
 SharedListing
 read_list(bool always, Folders* folders, bool* read_once, QHash<QString, Counts>* counts) {
     SharedListing out;
+    if (without_lists()) {
+        return out;
+    }
     /* Before the list, so that what changes while it is read shows the next time. */
     const Folders now = look_at_folders();
     if (!always && *read_once && folders->settled && now.looks == folders->looks) {
@@ -1331,7 +1341,8 @@ void
 SharedImports::change(Work work, Changed done) {
     run(
         [work = std::move(work)](Worker* worker) {
-            const QVariantMap result = work(&worker->library);
+            const QVariantMap result =
+                without_lists() ? refused(QStringLiteral("busy"), readError()) : work(&worker->library);
             return std::make_pair(result, read_list(true, &worker->folders, &worker->read_once, &worker->counts));
         },
         [done = std::move(done)](const std::pair<QVariantMap, SharedListing>& answer) {

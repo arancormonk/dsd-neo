@@ -7,8 +7,8 @@
  * @file
  * @brief The imported files that the window and the terminal program share, read and changed on a thread of its own.
  *
- * Only while the files are shared (dsd_managed_current_mode() is DSD_MANAGED_SHARED). The records beside the files take
- * the place of the window's index and journal then (<dsd-neo/app_control/import_list.h>).
+ * Only when the window works on the library (dsd_library::source()), which shares the files. The records beside the files
+ * take the place of the window's index and journal then (<dsd-neo/app_control/import_list.h>).
  *
  * Everything that asks for the lock between the programs or reads more than one file happens on the one worker, in the
  * order it was asked for; each wait there has an end. The answers come on the Qt thread. ImportedFilesModel is the only

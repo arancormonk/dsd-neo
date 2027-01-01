@@ -28513,10 +28513,11 @@ Qt Quick frontend (`src/ui/qt`):
   pins for each test file, and `testContext.resetPins()` clears them between cases. Tests: `UI_QT_PERSISTENCE`
   (`test_one_system_pin_per_card()`, `test_merged_cards_keep_one_pin()`, `test_one_system_pin_capacity_and_unpin()`,
   `test_one_system_pin_through_splits()`, `test_system_pin_spans_receivers()`).
-- Imported files that the terminal program has too (`ImportedFilesModel::shared()`: `dsd_managed_current_mode()` was
-  `DSD_MANAGED_SHARED` when the model was made; no program shares yet, and Android never will). The records beside the
+- Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
+  `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,
-  and `libraryRoot()` is that folder. Everything else, a lock that fails included, stays with the index. The two ways
+  and `libraryRoot()` is that folder. Everything else stays with the index: a lock that fails, and a window that shares
+  its files but works on its own lists, because it could not make the library. The two ways
   part in load, commit and remove: `imported_files_shared.cpp` is the model's side, `shared_imports.{h,cpp}`
   (`SharedImports`) the worker's.
   - Threads: `SharedImports` has one worker thread of its own, not the import worker, which a document's provider can
