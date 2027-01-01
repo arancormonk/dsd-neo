@@ -134,7 +134,7 @@ clashes_of(Store store, const std::vector<Text>& keys, const Fields& present) {
 }
 
 Merged
-merge(Store store, const Fields& opened, const Fields& draft, const Fields& present) {
+merge(Store store, const Fields& opened, const Fields& draft, const Fields& present, bool insists) {
     Merged out;
     Fields mine = opened;
     for (const auto& field : draft) {
@@ -144,7 +144,13 @@ merge(Store store, const Fields& opened, const Fields& draft, const Fields& pres
 
     const std::vector<Text> theirs = differing_fields(store, opened, present);
     const std::vector<Text> left = differing_fields(store, mine, present);
-    for (const Text& key : differing_fields(store, opened, mine)) {
+    std::vector<Text> wanted = differing_fields(store, opened, mine);
+    for (const auto& field : draft) {
+        if (insists && !has(wanted, field.first)) {
+            wanted.push_back(field.first);
+        }
+    }
+    for (const Text& key : wanted) {
         if (has(left, key)) { /* else both made the same change */
             out.changes.push_back(key);
         }

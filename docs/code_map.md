@@ -11285,9 +11285,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       together; a clash writes nothing and names the fields the other side changed. The edit is settled against the
       opened record first, so what an editor does not know of an object is no change of its. The answer has the record
       as it is now (`Saved::present`): who saves over it says the edit again on that, for what follows from an edit (a
-      site's end, a compiled key) has to be worked out anew, and there is no other way past a clash. The mark in the
-      opened record is compared with the one on disk, so a record of a library that was replaced meanwhile is
-      `OtherLibrary`.
+      site's end, a compiled key) has to be worked out anew, and there is no other way past a clash. A save that
+      `insists` also clashes over a field that the edit only says again: that is for who saves over such a record with
+      fields that both had the same in it. The mark in the opened record is compared with the one on disk, so a record
+      of a library that was replaced meanwhile is `OtherLibrary`.
     - `commit()` (`library_commit.cpp`) is the one way to write: a change is worked out on the rows in memory, the new
       file is written and synced beside the old one, and only then the lock between the programs is taken, all stores are
       read again and compared by digest with what the change was worked out on. If one is another, it is read and the
@@ -11397,18 +11398,29 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       text there has a key in it. `mode_names()` has the modes of the window's picker (`DECODE_MODES` in `Util.js`,
       `capture_decode_flags()`).
     - `library_editor.cpp` (`include/dsd-neo/app_control/library_editor.h`, C) is the form of one saved system for the
-      terminal: a table of fields (`kSystemFields`), each with when it is shown, how it reads, what it takes and what it
-      writes. A choice changes what the window's wizard changes with it (`WizardScreen.qml`): the usual address of a
-      receiver, a mode that it cannot have, a key where a profile is picked. The edit is what the form says otherwise
-      than the opened record in the end (`take()`), not what was typed on the way; what follows from it is worked out
-      anew on the row that is saved over (`whole_edit()`), as a site that ends with its tuning, or a key where a profile
-      is chosen. What the form was opened with can always be chosen or typed again, and is the stored value itself then.
-      A text that a prompt cannot show whole is locked, options are shown by their names alone, as far as the decoder
-      knows those, and no key is shown, nor an address or a serial that no start takes: those stay, or another one is
-      typed, or they are taken away. Each new value has to pass a start's own check (`saved_row_error()`) by itself and
-      with those that it goes together with (`refusal_of()`): what was wrong before neither hides a new fault nor keeps
-      another field from being saved. After a clash the same edit goes over `Saved::present`; a system that is gone is
-      added again with its id, and with the files that it named when the form was opened (`dsd_app_editor_look()`).
+      terminal, and that of what is set for all of them: a table of fields for each (`kSystemFields`, `kSharedFields`),
+      every one with when it is shown, how it reads, what it takes and what it writes. The receiver that every start
+      uses is one field of the settings (`receiver_edit()`), which keeps what is stored for the other kinds of receiver.
+      The bias tee there is that of an RTL-SDR, and is shown where a start can use it; that of an Airspy is set in the
+      window. In both forms the receiver and the bias tee shown for it are one choice (`whole_shared_edit()`,
+      `whole_receiver_edit()`), as in `AppPrefs::setAppReceiver()`: no receiver gets the antenna power that was meant
+      for another one, a clash over either names both, and after an uncertain save both are there or neither.
+      A choice changes what the window's wizard changes with it (`WizardScreen.qml`): the usual address of a receiver, a
+      mode that it cannot have, a key where a profile is picked. The edit is what the form says otherwise than the
+      opened record in the end (`take()`), not what was typed on the way; what follows from it is worked out anew on the
+      row that is saved over (`whole_edit()`), as a site that ends with its tuning, or a key where a profile is chosen.
+      What the form was opened with can always be chosen or typed again, and is the stored value itself then. A text
+      that a prompt cannot show whole is locked, options are shown by their names alone, as far as the decoder knows
+      those, and no key is shown, nor an address or a serial that no start takes: those stay, or another one is typed,
+      or they are taken away. Each new value has to pass a start's own check (`saved_row_error()`) by itself and with
+      those that it goes together with (`refusal_of()`): what was wrong before neither hides a new fault nor keeps
+      another field from being saved. After a clash the same edit goes over `Saved::present`, all of it, and what
+      another program changed of it since is a clash again; a system that is gone is added again with its id, and with
+      the files that it named when the form was opened (`dsd_app_editor_look()`). After a save with an uncertain end the
+      next one reads first, and takes what is stored of that for opened (`settle_doubt()`): what was set back since is
+      no change otherwise. Limit: a damaged choice of an RTL-TCP server without a host does not come back once a host
+      was typed, but by leaving the form. Another: a mode that is set back after an uncertain save of it can ask about
+      the form's own change.
     - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
       removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
       with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
@@ -23538,13 +23550,15 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     its own that goes on to the next chooser or job; whatever closes comes back to a new list with the bar on the same
     system (`menu_list()`), and what the user's answer came to stays on the status line then. Names are cut in the
     middle, in cells; rows or names that are the same as they are drawn get their place, "#3 "
-    (`rr_shared_number_same()`). On a narrow screen the last columns go, never the frequency; below about 40 columns two
+    (`rr_shared_number_same()`). What is set for all systems is the last row, also where there is no system: a scan list
+    takes it too. On a narrow screen the last columns go, never the frequency; below about 40 columns two
     rows can still look the same. "Start..." ends nothing: it shows the command line, which `ui_stop()` prints once the
-    screen is gone (`ui_say_at_end()`): that of the system as it was listed last, or none when it is gone. "Edit..." is
-    the form (`systems_editor.c`) over `library_editor.h`: one context goes from the form to a prompt, a chooser, the
-    import picker or the save and back, and looking at its files and the save are jobs. The picker hands over the import
-    as it was listed (`UiCsvPickerRequest::on_entry`), so that the save notices another file, and holds nothing for the
-    session. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second program of `UI_SHARED_IMPORTS_*`.
+    screen is gone (`ui_say_at_end()`): that of the system as it was listed last, or none when it is gone. "Edit..." and
+    the last row, "For all systems...", are the form (`systems_editor.c`) over `library_editor.h`: one context goes from
+    the form to a prompt, a chooser, the import picker or the save and back, and looking at its files and the save are
+    jobs. The picker hands over the import as it was listed (`UiCsvPickerRequest::on_entry`), so that the save notices
+    another file, and holds nothing for the session. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second
+    program of `UI_SHARED_IMPORTS_*`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.

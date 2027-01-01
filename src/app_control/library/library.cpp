@@ -133,7 +133,8 @@ struct Edited {
 };
 
 Edited
-edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files) {
+edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files,
+       bool insists = false) {
     const auto answer = [&opened](Change change) {
         Edited out;
         out.saved = std::move(change.saved);
@@ -147,7 +148,7 @@ edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, c
     if (present == nullptr) {
         return answer(not_there(now, store, Status::Deleted));
     }
-    Merged merged = merge(store, opened.fields, draft, present->fields);
+    Merged merged = merge(store, opened.fields, draft, present->fields, insists);
     if (!merged.clashes.empty()) {
         return answer(clash_with(*present, std::move(merged.clashes)));
     }
@@ -420,7 +421,7 @@ Library::add(Store store, const std::vector<Row>& drafts, const std::vector<Pick
 
 Saved
 Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files,
-              const Check& check) {
+              const Check& check, bool insists) {
     return guarded([&]() {
         const Row row = copy_of(opened);
         Fields edit = draft;
@@ -431,7 +432,7 @@ Library::save(Store store, const Row& opened, const Fields& draft, const std::ve
             if (check && !check(*this)) {
                 return only(Status::Clash, row.uid);
             }
-            Edited next = edited(now, store, row, edit, files);
+            Edited next = edited(now, store, row, edit, files, insists);
             Change out = next.present != nullptr ? write_record(now, store, *next.present, std::move(next.fields))
                                                  : only(Status::Ok);
             out.saved = std::move(next.saved);
