@@ -43,6 +43,10 @@ class QmlSharedFolder : public QObject {
     QmlSharedFolder() {
         if (!m_temp.isValid() || !QDir().mkpath(path(QStringLiteral("imports")))
             || !QDir().mkpath(path(QStringLiteral("library")))
+            || !write(QStringLiteral("library/saved_systems.json"), QStringLiteral("[]"))
+            || !write(QStringLiteral("library/scan_lists.json"), QStringLiteral("[]"))
+            || !write(QStringLiteral("library/decryption_profiles.json"), QStringLiteral("[]"))
+            || !write(QStringLiteral("library/settings.json"), QStringLiteral("{}"))
             || !write(QStringLiteral("library/mark"), QStringLiteral("0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d"))
             || !dsd_test_start_on_library(m_temp.path())) {
             qFatal("the shared folder could not be made");

@@ -412,7 +412,8 @@ clean(const QByteArray& systems, const QByteArray& lists, const QByteArray& prof
            put_file(in_config(QStringLiteral("library/mark")), kMark)
                && put_file(in_config(QStringLiteral("library/saved_systems.json")), systems)
                && put_file(in_config(QStringLiteral("library/scan_lists.json")), lists)
-               && put_file(in_config(QStringLiteral("library/decryption_profiles.json")), profiles));
+               && put_file(in_config(QStringLiteral("library/decryption_profiles.json")), profiles)
+               && put_file(in_config(QStringLiteral("library/settings.json")), "{}"));
 }
 
 QByteArray

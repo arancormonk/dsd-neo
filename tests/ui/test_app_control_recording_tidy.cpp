@@ -241,6 +241,10 @@ void
 make_library() {
     make_dir(config());
     make_dir(config() + "/library");
+    for (const char* const store : {"saved_systems", "scan_lists", "decryption_profiles"}) {
+        put_text(config() + "/library/" + store + ".json", "[]");
+    }
+    put_text(config() + "/library/settings.json", "{}");
     put_text(config() + "/library/mark", "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
 }
 

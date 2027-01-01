@@ -117,6 +117,9 @@ files_named(const std::string& part) {
 
 void
 make_library() {
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        put_text(store_file(store), store == Store::Settings ? "{}" : "[]");
+    }
     put_text(at("library" SEP "mark"), kMark);
 }
 
@@ -418,7 +421,7 @@ unshared() {
     CHECK(text_at(store_file(Store::Systems)) == kPlain);
     dsd_file_lock* lock = nullptr;
     CHECK(dsd_managed_lock(1, 0, &lock) == DSD_MANAGED_REFUSED && lock == nullptr);
-    CHECK(files_named("") == 2 && !is_there(at("library.lock")));
+    CHECK(files_named("") == 5 && !is_there(at("library.lock")));
     return 0;
 }
 
@@ -439,7 +442,7 @@ check_reads_only() {
     CHECK(text_at(store_file(Store::Systems)) == kPlain);
     CHECK(!library.rows(Store::ScanLists).front().uid.empty());
     CHECK(text_at(store_file(Store::ScanLists)) == R"([{"name":"no id"}])");
-    CHECK(files_named("") == 3);
+    CHECK(files_named("") == 5);
     CHECK(!library.changed(true));
     dsd_file_lock* lock = nullptr;
     CHECK(dsd_managed_lock(1, 0, &lock) == DSD_MANAGED_OK && lock == nullptr);
@@ -682,7 +685,7 @@ not_private() {
     CHECK(library.load() == Status::Ok);
     CHECK(library.save(Store::Systems, *library.find(Store::Systems, wide(kSystem)), fields(R"({"name":"x"})")).status
           == Status::ReadOnly);
-    CHECK(text_at(store_file(Store::Systems)) == kPlain && files_named("") == 2);
+    CHECK(text_at(store_file(Store::Systems)) == kPlain && files_named("") == 5);
     library_folder_private_answer(0);
     CHECK(library.load() == Status::Ok);
     CHECK(library.add(Store::Systems, record(kMark, kSecond, "{}")).status == Status::Ok);
@@ -744,6 +747,9 @@ no_library() {
     check_cannot_be_read(&library);
 
     library_folder_empty(at("library" SEP "decryption").c_str());
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        CHECK(dsd_remove_file(store_file(store).c_str()) == 0);
+    }
     CHECK(dsd_rmdir(dir.c_str()) == 0);
     CHECK(library.load() == Status::Absent);
     CHECK(!library.changed(false));
@@ -765,9 +771,10 @@ states() {
     CHECK(library.state(Store::Settings) == State::Whole && library.rows(Store::Settings).size() == 1);
     CHECK(library.find(Store::Settings, Text())->fields.empty());
     CHECK(library.find(Store::Settings, Text())->mark == kMark);
-    CHECK(files_named("") == 1);
+    CHECK(files_named("") == 5);
 
     /* One store that cannot be read is no reason to do without the others. */
+    CHECK(dsd_remove_file(store_file(Store::Systems).c_str()) == 0);
     CHECK(dsd_mkdir(store_file(Store::Systems).c_str(), 0700) == 0);
     put_text(store_file(Store::ScanLists), "[1,{\"uid\":\"a\"}]");
     put_text(store_file(Store::Profiles), "[{\"uid\":\"p\"}]");
@@ -1359,7 +1366,7 @@ other_library() {
     CHECK(library.load() == Status::Ok);
     const Row opened = *library.find(Store::Systems, wide(kSystem));
     for (const bool loaded_between : {false, true}) {
-        make_library();
+        put_text(at("library" SEP "mark"), kMark);
         CHECK(library.load() == Status::Ok);
         put_text(at("library" SEP "mark"), kOtherMark);
         CHECK(library.changed(false));
@@ -1376,7 +1383,7 @@ other_library() {
     const Row current = *library.find(Store::Systems, wide(kSystem));
     const Steps steps([](FileStep step, int /*number*/) {
         if (step == FileStep::Close) {
-            make_library();
+            put_text(at("library" SEP "mark"), kMark);
         }
         return StepFate::Go;
     });

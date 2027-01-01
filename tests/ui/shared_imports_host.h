@@ -484,6 +484,10 @@ text_of_file(const char* path) {
 
 static inline void
 make_library(void) {
+    put(in_dir("library" SEP "saved_systems.json"), "[]");
+    put(in_dir("library" SEP "scan_lists.json"), "[]");
+    put(in_dir("library" SEP "decryption_profiles.json"), "[]");
+    put(in_dir("library" SEP "settings.json"), "{}");
     put(in_dir("library" SEP "mark"), "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
 }
 

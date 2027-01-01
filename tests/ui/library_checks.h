@@ -64,7 +64,7 @@ int files_named(const std::string& part);
 /** @brief The path of @p name beside the config folder. */
 std::string in_temporary(const std::string& name);
 
-/** @brief Makes the library with its mark. */
+/** @brief Makes the library with its mark and its four stores, with nothing in them. */
 void make_library();
 
 /** @brief dsd_managed_share() as the terminal program. After the second program was started: fork() hands it on. */

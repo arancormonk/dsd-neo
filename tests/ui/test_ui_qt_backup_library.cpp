@@ -320,10 +320,14 @@ start_on_library() {
     CHECK(dsd_managed_current_mode() == DSD_MANAGED_SHARED);
 }
 
-/* The library folder with its mark, for start() to find. */
+/* The library folder with its mark and its stores, for start() to find. */
 void
 make_library() {
     CHECK(QDir().mkpath(config(QStringLiteral("library"))) && QDir().mkpath(config(QStringLiteral("imports"))));
+    for (const char* const store : {"saved_systems", "scan_lists", "decryption_profiles"}) {
+        write(config(QStringLiteral("library/%1.json").arg(QLatin1String(store))), "[]");
+    }
+    write(config(QStringLiteral("library/settings.json")), "{}");
     write(config(QStringLiteral("library/mark")), "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
 }
 

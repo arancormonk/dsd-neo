@@ -41,8 +41,16 @@ def main():
         folder = os.path.realpath(made)
         for name in ("imports", "library"):
             os.makedirs(os.path.join(folder, "config", name), mode=0o700)
-        with open(os.path.join(folder, "config", "library", "mark"), "w", encoding="ascii") as mark:
-            mark.write("0a0b0c0d" * 4)
+        library = {
+            "saved_systems.json": "[]",
+            "scan_lists.json": "[]",
+            "decryption_profiles.json": "[]",
+            "settings.json": "{}",
+            "mark": "0a0b0c0d" * 4,
+        }
+        for name, text in library.items():
+            with open(os.path.join(folder, "config", "library", name), "w", encoding="ascii") as store:
+                store.write(text)
         spelled = folder.encode("utf-8" if os.name == "nt" else sys.getfilesystemencoding(), "surrogateescape").hex()
         deadline = time.monotonic() + LIMIT_S
         running = [subprocess.Popen([window, "--together", spelled])]
