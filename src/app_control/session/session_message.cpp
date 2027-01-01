@@ -223,6 +223,23 @@ constexpr MessageRow kMessages[] = {
     {MessageId::TargetAliasesReplaced, "the list's source aliases replace this system's source aliases."},
     {MessageId::ScanListSource, "Choose RTL USB, Airspy or RTL-TCP for the scan list."},
     {MessageId::ScanListEmpty, "Enable at least one scan-list entry."},
+    /* Why a list cannot start, whatever its targets are (<dsd-neo/app_control/scan_start.h>). */
+    {MessageId::ScanDraft, "This scan list is a draft. Edit and save it before listening."},
+    {MessageId::ScanListId, "Invalid scan-list ID."},
+    {MessageId::ScanSideFile, "A CSV file is missing or unreadable. Select an existing imported CSV."},
+    {MessageId::ScanFileNone, "Choose a target CSV for this list: import one, or select one you imported before."},
+    {MessageId::ScanFileGone,
+     "The selected target CSV is unavailable. Import it again or select another imported target CSV."},
+    {MessageId::ScanFallbackFiles, "The list's fallback talkgroup or source-alias CSV is missing or invalid."},
+    {MessageId::ScanEntryDecryption, "Choose an inherited profile, a selected profile, or no keys for this entry."},
+    /* %1: what the decoder's reader says of the targets. */
+    {MessageId::ScanRejected, "Scan list rejected: %1"},
+    /* What the decoder's reader says of a file that was imported, alone. */
+    {MessageId::ReaderSaid, "%1"},
+    {MessageId::ScanNotSaved, "Cannot save the scan-list CSV."},
+    /* %1: the first target and why. %2: how many more. */
+    {MessageId::ScanRateSkip, "Skipped at every visit at this bandwidth: %1."},
+    {MessageId::ScanRateSkips, "Skipped at every visit at this bandwidth: %1 (and %2 more)."},
     /* What became of a change of the lists that the programs share (library_said()). */
     {MessageId::LibraryBusy, "Another program is using your lists right now. Nothing was changed. Try again."},
     {MessageId::LibraryClash, "Another program changed this too. Nothing was changed here."},

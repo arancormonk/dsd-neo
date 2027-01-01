@@ -6,11 +6,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
-#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QPointer>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -21,17 +19,17 @@
 #include <QVariantList>
 #include <QtGlobal>
 #include <algorithm>
+#include <dsd-neo/app_control/scan_start.h>
+#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/session_scan_protocols.h>
 #include <dsd-neo/app_control/session_scan_targets.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
-#include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
-#include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
-#include <stddef.h>
-#include <stdint.h>
+#include <iterator>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -48,128 +46,31 @@
 #include "session_args.h"
 #include "session_input_qt.h"
 
-#ifdef DSD_NEO_TEST_HOOKS
-#include <QHash>
-
 namespace dsd_qt {
 namespace {
-/* Gate r5m: every target CSV inspection this file makes, by path, counted at the library boundary: the define below
-   routes each call here, a direct one included. */
-QHash<QString, int> g_csv_inspections;
+using dsd_session::EntryDecryption;
 
-int
-counted_scan_csv_inspect(const char* path, const char* base_path, int channel_map,
-                         const dsd_app_scan_csv_callbacks* callbacks, char* err, size_t err_sz) {
-    ++g_csv_inspections[QString::fromUtf8(path)];
-    return ::dsd_app_scan_csv_inspect(path, base_path, channel_map, callbacks, err, err_sz);
-}
-} // namespace
-} // namespace dsd_qt
-
-#define dsd_app_scan_csv_inspect dsd_qt::counted_scan_csv_inspect
-#endif
-
-namespace dsd_qt {
-namespace {
+/* One read of the imported target CSV at @p path, and why it cannot be read, or empty. */
 QString
-generatedInputError(const QString& uid, const QStringList& paths) {
-    if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]{1,63}$")).match(uid).hasMatch()) {
-        return QStringLiteral("Invalid scan-list ID.");
-    }
-    for (const auto& path : paths) {
-        const QFileInfo info(path);
-        if (!info.isFile() || !info.isReadable()) {
-            return QStringLiteral("A CSV file is missing or unreadable. Select an existing imported CSV.");
-        }
-    }
-    return {};
-}
-
-/* One analog target a list scans (issue #526): how the validation names it, its demodulator, and its own width in Hz
-   (0 when it sets none). */
-struct AnalogTarget {
-    QString label;
-    int kind = DSD_ANALOG_DEMOD_FM;
-    int widthHz = 0;
-};
-
-void
-collectCsvAnalogTarget(const dsd_app_scan_csv_target* target, void* context) {
-    const QString type = QString::fromUtf8(target->type);
-    const bool am = type == QStringLiteral("am-conventional");
-    if (!am && type != QStringLiteral("nfm-conventional")) {
-        return;
-    }
-    static_cast<QList<AnalogTarget>*>(context)->append({QStringLiteral("Target %1").arg(QString::fromUtf8(target->id)),
-                                                        am ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM,
-                                                        target->bandwidth_hz > 0 ? target->bandwidth_hz : 0});
+readTargetFile(const QString& path, dsd_library::ScanFileTargets* targets) {
+    return session_sentence(dsd_library::read_scan_file(to_text(path), targets));
 }
 
 /*
- * The width of analog demodulator @p kind the session is configured with (issue #526): the last --nfm-bandwidth-hz or
- * --am-bandwidth-hz among the app's Extra arguments, in the separate or the = form, as the engine reads them; 0 without
- * one (the kind's default). A value the engine would not parse is its to refuse, and counts as none here.
- */
-int
-configuredAnalogWidthHz(const QString& extraArgs, int kind) {
-    // Issue #1044: read as the scan's argv carries them.
-    const std::vector<dsd_session::AnalogWidthOption> found =
-        dsd_session::analog_width_options(to_text(session_args_scan_extras(extraArgs)), kind, nullptr);
-    return found.empty() ? 0 : found.back().hz;
-}
-
-/*
- * Issue #526: the editor's own DSP-rate row diagnostic. A radio list runs every target at the rate its DSP bandwidth
- * sets -- the list's own, else 72 kHz in a session with a TETRA DMO target (issue #890), else the app's, read as the
- * session's spec carries it (session_args_analog_width_fits(): an Airspy's snapped as the session snaps it, its capture
- * rate stepped to it, issue #806) -- so an analog target whose width that rate cannot filter is skipped at every visit:
- * its own width, else the configured width of its kind the session runs (configuredAnalogWidthHz()), else the AM
- * default an am target runs, which always runs its channel filter. The unset NFM default runs at any rate. Said beside
- * the targets ready, as the engine names such a row when a map loads, not as a refusal: the rest of the list still
- * scans.
+ * Issue #526: the editor's own DSP-rate row diagnostic (dsd_session::analog_rate_warning()), at the rate that the
+ * session of @p list runs at: its DSP bandwidth, else 72 kHz in a session with a TETRA DMO target (issue #890), else
+ * the app's. Said beside the targets ready, as the engine names such a row when a map loads, not as a refusal.
  */
 QString
-analogRateWarning(const QVariantMap& list, const SessionArgPrefs& prefs, const QList<AnalogTarget>& targets,
-                  bool tetraTargets) {
-    if (targets.isEmpty()) {
+analogRateWarning(const QVariantMap& list, const SessionArgPrefs& prefs,
+                  const std::vector<dsd_session::AnalogScanTarget>& targets, bool tetraTargets) {
+    if (targets.empty()) {
         return {};
     }
-    const QString source = list.value("sourceType").toString();
-    /* The rate the session runs at (issue #890): App default is 72 kHz with a TETRA DMO target. */
-    const int khz = session_args_scan_list_bandwidth_khz(list, tetraTargets, prefs.bandwidthKhz);
-    const int nfmHz = configuredAnalogWidthHz(prefs.extraArgs, DSD_ANALOG_DEMOD_FM);
-    const int amHz = configuredAnalogWidthHz(prefs.extraArgs, DSD_ANALOG_DEMOD_AM);
-    int skipped = 0;
-    QString first;
-    for (const auto& target : targets) {
-        const int inheritedHz = target.kind == DSD_ANALOG_DEMOD_AM
-                                    ? (amHz > 0 ? amHz : dsd_analog_width_default_hz(DSD_ANALOG_DEMOD_AM))
-                                    : nfmHz;
-        const int heldHz = target.widthHz > 0 ? target.widthHz : inheritedHz;
-        QString why;
-        if (heldHz <= 0 || session_args_analog_width_fits(source, khz, target.kind, heldHz, &why)) {
-            continue;
-        }
-        if (skipped++ == 0) {
-            first = target.label + QStringLiteral(": ") + why;
-        }
-    }
-    if (skipped == 0) {
-        return {};
-    }
-    return QStringLiteral("Skipped at every visit at this bandwidth: %1%2.")
-        .arg(first, skipped > 1 ? QStringLiteral(" (and %1 more)").arg(skipped - 1) : QString());
-}
-
-/* The analog demodulator a list entry runs, or -1 (scan_list_entry_analog_kind()), a saved system's by its saved decode
-   flags. An analog entry (issue #526) carries no decryption: the editor hides the choice, so whatever it holds is
-   resolved, retained and checked for no analog entry. */
-int
-entryAnalogKind(const QVariantMap& entry, const SavedSystemsModel* systems) {
-    const QString flag = entry.value("kind").toString() == QStringLiteral("system") && systems
-                             ? systems->getByUid(entry.value("systemUid").toString()).value("decodeFlag").toString()
-                             : QString();
-    return scan_list_entry_analog_kind(entry, flag);
+    dsd_session::StartPrefs app;
+    app.bandwidth_khz = prefs.bandwidthKhz;
+    app.extra_args = to_text(prefs.extraArgs);
+    return session_sentence(dsd_session::analog_rate_warning(scan_list_input(list).tuner, tetraTargets, app, targets));
 }
 
 /* The decode flags of saved system entry @p entry's system, empty for a frequency entry. */
@@ -187,89 +88,31 @@ entryTakesKeys(const QVariantMap& entry, const SavedSystemsModel* systems) {
     return scan_list_entry_takes_keys(entry, entrySystemFlag(entry, systems));
 }
 
-/* Whether the decryption profile a saved system entry inherits is resolved: for every protocol with keys, and for M17,
-   whose row refuses one with the reason (its session's keys apply); never for one that decrypts nothing. */
-bool
-entryResolvesSystemKeys(const QVariantMap& entry, const SavedSystemsModel* systems) {
-    const ScanProtocol* protocol = scan_list_entry_protocol(entry, entrySystemFlag(entry, systems));
-    return protocol == nullptr || protocol->keys != ScanProtocolKeys::None;
-}
-
-/* The enabled analog entries of a manual list, each named as the editor shows it: a saved system by its name, a
-   frequency entry by its name, else its frequency. A saved system's own width is the one its Extra arguments carry
-   into the list (dsd_session::saved_analog_width_hz(), issue #890); a frequency entry sets none. */
-QList<AnalogTarget>
-manualAnalogTargets(const QVariantMap& list, const SavedSystemsModel* systems) {
-    QList<AnalogTarget> analog;
-    for (const auto& value : list.value("entries").toList()) {
-        const auto entry = value.toMap();
-        const int kind = entry.value("enabled", true).toBool() ? entryAnalogKind(entry, systems) : -1;
-        if (kind < 0) {
-            continue;
-        }
-        const bool system = entry.value("kind").toString() == QStringLiteral("system") && systems;
-        const QVariantMap saved = system ? systems->getByUid(entry.value("systemUid").toString()) : QVariantMap();
-        const QString name = system ? saved.value("name").toString() : entry.value("name").toString();
-        analog.append({name.isEmpty() ? entry.value("freqMhz").toString() + QStringLiteral(" MHz") : name, kind,
-                       dsd_session::saved_analog_width_hz(to_text(saved.value("extraArgs").toString()), kind)});
-    }
-    return analog;
+/* What the enabled list entry @p entry decrypts with. */
+EntryDecryption
+entryDecryption(const QVariantMap& entry, const SavedSystemsModel* systems) {
+    return dsd_session::entry_decryption(to_text(entry.value("decryptionMode", "inherit").toString()),
+                                         scan_list_entry_protocol(entry, entrySystemFlag(entry, systems)));
 }
 
 /* Why the Airspy @p list runs on cannot tune one of its targets (@p targetHz), or empty: an Airspy tunes 24 to 1700
    MHz (issue #924, R4#5). Any other tuner: empty. */
 QString
-airspyTargetError(const QVariantMap& list, const QList<quint32>& targetHz) {
-    if (list.value("sourceType").toString() != QStringLiteral("airspy")) {
-        return {};
-    }
-    const auto outside =
-        std::find_if(targetHz.cbegin(), targetHz.cend(), [](quint32 hz) { return !app_receiver_airspy_tunes(hz); });
-    return outside == targetHz.cend()
-               ? QString()
-               : app_receiver_airspy_range_text(
-                     QStringLiteral("A target at %1 MHz").arg(QString::number(*outside / 1e6, 'f', 6)));
+airspyTargetError(const QVariantMap& list, const std::vector<std::uint32_t>& targetHz) {
+    return session_sentence(dsd_session::airspy_target_error(to_text(list.value("sourceType").toString()), targetHz));
 }
 
 #ifdef DSD_NEO_TEST_HOOKS
 int g_airspy_csv_reads = 0;
 #endif
 
-/* What the start reads of an imported target CSV's targets, in one pass (gate r5f): each one's frequency, which an
-   Airspy's range is judged on, and the analog ones, which the DSP-rate warning is (analogRateWarning()). */
-struct CsvTargets {
-    QList<quint32> hz;
-    QList<AnalogTarget> analog;
-};
-
-void
-collectCsvTargets(const dsd_app_scan_csv_target* target, void* context) {
-    auto* targets = static_cast<CsvTargets*>(context);
-    targets->hz.append(target->frequency_hz);
-    collectCsvAnalogTarget(target, &targets->analog);
-}
-
-/* One read-only pass over the imported target CSV at @p path, into @p targets: empty, or why the inspection cannot
-   read the file (gate r5 L7: a missing or unreadable file is no list with nothing to tune). */
-QString
-inspectCsvTargets(const QString& path, CsvTargets* targets) {
-    const dsd_app_scan_csv_callbacks callbacks{collectCsvTargets, nullptr, targets, nullptr};
-    char detail[512] = {};
-    if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, detail, sizeof detail) != 0) {
-        return detail[0] != '\0' ? QString::fromUtf8(detail)
-                                 : QStringLiteral("The selected target CSV is unavailable. Import it again or select "
-                                                  "another imported target CSV.");
-    }
-    return {};
-}
-
-/* An imported target CSV's targets (inspectCsvTargets()), read when first asked for and only once: an Airspy list's
+/* An imported target CSV's targets (readTargetFile()), read when first asked for and only once: an Airspy list's
    for its range before its arguments build, any other's for the DSP-rate warning once they have (gate r5m). */
 class CsvTargetsOnce {
   public:
     explicit CsvTargetsOnce(QString path) : m_path(std::move(path)) {}
 
-    const CsvTargets&
+    const dsd_library::ScanFileTargets&
     targets() {
         read();
         return m_targets;
@@ -286,13 +129,13 @@ class CsvTargetsOnce {
     void
     read() {
         if (!m_read) {
-            m_unread = inspectCsvTargets(m_path, &m_targets);
+            m_unread = readTargetFile(m_path, &m_targets);
             m_read = true;
         }
     }
 
     QString m_path;
-    CsvTargets m_targets;
+    dsd_library::ScanFileTargets m_targets;
     QString m_unread;
     bool m_read = false;
 };
@@ -327,11 +170,19 @@ csvAnalogRateWarnings(const QVariantMap& list, CsvTargetsOnce& csv, const Sessio
 }
 
 /* Why the manual list @p prepared cannot run its @p generated targets, or empty: an Airspy target out of its range
-   (airspyTargetError()), then the list's id and the side files they name (generatedInputError()). */
+   (airspyTargetError()), then the list's id and the side files they name. */
 QString
 generatedTargetsError(const QVariantMap& prepared, const ScanListTargets& generated, const QString& uid) {
-    const QString airspyError = airspyTargetError(prepared, generated.targetHz);
-    return airspyError.isEmpty() ? generatedInputError(uid, generated.paths) : airspyError;
+    QString airspyError = airspyTargetError(prepared, {generated.targetHz.cbegin(), generated.targetHz.cend()});
+    if (!airspyError.isEmpty()) {
+        return airspyError;
+    }
+    if (!dsd_session::scan_list_id_valid(to_text(uid))) {
+        return session_sentence({dsd_session::MessageId::ScanListId, {}});
+    }
+    std::vector<dsd_session::Text> paths;
+    std::transform(generated.paths.cbegin(), generated.paths.cend(), std::back_inserter(paths), to_text);
+    return session_sentence(dsd_library::scan_side_files_error(paths));
 }
 
 /* Who fixes a scan build's refusal @p error (gate r1 F9): Settings' Extra decoder arguments for the app's own
@@ -389,12 +240,6 @@ earlyRefusal(const QVariantMap& list, bool materialize, const SessionArgPrefs& s
                : preparationFailure(session_args_error_text(error), session_args_error_owner(error, list, snapshot));
 }
 
-/* Issue #890: the type of each row of an imported target CSV, appended to @p context (a QStringList). */
-void
-collectCsvTargetType(const dsd_app_scan_csv_target* target, void* context) {
-    static_cast<QStringList*>(context)->append(QString::fromUtf8(target->type));
-}
-
 /* Whether @p protocol is TETRA DMO; null is not. */
 bool
 isTetraDmo(const ScanProtocol* protocol) {
@@ -428,142 +273,11 @@ remove_other_list_csvs(const QString& uid, const QString& keep) {
     }
 }
 
-/* One companion file a target CSV names: its reference index and where it resolves. */
-struct TargetCompanion {
-    size_t index = 0;
-    QString resolved;
-};
-
-void
-collectTargetCompanion(const dsd_app_scan_csv_reference* ref, void* context) {
-    static_cast<QList<TargetCompanion>*>(context)->append({ref->index, QString::fromUtf8(ref->resolved_path)});
-}
-
-/* Issue #697: copy an imported target CSV to @p destination, so the decoder names the list after its own file there,
-   with every companion it names (channel maps, talkgroup and key files) rewritten to the same file, relative to the
-   copy's folder. The imported original is never written. Empty on success, else why no copy was written (a companion
-   path that cannot be written as a replacement token, among others). */
-QString
-copy_targets_for_list(const QString& source, const QString& destination) {
-    QList<TargetCompanion> refs;
-    const dsd_app_scan_csv_callbacks callbacks{nullptr, collectTargetCompanion, &refs, nullptr};
-    char error[512] = {};
-    if (dsd_app_scan_csv_inspect(source.toUtf8().constData(), nullptr, 0, &callbacks, error, sizeof error) != 0) {
-        return QString::fromUtf8(error);
-    }
-    if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-        return QStringLiteral("cannot create its folder");
-    }
-    const QDir folder(QFileInfo(destination).absolutePath());
-    QList<QByteArray> paths;
-    QList<dsd_app_scan_csv_replacement> mapping;
-    for (const auto& ref : refs) {
-        paths << folder.relativeFilePath(ref.resolved).toUtf8();
-        mapping << dsd_app_scan_csv_replacement{ref.index, nullptr};
-    }
-    for (qsizetype i = 0; i < mapping.size(); ++i) {
-        mapping[i].relative_path = paths.at(i).constData();
-    }
-    if (dsd_app_scan_csv_rewrite(source.toUtf8().constData(), nullptr, 0, destination.toUtf8().constData(),
-                                 mapping.constData(), static_cast<size_t>(mapping.size()), error, sizeof error)
-        != 0) {
-        return QString::fromUtf8(error);
-    }
-    return {};
-}
-
-/* Characters a file name cannot hold on Android or Windows, or that would make it a path. */
-bool
-unsafe_in_file_name(QChar c) {
-    static const QString refused = QStringLiteral("/\\<>:\"|?*");
-    return c.unicode() < 0x20 || c.unicode() == 0x7F || refused.contains(c);
-}
-
-/* @p text cut to at most @p bytes UTF-8 bytes, never inside a character. */
-QString
-cut_utf8(const QString& text, int bytes) {
-    QString out;
-    int used = 0;
-    for (qsizetype i = 0; i < text.size();) {
-        const qsizetype step = text.at(i).isHighSurrogate() && i + 1 < text.size() ? 2 : 1;
-        const QString ch = text.mid(i, step);
-        const int size = static_cast<int>(ch.toUtf8().size());
-        if (used + size > bytes) {
-            break;
-        }
-        out += ch;
-        used += size;
-        i += step;
-    }
-    return out;
-}
-
-/* A CSV list's own fallback talkgroup and source-alias files, where it names them, load. */
-bool
-fallbackFilesValid(const QVariantMap& prepared) {
-    const QStringList fields{QStringLiteral("groupCsvPath"), QStringLiteral("srcCsvPath")};
-    return std::all_of(fields.cbegin(), fields.cend(), [&prepared](const QString& field) {
-        const QByteArray fallback = prepared.value(field).toString().toUtf8();
-        if (fallback.isEmpty()) {
-            return true;
-        }
-        dsd_csv_validation stats{};
-        return (field == QLatin1String("groupCsvPath") ? dsd_csv_validate_group_file(fallback.constData(), &stats)
-                                                       : dsd_csv_validate_src_file(fallback.constData(), &stats))
-               == 0;
-    });
-}
-
-} // namespace
-
-namespace {
-/* @p stem cut to the engine's list name size, whole characters only, so the file says what the engine shows, and
-   without the trailing dots and blanks no Windows file name ends in ("." or ".." is not a file either). */
-QString
-fit_stem(const QString& stem) {
-    QString out = cut_utf8(stem, DSD_TRUNK_SCAN_LIST_NAME_SIZE - 1);
-    while (!out.isEmpty() && (out.endsWith(QLatin1Char('.')) || out.endsWith(QLatin1Char(' ')))) {
-        out.chop(1);
-    }
-    return out;
-}
-
-/* A Windows device name (CON, LPT1, and COM or LPT with a superscript 1 to 3 too) is one whatever follows its first
-   dot, and blanks before that dot do not count: "CON.local" is CON. Such a stem gets a '_' after the device name. */
-QString
-avoid_device_name(const QString& stem) {
-    static const QRegularExpression reserved(
-        QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])$"),
-        QRegularExpression::CaseInsensitiveOption);
-    const qsizetype dot = stem.indexOf(QLatin1Char('.'));
-    QString device = dot < 0 ? stem : stem.left(dot);
-    while (device.endsWith(QLatin1Char(' '))) {
-        device.chop(1);
-    }
-    if (!reserved.match(device).hasMatch()) {
-        return stem;
-    }
-    QString out = stem;
-    out.insert(device.size(), QLatin1Char('_'));
-    return out;
-}
 } // namespace
 
 QString
 scan_list_csv_stem(const QString& name, int listNumber) {
-    QString stem = name;
-    std::replace_if(stem.begin(), stem.end(), unsafe_in_file_name, QChar('_'));
-    /* The engine opens the list through its path expansion (dsd_config_expand_path()), which reads "$NAME" and
-       "${NAME}" as variables and a leading '~' as the home folder: a file name keeps none of them. */
-    std::replace(stem.begin(), stem.end(), QChar('$'), QChar('_'));
-    stem = fit_stem(stem.trimmed());
-    stem = fit_stem(avoid_device_name(stem));
-    /* No '~' to start for the expansion to read, and no '.' to start, which would make a hidden file the folder's
-       cleanup could miss. */
-    if (stem.startsWith(QLatin1Char('~')) || stem.startsWith(QLatin1Char('.'))) {
-        stem[0] = QLatin1Char('_');
-    }
-    return stem.isEmpty() ? QStringLiteral("list %1").arg(listNumber) : stem;
+    return to_qstring(dsd_session::scan_list_file_stem(to_text(name), listNumber));
 }
 
 QString
@@ -615,10 +329,6 @@ scan_list_airspy_csv_reads_for_test() {
     return g_airspy_csv_reads;
 }
 
-int
-scan_list_csv_inspections_for_test(const QString& path) {
-    return g_csv_inspections.value(path);
-}
 #endif
 
 void
@@ -648,11 +358,8 @@ ScanListStarter::csvHasTetraTargets(const QString& path) const {
 #ifdef DSD_NEO_TEST_HOOKS
     ++g_tetra_csv_reads;
 #endif
-    QStringList types;
-    const dsd_app_scan_csv_callbacks callbacks{collectCsvTargetType, nullptr, &types, nullptr};
-    now.tetra = dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, nullptr, 0) == 0
-                && std::any_of(types.cbegin(), types.cend(),
-                               [](const QString& type) { return isTetraDmo(scan_protocol_for_type(type)); });
+    dsd_library::ScanFileTargets targets;
+    now.tetra = readTargetFile(path, &targets).isEmpty() && targets.tetra;
     if (now.size >= 0) {
         m_csvTetra.insert(path, now);
     } else {
@@ -805,15 +512,12 @@ QString
 ScanListStarter::listCopyOf(const QVariantMap& list, const QString& source, int listNumber) {
     const QString uid = list.value("uid").toString();
     QString copy = scan_list_csv_path(uid, list.value("name").toString(), listNumber);
-    /* A copy that cannot be written, or that does not check out as the original does, leaves the list on the
+    /* Issue #697: a copy, so that the decoder names the list after its own file there; the imported original is never
+       written. One that cannot be written, or that does not check out as the original does, leaves the list on the
        imported file itself: it still runs, named after that file, and the log says so. */
-    QString why = copy_targets_for_list(source, copy);
-    char detail[512] = {};
-    if (why.isEmpty()
-        && dsd_app_trunk_scan_validate_bundle(copy.toUtf8().constData(), nullptr, nullptr, detail, sizeof detail)
-               != 0) {
-        why = QString::fromUtf8(detail);
-    }
+    QString why = QDir().mkpath(QFileInfo(copy).absolutePath())
+                      ? QString::fromStdString(dsd_library::copy_scan_file(to_text(source), to_text(copy)))
+                      : QStringLiteral("cannot create its folder");
     if (why.isEmpty()) {
         remove_other_list_csvs(uid, copy);
 #ifdef DSD_NEO_TEST_HOOKS
@@ -842,7 +546,7 @@ ScanListStarter::listCopyOf(const QVariantMap& list, const QString& source, int 
 QString
 ScanListStarter::sessionCsvPath(const QVariantMap& list) const {
     const QString uid = list.value("uid").toString();
-    if (QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]{1,63}$")).match(uid).hasMatch()) {
+    if (dsd_session::scan_list_id_valid(to_text(uid))) {
         const QDir folder(QFileInfo(scan_list_csv_path(uid, QString(), 1)).absolutePath());
         const auto files = folder.entryInfoList({QStringLiteral("*.csv")}, QDir::Files | QDir::Hidden, QDir::Time);
         if (!files.isEmpty()) {
@@ -859,7 +563,7 @@ ScanListStarter::maxLists() {
 
 QString
 ScanListStarter::draftRefusal() {
-    return QStringLiteral("This scan list is a draft. Edit and save it before listening.");
+    return session_sentence({dsd_session::MessageId::ScanDraft, {}});
 }
 
 QString
@@ -1069,9 +773,9 @@ ScanListStarter::sessionCandidate(const QVariantList& session, const SessionArgP
     return args;
 }
 
-QList<quint32>
+std::vector<std::uint32_t>
 ScanListStarter::manualTargetHz(const QVariantMap& list) const {
-    QList<quint32> hz;
+    std::vector<std::uint32_t> hz;
     for (const QVariant& value : list.value("entries").toList()) {
         const QVariantMap entry = value.toMap();
         if (!entry.value("enabled", true).toBool()) {
@@ -1082,7 +786,7 @@ ScanListStarter::manualTargetHz(const QVariantMap& list) const {
         const quint32 entryHz = session_args_freq_hz(source.value("freqMhz").toString());
         // Gate r3 H8: an entry with no saved system or frequency tunes nothing; the list's start names it.
         if (!source.isEmpty() && entryHz != 0U) {
-            hz << entryHz;
+            hz.push_back(entryHz);
         }
     }
     return hz;
@@ -1093,7 +797,7 @@ ScanListStarter::csvSelectionError(const QVariantMap& prepared) const {
     const QString path = prepared.value("targetsCsvPath").toString();
     // None chosen yet: never picked, an import that was refused, or cleared when its library file was removed.
     if (path.isEmpty()) {
-        return QStringLiteral("Choose a target CSV for this list: import one, or select one you imported before.");
+        return session_sentence({dsd_session::MessageId::ScanFileNone, {}});
     }
     QString trouble = m_targetFileTrouble ? m_targetFileTrouble(path) : QString();
     if (!trouble.isEmpty()) {
@@ -1101,8 +805,7 @@ ScanListStarter::csvSelectionError(const QVariantMap& prepared) const {
     }
     // A named file the library no longer has as a target CSV: why is not known here, only that it can't be used.
     if (!m_targetFileLookup || !m_targetFileLookup(path) || !QFileInfo(path).isFile()) {
-        return QStringLiteral(
-            "The selected target CSV is unavailable. Import it again or select another imported target CSV.");
+        return session_sentence({dsd_session::MessageId::ScanFileGone, {}});
     }
     return {};
 }
@@ -1249,8 +952,7 @@ ScanListStarter::resolveSystems(const QVariantMap& list, QString* error) const {
     for (const auto& value : list.value("entries").toList()) {
         const auto entry = value.toMap();
         if (entry.value("kind").toString() == "system" && entry.value("enabled", true).toBool()
-            && (entry.value("decryptionMode", "inherit").toString() == "inherit" || !entryTakesKeys(entry, m_systems))
-            && entryResolvesSystemKeys(entry, m_systems)) {
+            && entryDecryption(entry, m_systems) == EntryDecryption::AsSaved) {
             inheritedSystems.insert(entry.value("systemUid").toString());
         }
     }
@@ -1288,16 +990,16 @@ ScanListStarter::resolveEntryProfiles(QVariantMap& prepared, QString* error) con
     QVariantList entries;
     for (const auto& value : prepared.value("entries").toList()) {
         auto entry = value.toMap();
-        if (!entry.value("enabled", true).toBool() || !entryTakesKeys(entry, m_systems)) {
+        if (!entry.value("enabled", true).toBool()) {
             entries.append(entry);
             continue;
         }
-        const auto mode = entry.value("decryptionMode", "inherit").toString();
-        if (mode != "inherit" && mode != "profile" && mode != "none") {
-            *error = QStringLiteral("Choose an inherited profile, a selected profile, or no keys for this entry.");
+        const EntryDecryption decryption = entryDecryption(entry, m_systems);
+        if (decryption == EntryDecryption::Unknown) {
+            *error = session_sentence({dsd_session::MessageId::ScanEntryDecryption, {}});
             return false;
         }
-        if (mode == "profile") {
+        if (decryption == EntryDecryption::OwnProfile) {
             QString profileError;
             if (!m_profiles) {
                 *error = QStringLiteral("Decryption profiles are unavailable.");
@@ -1310,7 +1012,7 @@ ScanListStarter::resolveEntryProfiles(QVariantMap& prepared, QString* error) con
                 return false;
             }
             entry.insert("decryptionConfiguration", configuration);
-        } else if (mode == "none") {
+        } else if (decryption == EntryDecryption::NoKeys) {
             entry.insert("decryptionConfiguration", QVariantMap{{"decryptionClearKeys", true},
                                                                 {"encForceKey", 0},
                                                                 {"decryptionForce", 0},
@@ -1346,7 +1048,7 @@ validateAndStoreCsv(const QByteArray& csv, const QString& path, bool materialize
     char detail[512] = {};
     if (dsd_app_trunk_scan_validate_targets_csv(staged.fileName().toUtf8().constData(), count, detail, sizeof detail)
         != 0) {
-        *error = QStringLiteral("Scan list rejected: ") + QString::fromUtf8(detail);
+        *error = session_sentence({dsd_session::MessageId::ScanRejected, {to_text(QString::fromUtf8(detail))}});
         return false;
     }
     if (materialize) {
@@ -1354,14 +1056,14 @@ validateAndStoreCsv(const QByteArray& csv, const QString& path, bool materialize
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
             || file.write(csv) != csv.size() || !file.commit()) {
-            *error = QStringLiteral("Cannot save the scan-list CSV.");
+            *error = session_sentence({dsd_session::MessageId::ScanNotSaved, {}});
             return false;
         }
         /* The engine reads the saved file by its path, through its own opener: checked the same way here, so a path
            the opener reads as another file cannot pass. */
         if (dsd_app_trunk_scan_validate_targets_csv(path.toUtf8().constData(), count, detail, sizeof detail) != 0) {
             QFile::remove(path);
-            *error = QStringLiteral("Scan list rejected: ") + QString::fromUtf8(detail);
+            *error = session_sentence({dsd_session::MessageId::ScanRejected, {to_text(QString::fromUtf8(detail))}});
             return false;
         }
     }
@@ -1399,8 +1101,7 @@ ScanListStarter::prepare(const QVariantMap& list, const SessionArgPrefs& prefs, 
     if (!generated.ok) {
         return fail(generated.error, generated.warnings);
     }
-    const QString rateWarning =
-        analogRateWarning(prepared, prefs, manualAnalogTargets(prepared, m_systems), tetraTargets);
+    const QString rateWarning = analogRateWarning(prepared, prefs, generated.analog, tetraTargets);
     if (!rateWarning.isEmpty()) {
         generated.warnings << rateWarning;
     }
@@ -1441,8 +1142,8 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
     if (!list.value("entries").toList().isEmpty()) {
         return fail(QStringLiteral("An imported target CSV cannot be combined with manual entries."));
     }
-    if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]{1,63}$")).match(list.value("uid").toString()).hasMatch()) {
-        return fail(QStringLiteral("Invalid scan-list ID."));
+    if (!dsd_session::scan_list_id_valid(to_text(list.value("uid").toString()))) {
+        return fail(session_sentence({dsd_session::MessageId::ScanListId, {}}));
     }
     const auto prepared = absolutePaths(list);
     const QString settingsError = scan_list_settings_error(prepared);
@@ -1454,8 +1155,10 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
     if (!selectionError.isEmpty()) {
         return fail(selectionError);
     }
-    if (!fallbackFilesValid(prepared)) {
-        return fail(QStringLiteral("The list's fallback talkgroup or source-alias CSV is missing or invalid."));
+    const QString fallbackError = session_sentence(dsd_library::scan_fallback_error(
+        to_text(prepared.value("groupCsvPath").toString()), to_text(prepared.value("srcCsvPath").toString())));
+    if (!fallbackError.isEmpty()) {
+        return fail(fallbackError);
     }
     char detail[512] = {};
     int count = 0;

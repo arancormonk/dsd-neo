@@ -2013,6 +2013,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library_window.h
   CXX
 )
+# What a start of a scan list does beyond the session plan. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_scan_start_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SCAN_START_CXX
+  dsd-neo/app_control/scan_start.h
+  CXX
+)
 # What of it the terminal needs, in C.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_imports
@@ -5310,6 +5317,26 @@ target_link_libraries(
 add_test(
     NAME APP_CONTROL_SCAN_TARGETS
     COMMAND dsd-neo_test_app_control_scan_targets
+)
+
+# What a start of a scan list does beyond the plan, for both programs.
+add_executable(
+    dsd-neo_test_app_control_scan_start
+    ui/test_app_control_scan_start.cpp
+)
+target_include_directories(
+    dsd-neo_test_app_control_scan_start
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/app_control/session
+        ${PROJECT_SOURCE_DIR}/tests/test_support
+)
+target_link_libraries(
+    dsd-neo_test_app_control_scan_start
+    PRIVATE dsd-neo_library dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_SCAN_START
+    COMMAND dsd-neo_test_app_control_scan_start
 )
 
 # The library's stored records: read, compared and made ready to be saved, and what a decryption profile gives. Compiles
@@ -15227,6 +15254,7 @@ set(_DSD_RUNTIME_CONFIG_APPLY_LIBS
 # seen before the engine introduces its RTL-SDR/Codec2 references.
 foreach(
     _qt_import_target
+    dsd-neo_test_app_control_scan_start
     dsd-neo_test_ui_qt_imported_files_model
     dsd-neo_test_ui_qt_shared_imports
     dsd-neo_test_ui_qt_radio_reference_model
@@ -35948,6 +35976,8 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_scan_list_roundtrip
         ui/test_ui_qt_scan_list_roundtrip.cpp
+        # Its reads of a target file are counted.
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/scan_start.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_starter.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
@@ -35964,6 +35994,12 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
     )
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/scan_start.cpp
+        PROPERTIES
+            COMPILE_DEFINITIONS
+                dsd_app_scan_csv_inspect=dsd_test_scan_csv_inspect
+    )
     target_include_directories(
         dsd-neo_test_ui_qt_scan_list_roundtrip
         PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
@@ -35971,6 +36007,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_scan_list_roundtrip
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
@@ -36076,6 +36113,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_engine_trunk_scan_scan_list
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
@@ -36155,6 +36193,7 @@ if(DSD_ENABLE_QT_UI AND DSD_HAS_RADIO AND NOT WIN32)
     target_link_libraries(
         dsd-neo_test_engine_trunk_scan_running_receiver
         PRIVATE
+            dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}

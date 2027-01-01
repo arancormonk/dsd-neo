@@ -11159,11 +11159,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     engine check it is the caller's. It can hold keys, and the result erases it. A number of an entry is checked by its
     text and written by its value (`ScanNumber`). `scan_entry_name()` names an entry without a name of its own, and
     `scan_path_fits()` says which paths a row can hold. The window's files come from here too (see "Qt scan-list start
-    path").
+    path"). What a start judges on the targets is in `scan_rules.cpp`: `airspy_target_error()`, `analog_rate_warning()`
+    for a width that the rate cannot filter, and the name of the list's file (`scan_list_file_stem()`), after which the
+    decoder calls the list.
   - `include/dsd-neo/app_control/session_scan_protocols.h` (`scan_protocols.cpp`): the table of the protocols a scan can
     have and the look-ups by id, decode flag, target type and channel mode, which the window asks through
     `scan_protocol_catalog.h`. The look-ups that ignore case take the long s and the kelvin sign for an s and a k, as
-    Qt does.
+    Qt does. `entry_decryption()` says with what an entry of a list decrypts, by its mode and its protocol.
   - `include/dsd-neo/app_control/session_message.h` (`session_message.cpp`): `SessionArgsError`, which `session_args.h`
     takes from here, and the sentences, each a `MessageId` with arguments. `error_message()` gives a refusal's own
     sentence, `message_text()` puts the arguments into a sentence, English or translated. A new value of either enum
@@ -11339,6 +11341,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       told. It takes no picked files, so a new one has to be the user's own.
     - `start_holds()`: whether the records a start was made from are still what they were, byte for byte but for what
       says nothing of the start (`start_fields()`). To be asked once `dsd_managed_session_begin()` answered 0.
+    - `include/dsd-neo/app_control/scan_start.h` (`scan_start.cpp`): what a start of a scan list does with files, for
+      the window (`ScanListStarter`) and without Qt: `read_scan_file()` reads an imported target file once for its
+      frequencies, analog targets and TETRA, `copy_scan_file()` copies one under the list's name with each file that it
+      names seen from there, and two checks ask whether the files of a list are there. Tests:
+      `APP_CONTROL_SCAN_START`; the window's own tests hold the same functions to what its starts have always made.
     - `recording_protection()` has what the storage limit needs: the limit, what saved systems play, and each file that
       a typed `-i` opens, read from a system's options and those for all as a start reads them (`typed_input_files()`).
       One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
@@ -32892,7 +32899,8 @@ check (`nativeCheckArgv`, kind 15) stays as the backstop. Tests: `UI_QT_SESSION_
 through `json_store` (`scan_lists.json`). `scan_list_targets.{h,cpp}` gives the target CSV
 with Qt's types: `scan_targets_input()` reads the list and its systems, and the session plan's `build_scan_targets()`
 makes the file or says why it cannot, without a file system or the engine. A new rule belongs there. `scan_list_starter`
-checks imported paths, atomically writes the private CSV, validates through
+checks imported paths, atomically writes the private CSV, asks `scan_start.h` what both programs ask of a list's files,
+validates through
 `app_control/trunk_scan_validate.h` (`dsd_app_trunk_scan_validate_target_lists()` is the several-file form, errors
 named by display name; issue #697), and delegates argv assembly to
 the session plan (`session_args_scan_build_lists()`). `Main.qml` shares the existing USB permission gate and extends

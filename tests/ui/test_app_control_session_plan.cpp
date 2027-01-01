@@ -784,7 +784,10 @@ test_messages() {
     using dsd_session::message_text;
     check(std::strcmp(message_source(MessageId::None), "") == 0);
     for (int id = 1; id <= static_cast<int>(dsd_session::MessageIdLast); ++id) {
-        check(std::strlen(message_source(static_cast<MessageId>(id))) > 10);
+        /* One hands on what another says; each other one is a sentence. */
+        const bool hands_on = static_cast<MessageId>(id) == MessageId::ReaderSaid;
+        check(hands_on ? std::strcmp(message_source(MessageId::ReaderSaid), "%1") == 0
+                       : std::strlen(message_source(static_cast<MessageId>(id))) > 10);
     }
     check(error_message(SessionArgsError::None).id == MessageId::None);
     check(std::strcmp(error_code(SessionArgsError::None), "") == 0);

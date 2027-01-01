@@ -24,12 +24,24 @@
 
 namespace dsd_session {
 
+struct StartPrefs;
+
 /** A sentence about a scan list or one of its entries. */
 struct ScanNote {
     Message message;
     /** The name of the entry it is about, or its frequency ("155.5 MHz") when it has none; a frontend shows it with ": "
         before the sentence. Not present for one about the whole list or an entry that names nothing. */
     OptionalText name;
+};
+
+/** A target that demodulates an analog signal. */
+struct AnalogScanTarget {
+    /** What a sentence calls it. */
+    Text label;
+    /** The dsd_analog_demod it runs. */
+    int kind = 0;
+    /** Its own channel width in Hz; 0 for none. */
+    int width_hz = 0;
 };
 
 /** What build_scan_targets() gives. */
@@ -53,6 +65,8 @@ struct BuiltScanTargets {
     Text first_freq_mhz;
     /** The frequency of each target, in the order of the rows. */
     std::vector<std::uint32_t> target_hz;
+    /** The analog ones, for analog_rate_warning(). */
+    std::vector<AnalogScanTarget> analog;
     /** Whether one of the targets is TETRA DMO, for ScanTargets::tetra. */
     bool tetra = false;
 };
@@ -72,6 +86,29 @@ BuiltScanTargets build_scan_targets(const ScanTargetsInput& list);
 /** @brief Why no scan can run with the settings of @p list, whatever its targets, those of an imported file included:
  * ScanListSource, TargetTiming, TargetPath or None. */
 MessageId scan_list_error(const ScanTargetsInput& list);
+
+/** @brief Whether @p uid can name a scan list's files: 1 to 63 letters, digits, "_" and "-". */
+bool scan_list_id_valid(const Text& uid);
+
+/**
+ * @brief The name, without ".csv", of the file that the decoder is given for the list @p name. The decoder calls the
+ * list by it.
+ *
+ * Path separators, control characters, "$" and the characters that Android or Windows refuse in a file name become "_",
+ * and so does a "~" or "." at the start. Blanks around it and dots at the end are dropped, a Windows device name gets a
+ * "_", and it is cut to the bytes that the decoder names a list by, whole characters only. "list N", with @p position,
+ * when nothing is left.
+ */
+Text scan_list_file_stem(const Text& name, int position);
+
+/** @brief AirspyRange for the first of @p hz that an Airspy cannot tune, when @p source is one; else None. */
+Message airspy_target_error(const Text& source, const std::vector<std::uint32_t>& hz);
+
+/** @brief ScanRateSkip or ScanRateSkips when the decoder would skip some of @p targets at every visit, for the rate
+ * that @p tuner runs at cannot filter their width; else None. The rest of the list still scans.
+ * @param tetra Whether a target of the session is TETRA DMO. */
+Message analog_rate_warning(const TunerInput& tuner, bool tetra, const StartPrefs& prefs,
+                            const std::vector<AnalogScanTarget>& targets);
 
 /** @brief Whether a cell of the file can hold @p path: it has no comma, quote, line break or NUL. */
 bool scan_path_fits(const Text& path);

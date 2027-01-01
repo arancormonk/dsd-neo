@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <dsd-neo/app_control/scan_start.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/init.h>
@@ -46,6 +47,7 @@
 #include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
 #include <stdint.h>
+#include <string>
 #include <utility>
 #include "../test_support/qt_fs_fixtures.h"
 #include "../test_support/qt_test_paths.h"
@@ -59,6 +61,31 @@
 #include "scan_lists_model.h"
 #include "session_args.h"
 using namespace dsd_qt;
+
+/* How often scan_start.cpp has a file of targets inspected (dsd_app_scan_csv_inspect()), by path: it is compiled here
+   with this in the place of that function. Other reads of the file are not counted: the check of a bundle has its own,
+   and one inspection opens the file more than once. */
+static QMap<QString, int>&
+inspected() {
+    static QMap<QString, int> counts;
+    return counts;
+}
+
+static int
+csv_inspections(const QString& path) {
+    return inspected().value(path);
+}
+
+extern "C" int dsd_test_scan_csv_inspect(const char* path, const char* base_path, int channel_map,
+                                         const dsd_app_scan_csv_callbacks* callbacks, char* err, size_t err_sz);
+
+int
+dsd_test_scan_csv_inspect(const char* path, const char* base_path, int channel_map,
+                          const dsd_app_scan_csv_callbacks* callbacks, char* err, size_t err_sz) {
+    ++inspected()[QString::fromUtf8(path)];
+    return dsd_app_scan_csv_inspect(path, base_path, channel_map, callbacks, err, err_sz);
+}
+
 static int failures;
 
 static void
@@ -776,11 +803,11 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(refused.value("uid") == "bundle-c" && refused.value("message").toString().contains("10.000000 MHz"));
     {
         // PR follow-up: a readable target CSV the library no longer has is refused before USB with the start's own
-        // text, on the app Airspy and on the list's own tuner alike, and nothing reads it: not the TETRA probe either,
-        // its cache emptied first so a warm one cannot hide a read.
+        // text, on the app Airspy and on the list's own tuner alike, and nothing inspects it: not the TETRA probe
+        // either, its cache emptied first so a warm one cannot hide that.
         starter.setTargetFileLookup([](const QString&) { return false; });
         starter.forgetTargetFiles();
-        const int reads = dsd_qt::scan_list_csv_inspections_for_test(lowCsv);
+        const int inspected_before = csv_inspections(lowCsv);
         refused = starter.preflightBundle("bundle-a", {"bundle-c"});
         check(
             refused.value("uid") == "bundle-c" && refused.value("category") == "item"
@@ -790,7 +817,7 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
         check(
             refused.value("uid") == "bundle-c"
             && refused.value("message").toString().contains(QStringLiteral("The selected target CSV is unavailable")));
-        check(dsd_qt::scan_list_csv_inspections_for_test(lowCsv) == reads);
+        check(csv_inspections(lowCsv) == inspected_before);
         check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
         starter.setTargetFileLookup([&lowCsv](const QString& candidate) { return candidate == lowCsv; });
     }
@@ -848,15 +875,15 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(starter.validate(csvList).value("category") == "appExtras");
     prefs.setExtraArgs(QString());
     check(starter.validate(csvList).value("ok").toBool());
-    // Gate r5m: on any other tuner the targets are read only once the arguments build: a refused start reads none.
-    // Counted at every dsd_app_scan_csv_inspect() call for the file, the TETRA cache already warm.
-    const int usbReads = dsd_qt::scan_list_csv_inspections_for_test(targetPath);
+    // Gate r5m: on any other tuner the targets are inspected only once the arguments build: not for a refused start.
+    // Counted at every dsd_app_scan_csv_inspect() call of scan_start.cpp for the file, the TETRA cache already warm.
+    const int usbInspections = csv_inspections(targetPath);
     prefs.setExtraArgs(QStringLiteral("-T"));
     check(starter.validate(csvList).value("category") == "appExtras");
-    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == usbReads);
+    check(csv_inspections(targetPath) == usbInspections);
     prefs.setExtraArgs(QString());
     check(starter.validate(csvList).value("ok").toBool());
-    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == usbReads + 1);
+    check(csv_inspections(targetPath) == usbInspections + 1);
     // Gate r2 G10: an imported CSV is read for its Airspy target frequencies only on an Airspy tuner.
     const int airspyReads = dsd_qt::scan_list_airspy_csv_reads_for_test();
     check(starter.validate(csvList).value("ok").toBool());
@@ -866,10 +893,10 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
     check(starter.preflightBundle("extras-csv", {}).isEmpty());
     check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads + 1);
-    // Gate r5f: preparing an Airspy CSV list reads its targets once, for the range and the DSP-rate warning both.
-    const int inspections = dsd_qt::scan_list_csv_inspections_for_test(targetPath);
+    // Gate r5f: preparing an Airspy CSV list inspects its targets once, for the range and the DSP-rate warning both.
+    const int inspections = csv_inspections(targetPath);
     check(starter.validate(csvList).value("ok").toBool());
-    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == inspections + 1);
+    check(csv_inspections(targetPath) == inspections + 1);
     clearAppReceiver();
 }
 
@@ -1010,6 +1037,18 @@ checkCsvStem() {
         check(got.toUtf8().size() <= 31);
     }
     check(scan_list_csv_path("u-1", "Security", 1).endsWith("/scan_lists/u-1/Security.csv"));
+    /* A copied target list names its files as Qt would from the folder of the copy. */
+    for (const char* file : {"/c/imports/g.csv", "/c/scan_lists/u/g.csv", "/c/scan_lists/ux/g.csv", "/g.csv",
+                             "/c/scan_lists/../imports/./g.csv", "/c//imports/a b.csv"}) {
+        check(QString::fromStdString(dsd_library::path_seen_from("/c/scan_lists/u", file))
+              == QDir("/c/scan_lists/u").relativeFilePath(QDir::cleanPath(file)));
+    }
+#ifdef Q_OS_WIN
+    /* What lies on another drive or share is named whole, as Qt does for a drive. */
+    check(dsd_library::path_seen_from("C:/c/scan_lists/u", "D:/g.csv") == "D:/g.csv"
+          && QDir("C:/c/scan_lists/u").relativeFilePath("D:/g.csv") == "D:/g.csv");
+    check(dsd_library::path_seen_from("//server/one/u", "//server/two/g.csv") == "//server/two/g.csv");
+#endif
 }
 
 // A list named with characters the engine's path expansion reads ("Fire $5") runs: its CSV, as saved, is the file the
