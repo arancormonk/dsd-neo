@@ -8015,12 +8015,21 @@ if(DSD_ENABLE_QT_UI)
     add_test(NAME UI_QT_SHARED_LISTS COMMAND dsd-neo_test_ui_qt_shared_lists)
     set_tests_properties(UI_QT_SHARED_LISTS PROPERTIES SKIP_RETURN_CODE 77)
 
+    # A test program that has this property has time: what the window saves waits for 20 seconds there, and not for a
+    # fraction of one, which a slow disk can need to read the lists twice (shared_models_checks.cpp).
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
+        PROPERTIES
+            COMPILE_DEFINITIONS
+                "$<$<BOOL:$<TARGET_PROPERTY:SAVES_HAVE_TIME>>:dsd_realtime_mono_ns=test_later_mono_ns>"
+    )
     # The window's models on the library, beside another program. The hooks let a store that is put in place fail.
     add_executable(
         dsd-neo_test_ui_qt_shared_models
         ui/shared_models_checks.cpp
         ui/test_ui_qt_shared_scan_lists.cpp
         ui/test_ui_qt_shared_systems.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
@@ -8057,7 +8066,7 @@ if(DSD_ENABLE_QT_UI)
     )
     set_target_properties(
         dsd-neo_test_ui_qt_shared_models
-        PROPERTIES AUTOMOC ON
+        PROPERTIES AUTOMOC ON SAVES_HAVE_TIME ON
     )
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_shared_models)
     add_test(NAME UI_QT_SHARED_MODELS COMMAND dsd-neo_test_ui_qt_shared_models)

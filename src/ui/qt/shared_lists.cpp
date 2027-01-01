@@ -23,7 +23,6 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
-#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -93,191 +92,262 @@ SharedLists::readIfUnread(Store store) {
     }
 }
 
+OpenedRecord
+open_record(const SharedRow& row) {
+    auto form = std::make_shared<Opened>();
+    if (row) {
+        form->rows.push_back(row);
+    }
+    return form;
+}
+
+SharedRow
+opened_row(const OpenedRecord& form) {
+    return form && !form->rows.empty() ? form->rows.front() : nullptr;
+}
+
 namespace {
 
-/* Whether an add says of records with these ids that they are there, as they were tried or changed since. */
-bool
-are_there(const dsd_library::Saved& saved) {
-    return saved.status == Status::Ok
-           || (saved.status == Status::Clash && !saved.clashes.empty() && saved.clashes.front().key == u"uid");
+/* Puts the fields of @p draft into @p fields, with what follows from them. */
+void
+put_in(Store store, const dsd_library::Fields& draft, dsd_library::Fields* fields) {
+    const dsd_library::Fields before = *fields;
+    for (const auto& field : draft) {
+        (*fields)[field.first] = field.second;
+    }
+    dsd_library::settle(store, before, draft, fields);
 }
 
-/* Whether an add says that it cannot go in as it was tried, and so that it is not there. */
-bool
-is_refused(Status status) {
-    return status == Status::FileChanged || status == Status::ProfileMissing || status == Status::ProfileUnusable
-           || status == Status::ProfileMismatch;
+/* The form has what it saved. */
+void
+take_saved(Store store, const std::vector<dsd_library::Row>& saved, Opened* form) {
+    for (const dsd_library::Row& one : saved) {
+        const auto at = std::find_if(form->rows.begin(), form->rows.end(),
+                                     [&one](const SharedRow& row) { return row->uid == one.uid; });
+        if (at == form->rows.end()) {
+            form->rows.push_back(std::make_shared<const dsd_library::Row>(one));
+            continue;
+        }
+        dsd_library::Row next = **at;
+        put_in(store, one.fields, &next.fields);
+        *at = std::make_shared<const dsd_library::Row>(std::move(next));
+    }
 }
 
-bool
-same_ids(const std::vector<dsd_library::Row>& a, const std::vector<dsd_library::Row>& b) {
-    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
-                      [](const dsd_library::Row& x, const dsd_library::Row& y) { return x.uid == y.uid; });
+const dsd_library::Row*
+find_in(const std::vector<dsd_library::Row>& rows, const dsd_library::Text& uid) {
+    const auto at =
+        std::find_if(rows.begin(), rows.end(), [&uid](const dsd_library::Row& row) { return row.uid == uid; });
+    return at != rows.end() ? &*at : nullptr;
+}
+
+dsd_library::Saved
+only(Status status) {
+    dsd_library::Saved out;
+    out.status = status;
+    return out;
+}
+
+/* What a record says of a save that was to change it. */
+enum class Tells { Arrived, Not, Nothing };
+
+/* What @p now, which was @p before, says of the edit @p tried of it: that it arrived when a field that was another one
+   before is as it was tried, and nothing when no field was another one. */
+Tells
+look_at(Store store, const dsd_library::Row& before, const dsd_library::Row& tried, const dsd_library::Row* now) {
+    dsd_library::Fields mine = before.fields;
+    put_in(store, tried.fields, &mine);
+    const std::vector<dsd_library::Text> wanted = dsd_library::differing_fields(store, before.fields, mine);
+    if (wanted.empty() || now == nullptr) {
+        return wanted.empty() ? Tells::Nothing : Tells::Not;
+    }
+    const std::vector<dsd_library::Text> others = dsd_library::differing_fields(store, mine, now->fields);
+    const bool arrived = std::any_of(wanted.begin(), wanted.end(), [&others](const dsd_library::Text& key) {
+        return std::find(others.begin(), others.end(), key) == others.end();
+    });
+    return arrived ? Tells::Arrived : Tells::Not;
 }
 
 } // namespace
 
-dsd_library::Saved
-SharedLists::addMissing(Store store, const TriedAdd& tried) {
-    std::vector<dsd_library::Row> missing;
-    std::copy_if(tried.drafts.begin(), tried.drafts.end(), std::back_inserter(missing),
-                 [this, store](const dsd_library::Row& draft) { return m_saves.find(store, draft.uid) == nullptr; });
-    if (!missing.empty()) {
-        return m_saves.add(store, missing, tried.files, nullptr, nullptr);
+Status
+SharedLists::whatBecameOf(Store store, const Attempt& attempt) const {
+    bool nothing = true;
+    for (const dsd_library::Row& tried : attempt.tried) {
+        const dsd_library::Row* const before = find_in(attempt.before, tried.uid);
+        const dsd_library::Row* const now = m_saves.find(store, tried.uid);
+        Tells tells = Tells::Not;
+        if (attempt.removal) {
+            // Of a damaged store nobody can tell that something is not there.
+            const bool gone = now == nullptr && m_saves.state(store) == dsd_library::StoredRows::State::Whole;
+            tells = before == nullptr ? Tells::Nothing : gone ? Tells::Arrived : Tells::Not;
+        } else if (before != nullptr) {
+            tells = look_at(store, *before, tried, now);
+        } else if (now != nullptr) {
+            tells = Tells::Arrived; // the id of a new record was made at random here, so nobody else added one with it
+        }
+        if (tells == Tells::Arrived) {
+            return Status::Ok;
+        }
+        nothing = nothing && tells == Tells::Nothing;
     }
-    dsd_library::Saved all;
-    all.status = Status::Ok;
-    return all;
+    return nothing ? Status::MaybeSaved : Status::Failed;
 }
 
 dsd_library::Saved
-SharedLists::editTried(Store store, const std::vector<dsd_library::Row>& drafts,
-                       const std::vector<dsd_library::PickedFile>& files, TriedAdd* tried) {
+SharedLists::lookAtOpen(Store store) {
+    std::unique_ptr<Attempt>& open = m_open[static_cast<std::size_t>(store)];
+    if (m_saves.load() != Status::Ok || m_saves.state(store) == dsd_library::StoredRows::State::CannotRead) {
+        return only(Status::Busy);
+    }
+    const std::unique_ptr<Attempt> attempt = std::move(open);
+    if (m_saves.mark() != attempt->mark) {
+        return only(Status::OtherLibrary);
+    }
+    const Status status = whatBecameOf(store, *attempt);
+    if (status != Status::Ok) {
+        return only(status);
+    }
+    const OpenedRecord form = attempt->form.lock();
+    if (form && !attempt->removal) {
+        take_saved(store, attempt->tried, form.get());
+    }
+    dsd_library::Saved out = only(Status::Ok);
+    out.uid = attempt->tried.size() == 1 ? attempt->tried.front().uid : dsd_library::Text();
+    return out;
+}
+
+bool
+SharedLists::settle(Store store) {
+    if (isOpen(store)) {
+        if (lookAtOpen(store).status == Status::Busy) {
+            return false;
+        }
+        readAgain();
+    }
+    return true;
+}
+
+dsd_library::Saved
+SharedLists::carryOut(Store store, Attempt attempt, const Change& call) {
+    if (!has_library()) {
+        return only(Status::NotShared);
+    }
+    if (isOpen(store)) {
+        return only(Status::Busy);
+    }
+    dsd_library::Saved out = call(m_saves);
+    if (out.status == Status::OtherLibrary) {
+        readAgain(); // what is shown is of the one before
+    }
+    if (out.status == Status::Ok && !attempt.removal) {
+        if (const OpenedRecord form = attempt.form.lock()) {
+            take_saved(store, attempt.tried, form.get());
+        }
+    }
+    if (out.status != Status::MaybeSaved) {
+        return out;
+    }
+    // Until it is read again the library has the records as they were when that write began.
+    for (const dsd_library::Row& tried : attempt.tried) {
+        if (const dsd_library::Row* const before = m_saves.find(store, tried.uid)) {
+            attempt.before.push_back(*before);
+        }
+    }
+    attempt.mark = m_saves.mark();
+    m_open[static_cast<std::size_t>(store)] = std::make_unique<Attempt>(std::move(attempt));
+    dsd_library::Saved found = lookAtOpen(store);
+    if (found.status == Status::Busy) {
+        return out;
+    }
+    if (found.status == Status::OtherLibrary) {
+        readAgain();
+    }
+    found.kept_as = std::move(out.kept_as);
+    return found;
+}
+
+dsd_library::Saved
+SharedLists::change(Store store, const std::vector<dsd_library::Row>& tried, const Change& call) {
+    return carryOut(store, {{}, {}, tried, {}, false}, call);
+}
+
+dsd_library::Saved
+SharedLists::remove(Store store, const dsd_library::Row& opened, const std::vector<dsd_library::Text>& agreed) {
+    return carryOut(store, {{}, {}, {opened}, {}, true},
+                    [&](dsd_library::Library& library) { return library.remove(store, opened, agreed); });
+}
+
+Status
+SharedLists::heard(Store store, const dsd_library::Row& row, qint64 when) {
+    dsd_library::Row tried{row.mark, row.uid, {}};
+    if (!shared_fields(store, {{QStringLiteral("lastHeard"), when}}, &tried.fields)) {
+        return Status::Failed;
+    }
+    return change(store, {tried},
+                  [&](dsd_library::Library& library) { return library.heard(store, row.mark, row.uid, when); })
+        .status;
+}
+
+dsd_library::Saved
+SharedLists::editAdded(Store store, const OpenedRecord& form, const std::vector<dsd_library::Row>& drafts,
+                       const std::vector<dsd_library::PickedFile>& files) {
     std::vector<dsd_library::RecordEdit> edits;
-    std::vector<std::size_t> edited;
     for (std::size_t i = 0; i < drafts.size(); ++i) {
-        const dsd_library::Fields& before = tried->drafts[i].fields;
+        const dsd_library::Row& was = *form->rows[i];
         dsd_library::Fields changed;
         for (const auto& field : drafts[i].fields) {
-            const auto was = before.find(field.first);
-            if (was == before.end() || was->second != field.second) {
+            const auto before = was.fields.find(field.first);
+            if (field.first != u"uid" && (before == was.fields.end() || before->second != field.second)) {
                 changed.insert(field);
             }
         }
         if (!changed.empty()) {
-            edits.push_back({tried->drafts[i], std::move(changed)});
-            edited.push_back(i);
+            edits.push_back({was, std::move(changed)});
         }
     }
-    dsd_library::Saved out;
-    out.status = Status::Ok;
-    if (edits.size() == 1) {
-        out = m_saves.save(store, edits.front().opened, edits.front().draft, files);
-    } else if (!edits.empty()) {
-        const dsd_library::SavedAll all = m_saves.save_all(store, edits);
-        out.status = all.status;
-        for (std::size_t i = 0; all.status == Status::Ok && i < edits.size(); ++i) {
-            if (all.each[i].status == Status::Ok) {
-                tried->drafts[edited[i]].fields = drafts[edited[i]].fields;
-            } else if (out.status == Status::Ok) {
-                out = all.each[i];
-            }
+    dsd_library::Saved out = only(Status::Ok);
+    out.uid = drafts.size() == 1 ? form->rows.front()->uid : dsd_library::Text();
+    for (const dsd_library::RecordEdit& next : edits) {
+        const dsd_library::Saved one = carryOut(
+            store, {form, {}, {{next.opened.mark, next.opened.uid, next.draft}}, {}, false},
+            [&](dsd_library::Library& library) { return library.save(store, next.opened, next.draft, files); });
+        if (one.status == Status::MaybeSaved || one.status == Status::Busy) {
+            return one;
         }
-    }
-    if (out.status == Status::Ok) {
-        *tried = {};
+        out = one.status != Status::Ok && out.status == Status::Ok ? one : out;
     }
     return out;
 }
 
 dsd_library::Saved
-SharedLists::add(Store store, const std::vector<dsd_library::Row>& drafts,
-                 const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
-                 bool again, TriedAdd* tried) {
-    if (!has_library()) {
-        dsd_library::Saved refused;
-        refused.status = Status::NotShared;
-        return refused;
+SharedLists::add(Store store, const OpenedRecord& form, std::vector<dsd_library::Row> drafts,
+                 const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check) {
+    if (form && !form->rows.empty() && form->rows.size() == drafts.size()) {
+        return editAdded(store, form, drafts, files);
     }
-    if (again && same_ids(tried->drafts, drafts)) {
-        dsd_library::Saved said = m_saves.add(store, tried->drafts, tried->files, check, nullptr);
-        if (are_there(said)) {
-            dsd_library::Saved all = addMissing(store, *tried);
-            return all.status == Status::Ok ? editTried(store, drafts, files, tried) : all;
-        }
-        if (!is_refused(said.status)) {
-            return said;
+    if (form) {
+        // What was tried for one library goes into no other one.
+        form->mark = form->mark.empty() ? m_shown.mark() : form->mark;
+        for (dsd_library::Row& draft : drafts) {
+            draft.mark = form->mark;
         }
     }
-    *tried = {drafts, files};
-    dsd_library::Saved out = m_saves.add(store, drafts, files, check, nullptr);
-    if (out.status != Status::MaybeSaved) {
-        *tried = {};
-    }
-    return out;
+    return carryOut(store, {form, {}, drafts, {}, false},
+                    [&](dsd_library::Library& library) { return library.add(store, drafts, files, check, nullptr); });
 }
-
-namespace {
-
-/* Puts into @p base what of the edit @p draft of @p opened is in @p present exactly so, with what follows from it. */
-void
-add_arrived(Store store, const dsd_library::Row& opened, const dsd_library::Fields& draft,
-            const dsd_library::Row& present, dsd_library::Fields* base) {
-    dsd_library::Fields mine = opened.fields;
-    for (const auto& field : draft) {
-        mine[field.first] = field.second;
-    }
-    dsd_library::settle(store, opened.fields, draft, &mine);
-    const std::vector<dsd_library::Text> others = dsd_library::differing_fields(store, mine, present.fields);
-    for (const auto& field : mine) {
-        const auto was = opened.fields.find(field.first);
-        if ((was == opened.fields.end() || was->second != field.second)
-            && std::find(others.begin(), others.end(), field.first) == others.end()) {
-            (*base)[field.first] = field.second;
-        }
-    }
-}
-
-} // namespace
 
 dsd_library::Saved
-SharedLists::edit(Store store, const SharedRow& opened, const QJsonObject& was, const QJsonObject& edited,
-                  const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
-                  std::vector<TriedEdit>* tried) {
-    dsd_library::Row base = *opened;
-    QJsonObject changed = changed_members(was, edited);
-    dsd_library::Saved out;
-    if (as_tried(opened, *tried) != opened) {
-        out.status = m_saves.load();
-        if (out.status == Status::Busy) {
-            return out; // what became of it is not known yet
-        }
-        const dsd_library::Row* const present = m_saves.find(store, opened->uid);
-        for (const TriedEdit& one : *tried) {
-            if (one.opened.lock() != opened) {
-                continue;
-            }
-            for (const auto& field : one.draft.fields) {
-                const QString key = to_qstring(field.first);
-                if (edited.contains(key)) {
-                    changed.insert(key, edited.value(key));
-                }
-            }
-            if (present != nullptr) {
-                add_arrived(store, *opened, one.draft.fields, *present, &base.fields);
-            }
-        }
-    }
+SharedLists::edit(Store store, const OpenedRecord& form, const QJsonObject& was, const QJsonObject& edited,
+                  const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check) {
+    const SharedRow opened = form->rows.front();
     dsd_library::Fields draft;
-    out.status = shared_changes(store, *opened, changed, &draft);
-    if (out.status != Status::Ok) {
-        return out;
+    const Status status = shared_changes(store, *opened, changed_members(was, edited), &draft);
+    if (status != Status::Ok) {
+        return only(status);
     }
-    out = m_saves.save(store, base, draft, files, check);
-    tried->erase(std::remove_if(tried->begin(), tried->end(),
-                                [&](const TriedEdit& one) {
-                                    return one.opened.expired()
-                                           || (out.status == Status::Ok && one.opened.lock() == opened);
-                                }),
-                 tried->end());
-    if (out.status == Status::MaybeSaved) {
-        tried->push_back({opened, {opened->mark, opened->uid, std::move(draft)}});
-    }
-    return out;
-}
-
-SharedRow
-as_tried(const SharedRow& opened, const std::vector<TriedEdit>& tried) {
-    const auto last = std::find_if(tried.rbegin(), tried.rend(),
-                                   [&opened](const TriedEdit& one) { return opened && one.opened.lock() == opened; });
-    if (last == tried.rend()) {
-        return opened;
-    }
-    dsd_library::Row row = *opened;
-    for (const auto& field : last->draft.fields) {
-        row.fields[field.first] = field.second;
-    }
-    return std::make_shared<const dsd_library::Row>(std::move(row));
+    return carryOut(store, {form, {}, {{opened->mark, opened->uid, draft}}, {}, false},
+                    [&](dsd_library::Library& library) { return library.save(store, *opened, draft, files, check); });
 }
 
 namespace {
@@ -364,9 +434,10 @@ changed_members(const QJsonObject& from, const QJsonObject& to) {
     return out;
 }
 
-SharedRow
+OpenedRecord
 take_opened(QVariantMap* edit) {
-    return edit->take(QStringLiteral("opened")).value<SharedRow>();
+    const auto form = edit->take(QStringLiteral("opened")).value<OpenedRecord>();
+    return opened_row(form) ? form : nullptr;
 }
 
 std::vector<dsd_library::PickedFile>

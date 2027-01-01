@@ -366,7 +366,7 @@ Item {
             loader.item.commit();
             compare(savedSystems.count, 3);
             compare(spy.count, 1);
-            compare(spy.signalArguments[0][0], 1, "saved() names the first site's row");
+            compare(spy.signalArguments[0][0], savedSystems.get(1).uid, "saved() names the first site");
             spy.destroy();
         }
 

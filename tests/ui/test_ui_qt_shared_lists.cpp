@@ -157,7 +157,7 @@ test_picked_files(const QString& folder) {
  * property. */
 void
 test_opened_goes_through_qml() {
-    const SharedRow row = std::make_shared<const Row>(Row{"mark", u"uid", {}});
+    const dsd_qt::OpenedRecord row = dsd_qt::open_record(std::make_shared<const Row>(Row{"mark", u"uid", {}}));
     const QVariantMap form{{QStringLiteral("name"), QStringLiteral("A")},
                            {QStringLiteral("opened"), QVariant::fromValue(row)}};
     QJSEngine engine;
@@ -173,6 +173,8 @@ test_opened_goes_through_qml() {
     }
     QVariantMap without{{QStringLiteral("opened"), QStringLiteral("a text")}};
     expect("none", dsd_qt::take_opened(&without) == nullptr && dsd_qt::take_opened(&without) == nullptr);
+    QVariantMap fresh{{QStringLiteral("opened"), QVariant::fromValue(dsd_qt::open_record(nullptr))}};
+    expect("nor one of a new record", dsd_qt::take_opened(&fresh) == nullptr);
 }
 
 void
@@ -230,7 +232,7 @@ test_the_library() {
     lists->whenRead(owner.get(), [&told] { told++; });
 
     const QJsonObject record{{QStringLiteral("name"), QStringLiteral("A")}};
-    const Saved saved = lists->saves().add(Store::Systems, draft_of(record, lists->shown()));
+    const Saved saved = lists->add(Store::Systems, nullptr, {draft_of(record, lists->shown())}, {}, nullptr);
     const SharedRow row = lists->saved(Store::Systems, dsd_qt::to_qstring(saved.uid));
     expect("added", saved.status == Status::Ok && row != nullptr && row->mark == lists->shown().mark());
     expect("one that is not there", lists->saved(Store::Systems, QStringLiteral("none")) == nullptr);

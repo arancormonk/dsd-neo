@@ -4504,7 +4504,12 @@ test_update_receiver_refusals() {
     twin.insert("port", 1240);
     expect("refuse: the same site on rtl_tcp", model.add(twin));
     const QString uid = model.get(0).value("uid").toString();
-    const QVariantMap before = model.get(0);
+    const auto shown = [&model](int row) {
+        QVariantMap map = model.get(row);
+        map.remove("opened"); // another one each time
+        return map;
+    };
+    const QVariantMap before = shown(0);
     const QVariantMap tcp{{"kind", "rtltcp"}, {"host", "192.0.2.20"}, {"port", 1235}};
     expect("refuse: no checks installed", refused(model.updateReceiver(uid, tcp), "start-refused"));
     model.setSavedRowCheck([&rowRefusal](const QVariantMap&) { return rowRefusal; });
@@ -4550,13 +4555,11 @@ test_update_receiver_refusals() {
     expect("refuse: the store blocked", block_systems_store());
     expect("refuse: a failed save", refused(model.updateReceiver(uid, tcp), "not-saved"));
     expect("refuse: the store unblocked", unblock_systems_store());
-    expect("refuse: nothing changed and nothing was signalled", model.get(0) == before && log.isEmpty());
+    expect("refuse: nothing changed and nothing was signalled", shown(0) == before && log.isEmpty());
     {
         SavedSystemsModel reloaded;
         QVariantMap stored = reloaded.get(0);
-        if (before.contains("opened")) {
-            stored.insert("opened", before.value("opened")); // the record it was read from, another one each time
-        }
+        stored.remove("opened");
         expect("refuse: nothing was saved", stored == before);
     }
     expect(
@@ -4570,12 +4573,12 @@ test_update_receiver_refusals() {
     pair.remove("rtlSerial"); // a dongle serial on an rtl_tcp row would be cleared: a change, not a no-op
     expect("refuse: a pair saved before", model.add(pair));
     const QString pairUid = model.get(model.count() - 1).value("uid").toString();
-    const QVariantMap pairBefore = model.get(model.count() - 1);
+    const QVariantMap pairBefore = shown(model.count() - 1);
     log.clear();
     expect(
         "refuse: a copy of the pair saves unchanged",
         model.updateReceiver(pairUid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}).value("ok").toBool()
-            && model.get(model.count() - 1) == pairBefore && log.isEmpty());
+            && shown(model.count() - 1) == pairBefore && log.isEmpty());
     expect(
         "refuse: a switch into that pair is still a duplicate",
         refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));

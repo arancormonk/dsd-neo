@@ -1448,7 +1448,7 @@ CommandBridge::keepDmrChannelEdit(const DmrChannelRequest& q) {
     if (q.systemUid.isEmpty()) {
         saveError = QStringLiteral("no-system");
     } else if (m_savedSystems) {
-        const auto asked = q.opened.value<SharedRow>();
+        const auto asked = q.opened.value<OpenedRecord>();
         const QVariantMap kept = m_savedSystems->applyDmrChannelEdit(q.systemUid, q.lpcn, q.op,
                                                                      q.op == DSD_UI_DMR_T3_OP_SET ? q.hz : 0, asked);
         saved = kept.value(QStringLiteral("ok")).toBool();
@@ -1463,8 +1463,8 @@ CommandBridge::keepDmrChannelEdit(const DmrChannelRequest& q) {
         saveError = kept.value(QStringLiteral("error")).toString();
         const QVariantMap said = m_savedSystems->lastSave();
         if (!said.isEmpty()) {
-            const SharedRow present = m_savedSystems->sharedRecord(q.systemUid);
-            const SharedRow opened = saved || !asked ? present : asked;
+            const OpenedRecord present = m_savedSystems->sharedRecord(q.systemUid);
+            const OpenedRecord opened = saved || !asked ? present : asked;
             shared = {{QStringLiteral("saveText"), said.value(QStringLiteral("text")).toString()},
                       {QStringLiteral("opened"), QVariant::fromValue(opened)}};
             if (present && said.value(QStringLiteral("reason")) == QLatin1String("clash")) {

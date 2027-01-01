@@ -15,7 +15,9 @@ Item {
     property var importedSite: null
     property var importedSites: []
     property string retainedKeySourceUid: ""
-    signal saved(int row)
+    // The system that was saved, or the first of several; "" when they were
+    // removed by another program since.
+    signal saved(string uid)
     // Asks Main.qml to push the RadioReference screen over this one; the result
     // comes back through applyRadioReference().
     signal openRadioReference
@@ -78,6 +80,7 @@ Item {
     // when the field no longer says this, so an update that renamed the system
     // meanwhile (a generated name following its site) is not undone.
     property string editOpenedName: ""
+    property string editUid: ""
     property string decryptionProfileUid: ""
 
     // Step 1 state
@@ -386,7 +389,7 @@ Item {
         // this draft was open. A draft still naming the cached file follows
         // it, and the draft's clean or changed state stays as it was.
         function onReplaysMigrated() {
-            var uid = wizard.editRow >= 0 ? savedSystems.get(wizard.editRow).uid : "";
+            var uid = wizard.editRow >= 0 ? wizard.editUid : "";
             var moved = replayFiles.migratedPath(uid, wizard.fileText);
             if (wizard.fileText.length === 0 || moved === wizard.fileText)
                 return;
@@ -427,7 +430,7 @@ Item {
         groupCsvPath = "";
         pickedFiles = {};
         openedRecord = undefined;
-        againUids = [];
+        newForm = savedSystems.newForm();
         rememberTalkgroups = true;
         keyCsvPath = "";
         keyCsvHex = false;
@@ -515,7 +518,7 @@ Item {
         groupCsvPath = "";
         pickedFiles = {};
         openedRecord = undefined;
-        againUids = [];
+        newForm = savedSystems.newForm();
         rememberTalkgroups = true;
         keyCsvPath = "";
         keyCsvHex = false;
@@ -578,11 +581,12 @@ Item {
         extraField.text = sys.extraArgs;
         nameField.text = sys.name;
         editOpenedName = sys.name;
+        editUid = sys.uid || "";
         chanCsvPath = sys.chanCsvPath;
         groupCsvPath = sys.groupCsvPath;
         pickedFiles = {};
         openedRecord = sys.opened;
-        againUids = [];
+        newForm = savedSystems.newForm();
         openedCsv = {chan: chanCsvPath, group: groupCsvPath};
         // An older saved system has no answer: it remembers.
         rememberTalkgroups = sys.rememberTalkgroups !== false;
@@ -799,6 +803,21 @@ Item {
         return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && endpointValid() && encryptionValid && nameText.trim().length > 0;
     }
 
+    // The system that is edited, as update() begins with it.
+    function editedSystem() {
+        return openedRecord === undefined ? savedSystems.get(editRow) : savedSystems.openedNow(openedRecord);
+    }
+
+    // Whether new systems were saved that are not there any more: another
+    // program removed them all before this form was told.
+    function wereSaved() {
+        return savedSystems.lastSave().ok === true;
+    }
+    // The uid of the system in @a row; "" when there is none.
+    function uidAt(row) {
+        return row >= 0 ? savedSystems.get(row).uid || "" : "";
+    }
+
     // Whether @a sys still tunes what the import answered (@a imported): only
     // then do the import's site, position and place describe it. One rule
     // with SavedSystemsModel::update() (tuningChangeEndsSite()): the
@@ -808,7 +827,7 @@ Item {
     // bandplan, source) with the system being edited, which is what update()
     // compares with, and an unanswered channel or talkgroup file is none.
     function keepsImportedTuning(sys, imported) {
-        var stored = editRow >= 0 ? savedSystems.get(editRow) : null;
+        var stored = editRow >= 0 ? editedSystem() : null;
         var previous = {rrSiteFreqsHz: imported.rrSiteFreqsHz || []};
         var draft = {};
         for (var field of savedSystems.tuningProvenanceFields()) {
@@ -847,7 +866,8 @@ Item {
                     chanCsvPath: {path: site.chanCsvPath, mark: site.chanCsvMark || ""},
                     groupCsvPath: {path: site.groupCsvPath, mark: site.groupCsvMark || ""}
                 });
-            return withAgain(site, i);
+            site.form = newForm;
+            return site;
         });
         var keySource = encryptionEditor.keepingKey ? retainedKeySourceUid : "";
         var keyGone = encryptionEditor.keepingKey && savedSystems.rowForUid(keySource) < 0;
@@ -862,12 +882,11 @@ Item {
             }
         }
         var first = keyGone ? -1 : savedSystems.addAll(sites, keySource);
-        if (first < 0) {
-            keepAgain();
+        if (keyGone || (first < 0 && !wereSaved())) {
             showSaveProblem(keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : Util.saveText(savedSystems.lastSave(), qsTr("Could not save this imported system.")));
             return;
         }
-        wizard.saved(first);
+        wizard.saved(uidAt(first));
     }
 
     // The files of a per-site batch but the first site's, which are in pickedFiles as long as the form has them: still
@@ -940,7 +959,9 @@ Item {
             }
         }
         if (editRow >= 0) {
-            if (sys.name === editOpenedName.trim())
+            // Unchanged to what this form has saved by now, if it has.
+            var was = savedSystems.openedNow(openedRecord).name;
+            if (sys.name === (was === undefined ? editOpenedName : was).trim())
                 delete sys.name;
             sys.importIntent = intent;
             if (openedRecord !== undefined)
@@ -949,14 +970,15 @@ Item {
                 showSaveProblem(Util.saveText(savedSystems.lastSave(), qsTr("Could not save the system.")));
                 return;
             }
-            wizard.saved(editRow);
+            wizard.saved(editUid);
         } else {
-            if (!savedSystems.add(withAgain(sys, 0))) {
-                keepAgain();
+            sys.form = newForm;
+            if (!savedSystems.add(sys) && !wereSaved()) {
                 showSaveProblem(Util.saveText(savedSystems.lastSave(), qsTr("Could not save the system.")));
                 return;
             }
-            wizard.saved(againUids.length > 0 ? savedSystems.rowForUid(againUids[0]) : savedSystems.count - 1);
+            var uids = savedSystems.lastSave().uids;
+            wizard.saved(uidAt(uids ? savedSystems.rowForUid(uids[0]) : savedSystems.count - 1));
         }
     }
 
@@ -991,16 +1013,9 @@ Item {
     }
     // The edited system as the library had it when this opened (savedSystems.get()); undefined on the window's own lists.
     property var openedRecord: undefined
-    // The ids of new systems of which nobody can tell whether they were saved: Save says them again, so that none is there
-    // twice. Another form knows nothing of them.
-    property var againUids: []
-    function withAgain(sys, at) {
-        return againUids[at] ? Object.assign({}, sys, {again: againUids[at]}) : sys;
-    }
-    function keepAgain() {
-        if (savedSystems.lastSave().uncertain === true)
-            againUids = savedSystems.lastSave().uids || [];
-    }
+    // What new systems are saved with (savedSystems.newForm()), so that none is there twice after a save that nobody could
+    // tell the end of. Another form has another one.
+    property var newForm: undefined
 
     // Takes @p file, a picker's entry or an import's result, for the field @p target. False when it is another one by
     // now.
@@ -1071,7 +1086,7 @@ Item {
             editSiteLabel = "";
             result = importedSites[0];
         }
-        againUids = [];
+        newForm = savedSystems.newForm();
         importedSite = result;
 
         var keepPicked = editRow >= 0;

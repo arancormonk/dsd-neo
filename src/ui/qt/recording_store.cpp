@@ -4638,7 +4638,10 @@ RecordingStore::waitForPassForTest() {
     if (!m_started || m_stop) {
         return;
     }
-    const quint64 target = m_passes + (m_inPass || m_passEnding ? 2U : 1U);
+    // Not asked for while one runs: that ends its walk for the storage limit, and the next pass finds what is left
+    // within the limit, so how much goes would depend on when this was called.
+    m_passed.wait(lock, [this]() { return (!m_inPass && !m_passEnding) || m_stop; });
+    const quint64 target = m_passes + 1U;
     m_passRequested = true;
     m_wake.notify_all();
     m_passed.wait(lock, [this, target]() { return m_passes >= target || m_stop; });

@@ -276,7 +276,8 @@ class Library {
     /** @brief Whether rows() has all of @p store. Damaged: what could be read of it. */
     StoredRows::State state(Store store) const;
 
-    /** @brief The records of @p store. Of the settings there is one, without fields when nothing is stored. */
+    /** @brief The records of @p store. Of the settings there is one, without fields when nothing is stored. After a change
+     * that is MaybeSaved they are as they were stored when its write began, until load(). */
     const std::vector<Row>& rows(Store store) const;
 
     /** @brief The record of @p store with the id @p uid, which is empty for the settings; null for none. */

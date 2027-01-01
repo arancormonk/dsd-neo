@@ -571,7 +571,7 @@ class CommandBridge : public QObject {
         int op = 0;
         qint64 hz = 0;
         QString systemUid;
-        QVariant opened; // the system as it was then, a SharedRow (SavedSystemsModel::sharedRecord())
+        QVariant opened; // the system as it was then, an OpenedRecord (SavedSystemsModel::sharedRecord())
     };
 
     /* saveDmrChannelEdit() of the edit @p q, on the system as it was when it was asked for. */

@@ -1780,6 +1780,9 @@ Window {
     // The saved-systems row the running session was started from, or -1. Lets a
     // wizard save on that same row push its CSV files into the live session.
     property int sessionRow: -1
+    // The system of that row while the session has one. Its row can be another
+    // one by now, so what is done with it goes by this.
+    readonly property string sessionRowUid: mainRoot.sessionRow >= 0 && mainRoot.sessionSystem ? mainRoot.sessionSystem.uid || "" : ""
     // The spectrum view is pushed over the monitor, so it can only be open
     // while a session is; ending one has to take it down with it.
     property bool spectrumOpen: false
@@ -3733,7 +3736,7 @@ Window {
             InputMethod.hide();
         }
         onOpenRadioReference: mainRoot.openRadioReference(true)
-        onSaved: function (row) {
+        onSaved: function (uid) {
             // Saving the system the running session was started from applies its
             // CSV files live — the session's argv was built at start, so without
             // this a changed talkgroup list would silently wait for a restart.
@@ -3741,9 +3744,11 @@ Window {
             // map replaces the live one wholesale (discarding anything the
             // protocol learned since), and re-importing keys bumps the
             // encrypted-target key epoch, so a name-only edit must not do either.
-            if (decoderHost.running && row >= 0 && row === mainRoot.sessionRow) {
+            // Found by its uid: its row can be another one than the session
+            // started from.
+            if (decoderHost.running && uid.length > 0 && uid === mainRoot.sessionRowUid) {
                 var was = mainRoot.sessionSystem || {};
-                var sys = savedSystems.get(row);
+                var sys = savedSystems.getByUid(uid);
                 // Clearing a picker to "None" is a change like any other, and
                 // only the clear commands can express it — the import commands
                 // all reject an empty path. Without this the file the user just
@@ -3792,8 +3797,7 @@ Window {
                 // Issue #924: still on the receiver the session runs on.
                 mainRoot.sessionSystem = mainRoot.withSessionReceiver(sys);
             }
-            if (row >= 0)
-                mainRoot.dismissFailureFor("saved", savedSystems.get(row).uid || "");
+            mainRoot.dismissFailureFor("saved", uid);
             // Issue #646 D6: the saved system is on Systems when Listen shows,
             // now or once a screen still on top (Signal search after Save as
             // system, the monitor during a session) closes.
@@ -3979,8 +3983,8 @@ Window {
                 mainRoot.openMap();
             else if (key === "compactView")
                 prefs.compactView = !prefs.compactView;
-            else if (key === "edit" && mainRoot.sessionRow >= 0) {
-                wizard.openForEdit(mainRoot.sessionRow);
+            else if (key === "edit" && savedSystems.rowForUid(mainRoot.sessionRowUid) >= 0) {
+                wizard.openForEdit(savedSystems.rowForUid(mainRoot.sessionRowUid));
                 mainRoot.wizardOpen = true;
             }
             // A row that opened nothing returns at once.

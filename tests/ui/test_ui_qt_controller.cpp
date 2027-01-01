@@ -3026,7 +3026,8 @@ test_dmr_channel_bridge() {
         dsd_qt::SharedLists::instance()->readAgain();
         again = bridge.saveDmrChannelEdit(siteA, 32, DSD_UI_DMR_T3_OP_SET, 451162500, again.value("present"));
         check(again.value("saved").toBool() && again.value("saveText").toString().isEmpty()
-              && again.value("opened") == systems.getByUid(siteA).value("opened")
+              && dsd_qt::opened_row(again.value("opened").value<dsd_qt::OpenedRecord>())
+                     == dsd_qt::opened_row(systems.sharedRecord(siteA))
               && systems.dmrChannels(siteA) == QVariantList({entry(32, 451162500)}));
     }
     check(systems.update(systems.rowForUid(siteA), {{"dmrChannels", QVariantList({entry(12, 451137500)})}}));

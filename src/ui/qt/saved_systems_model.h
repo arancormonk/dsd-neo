@@ -165,10 +165,11 @@ class SavedSystemsModel : public QAbstractListModel {
      *               another program changed since are not overwritten. Null: as it is now.
      */
     Q_INVOKABLE QVariantMap applyDmrChannelEdit(const QString& uid, int lpcn, int op, qint64 hz,
-                                                const dsd_qt::SharedRow& opened = {});
+                                                const dsd_qt::OpenedRecord& opened = {});
 
-    /** @brief The library's record of system @p uid as it is shown; null for none and on the window's own lists. */
-    SharedRow sharedRecord(const QString& uid) const;
+    /** @brief The library's record of system @p uid as it is shown, for one form or request; null for none and on the
+     *  window's own lists. */
+    OpenedRecord sharedRecord(const QString& uid) const;
 
     /** Fills names and county links a place lacks from what is already known (no network); may leave it as it was. */
     using PlaceNameFill = std::function<void(QVariantMap& place)>;
@@ -270,9 +271,9 @@ class SavedSystemsModel : public QAbstractListModel {
      * none of the map's RadioReference provenance but its place; any value other than those and "none" refuses all.
      *
      * On the library each map can have "pickedFiles" (take_picked()), and every import that it names has to be in there.
-     * lastSave() has in "uids" the ids that the systems got. When nobody can tell whether they were saved, a form that
-     * tries once more gives each system its id back as "again": what is there by then is not added a second time, and
-     * what the form says otherwise now is an edit of it (SharedLists::add()).
+     * lastSave() has in "uids" the ids that the systems got. A form gives each map its newForm() as "form": when nobody
+     * could tell whether they were saved, its next try adds none that is there a second time, and what it says otherwise
+     * then is an edit of it (SharedLists::add()).
      *
      * @return The first inserted row, or -1 when nothing was inserted (an empty list, a refused row or key, a replay
      *         copy that could not be adopted, or a failed save); no signal then. On the library -1 is no proof that
@@ -280,6 +281,12 @@ class SavedSystemsModel : public QAbstractListModel {
      *         again (modelReset), with what is in. A second try can succeed without a new row: the first system's then.
      */
     Q_INVOKABLE int addAll(const QVariantList& systems, const QString& keySourceUid);
+    /** @brief The system that a form opened with the value @p opened (get()) has now: as it opened it, with what it has
+     *  saved since. What the form leaves unchanged is told by this, and not by what it kept itself. Empty without one. */
+    Q_INVOKABLE QVariantMap openedNow(const QVariant& opened);
+    /** @brief What a form of new systems begins with, for addAll(): each time it opens another one. Undefined on the
+     *  window's own lists. */
+    Q_INVOKABLE QVariant newForm() const;
 
     /** Why a row about to be saved would not start as saved (its own receiver, its key and profile resolved), or empty
      *  when it would: SessionArgsBuilder::savedRowError(). The map can carry the row's private key ("encKeyValue");
@@ -345,7 +352,7 @@ class SavedSystemsModel : public QAbstractListModel {
      * The system is the one that was opened then, whatever row it has by now, and all that follows from the edit
      * follows from what was opened. Only what the edit changes is saved, and the row is what the library has after it:
      * also what another program changed. lastSave() tells a refusal from an answer that nobody knows. After one that
-     * nobody knows the same edit again is done; another one of the same field can be a clash with the first.
+     * nobody knows the next edit finds out first what became of it, and is refused while that cannot be read.
      */
     Q_INVOKABLE bool update(int row, const QVariantMap& system);
     /** @brief update(), if @p check says yes to the library that the edit goes into. On the window's own lists, which no
@@ -682,6 +689,7 @@ class SavedSystemsModel : public QAbstractListModel {
         /* The library's record that the row was made from; null on the window's own lists. It goes only to forms
            (get()), never to a log: it can hold a key. */
         SharedRow stored;
+        OpenedRecord form; // of a row that openedRow() gave: whose edit it is
     };
 
     static void fillRowKey(const QVariantMap& map, Row& row);
@@ -699,11 +707,10 @@ class SavedSystemsModel : public QAbstractListModel {
     bool newRow(const QVariant& system, int keySource, Row* row) const;
     /** Adopt @p added's replay copies, save the rows with it appended, insert it as one range: its first row or -1. */
     int appendRows(const QList<Row>& added, const std::vector<dsd_library::PickedFile>& files,
-                   const dsd_library::Library::Check& check, bool again);
-    /** Add @p added to the library, or with @p again what an add tried before with the same ids; false when it is not
-     *  saved. lastSave() has the ids. */
+                   const dsd_library::Library::Check& check, const OpenedRecord& form);
+    /** Add @p added of the form @p form to the library; false when it is not saved. lastSave() has the ids. */
     bool addShared(const QList<Row>& added, const std::vector<dsd_library::PickedFile>& files,
-                   const dsd_library::Library::Check& check, bool again);
+                   const dsd_library::Library::Check& check, const OpenedRecord& form);
     /** Show @p added as they are saved, each in its row or at the end. The first's row. */
     int showAdded(const QList<Row>& added);
     /** addSitesLike()'s check of row @p lead (-1: gone) against @p expectedKey and @p expectedReceiver and of the ids
@@ -743,7 +750,7 @@ class SavedSystemsModel : public QAbstractListModel {
      *  @p row itself when nothing was opened. False, with lastSave(), when there is none. */
     bool openedRow(int* row, QVariantMap* edit, Row* was);
     /** openedRow() of system @p uid as it was @p opened, or without that as it is now; unread systems are read again. */
-    bool openedByUid(const QString& uid, const SharedRow& opened, int* row, Row* was);
+    bool openedByUid(const QString& uid, const OpenedRecord& opened, int* row, Row* was);
     /** update()'s row for the edit @p system of @p was; false when the edit is none. */
     bool editedRow(const Row& was, const QVariantMap& system, Row* edited) const;
     /** Save @p edited, made of @p was, in the place of row @p row, and take it over; false leaves the rows. On the library
@@ -753,15 +760,20 @@ class SavedSystemsModel : public QAbstractListModel {
     /** Save the rows @p changed of @p next, in which one that another program changed meanwhile is as it was then. Ok,
      *  MaybeSaved, with the lists read again, or another status when nothing was saved. */
     dsd_library::Status storeRows(QList<Row>* next, const QList<int>& changed);
+    /** @brief The row that @p refresh is for, or -1: gone, or another site by now. */
+    int rowForSite(const SiteRefresh& refresh) const;
     /** The uids of those rows @p changed that storeRows() gave back in @p next as they were. */
     QStringList leftOut(const QList<Row>& next, const QList<int>& changed) const;
     /** remove() on the library: @p row, or the record @p opened. */
-    bool removeShared(int row, const QStringList& agreed, const SharedRow& opened);
+    bool removeShared(int row, const QStringList& agreed, const OpenedRecord& opened);
     /** Take row @p row out of the list, which is saved; @p next are the rows without it. */
     void dropRow(int row, QList<Row>&& next);
     /** Tell that the rows from @p first to @p last changed in @p roles, and with @p sites the sites of a card. On the
      *  library in any role and the sites too, since what another program changed came with it. */
     void tellChanged(int first, int last, const QList<int>& roles, bool sites);
+    /** SharedLists::settle(), before any change. False, with lastSave(), while it cannot be told what became of the last
+     *  one. The rows can be others after it. */
+    bool isSettled();
     /** lastSave() says that the systems cannot be read, and they are read again for the next time. */
     void sayUnread();
     /** Put lastSave()'s sentence into @p refusal, when the library was asked. */
@@ -802,8 +814,6 @@ class SavedSystemsModel : public QAbstractListModel {
 
     SharedLists* m_lists; // null on the window's own lists
     QVariantMap m_lastSave;
-    TriedAdd m_triedAdd;
-    std::vector<TriedEdit> m_triedEdits;
     QStringList m_maybePlayed;
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;
