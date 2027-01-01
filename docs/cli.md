@@ -1721,8 +1721,9 @@ Android session whose saved extra arguments carry one refuses to start the same 
   dsd-neo does not change it on its own, so set it to 72 kHz (-i rtl:dev:freq:gain:ppm:72)`; `-i airspy:freq:72` on an
   Airspy, `-i soapy:args:freq:gain:ppm:72` on a SoapySDR device). A switch to TETRA at run time keeps TETRA selected
   and the bandwidth as it is, and says so in its toast (`Decoding TETRA: needs a 72 kHz DSP bandwidth; it stays 48 kHz
-  until you set it`); nothing decodes until the bandwidth is 72 kHz. An I/Q replay is re-planned to a TETRA rate
-  instead, at start and on a switch to TETRA (which reopens it where it stopped, `Decoding TETRA: replay resampled to
+  until you set it`); nothing decodes until the bandwidth is 72 kHz. Only the interactive setup sets it: TETRA chosen on
+  an RTL-SDR or rtl_tcp source at another bandwidth gets 72 kHz, and the setup says so; one typed as a file stays as it was typed. An I/Q replay is re-planned to a
+  TETRA rate instead, at start and on a switch to TETRA (which reopens it where it stopped, `Decoding TETRA: replay resampled to
   72 kHz`); a sidecar capture whose recorded chain already runs TETRA at a multiple of 18 kHz from 36 to 144 kHz keeps
   it, and one from a device that picked its own rate (an Airspy's) keeps its halving and is resampled after it to
   72 kHz, as live. Only a capture no plan can resample

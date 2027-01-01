@@ -15,6 +15,8 @@
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/scan_options.h>
+#include <dsd-neo/runtime/spec_fields.h>
+#include <dsd-neo/runtime/tetra_rate.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -389,6 +391,71 @@ interactive_choose_decode_mode(const dsd_opts* opts) {
     return mode;
 }
 
+/* Writes the DSP bandwidth @p khz into the RTL-SDR or rtl_tcp spec the wizard made, which ends in it, the squelch and
+   the monitor gain; 0 for an rtl_tcp spec without a frequency, which has none of them. */
+static int
+interactive_spec_set_dsp_bw(dsd_opts* opts, int khz) {
+    char parts[sizeof opts->audio_in_dev];
+    char* first[1];
+    if (dsd_spec_split_fields(opts->audio_in_dev, parts, sizeof parts, first, 1U) <= 3) {
+        return 0;
+    }
+    char spec[sizeof opts->audio_in_dev];
+    DSD_SNPRINTF(spec, sizeof spec, "%s", opts->audio_in_dev);
+    char* ends[3] = {NULL, NULL, NULL}; /* the ':' before the monitor gain, the squelch and the bandwidth */
+    for (size_t i = 0; i < 3U; i++) {
+        ends[i] = strrchr(spec, ':');
+        if (ends[i] == NULL) {
+            return 0;
+        }
+        *ends[i] = '\0';
+    }
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s:%d:%s:%s", spec, khz, ends[1] + 1, ends[0] + 1);
+    return 1;
+}
+
+/* Whether TETRA runs on the RTL-SDR or rtl_tcp spec that was typed as a file, at the bandwidth it names or else at the
+   preset's. */
+static int
+interactive_typed_spec_runs_tetra(const dsd_opts* opts) {
+    dsd_opts* typed = (dsd_opts*)malloc(sizeof *typed);
+    if (typed == NULL) {
+        return 1; /* the start says it then */
+    }
+    DSD_MEMCPY(typed, opts, sizeof *typed);
+    typed->rtl_dsp_bw_khz = DSD_TETRA_DSP_BW_KHZ;
+    (void)dsd_rtl_input_spec_apply(typed);
+    const int runs = dsd_tetra_dsp_rate_runs(interactive_dsp_bw_khz(typed->rtl_dsp_bw_khz) * 1000);
+    DSD_SECURE_ZERO(typed, sizeof *typed);
+    free(typed);
+    return runs;
+}
+
+/* TETRA decodes nothing at the 48 kHz that the bandwidth question proposes, before the mode is known: on a radio at a
+   rate it cannot run at, it gets its own. An rtl_tcp source without a frequency has the bandwidth in the options alone,
+   as -fT leaves it there. A spec that was typed as a file (@p asked is 0) stays as it is. */
+static void
+interactive_set_tetra_dsp_bw(dsd_opts* opts, int asked) {
+    if (!dsd_opts_audio_in_dev_is_rtl_spec(opts->audio_in_dev)
+        && !dsd_opts_audio_in_dev_is_rtltcp_spec(opts->audio_in_dev)) {
+        return;
+    }
+    if (!asked) {
+        if (!interactive_typed_spec_runs_tetra(opts)) {
+            DSD_FPRINTF(stderr, "TETRA needs a DSP bandwidth of %d kHz, which this input does not have.\n",
+                        DSD_TETRA_DSP_BW_KHZ);
+        }
+        return;
+    }
+    if (dsd_tetra_dsp_rate_runs(interactive_dsp_bw_khz(opts->rtl_dsp_bw_khz) * 1000)) {
+        return;
+    }
+    const int in_spec = interactive_spec_set_dsp_bw(opts, DSD_TETRA_DSP_BW_KHZ);
+    dsd_opts_set_rtl_dsp_bw(opts, DSD_TETRA_DSP_BW_KHZ,
+                            in_spec ? DSD_RTL_DSP_BW_SOURCE_EXPLICIT : DSD_RTL_DSP_BW_SOURCE_PRESET);
+    DSD_FPRINTF(stderr, "TETRA needs a DSP bandwidth of %d kHz: it is set to that.\n", DSD_TETRA_DSP_BW_KHZ);
+}
+
 /* The wizard's menu numbers, in menu order (0 is not an entry). A table, so a new entry adds a row. */
 static const dsdneoUserDecodeMode k_interactive_menu_modes[] = {
     DSDCFG_MODE_UNSET,    DSDCFG_MODE_AUTO,   DSDCFG_MODE_P25P1,  DSDCFG_MODE_P25P2, DSDCFG_MODE_DMR,
@@ -559,6 +626,9 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
 
     int mode = interactive_choose_decode_mode(opts);
     dsdneoUserDecodeMode decode_mode = interactive_mode_to_decode_mode(mode);
+    if (decode_mode == DSDCFG_MODE_TETRA) {
+        interactive_set_tetra_dsp_bw(opts, src == 2 || src == 3);
+    }
     if (decode_mode != DSDCFG_MODE_UNSET) {
         (void)dsd_apply_decode_mode_preset(decode_mode, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, opts, state);
         /* On its own timing, not the timing of a preset the command line or the config gave before (issue #1027). */
