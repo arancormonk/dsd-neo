@@ -39,6 +39,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/import_naming.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_file.h>
@@ -58,6 +59,7 @@
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "realtime_clock.h"
+#include "shared_lists.h"
 #include "teardown_trace.h"
 
 namespace dsd_qt {
@@ -246,10 +248,19 @@ count_rows(SharedImport* import, const QHash<QString, Counts>& before, QHash<QSt
     }
 }
 
+/* Whether this run has no lists at all (DSD_APP_LISTS_NONE): then it has no imports either, and changes none. */
+bool
+without_lists() {
+    return dsd_library::source() == DSD_APP_LISTS_NONE;
+}
+
 /* Reads the list. @p folders and @p read_once say what was read last. */
 SharedListing
 read_list(bool always, Folders* folders, bool* read_once, QHash<QString, Counts>* counts) {
     SharedListing out;
+    if (without_lists()) {
+        return out;
+    }
     /* Before the list, so that what changes while it is read shows the next time. */
     const Folders now = look_at_folders();
     if (!always && *read_once && folders->settled && now.looks == folders->looks) {
@@ -1245,15 +1256,7 @@ same_shared_import(const SharedImport& a, const SharedImport& b) {
 
 QString
 shared_import_mark(const dsd_app_import_seen& seen) {
-    QStringList parts;
-    for (const dsd_file_mark_t* const mark : {&seen.file, &seen.record}) {
-        const dsd_file_object_t& object = mark->object;
-        const QByteArray id(reinterpret_cast<const char*>(object.id), sizeof object.id);
-        parts << QString::number(object.kind) << QString::number(object.volume) << QString::fromLatin1(id.toHex())
-              << QString::number(mark->identity.size) << QString::number(mark->identity.mtime_s)
-              << QString::number(mark->identity.mtime_ns);
-    }
-    return parts.join(QLatin1Char(' '));
+    return file_mark_text(seen.file, seen.record);
 }
 
 QString
@@ -1331,7 +1334,8 @@ void
 SharedImports::change(Work work, Changed done) {
     run(
         [work = std::move(work)](Worker* worker) {
-            const QVariantMap result = work(&worker->library);
+            const QVariantMap result =
+                without_lists() ? refused(QStringLiteral("busy"), readError()) : work(&worker->library);
             return std::make_pair(result, read_list(true, &worker->folders, &worker->read_once, &worker->counts));
         },
         [done = std::move(done)](const std::pair<QVariantMap, SharedListing>& answer) {

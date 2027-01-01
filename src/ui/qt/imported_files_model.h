@@ -139,7 +139,8 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Every library row type the model can validate; a row of any other type cannot be used. */
     static QStringList knownTypes();
 
-    /** @brief The folder the library stores its copies in; every row's file, bundles included, lies below it. */
+    /** @brief The folder the library stores its copies in; every row's file, bundles included, lies below it. Empty when
+     * this run has no lists at all (DSD_APP_LISTS_NONE). */
     static QString libraryRoot();
 
     /**
@@ -171,7 +172,10 @@ class ImportedFilesModel : public QAbstractListModel {
         return static_cast<int>(m_revision & 0x7fffffffU);
     }
 
-    /** @brief Whether the terminal program has the same files (dsd_managed_current_mode() as this was made). */
+    /** @brief Whether these are the files that the programs share: whether this run works on the library
+     *         (dsd_library::source() as this was made). One can share and work on its own lists all the same, when it
+     *         could not make the library. One without lists of either kind has no imports: none is shown, which readError()
+     *         says, and none is changed, those of its own included. */
     bool
     shared() const {
         return m_shared != nullptr;

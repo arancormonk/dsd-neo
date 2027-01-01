@@ -624,10 +624,12 @@ RrPlaceService::refreshSystemRows(int sid, const QList<SiteRecord>& sites) {
         refresh.fields.insert(QStringLiteral("rrSiteFreqsHz"), site->freqsHz);
         refreshes.append(refresh);
     }
-    /* Each still the site it was read for, so all of them are applied, or none when the save fails. */
-    const bool saved = refreshes.isEmpty() || m_systems->refreshSites(refreshes) >= 0;
+    /* Each still the site it was read for, so all of them are applied, or none when the save fails; but for those that
+     * another program changed in this moment. */
+    QStringList left;
+    const bool saved = refreshes.isEmpty() || m_systems->refreshSites(refreshes, &left) >= 0;
     for (const SavedSystemsModel::SiteRefresh& refresh : refreshes) {
-        (saved ? outcome.updated : outcome.failed).append(refresh.uid);
+        (saved && !left.contains(refresh.uid) ? outcome.updated : outcome.failed).append(refresh.uid);
     }
     return outcome;
 }

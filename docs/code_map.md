@@ -11420,14 +11420,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       Tests: `UI_SHARED_WIZARD_*`, `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_PAIRS[_CXX]`.
     - `terminal_systems.cpp` (`terminal_systems.h`) makes a saved system of each RadioReference import of the terminal
       that says how to receive its system: of a pair (`dsd_app_import_pairs()`) one, with the recipe's frequency, decode
-      flag and trunking (`dsd_rr_recipe_to_plan()`) and, for exactly one site id, the site. The receiver is that of
-      the config.ini at the default path. What stays a file is counted by why (`StaysFile`): an RTL-SDR named by its
-      number, a refused serial, a SoapySDR device, a config with an include that was left out, or a finished record
-      that `saved_row_error()` refuses. Automatic ppm and the RadioReference account come apart, as fields of the
-      settings, and are never logged. It takes the list it is given, writes nothing and takes no lock;
-      `make_of_terminal()` calls it. The test runs each system's start and the terminal's "Use this system" on real
-      options and compares every byte of `dsd_opts`: what may differ is named there
-      (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
+      flag and trunking (`dsd_rr_recipe_to_plan()`) and, for exactly one site id, the site. The receiver is that of the
+      config.ini at the default path. What stays a file is counted by why (`StaysFile`): an RTL-SDR named by its number,
+      a refused serial, a SoapySDR device, a config with an include that was left out, or a finished record that
+      `saved_row_error()` refuses. Automatic ppm and the RadioReference account come apart, as fields of the settings,
+      and are never logged. A path has `/` on every system, as the window writes and compares it. It takes the list it
+      is given, writes nothing and takes no lock; `make_of_terminal()` calls it. The test runs each system's start and
+      the terminal's "Use this system" on real options and compares every byte of `dsd_opts`: what may differ is named
+      there (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
     - A backup (`include/dsd-neo/app_control/library_backup.h`, C++ only): `read_backup()` reads what a restore has
       staged, `Library::plan_add()` says what adding it comes to and `Library::add_all()` does it. **No program calls
@@ -11547,9 +11547,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     edit changes one, `settle()` writes what the other meant before or means now, or an old value comes back with a
     later edit. Members nobody knows stay in an object or a scan list's entry that an edit replaces, but not in the radio
     settings, because a start refuses them. A new app receiver keeps the stored settings of the other kinds, as
-    `app_receiver_to_stored()` does. `tuning_change_ends_site()` (`stored_system.cpp`) is the window's
-    `tuningChangeEndsSite()` for stored records; the window's cases ask both (`UI_QT_PERSISTENCE`,
-    `UI_QT_STORED_RECORD`). A place that is imported again with ids alone gets its names and states from the
+    `app_receiver_to_stored()` does. `tuning_change_ends_site()` (`stored_system.cpp`) is the one rule by
+    which a retune ends a site; the window asks it with `tuningChangeEndsSite()`, on its own lists too (cases in
+    `UI_QT_PERSISTENCE` and `UI_QT_STORED_RECORD`). A place that is imported again with ids alone gets its names and states from the
     caller, as in `SavedSystemsModel::fillPlaceNames()`.
   - The grammar is `dsd_json_scan()`'s, which is strict. `QJsonDocument` also reads unknown escapes (`\x`), raw control
     characters in a text, `1.` and `.5`. The window never writes them, but a file edited by hand can hold them: here it
@@ -28387,8 +28387,7 @@ Qt Quick frontend (`src/ui/qt`):
   `freq_mhz_hz(text)` trims, needs a finite number above 0, then reads `"<text>M"` with the runtime's
   `dsd_parse_freq_hz()` (exact decimal rounding, 1..UINT32_MAX), the way the start splices it into the rtl spec, so
   "851.0125", "851.01250" and "+851.0125" are one frequency and "851.0125M" or "" are none; 0 is none.
-  `session_args_freq_hz()` delegates to it, and `SavedSystemsModel` (`tuningChangeEndsSite()`, `groupListAttachable()`)
-  uses it without linking the session builder. `kSiteFreqMinHz`/`kSiteFreqMaxHz` (100000..2147483647, the import
+  `session_args_freq_hz()` delegates to it, and `SavedSystemsModel` (`groupListAttachable()`) uses it without linking the session builder. `kSiteFreqMinHz`/`kSiteFreqMaxHz` (100000..2147483647, the import
   generator's range; `radio_reference_model.cpp` static_asserts the ceiling against `DSD_TRUNK_FREQ_MAX_HZ`) bound
   `rrSiteFreqsHz`.
 - `saved_system_cards.{h,cpp}` (`savedSystemCards`, `SavedSystemCards : QAbstractListModel`) is what Listen's Systems
@@ -28513,10 +28512,45 @@ Qt Quick frontend (`src/ui/qt`):
   pins for each test file, and `testContext.resetPins()` clears them between cases. Tests: `UI_QT_PERSISTENCE`
   (`test_one_system_pin_per_card()`, `test_merged_cards_keep_one_pin()`, `test_one_system_pin_capacity_and_unpin()`,
   `test_one_system_pin_through_splits()`, `test_system_pin_spans_receivers()`).
-- Imported files that the terminal program has too (`ImportedFilesModel::shared()`: `dsd_managed_current_mode()` was
-  `DSD_MANAGED_SHARED` when the model was made; no program shares yet, and Android never will). The records beside the
+- The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
+  null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
+  that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
+  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. A row of a model keeps the library's record it was made from (`SharedRow`) and
+  gives it to a form as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked
+  with the marks they had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with
+  their sentence. All of it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
+  - `SavedSystemsModel` on the library: every change is the operation that says what it is. An edit (`update()`, the
+    receiver, a radio setting, a channel of Tier III) is `save()` of the fields that the edit makes others than they were
+    in the opened record, so the site it ends and the name it changes follow from that record; `updateIf()` adds a check
+    of the library it goes into. `remove()`, `heard()` and `attach_list()` are the library's own. What comes in for
+    several systems by itself, names and places of RadioReference and replay paths, is `save_all()`: a system that
+    another program changed meanwhile is left as it is. `remove()` takes the record that the question was about. What a
+    save brings along of another program's is told with the row, in no role by name. A replay copy is given up only when
+    no system that the save has just seen plays it. `saveRows()`, the store as a whole, refuses there, and with it
+    `clearCsvPath()` and `invalidatePathProvenance()`, which nobody calls for shared files. Old forms are brought up to
+    date in the rows alone.
+  - The answers: QML gets the yes or no it gets on the window's own lists, and `lastSave()` has the rest until the next
+    change that somebody asks this model for. After an uncertain one the lists are read again, and nothing that was made
+    for it may be removed. An uncertain `add()` gives its ids in `lastSave().uids`; a form that saves again hands each
+    back as "again", and one that was closed in between does not, so it adds another system. `SharedLists::add()` then
+    says once more exactly what was tried (`TriedAdd`), adds what of it somebody removed since, and what the form has
+    otherwise by now is an edit of that in one write. The files that such a save may have named stay in
+    `filePathsAnswer()` until the systems were read whole.
+  - Limits: a listening session's list is attached, and an answer of the decoder kept, only while nobody else changed
+    the same fields. Sites that are added take the files of the first one and a list that the card has under the names
+    they have, also when such an import was renewed since. What another program does to the rest of a card in the moment
+    before a save is not looked at: a second copy of a site on one receiver can come of it. A re-import that is open
+    while another program changes the same system can lose the site's details. After an uncertain import of several
+    sites no other files can be picked for them before they are saved, and sites that are imported anew instead are
+    there twice. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
+    `UI_QT_SHARED_MODELS` beside another program, and `UI_QT_PERSISTENCE_LIBRARY`, the cases of `UI_QT_PERSISTENCE` on
+    the library.
+- Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
+  `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,
-  and `libraryRoot()` is that folder. Everything else, a lock that fails included, stays with the index. The two ways
+  and `libraryRoot()` is that folder. Everything else stays with the index: a lock that fails, and a window that shares
+  its files but works on its own lists, because it could not make the library. A run without lists of either kind
+  (`DSD_APP_LISTS_NONE`) shows no imports, says that they cannot be read, and changes none. The two ways
   part in load, commit and remove: `imported_files_shared.cpp` is the model's side, `shared_imports.{h,cpp}`
   (`SharedImports`) the worker's.
   - Threads: `SharedImports` has one worker thread of its own, not the import worker, which a document's provider can

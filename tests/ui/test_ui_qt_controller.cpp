@@ -37,10 +37,12 @@
 #include <QVariantMap>
 #include <Qt>
 #include <QtGlobal>
+#include <dsd-neo/app_control/stored_record.h>
 #include <qqml.h>
 #if defined(DSD_TEST_QPA_APP_STATE)
 #include <private/qguiapplication_p.h>
 #endif
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +51,7 @@
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/history_tap.h>
+#include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/position_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/app_control/session_message.h>
@@ -84,12 +87,14 @@ extern "C" {
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <memory>
 #include <stdint.h>
+#include <string>
 #include <time.h>
 #include <utility>
 #include <vector>
 #include "../../android/local_device_state.h"
 #include "../../src/app_control/commands_internal.h"
 #include "../../src/app_control/snapshot_internal.h"
+#include "../test_support/qt_library_start.h"
 #include "../test_support/qt_test_paths.h"
 #include "app_prefs.h"
 #include "auto_start_attachment.h"
@@ -104,6 +109,7 @@ extern "C" {
 #include "heard_talkgroup_store.h"
 #include "json_store.h"
 #include "key_gate.h"
+#include "library_files.h"
 #include "metrics_model.h"
 #include "p25_network_model.h"
 #include "position_model.h"
@@ -113,6 +119,8 @@ extern "C" {
 #include "scan_list_starter.h"
 #include "scan_lists_model.h"
 #include "session_args.h"
+#include "session_input_qt.h"
+#include "shared_lists.h"
 #include "shown_action_token.h"
 #include "talkgroup_list_model.h"
 #include "ui_controller.h"
@@ -2955,15 +2963,18 @@ test_dmr_channel_bridge() {
           && !answers.value(3).value("saved").toBool() && answers.value(3).value("saveError").toString().isEmpty());
 
     /* The write fails: applied live, and the answer says it was not kept. */
-    const QString store = dsd_qt::json_store_path(QStringLiteral("saved_systems.json"));
+    const bool shared = dsd_qt::SharedLists::instance() != nullptr;
+    const QString file = QStringLiteral("saved_systems.json");
+    const QString store = shared ? dsd_test_library_store(file) : dsd_qt::json_store_path(file);
     check(QFile::rename(store, store + QStringLiteral(".aside")) && QDir().mkdir(store));
     check(bridge.setDmrChannel(18, DSD_UI_DMR_T3_OP_RESTORE, 0, 0, DSD_UI_DMR_T3_ORIGIN_USER, channels.generation(),
                                siteA));
     check(dsd_app_drain_cmds(&opts, &state) == 1);
     tick();
     check(answers.size() == 5 && answers.value(4).value("result").toString() == "ok"
-          && !answers.value(4).value("saved").toBool()
-          && answers.value(4).value("saveError").toString() == "not-saved");
+          && !answers.value(4).value("saved").toBool() && answers.value(4).value("saveError").toString() == "not-saved"
+          && answers.value(4).contains("opened") == shared
+          && answers.value(4).value("saveText").toString().isEmpty() != shared);
     check(systems.dmrChannels(siteA).size() == 2);
     /* Saving it again (the Channels sheet's Try saving again): still blocked, then kept once the store can be
        written. */
@@ -2973,6 +2984,53 @@ test_dmr_channel_bridge() {
     again = bridge.saveDmrChannelEdit(siteA, 18, DSD_UI_DMR_T3_OP_RESTORE, 0);
     check(again.value("saved").toBool() && again.value("saveError").toString().isEmpty());
     check(systems.dmrChannels(siteA) == QVariantList({entry(12, 451137500)}));
+
+    /* Two asked for before either is answered: the second begins with the system as the first left it. */
+    for (const int lpcn : {30, 31}) {
+        check(bridge.setDmrChannel(lpcn, DSD_UI_DMR_T3_OP_SET, 451150000, 0, DSD_UI_DMR_T3_ORIGIN_NONE,
+                                   channels.generation(), siteA));
+    }
+    check(dsd_app_drain_cmds(&opts, &state) == 2);
+    tick();
+    check(answers.size() == 7 && answers.value(5).value("saved").toBool() && answers.value(6).value("saved").toBool()
+          && systems.dmrChannels(siteA).size() == 3);
+    answers.remove(5, 2);
+    if (shared) {
+        /* A save that is owed begins with the record that it was asked for, until the user was told that another program
+           changed it. */
+        const QVariant asked = systems.getByUid(siteA).value("opened");
+        dsd_library::Library program;
+        check(program.load() == dsd_library::Status::Ok);
+        const dsd_library::Row theirs = *program.find(dsd_library::Store::Systems, dsd_qt::to_text(siteA));
+        const QJsonObject none{{"dmrChannels", QJsonArray()}};
+        check(
+            program.save(dsd_library::Store::Systems, theirs, dsd_qt::shared_fields(dsd_library::Store::Systems, none))
+                .status
+            == dsd_library::Status::Ok);
+        again = bridge.saveDmrChannelEdit(siteA, 32, DSD_UI_DMR_T3_OP_SET, 451162500, asked);
+        check(!again.value("saved").toBool() && again.value("saveText").toString().startsWith("Another program changed")
+              && again.value("opened") == asked && systems.dmrChannels(siteA).isEmpty());
+        /* The lists cannot be read after the clash: it is told all the same, without what is there now. */
+        static int reads;
+        reads = 0;
+        dsd_library::step_hook_for_test([](dsd_library::FileStep step, const char* path) {
+            const bool systems_read =
+                step == dsd_library::FileStep::Read && std::strstr(path, "saved_systems") != nullptr;
+            errno = EIO;
+            return systems_read && ++reads > 1 ? dsd_library::StepFate::Fail : dsd_library::StepFate::Go;
+        });
+        const dsd_library::Row now = *program.find(dsd_library::Store::Systems, dsd_qt::to_text(siteA));
+        const QVariantMap unread = bridge.saveDmrChannelEdit(siteA, 32, DSD_UI_DMR_T3_OP_SET, 451162500, asked);
+        dsd_library::step_hook_for_test(nullptr);
+        check(reads > 1 && !unread.contains("present") && unread.value("opened") == asked
+              && unread.value("saveText").toString().startsWith("Another program changed"));
+        dsd_qt::SharedLists::instance()->readAgain();
+        again = bridge.saveDmrChannelEdit(siteA, 32, DSD_UI_DMR_T3_OP_SET, 451162500, again.value("present"));
+        check(again.value("saved").toBool() && again.value("saveText").toString().isEmpty()
+              && again.value("opened") == systems.getByUid(siteA).value("opened")
+              && systems.dmrChannels(siteA) == QVariantList({entry(32, 451162500)}));
+    }
+    check(systems.update(systems.rowForUid(siteA), {{"dmrChannels", QVariantList({entry(12, 451137500)})}}));
     /* A restore no saved entry made (a channel file of the user's set it) is not saved. */
     again = bridge.saveDmrChannelEdit(siteA, 18, DSD_UI_DMR_T3_OP_RESTORE, 0);
     check(!again.value("saved").toBool() && again.value("saveError").toString() == "session-only");
@@ -3078,6 +3136,16 @@ main(int argc, char** argv) {
     QCoreApplication::setOrganizationName("dsd-neo-test");
     QCoreApplication::setApplicationName("dsd-neo-controller");
     dsd_test_qt_isolate_paths();
+    if (argc == 2) {
+        const QTemporaryDir folder;
+        const QString config = folder.filePath(QStringLiteral("config"));
+        const int end = dsd_test_library_or_end(folder.path(), config);
+        if (end < 0) {
+            test_dmr_channel_bridge();
+            dsd_test_leave_library(config);
+        }
+        return end < 0 ? 0 : end;
+    }
     test_press_gate_focus_visible();
     test_history_receives_effective_scan_options();
     test_history_handoff_after_resume_without_redraw();

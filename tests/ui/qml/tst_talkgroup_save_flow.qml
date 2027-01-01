@@ -38,6 +38,9 @@ Item {
         function describeTalkgroupList(path) {
             described = described.concat([path]);
         }
+        function markOf(path) {
+            return path + " as it is";
+        }
         function releaseTalkgroupListPath(path) {
             released = released.concat([path]);
         }
@@ -47,6 +50,7 @@ Item {
         property int updates: 0
         property int attempts: 0
         property string lastPath: ""
+        property string lastMark: ""
         property bool failSave: false
         property bool hasList: false
         function groupListTuningFields() {
@@ -56,8 +60,9 @@ Item {
         function groupListAttachable(uid, tuning) {
             return uid === "original" && !hasList && !(tuning && tuning.freqMhz === "changed");
         }
-        function attachGroupList(uid, path, tuning) {
+        function attachGroupList(uid, path, tuning, mark) {
             attempts++;
+            lastMark = mark;
             if (!groupListAttachable(uid, tuning) || failSave)
                 return false;
             updates++;
@@ -142,6 +147,7 @@ Item {
         }
         function test_shared_files_are_registered_later(data) {
             loader.item.library = sharedLibrary;
+            systems.lastMark = "";
             sharedLibrary.described = [];
             sharedLibrary.released = [];
             verify(loader.item.save("original", "7", 8, running));
@@ -155,6 +161,7 @@ Item {
             sharedLibrary.talkgroupListDescribed("/shared/list.csv", data.ok);
             compare(systems.updates, data.ok ? 1 : 0);
             compare(sharedLibrary.released, data.ok ? [] : ["/shared/list.csv"]);
+            compare(systems.lastMark, data.ok ? "/shared/list.csv as it is" : "");
             compare(loader.item.message, data.ok ? "Talkgroup list saved" : "Talkgroup list exported, but adding it to Imports failed; system association was not changed");
             sharedLibrary.talkgroupListDescribed("/shared/list.csv", true);
             compare(systems.updates, data.ok ? 1 : 0);

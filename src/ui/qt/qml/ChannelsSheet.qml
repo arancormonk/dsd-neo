@@ -301,22 +301,54 @@ ModalSheet {
         var key = result.systemUid + "|" + result.lpcn;
         var owed = Object.assign({}, owedSaves);
         if (result.saved !== true && String(result.saveError) === "not-saved")
-            owed[key] = {systemUid: String(result.systemUid), lpcn: Number(result.lpcn), op: Number(result.op), hz: Number(result.hz) || 0};
+            owed[key] = {systemUid: String(result.systemUid), lpcn: Number(result.lpcn), op: Number(result.op), hz: Number(result.hz) || 0,
+                         opened: result.opened, present: result.present, text: result.saveText || ""};
         else
             delete owed[key];
+        if (result.saved === true)
+            beginWith(owed, result.systemUid, result.opened);
         owedSaves = owed;
         owedSaveCount = Object.keys(owed).length;
+    }
+    // The library's record that an owed save begins with, kept with it so that no other program's change is lost: once
+    // another save of ours is in, it is what that one left. Undefined on the window's own lists.
+    function beginWith(owed, systemUid, opened) {
+        for (var key in owed) {
+            if (owed[key].systemUid === String(systemUid))
+                owed[key] = Object.assign({}, owed[key], {opened: opened});
+        }
+    }
+    // What the sheet says of the saves that are owed: the first one's. Told that another program changed the channels, the
+    // user who tries again means the system as it is now; one that was not told keeps its own record.
+    function owedText() {
+        for (var key in owedSaves) {
+            told(key);
+            return saveErrorText("not-saved", owedSaves[key].text);
+        }
+        return "";
+    }
+    function told(key) {
+        var edit = owedSaves[key];
+        if (edit === undefined || edit.present === undefined)
+            return;
+        var owed = Object.assign({}, owedSaves);
+        owed[key] = Object.assign({}, edit, {opened: edit.present, present: undefined});
+        owedSaves = owed;
     }
     function retrySaves() {
         var left = {};
         var problem = "";
-        for (var key in owedSaves) {
-            var edit = owedSaves[key];
-            var kept = bridge.saveDmrChannelEdit(edit.systemUid, edit.lpcn, edit.op, edit.hz);
-            if (kept.saved === true)
+        var owed = Object.assign({}, owedSaves);
+        for (var key in owed) {
+            var edit = owed[key];
+            var kept = bridge.saveDmrChannelEdit(edit.systemUid, edit.lpcn, edit.op, edit.hz, edit.opened);
+            if (kept.saved === true) {
+                beginWith(owed, edit.systemUid, kept.opened);
+                beginWith(left, edit.systemUid, kept.opened);
                 continue;
+            }
             if (String(kept.saveError) === "not-saved")
-                left[key] = edit;
+                left[key] = Object.assign({}, edit, {opened: kept.opened, present: kept.present, text: kept.saveText || ""});
             else if (!problem.length)
                 problem = String(kept.saveError);
         }
@@ -324,7 +356,7 @@ ModalSheet {
         owedSaves = left;
         owedSaveCount = Object.keys(left).length;
         if (owedSaveCount > 0)
-            setStatus(saveErrorText("not-saved"), true);
+            setStatus(owedText(), true);
         else if (problem.length)
             setStatus(saveErrorText(problem), true);
         else
@@ -339,6 +371,10 @@ ModalSheet {
         statusSeen = visible && text.length > 0;
         if (statusSeen)
             Navigation.announce(sheet, statusLine, text);
+    }
+    function sayOwnSave(result) {
+        told(result.systemUid + "|" + result.lpcn);
+        setStatus(saveErrorText(String(result.saveError || ""), result.saveText), true);
     }
     // Send an edit for the editor: the expectations are the row as it read
     // it. Returns the request id, 0 when nothing was sent.
@@ -395,16 +431,19 @@ ModalSheet {
         else if (result.saved !== true && String(result.saveError) === "session-only")
             setStatus(qsTr("Changed for this session only: nothing saved with this system set this channel."), false);
         else if (result.saved !== true)
-            setStatus(saveErrorText(String(result.saveError || "")), true);
+            sayOwnSave(result);
         else if (owedSaveCount > 0)
-            setStatus(saveErrorText("not-saved"), true);
+            setStatus(owedText(), true);
         else
             setStatus("", false);
         followLpcn = visible && editorSent ? Number(result.lpcn) || 0 : 0;
         followRevision = Number(result.revision) || 0;
         Qt.callLater(sheet.follow);
     }
-    function saveErrorText(error) {
+    // @p text is the library's own sentence, which can also be that nobody can tell.
+    function saveErrorText(error, text) {
+        if (text)
+            return text;
         var reason = error === "no-system" ? qsTr("this system is no longer in your saved systems.")
             : error === "full" ? qsTr("this system already keeps %1 channels of yours.").arg(channels.maxEntries)
             : qsTr("dsd-neo could not save this system.");

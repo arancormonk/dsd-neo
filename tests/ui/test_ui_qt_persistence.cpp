@@ -75,8 +75,10 @@
 #include "listen_pins.h"
 #include "local_day_watch.h"
 #include "qt_fs_fixtures.h"
+#include "qt_library_start.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
+#include "shared_lists.h"
 #include "site_groups.h"
 
 using dsd_qt::AppPrefs;
@@ -90,10 +92,25 @@ using dsd_qt::JsonStoreLoad;
 using dsd_qt::JsonStoreNotice;
 using dsd_qt::ListenPins;
 using dsd_qt::LocalDayWatch;
-using dsd_qt::SavedSystemsModel;
 using dsd_qt::ScanListsModel;
 
 namespace {
+
+/* The saved systems as a start of the window reads them. On the library (--library) a program reads it once, so a model
+ * made later in this one has it read again first, as every other model here then does. */
+class SavedSystemsModel : public dsd_qt::SavedSystemsModel {
+  public:
+    SavedSystemsModel() : dsd_qt::SavedSystemsModel(readAgain()) {}
+
+  private:
+    static QObject*
+    readAgain() {
+        if (dsd_qt::SharedLists* const lists = dsd_qt::SharedLists::instance()) {
+            lists->readAgain();
+        }
+        return nullptr;
+    }
+};
 
 int g_failures = 0;
 
@@ -2541,7 +2558,7 @@ test_key_persistence() {
     auto edit = fresh.getByUid(uid);
     edit.insert("name", "Renamed keyed system");
     fresh.update(1, edit);
-    dsd_qt::SavedSystemsModel kept;
+    SavedSystemsModel kept;
     expect("redacted update preserves key in memory", fresh.keyValueForUid(uid) == "0");
     expect("redacted update preserves key on disk", kept.keyValueForUid(uid) == "0");
     expect("configured flag survives update", kept.getByUid(uid).value("encKeyConfigured").toBool());
@@ -2621,7 +2638,8 @@ test_site_provenance_edits() {
 /* A directory where the systems file goes fails every save, whatever the permissions the test runs with. */
 QString
 systems_store_path() {
-    return json_store_path(QStringLiteral("saved_systems.json"));
+    return dsd_qt::SharedLists::instance() == nullptr ? json_store_path(QStringLiteral("saved_systems.json"))
+                                                      : dsd_test_library_store(QStringLiteral("saved_systems.json"));
 }
 
 bool
@@ -2642,6 +2660,14 @@ bool
 unblock_systems_store() {
     const QString path = systems_store_path();
     return QDir().rmdir(path) && QFile::rename(path + ".saved", path);
+}
+
+/* What a change of one row sends that is none of its site. On the library what another program changed can have come with
+ * it, the site too. */
+QStringList
+row_changed() {
+    return dsd_qt::SharedLists::instance() == nullptr ? QStringList{"dataChanged"}
+                                                      : QStringList{"dataChanged", "sitesChanged"};
 }
 
 /* Every change signal @p model sends, by name, in order, into @p log (declared before the model, so it outlives it). */
@@ -2776,7 +2802,7 @@ test_dmr_channel_edit() {
 
     expect("channel edit: a set is kept", ok(model.applyDmrChannelEdit(uid, 40, set, 451137500)));
     expect("channel edit: by channel", model.get(0).value("dmrChannels") == dmr_channels({{12, 0}, {40, 451137500}}));
-    expect("channel edit: one dataChanged", log == QStringList{"dataChanged"});
+    expect("channel edit: one dataChanged", log == row_changed());
     expect("channel edit: a second set replaces it",
            ok(model.applyDmrChannelEdit(uid, 40, set, 451150000))
                && model.dmrChannels(uid) == dmr_channels({{12, 0}, {40, 451150000}}));
@@ -2871,6 +2897,7 @@ test_remove_failure_keeps_row() {
         SavedSystemsModel reloaded;
         expect("remove: a failed removal is still on disk", reloaded.count() == 2);
     }
+    log.clear(); // on the library every model here is read again with that one
     expect("remove: a saved removal reports success", model.remove(0));
     expect("remove: a saved removal drops the row", model.count() == 1 && model.get(0).value("name") == "Second");
     expect("remove: a saved removal signals rows, sites and count in order",
@@ -3563,7 +3590,7 @@ test_attach_group_list_keeps_site() {
     expect("attach: the list is attached", model.get(0).value("groupCsvPath") == path);
     expect("attach: the site keeps its ids, avoid, name, position and place", site_kept(model.get(0), 3));
     expect("attach: the other site is untouched", model.get(1).value("groupCsvPath").toString().isEmpty());
-    expect("attach: one dataChanged, the site group unchanged", log == QStringList{"dataChanged"});
+    expect("attach: one dataChanged, the site group unchanged", log == row_changed());
     expect("attach: a system that has a list is refused",
            !model.groupListAttachable(uid, captured_tuning(model, 0))
                && !model.attachGroupList(uid, QStringLiteral("/data/imports/other.csv"), captured_tuning(model, 0)));
@@ -3719,9 +3746,13 @@ test_apply_place_names() {
     expect("names: linked counties bring their state", model.get(2).value("place").toMap() == b);
     expect("names: other rows untouched",
            model.get(1).value("place").toMap().isEmpty() && model.get(3).value("place").toMap() == illinois_place());
-    expect("names: one ranged place-only signal", spans == QList<QPair<int, int>>{{0, 2}}
-                                                      && roles == QList<QList<int>>{{SavedSystemsModel::PlaceRole}}
-                                                      && log == QStringList{"dataChanged"});
+    expect("names: one ranged place-only signal",
+           spans == QList<QPair<int, int>>{{0, 2}}
+               && roles
+                      == QList<QList<int>>{dsd_qt::SharedLists::instance() == nullptr
+                                               ? QList<int>{SavedSystemsModel::PlaceRole}
+                                               : QList<int>()}
+               && log == row_changed());
     SavedSystemsModel reloaded;
     expect("names: persist",
            reloaded.get(0).value("place").toMap() == a && reloaded.get(2).value("place").toMap() == b);
@@ -4376,7 +4407,7 @@ receiver_site() {
 /* @p row without the fields a receiver switch writes, for comparing everything else. */
 QVariantMap
 without_receiver(QVariantMap row) {
-    for (const char* key : {"sourceType", "rtlSerial", "host", "port", "airspy"}) {
+    for (const char* key : {"sourceType", "rtlSerial", "host", "port", "airspy", "opened"}) {
         row.remove(QLatin1String(key));
     }
     return row;
@@ -4522,7 +4553,11 @@ test_update_receiver_refusals() {
     expect("refuse: nothing changed and nothing was signalled", model.get(0) == before && log.isEmpty());
     {
         SavedSystemsModel reloaded;
-        expect("refuse: nothing was saved", reloaded.get(0) == before);
+        QVariantMap stored = reloaded.get(0);
+        if (before.contains("opened")) {
+            stored.insert("opened", before.value("opened")); // the record it was read from, another one each time
+        }
+        expect("refuse: nothing was saved", stored == before);
     }
     expect(
         "refuse: the same site on another port is no duplicate",
@@ -4701,6 +4736,9 @@ test_add_all_retained_key() {
     }
 
     empty_systems(model);
+    if (dsd_qt::SharedLists::instance() != nullptr) {
+        return; // the library takes no system whose profile it does not have
+    }
     expect("profile: source", model.add({{"name", "Profiled"}, {"decryptionProfileUid", "profile-1"}}));
     const QString profiled = model.get(0).value("uid").toString();
     QVariantMap viaProfile = batch_site(16863, "851");
@@ -6101,7 +6139,7 @@ test_radio_settings() {
         expect("invalid radio update rejected atomically", !model.updateRadioSettings(uid, invalid));
         expect("invalid update keeps stored controls", model.getByUid(uid).value("radioSettings").toMap() == expected);
     }
-    const QString path = json_store_path(QStringLiteral("saved_systems.json"));
+    const QString path = systems_store_path();
     expect("move store aside for failure test", QFile::rename(path, path + ".saved"));
     expect("block store with a directory", QDir().mkpath(path));
     expect("disk failure does not report success", !model.updateRadioSettings(uid, {{"squelch", "off"}}));
@@ -6203,6 +6241,61 @@ test_squelch_pref() {
     stored.remove(key);
 }
 
+/* What the saved systems do on the window's own lists they do on the library too, with the same answers and signals. Not
+ * here are the cases about that store itself, and the one change that the library has no use for (clearCsvPath()). */
+static void
+run_on_library() {
+    test_saved_systems_local_day();
+    test_key_persistence();
+    test_site_provenance_edits();
+    test_remove_failure_keeps_row();
+    test_touch_failure_keeps_memory();
+    test_set_avoid_failure_reports();
+    test_place_round_trip();
+    test_update_clears_geography();
+    test_update_keeps_fresh_import();
+    test_update_keeps_fresh_conventional_place();
+    test_update_renames_generated_name();
+    test_file_paths_answer();
+    test_attach_group_list_keeps_site();
+    test_attach_group_list_by_receiver();
+    test_dmr_channels_round_trip();
+    test_dmr_channels_whole_numbers();
+    test_dmr_channel_edit();
+    test_apply_place_names();
+    test_place_name_cache();
+    test_reimport_keeps_place_names();
+    test_reimport_empty_place_clears();
+    test_tuning_change_ends_site();
+    test_update_keeps_site_on_listed_freq();
+    test_site_freqs_disjoint_sites();
+    test_reimport_intent();
+    test_reimport_rejected_back_to_old_frequency();
+    test_add_all_import_intent();
+    test_refresh_replaces_site_freqs();
+    test_add_sites_carries_site_freqs();
+    test_attach_group_list_site_identity();
+    test_update_receiver_round_trip();
+    test_update_receiver_refusals();
+    test_add_with_retained_key();
+    test_add_all_atomic_on_save_failure();
+    test_add_all_invalid_later_row();
+    test_add_all_retained_key();
+    test_add_all_one_insert_range();
+    test_radio_settings();
+    test_prune_on_remove();
+    test_system_pin_rehomes_to_sibling();
+    test_system_pin_spans_receivers();
+    test_one_system_pin_per_card();
+    test_merged_cards_keep_one_pin();
+    test_group_title_labels();
+    test_site_pin_without_site_name();
+    test_site_labels_built_once_per_card();
+    test_site_pin_after_leaving_group();
+    test_labels_follow_rename_and_site();
+    test_failed_remove_keeps_pin();
+}
+
 int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -6221,6 +6314,16 @@ main(int argc, char** argv) {
         return 1;
     }
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+
+    if (argc == 2) {
+        const QString config = settingsDir.filePath(QStringLiteral("config"));
+        const int end = dsd_test_library_or_end(settingsDir.path(), config);
+        if (end < 0) {
+            run_on_library();
+            dsd_test_leave_library(config);
+        }
+        return g_failures != 0 ? 1 : end < 0 ? 0 : end;
+    }
 
     test_json_store();
     test_json_store_read();

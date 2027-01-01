@@ -485,13 +485,31 @@ may_differ(std::size_t at, When also) {
     return is_padding(at);
 }
 
+/* Whether the two differ at @p at only in how the path of a map or a list is written: a record has '/' also where the
+   terminal writes '\\'. */
+bool
+is_separator(std::size_t at, unsigned char a, unsigned char b) {
+#ifdef _WIN32
+    const bool chan = at >= offsetof(dsd_opts, chan_in_file)
+                      && at < offsetof(dsd_opts, chan_in_file) + sizeof(dsd_opts::chan_in_file);
+    const bool group = at >= offsetof(dsd_opts, group_in_file)
+                       && at < offsetof(dsd_opts, group_in_file) + sizeof(dsd_opts::group_in_file);
+    return (chan || group) && a == '\\' && b == '/';
+#else
+    (void)at;
+    (void)a;
+    (void)b;
+    return false;
+#endif
+}
+
 void
 check_options(const char* what, const Session& terminal, const Session& system, bool simulcast) {
     const auto* const a = reinterpret_cast<const unsigned char*>(terminal.opts);
     const auto* const b = reinterpret_cast<const unsigned char*>(system.opts);
     const bool automatic = dsd_squelch_mode_is_dynamic(terminal.opts->rtl_squelch_mode) != 0;
     for (std::size_t i = 0; i < sizeof(dsd_opts); ++i) {
-        if (a[i] != b[i] && !(simulcast && may_differ(i, When::Simulcast))
+        if (a[i] != b[i] && !is_separator(i, a[i], b[i]) && !(simulcast && may_differ(i, When::Simulcast))
             && !(automatic && may_differ(i, When::AutomaticSquelch)) && !may_differ(i, When::Always)) {
             DSD_FPRINTF(stderr, "%s: the options differ at byte %zu: %u and %u\n", what, i, a[i], b[i]);
             std::abort();
@@ -555,6 +573,17 @@ check_text(const std::string& what, const std::string& got, const std::string& w
     }
 }
 
+/* The path of @p entry as a record has it: with '/' on every system, as the window writes and compares it. */
+std::string
+stored_path(const dsd_app_import_entry& entry) {
+    std::string out = entry.path;
+#ifdef _WIN32
+    CHECK(out.find('\\') != std::string::npos);
+    std::replace(out.begin(), out.end(), '\\', '/');
+#endif
+    return out;
+}
+
 /* The one system that the imports make, and nothing stays a file. */
 Fields
 only_system() {
@@ -592,8 +621,8 @@ check_fields() {
     {
         const Listed imports;
         CHECK(imports.list.count == 2);
-        check_text("the channel map", text_in(whole, u"chanCsvPath"), imports.list.entries[0].path);
-        check_text("the talkgroup list", text_in(whole, u"groupCsvPath"), imports.list.entries[1].path);
+        check_text("the channel map", text_in(whole, u"chanCsvPath"), stored_path(imports.list.entries[0]));
+        check_text("the talkgroup list", text_in(whole, u"groupCsvPath"), stored_path(imports.list.entries[1]));
     }
     CHECK(read_system(whole).is_site());
     CHECK(saved_row_error(system_input(read_system(whole)), dsd_session::StartPrefs()).id

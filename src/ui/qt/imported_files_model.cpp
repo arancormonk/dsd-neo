@@ -30,6 +30,7 @@
 #include <QUuid>
 #include <QVariant>
 
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
@@ -760,16 +761,17 @@ ImportedFilesModel::validate(const QString& path, const QString& type, int* acce
 
 QString
 ImportedFilesModel::libraryRoot() {
-    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+    if (dsd_library::source() == DSD_APP_LISTS_LIBRARY) {
         return QDir::fromNativeSeparators(QString::fromUtf8(dsd_managed_config_dir())) + QStringLiteral("/imports");
     }
-    return json_store_path(QStringLiteral("imports"));
+    return dsd_library::source() == DSD_APP_LISTS_OLD ? json_store_path(QStringLiteral("imports")) : QString();
 }
 
 QString
 ImportedFilesModel::newTalkgroupListPath() const {
-    QDir dir(libraryRoot());
-    if (!dir.mkpath(QStringLiteral("."))) {
+    const QString root = libraryRoot();
+    QDir dir(root);
+    if (root.isEmpty() || !dir.mkpath(QStringLiteral("."))) {
         return {};
     }
     const QString path = dir.absoluteFilePath(
@@ -1993,7 +1995,7 @@ ImportedFilesModel::mapFromRow(const Row& row) {
 
 void
 ImportedFilesModel::load() {
-    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+    if (dsd_library::source() != DSD_APP_LISTS_OLD) {
         startShared();
         return;
     }

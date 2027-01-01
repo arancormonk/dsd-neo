@@ -51,7 +51,8 @@ Item {
             while (savedSystems.count)
                 savedSystems.remove(0);
             verify(savedSystems.add({name: "County — Site 10", sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-ft",
-                                     trunking: true, rrSid: 7, rrSiteId: 70, siteName: "Site 10", groupCsvPath: path("County group.csv")}));
+                                     trunking: true, rrSid: 7, rrSiteId: 70, siteName: "Site 10", groupCsvPath: path("County group.csv"),
+                                     pickedFiles: {groupCsvPath: fileOf("County group.csv")}}));
             appLoader.source = uiDir + "/Main.qml";
             app = appLoader.item;
             verify(app !== null);

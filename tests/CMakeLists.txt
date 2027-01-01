@@ -7282,10 +7282,38 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_lists.cpp
     )
+    # The window's lists ask the library that the programs share, when it is there.
     target_link_libraries(
         dsd-neo_test_qt_session_rules
-        INTERFACE Qt6::Core dsd-neo_session_plan
+        INTERFACE Qt6::Core dsd-neo_library dsd-neo_session_plan
+    )
+
+    # For the programs below that save into the library often: its files with their test hooks, and without waiting for
+    # the disk.
+    add_library(dsd-neo_test_unsynced_library INTERFACE)
+    target_sources(
+        dsd-neo_test_unsynced_library
+        INTERFACE
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_support/unsynced_library.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/ui/shared_imports_probe.c
+            ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    )
+    target_compile_definitions(
+        dsd-neo_test_unsynced_library
+        INTERFACE
+            DSD_NEO_TEST_HOOKS
+            dsd_fsync=test_fsync
+            dsd_replace_file_with_temp_report=test_replace_unsynced
+    )
+    target_include_directories(
+        dsd-neo_test_unsynced_library
+        INTERFACE ${PROJECT_SOURCE_DIR}/src/app_control/library
+    )
+    target_link_libraries(
+        dsd-neo_test_unsynced_library
+        INTERFACE dsd-neo_library
     )
 
     add_executable(
@@ -7317,6 +7345,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_persistence
         PRIVATE
             dsd-neo_test_qt_session_rules
+            dsd-neo_test_unsynced_library
             Qt6::Gui
             Qt6::Qml
             dsd-neo_library
@@ -7332,6 +7361,14 @@ if(DSD_ENABLE_QT_UI)
     # Issue #800: the map prefs refuse NaN and infinite views, which fast-math folds away.
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_persistence)
     add_test(NAME UI_QT_PERSISTENCE COMMAND dsd-neo_test_ui_qt_persistence)
+    add_test(
+        NAME UI_QT_PERSISTENCE_LIBRARY
+        COMMAND dsd-neo_test_ui_qt_persistence --library
+    )
+    set_tests_properties(
+        UI_QT_PERSISTENCE_LIBRARY
+        PROPERTIES SKIP_RETURN_CODE 77
+    )
 
     # Issue #903: the remembered talkgroups of each saved system. Upserts,
     # the per-owner cap and its eviction order, elements of another version
@@ -7860,6 +7897,76 @@ if(DSD_ENABLE_QT_UI)
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_input)
     add_test(NAME UI_QT_SESSION_INPUT COMMAND dsd-neo_test_ui_qt_session_input)
 
+    find_package(Qt6 REQUIRED COMPONENTS Qml)
+    # The window's side of the library that the programs share: records, picked files and answers with Qt's types.
+    add_executable(
+        dsd-neo_test_ui_qt_shared_lists
+        ui/test_ui_qt_shared_lists.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_shared_lists
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_shared_lists
+        PRIVATE
+            dsd-neo_test_unsynced_library
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Qml
+            dsd-neo_runtime
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_shared_lists
+        PRIVATE QT_NO_KEYWORDS
+    )
+    add_test(NAME UI_QT_SHARED_LISTS COMMAND dsd-neo_test_ui_qt_shared_lists)
+    set_tests_properties(UI_QT_SHARED_LISTS PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The window's models on the library, beside another program. The hooks let a store that is put in place fail.
+    add_executable(
+        dsd-neo_test_ui_qt_shared_models
+        ui/shared_models_checks.cpp
+        ui/test_ui_qt_shared_systems.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_service.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_shared_models
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_shared_models
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            dsd-neo_test_unsynced_library
+            Qt6::Gui
+            dsd-neo_core
+            dsd-neo_runtime
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_shared_models
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_shared_models
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(NAME UI_QT_SHARED_MODELS COMMAND dsd-neo_test_ui_qt_shared_models)
+    set_tests_properties(UI_QT_SHARED_MODELS PROPERTIES SKIP_RETURN_CODE 77)
+
     # The library's readers of stored records against the window's own models: the same JSON text through both.
     add_executable(
         dsd-neo_test_ui_qt_stored_record
@@ -8192,7 +8299,7 @@ if(DSD_ENABLE_QT_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_replay_store
-        PRIVATE dsd-neo_ui_qt dsd-neo_test_support
+        PRIVATE dsd-neo_test_unsynced_library dsd-neo_ui_qt dsd-neo_test_support
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_replay_store
@@ -8200,11 +8307,20 @@ if(DSD_ENABLE_QT_UI)
     )
     set_target_properties(dsd-neo_test_ui_qt_replay_store PROPERTIES AUTOMOC ON)
     add_test(NAME UI_QT_REPLAY_STORE COMMAND dsd-neo_test_ui_qt_replay_store)
+    add_test(
+        NAME UI_QT_REPLAY_STORE_LIBRARY
+        COMMAND dsd-neo_test_ui_qt_replay_store --library
+    )
+    set_tests_properties(
+        UI_QT_REPLAY_STORE_LIBRARY
+        PROPERTIES SKIP_RETURN_CODE 77
+    )
 
     # The imported-files layer behind the CSV pickers: the library model the
     # wizard and the imports screen share, its import worker and commits.
     add_executable(
         dsd-neo_test_ui_qt_imported_files_model
+        ui/shared_imports_probe.c
         ui/test_ui_qt_imported_files_model.cpp
         ${PROJECT_SOURCE_DIR}/src/core/file/managed_share.c
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
@@ -8264,6 +8380,19 @@ if(DSD_ENABLE_QT_UI)
     add_test(
         NAME UI_QT_IMPORTED_FILES_NO_LOCKS
         COMMAND dsd-neo_test_ui_qt_imported_files_model --no-locks
+    )
+    add_test(
+        NAME UI_QT_IMPORTED_FILES_OWN_LISTS
+        COMMAND dsd-neo_test_ui_qt_imported_files_model --own-lists
+    )
+    add_test(
+        NAME UI_QT_IMPORTED_FILES_NO_LISTS
+        COMMAND dsd-neo_test_ui_qt_imported_files_model --no-lists
+    )
+    set_tests_properties(
+        UI_QT_IMPORTED_FILES_OWN_LISTS
+        UI_QT_IMPORTED_FILES_NO_LISTS
+        PROPERTIES SKIP_RETURN_CODE 77
     )
 
     # The same list over files that the terminal program has too: a second real process is that one. One program for
@@ -9125,6 +9254,7 @@ if(DSD_ENABLE_QT_UI)
             dsd-neo_test_ui_qt_qml
             PRIVATE
                 ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/app_control/library
                 ${PROJECT_SOURCE_DIR}/src/ui/qt
         )
         # dsd-neo_core carries the dry-run CSV validation ImportedFilesModel runs
@@ -9136,6 +9266,8 @@ if(DSD_ENABLE_QT_UI)
             PRIVATE
                 dsd-neo_library
                 dsd-neo_test_qt_session_rules
+                # A save that nobody can tell the end of (QmlSharedFolder).
+                dsd-neo_test_unsynced_library
                 Qt6::Gui
                 Qt6::Qml
                 Qt6::Quick
@@ -34432,6 +34564,7 @@ if(DSD_ENABLE_QT_UI)
     target_link_libraries(
         dsd-neo_test_ui_qt_controller
         PRIVATE
+            dsd-neo_test_unsynced_library
             dsd-neo_library
             dsd-neo_test_qt_session_rules
             Qt6::Core
@@ -34463,8 +34596,17 @@ if(DSD_ENABLE_QT_UI)
         )
     endif()
     add_test(NAME UI_QT_CONTROLLER COMMAND dsd-neo_test_ui_qt_controller)
+    add_test(
+        NAME UI_QT_CONTROLLER_LIBRARY
+        COMMAND dsd-neo_test_ui_qt_controller --library
+    )
+    set_tests_properties(
+        UI_QT_CONTROLLER_LIBRARY
+        PROPERTIES SKIP_RETURN_CODE 77
+    )
     set_tests_properties(
         UI_QT_CONTROLLER
+        UI_QT_CONTROLLER_LIBRARY
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
     )

@@ -188,7 +188,8 @@ Item {
             message = qsTr("Talkgroup list saved in Imports; system association was not changed: the system was removed, retuned or already has a talkgroup list");
             return;
         }
-        if (!systems.attachGroupList(request.uid, request.path, request.tuning)) {
+        var mark = library.shared === true ? library.markOf(request.path) : "";
+        if (!systems.attachGroupList(request.uid, request.path, request.tuning, mark)) {
             message = qsTr("Talkgroup list saved in Imports, but the system could not be saved");
             return;
         }

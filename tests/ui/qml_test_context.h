@@ -1955,9 +1955,9 @@ class CommandRecorder : public QObject {
      * CommandBridge::saveDmrChannelEdit() answers: setDmrChannelSaveResult()'s map, {saved: true} until a case sets
      * one. */
     Q_INVOKABLE QVariantMap
-    saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz) {
-        m_dmr_channel_saves.append(
-            QVariantMap{{"systemUid", systemUid}, {"lpcn", lpcn}, {"op", op}, {"hz", QVariant::fromValue(hz)}});
+    saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz, const QVariant& opened = QVariant()) {
+        m_dmr_channel_saves.append(QVariantMap{
+            {"systemUid", systemUid}, {"lpcn", lpcn}, {"op", op}, {"hz", QVariant::fromValue(hz)}, {"opened", opened}});
         return m_dmr_channel_save_result;
     }
 

@@ -34,8 +34,13 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include <dsd-neo/app_control/dmr_t3_view.h>
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include "app_receiver.h"
@@ -46,6 +51,8 @@
 #include "radio_settings.h"
 #include "realtime_clock.h"
 #include "replay_store.h"
+#include "session_input_qt.h"
+#include "shared_lists.h"
 #include "stored_int.h"
 
 namespace dsd_qt {
@@ -380,57 +387,33 @@ constexpr const char* kReceiverKeys[] = {"sourceType", "host", "port", "filePath
 /** update()'s and addAll()'s key for what an edit is (SavedSystemsModel::update()); never stored. */
 constexpr const char kImportIntentKey[] = "importIntent";
 
-/** How a draft's freqMhz compares with the row's (tuningChangeEndsSite()). */
-enum class FreqChange {
-    Same,    /* the same text, or another spelling of the same Hz */
-    Moved,   /* another Hz, both tuned */
-    Unknown, /* a text that tunes nothing on either side */
-};
-
-/** @p draft's freqMhz against @p previous's; @p hz gets the Hz the draft tunes when both do. */
-FreqChange
-freq_change(const QVariantMap& previous, const QVariantMap& draft, quint32* hz) {
-    const QString before = previous.value(QStringLiteral("freqMhz")).toString();
-    const QString after = draft.value(QStringLiteral("freqMhz")).toString();
-    if (after == before) {
-        return FreqChange::Same;
-    }
-    const quint32 from = freq_mhz_hz(before);
-    *hz = freq_mhz_hz(after);
-    if (from == 0U || *hz == 0U) {
-        return FreqChange::Unknown;
-    }
-    return from == *hz ? FreqChange::Same : FreqChange::Moved;
-}
-
-/** Whether @p hz is one of the frequencies RadioReference lists for @p site's site (its rrSiteFreqsHz). */
+/** Whether two texts tune the same: one text, or another spelling of the same Hz. */
 bool
-site_lists_hz(const QVariantMap& site, quint32 hz) {
-    const QVariantList freqs = SavedSystemsModel::validSiteFreqsHz(site.value(QStringLiteral("rrSiteFreqsHz")));
-    return std::any_of(freqs.cbegin(), freqs.cend(),
-                       [hz](const QVariant& freq) { return freq.toLongLong() == static_cast<qint64>(hz); });
+same_frequency(const QString& a, const QString& b) {
+    const quint32 hz = freq_mhz_hz(a);
+    return a == b || (hz != 0U && hz == freq_mhz_hz(b));
 }
 
-/** SavedSystemsModel::tuningChangeEndsSite(). */
+/** What the rule of a site's end reads of @p system. */
+dsd_library::Fields
+site_tuning(const QVariantMap& system) {
+    QJsonObject tuning;
+    const auto take = [&system, &tuning](const QString& name) {
+        if (system.contains(name)) {
+            tuning.insert(name, QJsonValue::fromVariant(system.value(name)));
+        }
+    };
+    for (const char* key : kTuningProvenanceKeys) {
+        take(QLatin1String(key));
+    }
+    take(QStringLiteral("rrSiteFreqsHz"));
+    return shared_fields(dsd_library::Store::Systems, tuning);
+}
+
+/** SavedSystemsModel::tuningChangeEndsSite(): the library's rule, which every program has. */
 bool
 tuning_change_ends_site(const QVariantMap& previous, const QVariantMap& draft) {
-    const QString freqKey = QStringLiteral("freqMhz");
-    for (const char* key : kTuningProvenanceKeys) {
-        const QString name = QLatin1String(key);
-        if (name != freqKey && draft.contains(name) && draft.value(name) != previous.value(name)) {
-            return true;
-        }
-    }
-    if (!draft.contains(freqKey)) {
-        return false;
-    }
-    quint32 hz = 0U;
-    switch (freq_change(previous, draft, &hz)) {
-        case FreqChange::Same: return false;
-        case FreqChange::Moved: return !site_lists_hz(previous, hz);
-        case FreqChange::Unknown:
-        default: return true;
-    }
+    return dsd_library::tuning_change_ends_site(site_tuning(previous), site_tuning(draft));
 }
 
 /**
@@ -633,8 +616,8 @@ struct SharedFilePaths {
 };
 
 SavedSystemsModel::SavedSystemsModel(QObject* parent)
-    : QAbstractListModel(parent), m_sharedFilePaths(std::make_shared<SharedFilePaths>()),
-      m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
+    : QAbstractListModel(parent), m_lists(SharedLists::instance()),
+      m_sharedFilePaths(std::make_shared<SharedFilePaths>()), m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
     // The site labels follow the rows: connected first, so they are dropped before any other receiver asks again.
     const auto dropSiteLabels = [this] { m_siteLabels.clear(); };
     connect(this, &QAbstractItemModel::dataChanged, this, dropSiteLabels);
@@ -648,6 +631,11 @@ SavedSystemsModel::SavedSystemsModel(QObject* parent)
     connect(this, &QAbstractItemModel::modelReset, this, &SavedSystemsModel::sharePlayedPaths);
     if (const LocalDayWatch* watch = LocalDayWatch::shared()) {
         connect(watch, &LocalDayWatch::dayChanged, this, &SavedSystemsModel::localDayChanged);
+    }
+    if (m_lists != nullptr) {
+        m_lists->whenRead(this, [this] { showShared(); });
+        showShared();
+        return;
     }
     load();
 }
@@ -1182,16 +1170,36 @@ SavedSystemsModel::dmrChannels(const QString& uid) const {
     return row >= 0 ? m_rows.at(row).dmrChannels : QVariantList();
 }
 
+bool
+SavedSystemsModel::openedByUid(const QString& uid, const SharedRow& opened, int* row, Row* was) {
+    *row = rowForUid(uid);
+    if (*row < 0 && isUnreadable()) {
+        sayUnread();
+        *row = rowForUid(uid);
+        if (*row >= 0) {
+            m_lastSave.clear(); // they can be read by now
+        }
+    }
+    QVariantMap edit;
+    if (opened) {
+        edit.insert(QStringLiteral("opened"), QVariant::fromValue(opened));
+    }
+    return openedRow(row, &edit, was);
+}
+
 QVariantMap
-SavedSystemsModel::applyDmrChannelEdit(const QString& uid, int lpcn, int op, qint64 hz) {
-    const int row = rowForUid(uid);
-    if (row < 0) {
-        return dmr_channel_edit_result("no-system");
+SavedSystemsModel::applyDmrChannelEdit(const QString& uid, int lpcn, int op, qint64 hz, const SharedRow& opened) {
+    m_lastSave.clear();
+    int row = -1;
+    Row was;
+    if (!openedByUid(uid, opened, &row, &was)) {
+        // That the system is gone is certain only when the lists were read.
+        return dmr_channel_edit_result(m_lists != nullptr && !m_storeLoaded ? "not-saved" : "no-system");
     }
     if (!dmr_channel_edit_valid(lpcn, op, hz)) {
         return dmr_channel_edit_result("invalid");
     }
-    QMap<int, qint64> entries = dmr_channel_map(m_rows.at(row).dmrChannels);
+    QMap<int, qint64> entries = dmr_channel_map(was.dmrChannels);
     if (op == DSD_UI_DMR_T3_OP_RESTORE) {
         if (entries.remove(lpcn) == 0) {
             /* Nothing saved with the system set the channel, so there is nothing to keep. Which file sets it at
@@ -1205,18 +1213,25 @@ SavedSystemsModel::applyDmrChannelEdit(const QString& uid, int lpcn, int op, qin
         entries.insert(lpcn, op == DSD_UI_DMR_T3_OP_SET ? hz : 0);
     }
     const QVariantList channels = dmr_channel_list(entries);
-    if (channels == m_rows.at(row).dmrChannels) {
+    if (channels == was.dmrChannels) {
         return dmr_channel_edit_result("");
     }
-    auto next = m_rows;
-    next[row].dmrChannels = channels;
-    if (!saveRows(next)) {
+    Row edited = was;
+    edited.dmrChannels = channels;
+    if (!storeRow(row, was, edited, {}, nullptr)) {
+        if (m_lastSave.value(QStringLiteral("reason")) == QLatin1String("clash")) {
+            m_lists->readAgain(); // what the user then asks for is for what is there now
+        }
         return dmr_channel_edit_result("not-saved");
     }
-    m_rows = std::move(next);
-    const QModelIndex idx = index(row);
-    Q_EMIT dataChanged(idx, idx);
+    tellChanged(row, row, {}, false);
     return dmr_channel_edit_result("");
+}
+
+SharedRow
+SavedSystemsModel::sharedRecord(const QString& uid) const {
+    const int row = rowForUid(uid);
+    return row >= 0 ? m_rows.at(row).stored : nullptr;
 }
 
 QString
@@ -1289,20 +1304,30 @@ SavedSystemsModel::addWithKeyFrom(const QString& sourceUid, const QVariantMap& s
 
 int
 SavedSystemsModel::addAll(const QVariantList& systems, const QString& keySourceUid) {
+    m_lastSave.clear();
+    if (m_lists != nullptr) {
+        m_lists->readIfUnread(dsd_library::Store::Systems);
+    }
     const int keySource = keySourceUid.isEmpty() ? -1 : rowForUid(keySourceUid);
     if (systems.isEmpty() || (!keySourceUid.isEmpty() && keySource < 0)) {
         return -1;
     }
     QList<Row> added;
     added.reserve(systems.size());
+    std::vector<dsd_library::PickedFile> files;
+    bool again = true;
     for (const QVariant& system : systems) {
+        QVariantMap draft = system.toMap();
+        again = again && draft.contains(QStringLiteral("again"));
+        const std::vector<dsd_library::PickedFile> picked = take_picked(&draft);
+        files.insert(files.end(), picked.begin(), picked.end());
         Row row;
         if (!newRow(system, keySource, &row)) {
             return -1;
         }
         added.append(row);
     }
-    return appendRows(added);
+    return appendRows(added, files, nullptr, again);
 }
 
 bool
@@ -1338,30 +1363,69 @@ SavedSystemsModel::newRow(const QVariant& system, int keySource, Row* row) const
         return false;
     }
     *row = rowFromMap(fields, Row());
-    row->uid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString again =
+        m_lists != nullptr ? canonicalUid(system.toMap().value(QStringLiteral("again")).toString()) : QString();
+    row->uid = again.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : again;
     row->filePath = migratedReplay(QString(), row->filePath);
     fillPlaceNames(*row, QVariantMap());
     return true;
 }
 
+bool
+SavedSystemsModel::addShared(const QList<Row>& added, const std::vector<dsd_library::PickedFile>& files,
+                             const dsd_library::Library::Check& check, bool again) {
+    std::vector<dsd_library::Row> drafts;
+    QStringList ids;
+    for (const Row& row : added) {
+        drafts.push_back(
+            {m_lists->shown().mark(), to_text(row.uid), shared_fields(dsd_library::Store::Systems, storedForm(row))});
+        ids.append(row.uid);
+    }
+    sharePlayedPathsToo(added);
+    const bool saved = isSaved(m_lists->add(dsd_library::Store::Systems, drafts, files, check, again, &m_triedAdd));
+    m_lastSave.insert(QStringLiteral("uids"), ids);
+    if (!saved && again) {
+        m_lists->readAgain(); // some of it can be in
+    }
+    return saved;
+}
+
 int
-SavedSystemsModel::appendRows(const QList<Row>& added) {
+SavedSystemsModel::showAdded(const QList<Row>& added) {
+    QList<Row> fresh;
+    for (const Row& row : added) {
+        const int at = rowForUid(row.uid);
+        if (at < 0) {
+            fresh.append(m_lists != nullptr ? savedRow(row.uid, row) : row);
+        } else {
+            m_rows[at] = savedRow(row.uid, row);
+            Q_EMIT dataChanged(index(at), index(at));
+        }
+    }
+    if (!fresh.isEmpty()) {
+        beginInsertRows(QModelIndex(), count(), count() + static_cast<int>(fresh.size()) - 1);
+        m_rows.append(fresh);
+        endInsertRows();
+    }
+    sharePlayedPaths();
+    Q_EMIT sitesChanged();
+    if (!fresh.isEmpty()) {
+        Q_EMIT countChanged();
+    }
+    return rowForUid(added.first().uid);
+}
+
+int
+SavedSystemsModel::appendRows(const QList<Row>& added, const std::vector<dsd_library::PickedFile>& files,
+                              const dsd_library::Library::Check& check, bool again) {
     // Adopts in order and stops at the first refusal.
     if (!std::all_of(added.cbegin(), added.cend(), [this](const Row& row) { return adoptReplay(row.filePath); })) {
         return -1;
     }
-    auto next = m_rows;
-    next.append(added);
-    if (!saveRows(next)) {
+    if (m_lists != nullptr ? !addShared(added, files, check, again) : !saveRows(m_rows + added)) {
         return -1;
     }
-    const int first = count();
-    beginInsertRows(QModelIndex(), first, first + static_cast<int>(added.size()) - 1);
-    m_rows = std::move(next);
-    endInsertRows();
-    Q_EMIT sitesChanged();
-    Q_EMIT countChanged();
-    return first;
+    return showAdded(added);
 }
 
 namespace {
@@ -1505,18 +1569,83 @@ SavedSystemsModel::buildSitesLike(int lead, const QVariantList& sites, QList<Row
     return true;
 }
 
+std::vector<dsd_library::PickedFile>
+SavedSystemsModel::filesOfSites(int lead, const QVariantList& sites) const {
+    std::vector<dsd_library::PickedFile> files;
+    for (const QString& path :
+         {m_rows.at(lead).keyCsvPath, m_rows.at(lead).p25BandplanCsvPath, m_rows.at(lead).srcCsvPath}) {
+        if (!path.isEmpty()) {
+            files.push_back(dsd_library::pick_file(to_text(path)));
+        }
+    }
+    for (const QVariant& value : sites) {
+        const QVariantMap site = value.toMap();
+        for (const QString& kind : {QStringLiteral("chanCsv"), QStringLiteral("groupCsv")}) {
+            const QString path = site.value(kind + QStringLiteral("Path")).toString();
+            const QString mark = site.value(kind + QStringLiteral("Mark")).toString();
+            if (!path.isEmpty()) {
+                // A list that a system has already comes without a mark: it is used as it is, for that system too.
+                const bool used = mark.isEmpty() && !systemsReferencingPath(path).isEmpty();
+                files.push_back(used ? dsd_library::pick_file(to_text(path)) : picked_file(path, mark));
+            }
+        }
+    }
+    return files;
+}
+
+namespace {
+
+/* addSitesLike()'s check on the library that the sites go into: the system @p lead still has what they copy of it, and
+   none of @p sites of its RadioReference system was saved meanwhile. */
+dsd_library::Library::Check
+sites_fit(const SharedRow& lead, const QVariantList& sites) {
+    return [lead, sites](const dsd_library::Library& now) {
+        const dsd_library::Row* const stored = now.find(dsd_library::Store::Systems, lead->uid);
+        if (stored == nullptr) {
+            return false;
+        }
+        const QJsonArray both = shared_objects(dsd_library::Store::Systems, {*lead, *stored});
+        const QJsonObject changed = changed_members(both.at(0).toObject(), both.at(1).toObject());
+        const QStringList changes = changed.keys();
+        const QStringList others{QStringLiteral("encKeyValue"), QStringLiteral("name"), QStringLiteral("rrSid")};
+        if (std::any_of(changes.cbegin(), changes.cend(), [&others](const QString& field) {
+                return others.contains(field) || lead_copied_fields().contains(field);
+            })) {
+            return false;
+        }
+        QSet<int> ids;
+        for (const QVariant& site : sites) {
+            ids.insert(stored_int_or(site.toMap().value(QStringLiteral("rrSiteId")), 0));
+        }
+        const int system = stored_int_or(both.at(1).toObject().value(QStringLiteral("rrSid")).toVariant(), 0);
+        const QJsonArray saved = shared_objects(dsd_library::Store::Systems, now.rows(dsd_library::Store::Systems));
+        return std::none_of(saved.cbegin(), saved.cend(), [&ids, system](const QJsonValue& value) {
+            const QJsonObject row = value.toObject();
+            return stored_int_or(row.value(QStringLiteral("rrSid")).toVariant(), 0) == system
+                   && ids.contains(stored_int_or(row.value(QStringLiteral("rrSiteId")).toVariant(), 0));
+        });
+    };
+}
+
+} // namespace
+
 QVariantMap
 SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QString& leadReceiver,
                                 const QVariantList& sites) {
+    m_lastSave.clear();
     const int lead = rowForUid(leadUid);
     QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, leadReceiver, sites);
     QList<Row> added;
     if (!refusal.isEmpty() || !buildSitesLike(lead, sites, &added, &refusal)) {
         return refusal;
     }
-    const int first = appendRows(added);
+    const int first = m_lists == nullptr ? appendRows(added, {}, nullptr, false)
+                                         : appendRows(added, filesOfSites(lead, sites),
+                                                      sites_fit(m_rows.at(lead).stored, sites), false);
     if (first < 0) {
-        return add_sites_refused(QStringLiteral("not-saved"), QString());
+        refusal = add_sites_refused(QStringLiteral("not-saved"), QString());
+        sayLastSave(&refusal);
+        return refusal;
     }
     return {{QStringLiteral("ok"), true},
             {QStringLiteral("first"), first},
@@ -1524,45 +1653,137 @@ SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroup
 }
 
 bool
-SavedSystemsModel::update(int row, const QVariantMap& system) {
-    if (row < 0 || row >= m_rows.size() || !radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
+SavedSystemsModel::isSaved(const dsd_library::Saved& saved, const QString& name) {
+    m_lastSave = shared_answer(saved, name);
+    if (saved.status == dsd_library::Status::MaybeSaved) {
+        keepMaybePlayed();
+        m_lists->readAgain();
+    }
+    return saved.status == dsd_library::Status::Ok;
+}
+
+void
+SavedSystemsModel::sayUnread() {
+    dsd_library::Saved unread;
+    unread.status = dsd_library::Status::CannotRead;
+    m_lastSave = shared_answer(unread);
+    m_lists->readAgain();
+}
+
+void
+SavedSystemsModel::sayLastSave(QVariantMap* refusal) const {
+    if (m_lastSave.contains(QStringLiteral("text"))) {
+        refusal->insert(QStringLiteral("message"), m_lastSave.value(QStringLiteral("text")));
+    }
+}
+
+bool
+SavedSystemsModel::openedRow(int* row, QVariantMap* edit, Row* was) {
+    const SharedRow opened = take_opened(edit);
+    if (m_lists == nullptr || !opened) {
+        if (*row < 0 || *row >= m_rows.size()) {
+            return false;
+        }
+        *was = m_rows.at(*row);
+        return true;
+    }
+    const QString uid = to_qstring(opened->uid);
+    if (rowForUid(uid) < 0 && !m_storeLoaded) {
+        m_lists->readAgain();
+    }
+    *row = rowForUid(uid);
+    if (*row < 0) {
+        dsd_library::Saved gone;
+        gone.status = !m_storeLoaded                            ? dsd_library::Status::CannotRead
+                      : opened->mark == m_lists->shown().mark() ? dsd_library::Status::Deleted
+                                                                : dsd_library::Status::OtherLibrary;
+        return isSaved(gone);
+    }
+    *was = sharedRow(opened);
+    return true;
+}
+
+bool
+SavedSystemsModel::editedRow(const Row& was, const QVariantMap& system, Row* edited) const {
+    if (!radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
         return false;
     }
     // WP-D4: tuning/CSV content that no longer describes the imported site, or a re-import whose provenance the caller
     // dropped, ends the stored provenance; only what this edit carries of its own (a re-import's) describes it now.
-    const auto previous = get(row);
     QVariantMap fields;
-    if (!edit_fields(previous, system, &fields)) {
+    if (!edit_fields(mapFromRow(was), system, &fields)) {
         return false;
     }
     // Missing encKeyValue means Keep; a present empty value explicitly clears it.
-    auto next = m_rows;
-    next[row] = rowFromMap(fields, m_rows.at(row));
-    fillPlaceNames(next[row], m_rows.at(row).place);
+    *edited = rowFromMap(fields, was);
+    fillPlaceNames(*edited, was.place);
     // A draft opened before the replay migration finished still names the cached file: it saves as the copy.
-    next[row].filePath = migratedReplay(next.at(row).uid, next.at(row).filePath);
-    const QString previousFile = m_rows.at(row).filePath;
-    const QString file = next.at(row).filePath;
-    if ((file != previousFile && !adoptReplay(file)) || !saveRows(next)) {
+    edited->filePath = migratedReplay(edited->uid, edited->filePath);
+    return true;
+}
+
+bool
+SavedSystemsModel::storeRow(int row, const Row& was, const Row& edited,
+                            const std::vector<dsd_library::PickedFile>& files,
+                            const dsd_library::Library::Check& check) {
+    if (m_lists == nullptr) {
+        auto next = m_rows;
+        next[row] = edited;
+        if (!saveRows(next)) {
+            return false;
+        }
+        m_rows = std::move(next);
+        return true;
+    }
+    sharePlayedPathsToo({edited});
+    const QJsonObject changed = changed_members(storedForm(was), storedForm(edited));
+    if (!isSaved(m_lists->saves().save(dsd_library::Store::Systems, *was.stored,
+                                       shared_fields(dsd_library::Store::Systems, changed), files, check))) {
         return false;
     }
-    m_rows = std::move(next);
+    m_rows[row] = savedRow(edited.uid, edited);
+    sharePlayedPaths();
+    return true;
+}
+
+bool
+SavedSystemsModel::update(int row, const QVariantMap& system) {
+    return updateIf(row, system, nullptr);
+}
+
+bool
+SavedSystemsModel::updateIf(int row, const QVariantMap& system, const dsd_library::Library::Check& check) {
+    m_lastSave.clear();
+    QVariantMap edit = system;
+    const std::vector<dsd_library::PickedFile> files = take_picked(&edit);
+    Row was;
+    Row edited;
+    if (!openedRow(&row, &edit, &was) || !editedRow(was, edit, &edited)) {
+        return false;
+    }
+    const QString file = edited.filePath;
+    if ((file != was.filePath && !adoptReplay(file)) || !storeRow(row, was, edited, files, check)) {
+        return false;
+    }
     const QModelIndex idx = index(row);
     Q_EMIT dataChanged(idx, idx);
     Q_EMIT sitesChanged();
-    if (file != previousFile) {
-        releaseReplayIfUnused(previousFile);
+    if (file != was.filePath) {
+        releaseReplayIfUnused(was.filePath);
     }
     return true;
 }
 
 bool
-SavedSystemsModel::updateRadioSettings(const QString& uid, const QVariantMap& changes) {
+SavedSystemsModel::updateRadioSettings(const QString& uid, const QVariantMap& asked) {
+    m_lastSave.clear();
+    QVariantMap changes = asked;
+    const SharedRow opened = take_opened(&changes);
     const int row = rowForUid(uid);
     if (row < 0 || changes.isEmpty() || !radio_settings_valid(changes)) {
         return false;
     }
-    auto settings = m_rows.at(row).radioSettings;
+    auto settings = (opened ? sharedRow(opened) : m_rows.at(row)).radioSettings;
     if (changes.contains(QStringLiteral("decodeFlag"))) {
         settings.remove(QStringLiteral("modulation"));
     }
@@ -1570,6 +1791,9 @@ SavedSystemsModel::updateRadioSettings(const QString& uid, const QVariantMap& ch
         settings.insert(it.key(), it.value());
     }
     QVariantMap fields{{QStringLiteral("radioSettings"), settings}};
+    if (opened) {
+        fields.insert(QStringLiteral("opened"), QVariant::fromValue(opened));
+    }
     if (changes.contains(QStringLiteral("decodeFlag"))) {
         fields.insert(QStringLiteral("decodeFlag"), changes.value(QStringLiteral("decodeFlag")));
     }
@@ -1588,10 +1812,9 @@ SavedSystemsModel::groupListAttachable(const QString& uid, const QVariantMap& tu
     const bool sameTuning =
         std::all_of(std::begin(kTuningProvenanceKeys), std::end(kTuningProvenanceKeys), [&](const char* key) {
             const QString name = QLatin1String(key);
-            quint32 hz = 0U;
             return tuning.contains(name)
                    && (name == QLatin1String("freqMhz")
-                           ? freq_change(stored, tuning, &hz) == FreqChange::Same
+                           ? same_frequency(stored.value(name).toString(), tuning.value(name).toString())
                            : tuning.value(name).toString() == stored.value(name).toString());
         });
     // Still the RadioReference site the session started: a re-import of another site at the same tuning is not.
@@ -1612,24 +1835,38 @@ SavedSystemsModel::tuningChangeEndsSite(const QVariantMap& previous, const QVari
 }
 
 bool
-SavedSystemsModel::attachGroupList(const QString& uid, const QString& path, const QVariantMap& tuning) {
+SavedSystemsModel::attachGroupList(const QString& uid, const QString& path, const QVariantMap& tuning,
+                                   const QString& mark) {
+    m_lastSave.clear();
     if (path.isEmpty() || !groupListAttachable(uid, tuning)) {
         return false;
     }
     const int row = rowForUid(uid);
     auto next = m_rows;
     next[row].groupCsvPath = path;
-    if (!saveRows(next)) {
-        return false;
+    if (m_lists == nullptr) {
+        if (!saveRows(next)) {
+            return false;
+        }
+    } else {
+        QVariantMap started = tuning;
+        const SharedRow opened = take_opened(&started);
+        if (!opened
+            || !isSaved(
+                m_lists->saves().attach_list(*opened, picked_file(path, mark, QStringLiteral("groupCsvPath"))))) {
+            return false;
+        }
+        next[row] = savedRow(uid, next.at(row));
     }
     m_rows = std::move(next);
-    const QModelIndex idx = index(row);
-    Q_EMIT dataChanged(idx, idx);
+    sharePlayedPaths();
+    tellChanged(row, row, {}, false);
     return true;
 }
 
 bool
 SavedSystemsModel::clearRadioSetting(const QString& uid, const QString& key) {
+    m_lastSave.clear();
     const int row = rowForUid(uid);
     const bool control =
         key == QLatin1String("squelch") || key == QLatin1String("modulation") || key == QLatin1String("decodeFlag");
@@ -1644,8 +1881,58 @@ SavedSystemsModel::clearRadioSetting(const QString& uid, const QString& key) {
     return update(row, QVariantMap{{QStringLiteral("radioSettings"), settings}});
 }
 
+void
+SavedSystemsModel::dropRow(int row, QList<Row>&& next) {
+    const Row gone = m_rows.at(row);
+    beginRemoveRows(QModelIndex(), row, row);
+    m_rows = std::move(next);
+    endRemoveRows();
+    sharePlayedPaths();
+    // The Tier III channels file its starts wrote (SessionArgsBuilder) goes with it.
+    if (!canonicalUid(gone.uid).isEmpty()) {
+        removeDmrChannelsFile(gone.uid);
+    }
+    Q_EMIT sitesChanged();
+    Q_EMIT countChanged();
+    releaseReplayIfUnused(gone.filePath);
+    Q_EMIT systemRemoved(gone.uid);
+}
+
 bool
-SavedSystemsModel::remove(int row) {
+SavedSystemsModel::removeShared(int row, const QStringList& agreed, const SharedRow& opened) {
+    const SharedRow gone = opened || row < 0 || row >= m_rows.size() ? opened : m_rows.at(row).stored;
+    if (!gone) {
+        if (isUnreadable()) {
+            sayUnread();
+        }
+        return false;
+    }
+    std::vector<dsd_library::Text> lists;
+    std::transform(agreed.cbegin(), agreed.cend(), std::back_inserter(lists), to_text);
+    const dsd_library::Saved removed = m_lists->saves().remove(dsd_library::Store::Systems, *gone, lists);
+    if (!isSaved(removed, sharedRow(gone).name)) {
+        if (removed.status == dsd_library::Status::Clash) {
+            m_lists->readAgain(); // the next question is about what is there now
+        }
+        return false;
+    }
+    const int at = rowForUid(to_qstring(gone->uid));
+    if (at >= 0) {
+        auto next = m_rows;
+        next.removeAt(at);
+        dropRow(at, std::move(next));
+    } else if (isUnreadable()) {
+        m_lists->readAgain();
+    }
+    return true;
+}
+
+bool
+SavedSystemsModel::remove(int row, const QStringList& agreed, const QVariant& opened) {
+    m_lastSave.clear();
+    if (m_lists != nullptr) {
+        return removeShared(row, agreed, opened.value<SharedRow>());
+    }
     if (row < 0 || row >= m_rows.size()) {
         return false;
     }
@@ -1656,19 +1943,7 @@ SavedSystemsModel::remove(int row) {
     if (!saveRows(next)) {
         return false;
     }
-    const QString file = m_rows.at(row).filePath;
-    const QString uid = m_rows.at(row).uid;
-    beginRemoveRows(QModelIndex(), row, row);
-    m_rows = std::move(next);
-    endRemoveRows();
-    // The Tier III channels file its starts wrote (SessionArgsBuilder) goes with it.
-    if (!canonicalUid(uid).isEmpty()) {
-        removeDmrChannelsFile(uid);
-    }
-    Q_EMIT sitesChanged();
-    Q_EMIT countChanged();
-    releaseReplayIfUnused(file);
-    Q_EMIT systemRemoved(uid);
+    dropRow(row, std::move(next));
     return true;
 }
 
@@ -1740,19 +2015,15 @@ SavedSystemsModel::duplicatesSite(int row, const Row& candidate) const {
 }
 
 bool
-SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* switched, QVariantMap* refusal) const {
-    if (row < 0) {
-        *refusal = receiver_refused("gone", QString(),
-                                    QCoreApplication::translate("SavedSystemsModel", "This site is no longer saved."));
-        return false;
-    }
-    *refusal = receiver_choice_refusal(m_rows.at(row).sourceType, receiver);
+SavedSystemsModel::receiverSwitched(int row, const Row& was, const QVariantMap& receiver, Row* switched,
+                                    QVariantMap* refusal) const {
+    *refusal = receiver_choice_refusal(was.sourceType, receiver);
     if (!refusal->isEmpty()) {
         return false;
     }
     // The wizard's Source step: the chosen kind's endpoint; the other kinds' fields stay for a switch back, but for
     // the dongle serial, which only a USB row keeps.
-    Row next = m_rows.at(row);
+    Row next = was;
     next.sourceType = receiver.value(QStringLiteral("kind")).toString();
     next.rtlSerial =
         next.sourceType == QLatin1String("usb") ? receiver.value(QStringLiteral("rtlSerial")).toString() : QString();
@@ -1784,7 +2055,7 @@ SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* s
     }
     // Unchanged as stored, a save is a no-op that makes no duplicate (a pair saved before stays savable); a switch that
     // would make one is refused.
-    if (storedForm(next) != storedForm(m_rows.at(row)) && duplicatesSite(row, next)) {
+    if (storedForm(next) != storedForm(was) && duplicatesSite(row, next)) {
         const QString site = next.siteName.isEmpty() ? next.name : next.siteName;
         *refusal = receiver_refused(
             "duplicate", QString(),
@@ -1797,25 +2068,33 @@ SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* s
 
 QVariantMap
 SavedSystemsModel::updateReceiver(const QString& uid, const QVariantMap& receiver) {
-    const int row = rowForUid(uid);
-    Row switched;
+    m_lastSave.clear();
+    int row = rowForUid(uid);
+    QVariantMap choice = receiver;
+    Row was;
     QVariantMap refusal;
-    if (!receiverSwitched(row, receiver, &switched, &refusal)) {
+    if (!openedRow(&row, &choice, &was)) {
+        refusal = receiver_refused("gone", QString(),
+                                   QCoreApplication::translate("SavedSystemsModel", "This site is no longer saved."));
+        sayLastSave(&refusal);
+        return refusal;
+    }
+    Row switched;
+    if (!receiverSwitched(row, was, choice, &switched, &refusal)) {
         return refusal;
     }
     QVariantMap ok{{QStringLiteral("ok"), true}};
     // Compared as stored: QVariant equality takes a number for the string of its digits, and a switch that repairs a
     // restored Airspy serial stored as a number to its string must be saved.
-    if (storedForm(switched) == storedForm(m_rows.at(row))) {
+    if (storedForm(switched) == storedForm(was)) {
         return ok;
     }
-    auto next = m_rows;
-    next[row] = std::move(switched);
-    if (!saveRows(next)) {
-        return receiver_refused("not-saved", QString(),
-                                QCoreApplication::translate("SavedSystemsModel", "Could not save the receiver."));
+    if (!storeRow(row, was, switched, {}, nullptr)) {
+        refusal = receiver_refused("not-saved", QString(),
+                                   QCoreApplication::translate("SavedSystemsModel", "Could not save the receiver."));
+        sayLastSave(&refusal);
+        return refusal;
     }
-    m_rows = std::move(next);
     const QModelIndex idx = index(row);
     Q_EMIT dataChanged(idx, idx);
     Q_EMIT sitesChanged();
@@ -1849,6 +2128,9 @@ SavedSystemsModel::groupListTuningFields() const {
     for (const char* key : kReceiverKeys) {
         fields.append(QLatin1String(key));
     }
+    if (m_lists != nullptr) {
+        fields.append(QStringLiteral("opened"));
+    }
     return fields;
 }
 
@@ -1857,7 +2139,11 @@ SavedSystemsModel::get(int row) const {
     if (row < 0 || row >= m_rows.size()) {
         return QVariantMap();
     }
-    return mapFromRow(m_rows.at(row));
+    QVariantMap map = mapFromRow(m_rows.at(row));
+    if (m_rows.at(row).stored) {
+        map.insert(QStringLiteral("opened"), QVariant::fromValue(m_rows.at(row).stored));
+    }
+    return map;
 }
 
 QString
@@ -2071,12 +2357,25 @@ SavedSystemsModel::touch(int row) {
     // is the one the next launch shows.
     auto next = m_rows;
     next[row].lastHeard = m_realtime_now_ms() / 1000;
-    if (!saveRows(next)) {
-        return;
+    if (m_lists == nullptr) {
+        if (!saveRows(next)) {
+            return;
+        }
+    } else {
+        const dsd_library::Row& heard = *m_rows.at(row).stored;
+        const dsd_library::Status saved =
+            m_lists->saves().heard(dsd_library::Store::Systems, heard.mark, heard.uid, next.at(row).lastHeard).status;
+        if (saved == dsd_library::Status::MaybeSaved) {
+            m_lists->readAgain();
+        }
+        if (saved != dsd_library::Status::Ok) {
+            return;
+        }
+        next[row] = savedRow(next.at(row).uid, next.at(row));
     }
     m_rows = std::move(next);
-    const QModelIndex idx = index(row);
-    Q_EMIT dataChanged(idx, idx, {LastHeardRole});
+    sharePlayedPaths();
+    tellChanged(row, row, {LastHeardRole}, false);
 }
 
 QStringList
@@ -2161,16 +2460,62 @@ SavedSystemsModel::clearPathProvenance(const QString& path, bool clearFields, bo
     if (!saveRows(next)) {
         return false;
     }
-    commitChangedRange(std::move(next), first, last, {});
-    Q_EMIT sitesChanged();
+    commitChangedRange(std::move(next), first, last, {}, true);
     return true;
 }
 
+QStringList
+SavedSystemsModel::leftOut(const QList<Row>& next, const QList<int>& changed) const {
+    QStringList left;
+    for (const int row : changed) {
+        if (m_lists != nullptr && next.at(row).stored == m_rows.at(row).stored) {
+            left.append(next.at(row).uid);
+        }
+    }
+    return left;
+}
+
+dsd_library::Status
+SavedSystemsModel::storeRows(QList<Row>* next, const QList<int>& changed) {
+    if (m_lists == nullptr) {
+        return saveRows(*next) ? dsd_library::Status::Ok : dsd_library::Status::Failed;
+    }
+    std::vector<dsd_library::RecordEdit> edits;
+    for (const int row : changed) {
+        const QJsonObject fields = changed_members(storedForm(m_rows.at(row)), storedForm(next->at(row)));
+        edits.push_back({*m_rows.at(row).stored, shared_fields(dsd_library::Store::Systems, fields)});
+    }
+    sharePlayedPathsToo(*next);
+    const dsd_library::SavedAll saved = m_lists->saves().save_all(dsd_library::Store::Systems, edits);
+    if (saved.status == dsd_library::Status::MaybeSaved) {
+        keepMaybePlayed();
+        m_lists->readAgain();
+    }
+    if (saved.status != dsd_library::Status::Ok) {
+        return saved.status;
+    }
+    for (std::size_t i = 0; i < saved.each.size(); ++i) {
+        const int row = changed.at(static_cast<qsizetype>(i));
+        (*next)[row] = saved.each[i].status == dsd_library::Status::Ok ? savedRow(m_rows.at(row).uid, next->at(row))
+                                                                       : m_rows.at(row);
+    }
+    return saved.status;
+}
+
 void
-SavedSystemsModel::commitChangedRange(QList<Row>&& next, int first, int last, const QList<int>& roles) {
+SavedSystemsModel::tellChanged(int first, int last, const QList<int>& roles, bool sites) {
+    Q_EMIT dataChanged(index(first), index(last), m_lists == nullptr ? roles : QList<int>());
+    if (sites || m_lists != nullptr) {
+        Q_EMIT sitesChanged();
+    }
+}
+
+void
+SavedSystemsModel::commitChangedRange(QList<Row>&& next, int first, int last, const QList<int>& roles, bool sites) {
     m_rows = std::move(next);
+    sharePlayedPaths();
     // One signal for the whole span: each dataChanged re-runs whatever follows the model over every row.
-    Q_EMIT dataChanged(index(first), index(last), roles);
+    tellChanged(first, last, roles, sites);
 }
 
 bool
@@ -2181,21 +2526,24 @@ SavedSystemsModel::applyPlaceNames(int stid, const QString& stateName, const QHa
     auto next = m_rows;
     int first = -1;
     int last = -1;
+    QList<int> changed;
     for (int i = 0; i < next.size(); i++) {
         if (apply_place_names(next[i].place, stid, stateName, countyNames)) {
             first = first < 0 ? i : first;
             last = i;
+            changed.append(i);
         }
     }
     if (first < 0) {
         return true;
     }
     // A failure leaves every row as it was; the next resolve of this state tries again.
-    if (!saveRows(next)) {
+    if (storeRows(&next, changed) != dsd_library::Status::Ok) {
         return false;
     }
-    commitChangedRange(std::move(next), first, last, {PlaceRole});
-    return true;
+    const bool all = leftOut(next, changed).isEmpty();
+    commitChangedRange(std::move(next), first, last, {PlaceRole}, false);
+    return all;
 }
 
 bool
@@ -2205,11 +2553,12 @@ SavedSystemsModel::namePlace(QVariantMap& place, int stid, const QString& stateN
 }
 
 int
-SavedSystemsModel::refreshSites(const QList<SiteRefresh>& refreshes) {
+SavedSystemsModel::refreshSites(const QList<SiteRefresh>& refreshes, QStringList* left) {
     auto next = m_rows;
     int applied = 0;
     int first = -1;
     int last = -1;
+    QList<int> changed;
     for (const SiteRefresh& refresh : refreshes) {
         const int row = rowForUid(refresh.uid);
         if (row < 0 || refresh.rrSid <= 0 || m_rows.at(row).rrSid != refresh.rrSid
@@ -2228,16 +2577,21 @@ SavedSystemsModel::refreshSites(const QList<SiteRefresh>& refreshes) {
             next[row] = updated;
             first = first < 0 ? row : qMin(first, row);
             last = qMax(last, row);
+            if (!changed.contains(row)) {
+                changed.append(row);
+            }
         }
     }
     if (first < 0) {
         return applied;
     }
-    if (!saveRows(next)) {
+    if (storeRows(&next, changed) != dsd_library::Status::Ok) {
         return -1;
     }
-    commitChangedRange(std::move(next), first, last, {});
-    Q_EMIT sitesChanged();
+    if (left != nullptr) {
+        *left = leftOut(next, changed);
+    }
+    commitChangedRange(std::move(next), first, last, {}, true);
     return applied;
 }
 
@@ -2272,6 +2626,21 @@ SavedSystemsModel::releaseReplayIfUnused(const QString& path) {
     if (path.isEmpty() || m_replays.isNull() || ReplayStore::names(filePaths(), path)) {
         return;
     }
+    if (m_lists != nullptr) {
+        // What is shown can be older than what the save or removal has just seen, which another program may have added to.
+        const dsd_library::Library& seen = m_lists->saves();
+        if (seen.state(dsd_library::Store::Systems) != dsd_library::StoredRows::State::Whole) {
+            return;
+        }
+        QStringList named;
+        const QJsonArray systems = shared_objects(dsd_library::Store::Systems, seen.rows(dsd_library::Store::Systems));
+        for (const auto& system : systems) {
+            named.append(system.toObject().value(QStringLiteral("filePath")).toString());
+        }
+        if (ReplayStore::names(named, path)) {
+            return;
+        }
+    }
     // A release that fails keeps the copy: a leak, never a loss.
     if (!ReplayStore::release(path)) {
         LOG_WARN("A replay copy no system uses could not be marked unused; it is kept.\n");
@@ -2304,6 +2673,8 @@ SavedSystemsModel::playedPaths(const QList<Row>& rows) {
 void
 SavedSystemsModel::sharePlayedPaths() {
     QStringList paths = playedPaths(m_rows);
+    std::copy_if(m_maybePlayed.cbegin(), m_maybePlayed.cend(), std::back_inserter(paths),
+                 [&paths](const QString& path) { return !paths.contains(path); });
     const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
     m_sharedFilePaths->paths = std::move(paths);
     m_sharedFilePaths->known = m_storeLoaded;
@@ -2340,15 +2711,21 @@ SavedSystemsModel::moveFilePaths(const QList<FilePathMove>& moves, QStringList* 
     if (changed.isEmpty()) {
         return true;
     }
-    if (!saveRows(next)) {
+    const dsd_library::Status saved = storeRows(&next, changed);
+    if (saved != dsd_library::Status::Ok) {
+        if (saved == dsd_library::Status::MaybeSaved) {
+            *applied = used;
+        }
         return false;
     }
     m_rows = std::move(next);
     for (const int row : changed) {
-        const QModelIndex idx = index(row);
-        Q_EMIT dataChanged(idx, idx, {FilePathRole});
+        tellChanged(row, row, {FilePathRole}, false);
     }
-    *applied = used;
+    sharePlayedPaths();
+    const QStringList named = filePaths();
+    std::copy_if(used.cbegin(), used.cend(), std::back_inserter(*applied),
+                 [&named](const QString& path) { return named.contains(path); });
     return true;
 }
 
@@ -2374,6 +2751,78 @@ site_freqs_stored_as(const QVariant& stored, const QList<qint64>& kept) {
 
 } // namespace
 
+SavedSystemsModel::Row
+SavedSystemsModel::loadedRow(const QVariantMap& stored, bool* repaired) {
+    Row row = rowFromMap(stored, Row());
+    bool migrated = stored.contains(QStringLiteral("encKeyType"))
+                    && stored.value(QStringLiteral("encKeyType")).typeId() != QMetaType::QString;
+    // A gain rowFromMap() held to the editor's range is saved held, RadioReference rows' too.
+    int storedGain = 0;
+    migrated |= stored_int(stored.value(QStringLiteral("gainDb")), &storedGain) && storedGain != row.gainDb;
+    // The P25 Simulcast chip used to carry "-f1 -mq", which pinned Phase 1 only;
+    // -mq alone keeps the engine's default decode set, Auto, which includes both
+    // Phase 1 and Phase 2.
+    if (row.decodeFlag == QLatin1String("-f1 -mq")) {
+        row.decodeFlag = QStringLiteral("-mq");
+    }
+    migrated |= normalizeLoaded(row);
+    // Site frequencies validSiteFreqsHz() dropped, sorted or merged are saved so, as the other repairs are.
+    migrated |= !site_freqs_stored_as(stored.value(QStringLiteral("rrSiteFreqsHz")), row.rrSiteFreqsHz);
+    // A place validPlace() dropped is saved dropped, as the other repairs are.
+    const QVariant storedPlace = stored.value(QStringLiteral("place"));
+    migrated |= storedPlace.isValid() && row.place.isEmpty() && storedPlace != QVariant(QVariantMap());
+    *repaired |= migrated;
+    return row;
+}
+
+SavedSystemsModel::Row
+SavedSystemsModel::sharedRow(const SharedRow& stored, const QJsonObject& object) {
+    bool repaired = false;
+    Row row = loadedRow(object.toVariantMap(), &repaired);
+    row.uid = to_qstring(stored->uid);
+    row.stored = stored;
+    return row;
+}
+
+SavedSystemsModel::Row
+SavedSystemsModel::sharedRow(const SharedRow& stored) {
+    return sharedRow(stored, shared_objects(dsd_library::Store::Systems, {*stored}).at(0).toObject());
+}
+
+SavedSystemsModel::Row
+SavedSystemsModel::savedRow(const QString& uid, const Row& otherwise) const {
+    const SharedRow stored = m_lists->saved(dsd_library::Store::Systems, uid);
+    if (stored) {
+        return sharedRow(stored);
+    }
+    Row row = otherwise;
+    row.stored = std::make_shared<const dsd_library::Row>(dsd_library::Row{
+        m_lists->saves().mark(), to_text(uid), shared_fields(dsd_library::Store::Systems, storedForm(otherwise))});
+    return row;
+}
+
+void
+SavedSystemsModel::showShared() {
+    const dsd_library::Library& library = m_lists->shown();
+    m_storeLoaded = library.state(dsd_library::Store::Systems) == dsd_library::StoredRows::State::Whole;
+    const std::vector<dsd_library::Row>& stored = library.rows(dsd_library::Store::Systems);
+    const QJsonArray objects = shared_objects(dsd_library::Store::Systems, stored);
+    QList<Row> rows;
+    rows.reserve(objects.size());
+    for (std::size_t i = 0; i < stored.size(); ++i) {
+        rows.append(sharedRow(std::make_shared<const dsd_library::Row>(stored[i]),
+                              objects.at(static_cast<qsizetype>(i)).toObject()));
+    }
+    if (m_storeLoaded) {
+        m_maybePlayed.clear();
+    }
+    beginResetModel();
+    m_rows = std::move(rows);
+    endResetModel();
+    Q_EMIT sitesChanged();
+    Q_EMIT countChanged();
+}
+
 void
 SavedSystemsModel::load() {
     QList<Row> rows;
@@ -2390,29 +2839,12 @@ SavedSystemsModel::load() {
             continue;
         }
         const QVariantMap stored = value.toObject().toVariantMap();
-        Row row = rowFromMap(stored, Row());
+        Row row = loadedRow(stored, &migrated);
         if (seen.contains(row.uid)) {
             row.uid = QUuid::createUuid().toString(QUuid::WithoutBraces);
         }
         seen.insert(row.uid);
         migrated |= stored.value(QStringLiteral("uid")).toString() != row.uid;
-        migrated |= stored.contains(QStringLiteral("encKeyType"))
-                    && stored.value(QStringLiteral("encKeyType")).typeId() != QMetaType::QString;
-        // A gain rowFromMap() held to the editor's range is saved held, RadioReference rows' too.
-        int storedGain = 0;
-        migrated |= stored_int(stored.value(QStringLiteral("gainDb")), &storedGain) && storedGain != row.gainDb;
-        // The P25 Simulcast chip used to carry "-f1 -mq", which pinned Phase 1 only;
-        // -mq alone keeps the engine's default decode set, Auto, which includes both
-        // Phase 1 and Phase 2.
-        if (row.decodeFlag == QLatin1String("-f1 -mq")) {
-            row.decodeFlag = QStringLiteral("-mq");
-        }
-        migrated |= normalizeLoaded(row);
-        // Site frequencies validSiteFreqsHz() dropped, sorted or merged are saved so, as the other repairs are.
-        migrated |= !site_freqs_stored_as(stored.value(QStringLiteral("rrSiteFreqsHz")), row.rrSiteFreqsHz);
-        // A place validPlace() dropped is saved dropped, as the other repairs are.
-        const QVariant storedPlace = stored.value(QStringLiteral("place"));
-        migrated |= storedPlace.isValid() && row.place.isEmpty() && storedPlace != QVariant(QVariantMap());
         rows.append(row);
     }
     beginResetModel();
@@ -2452,25 +2884,39 @@ SavedSystemsModel::save() const {
     return saveRows(m_rows);
 }
 
+void
+SavedSystemsModel::keepMaybePlayed() {
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    m_maybePlayed = m_sharedFilePaths->paths;
+}
+
+void
+SavedSystemsModel::sharePlayedPathsToo(const QList<Row>& rows) const {
+    const QStringList played = playedPaths(rows);
+    const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
+    for (const QString& path : played) {
+        if (!m_sharedFilePaths->paths.contains(path)) {
+            m_sharedFilePaths->paths.append(path);
+        }
+    }
+}
+
 bool
 SavedSystemsModel::saveRows(const QList<Row>& rows) const {
+    if (m_lists != nullptr) {
+        LOG_ERROR("The saved systems that the programs share are not replaced as a whole. Nothing was saved.\n");
+        return false;
+    }
     QJsonArray array;
     for (const Row& row : rows) {
         array.append(storedForm(row));
     }
     // In the answer before the store names them, so that there is no moment in which only the store does.
-    QStringList played = playedPaths(rows);
-    {
-        const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
-        for (const QString& path : std::as_const(played)) {
-            if (!m_sharedFilePaths->paths.contains(path)) {
-                m_sharedFilePaths->paths.append(path);
-            }
-        }
-    }
+    sharePlayedPathsToo(rows);
     if (!json_store_save_array(QLatin1String(kStoreFileName), array)) {
         return false; // they stay in it until a save works: this one may have been made all the same
     }
+    QStringList played = playedPaths(rows);
     const std::lock_guard<std::mutex> lock(m_sharedFilePaths->mutex);
     m_sharedFilePaths->paths = std::move(played);
     return true;
