@@ -510,6 +510,12 @@ ui_prompt_open_string_owned(const char* title, const char* prefill, size_t cap, 
 }
 
 void
+ui_prompt_open_whole_owned(const char* title, const char* prefill, size_t cap, ui_prompt_string_done_fn on_done,
+                           void* user_ctx, ui_context_dispose_fn dispose) {
+    ui_prompt_open_impl(title, prefill, cap, on_done, user_ctx, dispose, 0, 1);
+}
+
+void
 ui_prompt_open_string_async(const char* title, const char* prefill, size_t cap, ui_prompt_string_done_fn on_done,
                             void* user_ctx) {
     ui_prompt_open_impl(title, prefill, cap, on_done, user_ctx, NULL, 0, 0);

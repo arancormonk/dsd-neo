@@ -2027,6 +2027,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_editor
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_EDITOR
+  dsd-neo/app_control/library_editor.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_editor_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_EDITOR_CXX
+  dsd-neo/app_control/library_editor.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_systems
   HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SYSTEMS
   dsd-neo/app_control/library_systems.h
@@ -37296,6 +37308,41 @@ if(DSD_ENABLE_TERMINAL_UI)
         remove
         remove_needed
         remove_beside
+        form
+        form_receiver
+        form_withheld
+        form_net
+        form_typed
+        form_mode
+        form_wizard
+        form_keys
+        form_options
+        form_locked
+        form_faults
+        form_files
+        form_site
+        form_clash
+        form_gone
+        form_leave
+        form_renamed
+        field_name
+        field_receiver
+        field_serial
+        field_host
+        field_port
+        field_frequency
+        field_mode
+        field_follow_calls
+        field_gain
+        field_ppm
+        field_bandwidth
+        field_hang_time
+        field_channel_map
+        field_talkgroups
+        field_band_plan
+        field_radio_ids
+        field_decryption
+        field_options
         end
     )
     set(_shared_tests imports systems)
@@ -37307,6 +37354,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         add_executable(
             ${_shared_target}
             ui/test_ui_shared_${_shared}.c
+            $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_editor.c>
             $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_menu.c>
             test_support/second_process.c
             ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c

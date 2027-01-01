@@ -11394,8 +11394,21 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       The line has the name only where every shell takes it as it is, it is short, and nothing else in the library is
       called so, by name or by id; else `system:<id>`. What a start reads of the typed options is read as
       `typed_start()` has it, and an address or a serial that no start takes is not shown, as it can be a password. No
-      text there has a key in it. `kModes` has the modes of the window's picker (`DECODE_MODES` in `Util.js`,
+      text there has a key in it. `mode_names()` has the modes of the window's picker (`DECODE_MODES` in `Util.js`,
       `capture_decode_flags()`).
+    - `library_editor.cpp` (`include/dsd-neo/app_control/library_editor.h`, C) is the form of one saved system for the
+      terminal: a table of fields (`kSystemFields`), each with when it is shown, how it reads, what it takes and what it
+      writes. A choice changes what the window's wizard changes with it (`WizardScreen.qml`): the usual address of a
+      receiver, a mode that it cannot have, a key where a profile is picked. The edit is what the form says otherwise
+      than the opened record in the end (`take()`), not what was typed on the way; what follows from it is worked out
+      anew on the row that is saved over (`whole_edit()`), as a site that ends with its tuning, or a key where a profile
+      is chosen. What the form was opened with can always be chosen or typed again, and is the stored value itself then.
+      A text that a prompt cannot show whole is locked, options are shown by their names alone, as far as the decoder
+      knows those, and no key is shown, nor an address or a serial that no start takes: those stay, or another one is
+      typed, or they are taken away. Each new value has to pass a start's own check (`saved_row_error()`) by itself and
+      with those that it goes together with (`refusal_of()`): what was wrong before neither hides a new fault nor keeps
+      another field from being saved. After a clash the same edit goes over `Saved::present`; a system that is gone is
+      added again with its id, and with the files that it named when the form was opened (`dsd_app_editor_look()`).
     - `library_imports.cpp` (`include/dsd-neo/app_control/library_imports.h`, C) is what the terminal gets of this: a
       removal that is asked (`users_of()`) and then done with exactly what the last question named, each record once
       with its name (`FileUser::name`): those who do not let go first, then those whom the question before did not name,
@@ -23527,8 +23540,11 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     middle, in cells; rows or names that are the same as they are drawn get their place, "#3 "
     (`rr_shared_number_same()`). On a narrow screen the last columns go, never the frequency; below about 40 columns two
     rows can still look the same. "Start..." ends nothing: it shows the command line, which `ui_stop()` prints once the
-    screen is gone (`ui_say_at_end()`). Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second program of
-    `UI_SHARED_IMPORTS_*`.
+    screen is gone (`ui_say_at_end()`): that of the system as it was listed last, or none when it is gone. "Edit..." is
+    the form (`systems_editor.c`) over `library_editor.h`: one context goes from the form to a prompt, a chooser, the
+    import picker or the save and back, and looking at its files and the save are jobs. The picker hands over the import
+    as it was listed (`UiCsvPickerRequest::on_entry`), so that the save notices another file, and holds nothing for the
+    session. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second program of `UI_SHARED_IMPORTS_*`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.

@@ -13,6 +13,7 @@ target_sources(
         library_arrivals.cpp
         library_change.cpp
         library_commit.cpp
+        library_editor.cpp
         library_files.cpp
         library_imports.cpp
         library_merge.cpp

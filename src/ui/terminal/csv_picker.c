@@ -218,7 +218,7 @@ void
 ui_csv_import_picker_open(const char* kind, const char* prompt_title, const char* prefill, size_t cap,
                           ui_prompt_string_done_fn on_done, void* user_ctx) {
     if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
-        const UiCsvPickerRequest request = {kind, prompt_title, prefill, cap, on_done, user_ctx};
+        const UiCsvPickerRequest request = {kind, prompt_title, prefill, cap, on_done, user_ctx, NULL, NULL};
         ui_csv_shared_picker_open(&request);
         return;
     }

@@ -135,11 +135,18 @@ enum {
 void ui_prompt_open_secret_whole_async(const char* title, size_t cap, ui_prompt_string_done_fn on_done, void* user_ctx);
 
 /**
+ * @brief ui_prompt_open_string_owned() for a text that is taken whole or not at all, by the rules of
+ * ui_prompt_open_secret_whole_async(); it is shown as it is typed.
+ */
+void ui_prompt_open_whole_owned(const char* title, const char* prefill, size_t cap, ui_prompt_string_done_fn on_done,
+                                void* user_ctx, ui_context_dispose_fn dispose);
+
+/**
  * @brief Why the whole-value prompt whose done-callback is running refused its value.
  *
  * UI_PROMPT_WHOLE_TOO_LONG or UI_PROMPT_WHOLE_UNKEPT only inside the callback
- * of a ui_prompt_open_secret_whole_async() prompt that Enter closed without
- * its value (its text is NULL; too long wins when both apply);
+ * of such a prompt (ui_prompt_open_secret_whole_async(),
+ * ui_prompt_open_whole_owned()) that Enter closed without its value (its text is NULL; too long wins when both apply);
  * UI_PROMPT_WHOLE_SENT for a cancel, a submitted value, any other prompt and
  * outside a callback.
  */

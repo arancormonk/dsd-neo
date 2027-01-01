@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "managed_host.h"
@@ -30,6 +31,7 @@
 #include "shared_imports_host.h"
 #include "systems_menu.h"
 #include "ui_job.h"
+#include "ui_keys.h"
 #include "ui_text.h"
 
 #define UID(n) "0a0b0c0d-0000-4000-8000-00000000000" #n
@@ -55,9 +57,11 @@ test_managed_reserve(const char* const* paths, size_t count, const char* export_
 }
 
 static char g_last_line[512];
+static char g_line_before[512];
 
 void
 ui_say_at_end(const char* line) {
+    DSD_SNPRINTF(g_line_before, sizeof g_line_before, "%s", g_last_line);
     DSD_SNPRINTF(g_last_line, sizeof g_last_line, "%s", line);
 }
 
@@ -108,13 +112,25 @@ pick_row(int row) {
 static void
 expect_closed(void) {
     expect_nothing_open();
-    assert(ui_systems_live_contexts_for_test() == 0);
+    assert(ui_systems_live_contexts_for_test() == 0 && ui_systems_live_forms_for_test() == 0);
 }
 
 static void
 begin(void) {
     make_library();
     terminal_begin();
+}
+
+static int finish(void);
+
+/* The same with a form that says something else than what was opened. */
+static int
+finish_changed(void) {
+    press(27);
+    press('\n'); /* goes on editing */
+    press(27);
+    pick_row(1);
+    return finish();
 }
 
 static int
@@ -125,7 +141,7 @@ finish(void) {
     return 0;
 }
 
-static const char* const k_actions[] = {"Start...", "Remove...", NULL};
+static const char* const k_actions[] = {"Edit...", "Start...", "Remove...", NULL};
 static const char* const k_answers[] = {"Cancel", "Remove", NULL};
 
 /* ---- The list ---- */
@@ -368,7 +384,7 @@ static void
 expect_line(int row, const char* line) {
     pick_row(row);
     expect_chooser(ui_chooser_test_title(), k_actions);
-    pick_row(0);
+    pick_row(1);
     assert(ui_chooser_test_snapshot().count == 1 && strcmp(ui_chooser_test_item(0), "Close") == 0);
     assert(strstr(ui_chooser_test_title(), line) != NULL);
     expect_text(g_last_line, line);
@@ -383,7 +399,7 @@ case_start(void) {
     put_systems(60);
     open_list();
     pick_row(0);
-    pick_row(0);
+    pick_row(1);
     expect_text(ui_chooser_test_title(),
                 "To start County - Site A, end this session with q on the main screen and type this line, which is "
                 "printed again then: dsd-neo --system \"County - Site A\"");
@@ -439,7 +455,7 @@ case_start(void) {
 static void
 ask_to_remove(int row) {
     pick_row(row);
-    pick_row(1);
+    pick_row(2);
 }
 
 #define QUESTION(name) "Remove " name "? This deletes the saved system and its settings. Imported files stay."
@@ -589,6 +605,1293 @@ case_remove_beside(void) {
     return finish();
 }
 
+/* ---- The form ---- */
+
+static const char*
+field_row(const char* label) {
+    for (int i = 0; i < ui_chooser_test_snapshot().count; i++) {
+        const char* text = ui_chooser_test_item(i);
+        if (strncmp(text, label, strlen(label)) == 0 && (text[strlen(label)] == ' ' || text[strlen(label)] == '\0')) {
+            return text;
+        }
+    }
+    return NULL;
+}
+
+static void
+expect_field(const char* label, const char* value) {
+    char want[256];
+    DSD_SNPRINTF(want, sizeof want, "%-14s  %s", label, value);
+    expect_text(field_row(label), want);
+}
+
+/* Pick the row that begins with @p label. */
+static void
+pick_field(const char* label) {
+    const char* const wanted = field_row(label);
+    assert(wanted != NULL);
+    int row = 0;
+    while (ui_chooser_test_item(row) != wanted) {
+        row++;
+    }
+    pick_row(row);
+}
+
+/* Type @p text in the place of what the prompt has. */
+static void
+type_text(const char* text) {
+    assert(ui_prompt_active());
+    assert(ui_prompt_handle_key(KEY_END) == 1);
+    for (int i = 0; i < 64; i++) {
+        (void)ui_prompt_handle_key(KEY_BACKSPACE);
+    }
+    for (const char* c = text; *c != '\0'; c++) {
+        assert(ui_prompt_handle_key((unsigned char)*c) == 1);
+    }
+    assert(ui_prompt_handle_key('\n') == 1);
+    let_it_finish();
+}
+
+/* What is said in the place of the form, which comes back. */
+static void
+expect_told(const char* text) {
+    static const char* const answer[] = {"Go on editing", NULL};
+    expect_chooser(text, answer);
+    press(27);
+    assert(field_row("Save") != NULL);
+}
+
+static void
+change(const char* label, const char* text) {
+    pick_field(label);
+    type_text(text);
+}
+
+static void
+edit(int row) {
+    open_list();
+    pick_row(row);
+    pick_row(0);
+}
+
+static int
+in_store(const char* store, const char* text) {
+    return strstr(text_of_file(store_path(store)), text) != NULL;
+}
+
+#define SYSTEMS "saved_systems.json"
+
+static const char k_saved[] = "Saved. It counts from the next start on.";
+
+static int
+case_form(void) {
+    begin();
+    put_systems(60);
+    edit(0);
+    static const char* const rows[] = {"Name            County - Site A",
+                                       "Receiver        RTL-SDR (USB)",
+                                       "Serial          00000001",
+                                       "Frequency       851.0125 MHz",
+                                       "Mode            P25",
+                                       "Follow calls    Off",
+                                       "Gain            as set for all systems",
+                                       "PPM correction  as set for all systems",
+                                       "Bandwidth       as set for all systems",
+                                       "Hang time       as set for all systems",
+                                       "Channel map     none",
+                                       "Talkgroup list  none",
+                                       "Band plan       none",
+                                       "Radio IDs       none",
+                                       "Decryption      None",
+                                       "Extra options   none",
+                                       "Save",
+                                       "More in the desktop window",
+                                       NULL};
+    expect_chooser("County - Site A", rows);
+    /* What is refused stays in the prompt, and is not in the form. */
+    change("Frequency", "0");
+    expect_status("Enter a frequency from 0.000001 to 4294.967295 MHz");
+    assert(ui_prompt_active());
+    type_text("851.5");
+    expect_field("Frequency", "851.5 MHz");
+    assert(ui_chooser_test_snapshot().sel == 3);
+    static const char* const refused[][2] = {{"Name", " "},       {"Serial", "a:b"},         {"Gain", "50"},
+                                             {"Gain", "-1"},      {"PPM correction", "201"}, {"PPM correction", "1.5"},
+                                             {"Hang time", "31"}, {"Hang time", "1.25"}};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        change(refused[i][0], refused[i][1]);
+        assert(ui_prompt_active());
+        assert(ui_prompt_handle_key(27) == 1);
+    }
+    change("Gain", "0");
+    expect_field("Gain", "automatic");
+    change("PPM correction", "-12");
+    change("Hang time", "2.5");
+    pick_field("Follow calls");
+    pick_row(1);
+    pick_field("Bandwidth");
+    pick_row(6);
+    expect_field("Bandwidth", "24 kHz");
+    pick_field("More");
+    expect_told("In the desktop window: bias tee, place, avoided sites, talkgroup memory, roaming, DMR channels, "
+                "Airspy settings, recordings, new keys and profiles.");
+    assert(ui_chooser_test_snapshot().count == 18 && ui_chooser_test_snapshot().sel == 17);
+    assert(!in_store(SYSTEMS, "851.5"));
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(ui_chooser_test_snapshot().count == 3 && ui_chooser_test_snapshot().sel == 0);
+    static const char* const stored[] = {"\"freqMhz\":\"851.5\"",     "\"gainDb\":0",      "\"ppm\":\"-12\"",
+                                         "\"hangtime\":\"2.5\"",      "\"trunking\":true", "\"bandwidthKhz\":24",
+                                         "\"rtlSerial\":\"00000001\""};
+    for (size_t i = 0; i < sizeof stored / sizeof stored[0]; i++) {
+        assert(in_store(SYSTEMS, stored[i]));
+    }
+    return finish();
+}
+
+/* Another receiver has other fields, and the form is not saved until it has what a start needs. */
+static int
+case_form_receiver(void) {
+    begin();
+    put_systems(60);
+    edit(0);
+    pick_field("Receiver");
+    static const char* const receivers[] = {"RTL-SDR (USB)", "RTL-TCP server", "Airspy",
+                                            "TCP audio",     "UDP audio",      NULL};
+    expect_chooser("Receiver of this system", receivers);
+    pick_row(1);
+    assert(field_row("Serial") == NULL);
+    expect_field("Host", "missing");
+    pick_field("Save");
+    expect_told("Enter a host name or IPv4 address, and a port from 1 to 65535.");
+    change("Host", "not a host");
+    expect_status("Enter a host name or IPv4 address.");
+    type_text("192.0.2.7");
+    change("Port", "70000");
+    expect_status("Enter a port from 1 to 65535.");
+    type_text("1234");
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(strstr(ui_chooser_test_item(0), "RTL-TCP 192.0.2.7:1234") != NULL);
+    press(27);
+    /* A recording is the window's to pick; it stays when something else changes. */
+    put_store(SYSTEMS,
+              "[{\"uid\":\"" UID(1) "\",\"name\":\"Old\",\"sourceType\":\"file\",\"filePath\":\"/r/one.wav\"}]");
+    edit(0);
+    expect_field("Receiver", "Recording");
+    assert(field_row("Frequency") == NULL);
+    change("Name", "New");
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, "\"filePath\":\"/r/one.wav\""));
+    return finish();
+}
+
+#define ONE(more) "[{\"uid\":\"" UID(1) "\",\"name\":\"One\"," more "}]"
+#define RADIO     "\"sourceType\":\"usb\",\"freqMhz\":\"851.0125\""
+
+static void
+save_form(void) {
+    pick_field("Save");
+    expect_status(k_saved);
+}
+
+/* A host or a serial that no start takes can be a password: neither the form nor the prompt has it. It stays unless another
+   one is typed or it is taken away. */
+static int
+case_form_withheld(void) {
+    static const char* const answers[] = {"Leave it as it is", "Type it anew...", "Take it away", NULL};
+    begin();
+    put_store(
+        SYSTEMS,
+        ONE("\"sourceType\":\"rtltcp\",\"host\":\"user:secret@192.0.2.1\",\"port\":1234,\"freqMhz\":\"851.0125\""));
+    edit(0);
+    expect_field("Host", "cannot be used");
+    pick_field("Host");
+    expect_chooser("Host name or IPv4 address", answers);
+    pick_row(1);
+    char text[64];
+    assert(ui_prompt_display_text_for_test(text, sizeof text) && text[0] == '\0');
+    assert(ui_prompt_handle_key('\n') == 1);
+    expect_field("Host", "cannot be used");
+    pick_field("Host");
+    pick_row(2);
+    expect_told("Enter a host name or IPv4 address.");
+    pick_field("Host");
+    pick_row(1);
+    type_text("192.0.2.1");
+    save_form();
+    press(27);
+    put_store(SYSTEMS, ONE(RADIO ",\"rtlSerial\":\"a:secret\""));
+    edit(0);
+    pick_field("Serial");
+    pick_row(1);
+    assert(ui_prompt_handle_key('\n') == 1);
+    change("Name", "Two");
+    save_form();
+    assert(in_store(SYSTEMS, "a:secret") && in_store(SYSTEMS, "Two"));
+    pick_row(0);
+    pick_row(0);
+    pick_field("Serial");
+    pick_row(2);
+    expect_field("Serial", "the first one");
+    save_form();
+    assert(!in_store(SYSTEMS, "a:secret"));
+    return finish();
+}
+
+/* What is saved is what the form says otherwise in the end. What was typed on the way, or is as the form had it, is
+   another program's to change. */
+static int
+case_form_net(void) {
+    begin();
+    put_store(SYSTEMS, ONE(RADIO ",\"gainDb\":5"));
+    edit(0);
+    change("Name", "Two");
+    change("Gain", "6");
+    change("Gain", "5");
+    other_program_saves(SYSTEMS, "[{\"uid\":\"" UID(1) "\",\"name\":\"Three\"," RADIO ",\"gainDb\":9}]");
+    pick_field("Save");
+    expect_text(ui_chooser_test_title(), "Another program changed this too: name (now Three).");
+    pick_row(2);
+    assert(in_store(SYSTEMS, "Two") && in_store(SYSTEMS, "\"gainDb\":9"));
+    press(27);
+    put_store(SYSTEMS, "[{\"uid\":\"" UID(1) "\",\"name\":\" One\"," RADIO "}]");
+    edit(0);
+    pick_field("Name");
+    assert(ui_prompt_handle_key('\n') == 1);
+    change("Gain", "5");
+    save_form();
+    assert(in_store(SYSTEMS, "\" One\""));
+    press(27);
+    /* One that reads as another number than it is stays, when what the prompt shows is taken. */
+    put_store(SYSTEMS, ONE(RADIO ",\"gainDb\":60"));
+    edit(0);
+    pick_field("Gain");
+    assert(ui_prompt_handle_key('\n') == 1);
+    change("Name", "Two");
+    save_form();
+    assert(in_store(SYSTEMS, "\"gainDb\":60") && in_store(SYSTEMS, "Two"));
+    pick_row(0);
+    pick_row(0);
+    change("Gain", "7");
+    change("Gain", "49");
+    press(27); /* nothing to ask about */
+    assert(ui_chooser_test_snapshot().count == 1);
+    press(27);
+
+    /* Back to what was opened is the stored value itself, in its own form. */
+    static const struct {
+        const char* stored;
+        const char* label;
+        const char* other;
+        const char* typed;
+        int choice;
+        int back;
+    } turns[] = {
+        {"\"name\":\" One\"," RADIO, "Name", "Two", " One", -1, -1},
+        {"\"name\":\" One\"," RADIO, "Name", "Two", "One", -1, -1},
+        {"\"name\":\"One\"," RADIO ",\"bandwidthKhz\":0", "Bandwidth", NULL, NULL, 6, 0},
+        {"\"name\":\"One\"," RADIO ",\"bandwidthKhz\":5", "Bandwidth", NULL, NULL, 5, 0},
+        {"\"name\":\"One\"," RADIO ",\"decodeFlag\":\"-f1 -mc\"", "Mode", NULL, NULL, 4, 0},
+        {"\"name\":\"One\"," RADIO ",\"decryptionProfileUid\":\"gone\"", "Decryption", NULL, NULL, 1, 0},
+        {"\"name\":\"One\",\"sourceType\":\"file\",\"filePath\":\"/r/a.wav\",\"host\":\"192.168.1.10\",\"port\":1234",
+         "Receiver", NULL, NULL, 4, 0},
+        {"\"name\":\"One\",\"sourceType\":\"odd\"", "Receiver", NULL, NULL, 1, 0},
+    };
+
+    for (size_t i = 0; i < sizeof turns / sizeof turns[0]; i++) {
+        char text[512];
+        DSD_SNPRINTF(text, sizeof text, "[{\"uid\":\"" UID(1) "\",%s}]", turns[i].stored);
+        put_store(SYSTEMS, text);
+        edit(0);
+        for (int turn = 0; turn < 2; turn++) {
+            pick_field(turns[i].label);
+            if (turns[i].typed != NULL) {
+                type_text(turn == 0 ? turns[i].other : turns[i].typed);
+            } else {
+                pick_row(turn == 0 ? turns[i].choice : turns[i].back);
+            }
+        }
+        press(27); /* nothing to ask about */
+        expect_text(ui_chooser_test_title(), "Systems");
+        press(27);
+    }
+    open_list();
+    return finish();
+}
+
+/* A text counts whole, as it was typed, or not at all. */
+static int
+case_form_typed(void) {
+    begin();
+    put_store(SYSTEMS, ONE(RADIO ",\"rtlSerial\":\"77\""));
+    edit(0);
+    pick_field("Name");
+    for (int i = 0; i < 300; i++) {
+        assert(ui_prompt_handle_key('x') == 1);
+    }
+    assert(ui_prompt_handle_key('\n') == 1);
+    expect_told("That is longer than can be typed here. The field stays as it was.");
+    expect_field("Name", "One");
+    pick_field("Name");
+    assert(ui_prompt_handle_key(UI_KEY_WIDE_CHAR) == 1 && ui_prompt_handle_key('\n') == 1);
+    expect_told("Only plain letters, digits and signs can be typed here. The field stays as it was.");
+    expect_field("Name", "One");
+    change("Name", "North\tTower"); /* it could not be typed over again */
+    expect_status("Only plain letters, digits and signs can be typed here.");
+    assert(ui_prompt_handle_key(27) == 1);
+    expect_field("Name", "One");
+    /* Another dongle than the one with that serial. */
+    static const char* const refused[][2] = {{"Serial", " 77"},      {"Serial", "77 "},   {"Serial", "  "},
+                                             {"Hang time", "001.5"}, {"Hang time", "1."}, {"Hang time", ".5"},
+                                             {"Hang time", "1.5 "},  {"Gain", " 5"},      {"PPM correction", "5 "}};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        change(refused[i][0], refused[i][1]);
+        assert(ui_prompt_active() && ui_prompt_handle_key(27) == 1);
+    }
+    expect_field("Serial", "77");
+    change("Name", "  Two  "); /* the window trims a name as well */
+    expect_field("Name", "Two");
+    return finish_changed();
+}
+
+/* A mode that was confirmed while listening goes when another one is saved, and only then. */
+static int
+case_form_mode(void) {
+#define CONFIRMED(squelch)                                                                                             \
+    ONE(RADIO                                                                                                          \
+        ",\"decodeFlag\":\"-ft\",\"radioSettings\":{\"decodeFlag\":\"-ft\",\"modulation\":1,\"squelch\":\"" squelch    \
+        "\"}")
+    begin();
+    put_store(SYSTEMS, CONFIRMED("-50"));
+    edit(0);
+    expect_field("Mode", "P25");
+    pick_field("Mode");
+    assert(ui_chooser_test_snapshot().count == 13 && ui_chooser_test_snapshot().sel == 1);
+    pick_row(3);
+    expect_field("Mode", "DMR");
+    pick_field("Mode");
+    pick_row(1);
+    change("Name", "Two");
+    save_form();
+    assert(in_store(SYSTEMS, "{\"decodeFlag\":\"-ft\",\"modulation\":1,\"squelch\":\"-50\"}"));
+    press(27);
+    /* Mine over theirs is the mode alone: the squelch that another program set meanwhile stays. */
+    put_store(SYSTEMS, CONFIRMED("-50"));
+    edit(0);
+    pick_field("Mode");
+    pick_row(3);
+    other_program_saves(SYSTEMS, CONFIRMED("-40"));
+    pick_field("Save");
+    pick_row(2);
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, "-40") && in_store(SYSTEMS, "-fs") && !in_store(SYSTEMS, "modulation"));
+    press(27);
+    put_store(SYSTEMS, ONE(RADIO ",\"decodeFlag\":\"-f1 -mc\""));
+    edit(0);
+    expect_field("Mode", "custom");
+    change("Name", "Two");
+    save_form();
+    assert(in_store(SYSTEMS, "-f1 -mc") && in_store(SYSTEMS, "Two"));
+    return finish();
+}
+
+/* What another receiver changes with it, as the window does it (WizardScreen.qml, the function beside each). */
+static int
+case_form_wizard(void) {
+    static const struct {
+        const char* stored;
+        int receiver;
+        const char* has[2];
+    } turns[] = {
+        /* defaultHostFor(), defaultPortFor(): what was the usual address becomes that of the new receiver. */
+        {"\"sourceType\":\"rtltcp\",\"host\":\"192.168.1.10\",\"port\":1234",
+         3,
+         {"Host            127.0.0.1", "Port            7355"}},
+        {"\"sourceType\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":7355",
+         1,
+         {"Host            192.168.1.10", "Port            1234"}},
+        {"\"sourceType\":\"usb\",\"host\":\"192.168.1.10\",\"port\":1234", 4, {"Port            7355", NULL}},
+        /* applySourceDefaults(): any other address is the user's. */
+        {"\"sourceType\":\"rtltcp\",\"host\":\"192.0.2.1\",\"port\":4321",
+         3,
+         {"Host            192.0.2.1", "Port            4321"}},
+        /* dropRadioOnlyDecodeFlag(): AM and TETRA take a radio. */
+        {"\"sourceType\":\"usb\",\"decodeFlag\":\"-fM\"", 4, {"Mode            Auto", NULL}},
+        {"\"sourceType\":\"usb\",\"decodeFlag\":\"-fT\"", 3, {"Mode            Auto", NULL}},
+        {"\"sourceType\":\"usb\",\"decodeFlag\":\"-fT\"", 2, {"Mode            TETRA", NULL}},
+        {"\"sourceType\":\"usb\",\"decodeFlag\":\"-fs\"", 4, {"Mode            DMR", NULL}},
+    };
+
+    begin();
+    for (size_t i = 0; i < sizeof turns / sizeof turns[0]; i++) {
+        char text[512];
+        DSD_SNPRINTF(text, sizeof text, "[{\"uid\":\"" UID(1) "\",\"name\":\"One\",\"freqMhz\":\"100\",%s}]",
+                     turns[i].stored);
+        put_store(SYSTEMS, text);
+        edit(0);
+        pick_field("Receiver");
+        pick_row(turns[i].receiver);
+        for (size_t k = 0; k < 2U && turns[i].has[k] != NULL; k++) {
+            char label[16];
+            DSD_SNPRINTF(label, sizeof label, "%.4s", turns[i].has[k]);
+            expect_text(field_row(label), turns[i].has[k]);
+        }
+        press(27);
+        pick_row(1);
+        press(27);
+    }
+
+    /* decodeFlagRunsHere(): what the receiver cannot have is not offered, but for a capture of symbols. */
+    static const struct {
+        const char* stored;
+        int modes;
+    } offers[] = {{"\"sourceType\":\"udp\",\"port\":7355", 11},
+                  {"\"sourceType\":\"file\",\"filePath\":\"/r/a.wav\"", 11},
+                  {"\"sourceType\":\"file\",\"filePath\":\"/r/a.bin\"", 12},
+                  {"\"sourceType\":\"airspy\"", 13}};
+
+    for (size_t i = 0; i < sizeof offers / sizeof offers[0]; i++) {
+        char text[512];
+        DSD_SNPRINTF(text, sizeof text, "[{\"uid\":\"" UID(1) "\",\"name\":\"One\",%s}]", offers[i].stored);
+        put_store(SYSTEMS, text);
+        edit(0);
+        pick_field("Mode");
+        assert(ui_chooser_test_snapshot().count == offers[i].modes);
+        press(27);
+        press(27);
+        press(27);
+    }
+    /* commit(): a serial is an RTL-SDR's alone. */
+    put_store(SYSTEMS, ONE(RADIO ",\"rtlSerial\":\"77\",\"host\":\"192.0.2.1\",\"port\":1"));
+    edit(0);
+    pick_field("Receiver");
+    pick_row(1);
+    pick_field("Receiver");
+    pick_row(0);
+    expect_field("Serial", "77");
+    pick_field("Receiver");
+    pick_row(1);
+    save_form();
+    assert(in_store(SYSTEMS, "\"rtlSerial\":\"\""));
+    press(27);
+    /* So is one that was typed before the receiver was changed, or while it was another one. */
+    put_store(SYSTEMS, ONE(RADIO));
+    edit(0);
+    change("Serial", "77");
+    pick_field("Receiver");
+    pick_row(2);
+    pick_field("Receiver");
+    pick_row(0);
+    expect_field("Serial", "77"); /* what was typed is still there */
+    pick_field("Receiver");
+    pick_row(2);
+    save_form();
+    assert(in_store(SYSTEMS, "airspy") && !in_store(SYSTEMS, "77"));
+    pick_row(0);
+    pick_row(0);
+    pick_field("Receiver");
+    pick_row(0);
+    change("Serial", "77");
+    pick_field("Receiver");
+    pick_row(2);
+    press(27); /* nothing to ask about */
+    expect_text(ui_chooser_test_title(), "Systems");
+    press(27);
+    /* gainShown: a receiver that is set for all systems takes the gain of each, PPM only its own. */
+    put_store(SYSTEMS, ONE("\"sourceType\":\"airspy\",\"freqMhz\":\"100\",\"gainDb\":20"));
+    edit(0);
+    assert(field_row("Gain") == NULL);
+    press(27);
+    press(27);
+    put_store("settings.json", "{\"receiver/choice\":\"{\\\"kind\\\":\\\"usb\\\"}\"}");
+    edit(0);
+    expect_field("Gain", "20 dB");
+    assert(field_row("PPM correction") == NULL);
+    press(27);
+    /* The receiver that it is saved to decides, which another program can have changed. */
+    put_store(SYSTEMS, ONE(RADIO ",\"rtlSerial\":\"77\""));
+    edit(0);
+    change("Serial", "88");
+    other_program_saves(SYSTEMS, ONE("\"sourceType\":\"airspy\",\"freqMhz\":\"100\""));
+    pick_field("Save");
+    pick_row(2);
+    expect_status(k_saved);
+    assert(!in_store(SYSTEMS, "88") && in_store(SYSTEMS, "airspy"));
+    return finish();
+}
+
+#define PROFILE(uid, label, protocol)                                                                                  \
+    "{\"uid\":\"" uid "\",\"label\":\"" label "\",\"protocol\":\"" protocol "\",\"runtimeRef\":\"r" uid                \
+    "\",\"compiled\":{\"decryptionLegacy\":false,\"decryptionProfileRef\":\"r" uid                                     \
+    "\",\"decryptionProtocol\":\"" protocol "\"}}"
+#define KEYED                                                                                                          \
+    "[{\"uid\":\"" UID(                                                                                                \
+        1) "\",\"name\":\"One\",\"sourceType\":\"usb\",\"freqMhz\":\"851.0125\",\"decodeFlag\":\"-ft\","               \
+           "\"encKeyType\":\"hex\",\"encKeyValue\":\"0123456789\"}]"
+
+static void
+expect_no_key(void) {
+    for (int i = 0; i < ui_chooser_test_snapshot().count; i++) {
+        assert(strstr(ui_chooser_test_item(i), "0123456789") == NULL);
+    }
+}
+
+static int
+case_form_keys(void) {
+    begin();
+    put_store("decryption_profiles.json", "[" PROFILE("p1", "Blue", "p25") "," PROFILE("p2", "Red", "dmr") "]");
+    put_store(SYSTEMS, KEYED);
+    edit(0);
+    expect_field("Decryption", "The key that it has");
+    expect_no_key();
+    pick_field("Decryption");
+    expect_no_key();
+    static const char* const fits[] = {"None", "Profile Blue", "The key that it has", NULL};
+    expect_chooser("Decryption: \"None\" also takes away the key or key file that the system has", fits);
+    pick_row(1);
+    expect_field("Decryption", "Profile Blue");
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, "\"decryptionProfileUid\":\"p1\"") && !in_store(SYSTEMS, "0123456789")
+           && !in_store(SYSTEMS, "\"hex\""));
+    press(27);
+    put_store(SYSTEMS, KEYED);
+    open_list();
+    pick_row(0);
+    pick_row(0);
+    pick_field("Decryption");
+    pick_row(0);
+    /* It is the form's alone until it is saved, and can be taken back. */
+    expect_field("Decryption", "None");
+    pick_field("Decryption");
+    pick_row(2);
+    expect_field("Decryption", "The key that it has");
+    pick_field("Decryption");
+    pick_row(0);
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(!in_store(SYSTEMS, "p1") && !in_store(SYSTEMS, "0123456789") && !in_store(SYSTEMS, "\"hex\""));
+    /* Of a key that another program gave it meanwhile only that is said. */
+    pick_row(0);
+    pick_row(0);
+    pick_field("Decryption");
+    pick_row(1);
+    other_program_saves(SYSTEMS, KEYED);
+    pick_field("Save");
+    expect_text(ui_chooser_test_title(), "Another program changed this too: keys.");
+    pick_row(2); /* a profile is instead of it there as well */
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, "\"decryptionProfileUid\":\"p1\"") && !in_store(SYSTEMS, "0123456789"));
+    press(27);
+    /* What is left of a key goes too. */
+    static const char* const rests[] = {ONE(RADIO ",\"encKeyValue\":\"0123456789\""), ONE(RADIO ",\"encForceKey\":1")};
+    for (size_t i = 0; i < 2U; i++) {
+        put_store(SYSTEMS, rests[i]);
+        edit(0);
+        expect_field("Decryption", "Settings of a key that is not there");
+        pick_field("Decryption");
+        pick_row(0);
+        expect_field("Decryption", "None");
+        save_form();
+        assert(!in_store(SYSTEMS, "0123456789") && !in_store(SYSTEMS, "\"encForceKey\":1"));
+        press(27);
+    }
+    open_list();
+    press(27);
+    /* Two profiles of one name are two. */
+    put_store("decryption_profiles.json", "[" PROFILE("p1", "Blue", "p25") "," PROFILE("p2", "Blue", "dmr") "]");
+    put_store(SYSTEMS, ONE(RADIO ",\"decodeFlag\":\"-ft\",\"decryptionProfileUid\":\"p1\""));
+    edit(0);
+    pick_field("Mode");
+    pick_row(3);
+    pick_field("Decryption");
+    static const char* const two[] = {"A profile that does not fit (as it is)", "None", "Profile Blue", NULL};
+    expect_chooser("Decryption: \"None\" also takes away the key or key file that the system has", two);
+    pick_row(2);
+    pick_field("Decryption");
+    pick_row(1);
+    expect_field("Decryption", "None");
+    pick_field("Decryption");
+    static const char* const other[] = {"Profile Blue (as it is)", "None", "Profile Blue", NULL};
+    expect_chooser(ui_chooser_test_title(), other); /* the one that it had, and the one for DMR */
+    pick_row(2);
+    save_form();
+    assert(in_store(SYSTEMS, "\"decryptionProfileUid\":\"p2\""));
+    return finish();
+}
+
+/* Options can hold keys: their names are shown, and they are replaced whole or stay. */
+static int
+case_form_options(void) {
+    begin();
+    put_store(SYSTEMS, "[{\"uid\":\"" UID(1) "\",\"name\":\"One\",\"sourceType\":\"usb\",\"freqMhz\":\"851.0125\","
+                                             "\"extraArgs\":\"-l -H 0123456789 --rdio-api-key=0123456789\"}]");
+    edit(0);
+    expect_field("Extra options", "-l, -H, --rdio-api-key (values hidden)");
+    pick_field("Extra options");
+    static const char* const answers[] = {"Leave it as it is", "Type it anew...", "Take it away", NULL};
+    expect_chooser("All extra options, in place of those that it has: empty for none", answers);
+    pick_row(1);
+    assert(ui_prompt_active() && ui_prompt_handle_key('\n') == 1); /* nothing typed */
+    pick_field("Extra options");
+    pick_row(1);
+    type_text("   ");
+    expect_field("Extra options", "-l, -H, --rdio-api-key (values hidden)");
+    pick_field("Extra options");
+    pick_row(1);
+    type_text("-7 /calls"); /* a start refuses what the form of a system says itself */
+    expect_field("Extra options", "-7 (values hidden)");
+    pick_field("Save");
+    expect_told("The app decides where call recordings are saved and when they are deleted. Remove -7, --wav-journal "
+                "and --rdio-api-delete-after-upload from the extra decoder arguments.");
+    assert(in_store(SYSTEMS, "0123456789"));
+    pick_field("Extra options");
+    pick_row(2);
+    expect_field("Extra options", "none");
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(!in_store(SYSTEMS, "0123456789"));
+    press(27);
+    /* What is wrong is not shown either, and what the window decides itself is refused here too. */
+    static const char* const wrong[][2] = {
+        {"--rdio-api-key secret\\ud800", "--rdio-api-key (values hidden)"},
+        {"--rdio-api-key:secret", "others"},
+        {"-l --rdio-api-keysecret -Z", "-l, others (values hidden)"},
+        {"secret", "others (values hidden)"},
+    };
+    for (size_t i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        char text[256];
+        DSD_SNPRINTF(text, sizeof text, ONE(RADIO ",\"extraArgs\":\"%s\""), wrong[i][0]);
+        put_store(SYSTEMS, text);
+        edit(0);
+        expect_field("Extra options", wrong[i][1]);
+        press(27);
+        press(27);
+    }
+    put_store(SYSTEMS, ONE(RADIO));
+    static const char* const decided[] = {"--config other.ini", "-N", "--api 9"};
+    for (size_t i = 0; i < sizeof decided / sizeof decided[0]; i++) {
+        edit(0);
+        change("Extra options", decided[i]);
+        pick_field("Save");
+        assert(strncmp(ui_chooser_test_title(), "The program sets the display", 28U) == 0);
+        press(27);
+        press(27);
+        pick_row(1);
+        press(27);
+    }
+    open_list();
+    return finish();
+}
+
+/* What a prompt cannot show whole is not its to change, and what could not start before may still be saved. */
+static int
+case_form_locked(void) {
+    begin();
+    put_store(SYSTEMS, "[{\"uid\":\"" UID(1) "\",\"name\":\"Caf\xC3\xA9\",\"sourceType\":\"usb\",\"freqMhz\":\"none\","
+                                             "\"mine\":{\"a\":1}}]");
+    edit(0);
+    pick_field("Name");
+    expect_told("This cannot be shown whole here. Change it in the desktop window.");
+    change("Gain", "7");
+    pick_field("Save");
+    assert(in_store(SYSTEMS, "\"gainDb\":7") && in_store(SYSTEMS, "Caf\xC3\xA9")
+           && in_store(SYSTEMS, "\"mine\":{\"a\":1}"));
+    return finish();
+}
+
+/* A fault from before neither hides a new one nor keeps another field from being saved. */
+static int
+case_form_faults(void) {
+    begin();
+    /* The same sentence for both: settings that nobody knows, and an option that shows keys. */
+    put_store(SYSTEMS, ONE(RADIO ",\"radioSettings\":{\"odd\":1}"));
+    edit(0);
+    change("Extra options", "--show-keys");
+    pick_field("Save");
+    assert(strcmp(ui_chooser_test_item(0), "Go on editing") == 0 && !in_store(SYSTEMS, "show-keys"));
+    press(27);
+    change("Gain", "7");
+    pick_field("Extra options");
+    pick_row(2);
+    save_form();
+    assert(in_store(SYSTEMS, "\"gainDb\":7"));
+    press(27);
+    /* One without a receiver cannot start, and has another name all the same. */
+    put_store(SYSTEMS, "[{\"uid\":\"" UID(1) "\",\"name\":\"One\"}]");
+    edit(0);
+    change("Name", "Two");
+    save_form();
+    press(27);
+    /* A repair uncovers the next fault. */
+    put_store(SYSTEMS, ONE("\"sourceType\":\"usb\",\"freqMhz\":\"none\",\"extraArgs\":\"-7 /calls\""));
+    edit(0);
+    pick_field("Extra options");
+    pick_row(2);
+    save_form();
+    assert(!in_store(SYSTEMS, "/calls"));
+    press(27);
+    /* Nor do the options that are set for all systems. */
+    put_store("settings.json", "{\"decode/extraArgs\":\"-N\",\"tuner/bandwidthKhz\":4}");
+    put_store(SYSTEMS, ONE(RADIO));
+    edit(0);
+    change("Name", "Two");
+    save_form();
+    press(27);
+    /* What goes together is looked at together: AM takes more than the bandwidth of all, and has its own here. */
+    put_store(SYSTEMS, ONE(RADIO ",\"bandwidthKhz\":24"));
+    edit(0);
+    pick_field("Mode");
+    pick_row(12);
+    expect_field("Mode", "AM");
+    save_form();
+    pick_row(0);
+    pick_row(0);
+    pick_field("Bandwidth");
+    pick_row(0);
+    pick_field("Save");
+    assert(strcmp(ui_chooser_test_item(0), "Go on editing") == 0);
+    press(27);
+    press(27);
+    pick_row(1);
+    press(27);
+    /* What is chosen anew is not excused by what was wrong before. */
+    put_store("settings.json", "{}");
+    put_store(SYSTEMS, ONE(RADIO ",\"decodeFlag\":\"-fT\",\"bandwidthKhz\":24"));
+    edit(0);
+    pick_field("Bandwidth");
+    pick_row(7);
+    expect_field("Bandwidth", "48 kHz");
+    pick_field("Save");
+    assert(strcmp(ui_chooser_test_item(0), "Go on editing") == 0 && in_store(SYSTEMS, "\"bandwidthKhz\":24"));
+    press(27);
+    press(27);
+    pick_row(1);
+    press(27);
+    /* A recording that no start plays has another name all the same. */
+    put_store(SYSTEMS, ONE("\"sourceType\":\"file\",\"filePath\":\"/r/capture.iq\""));
+    edit(0);
+    change("Name", "Two");
+    save_form();
+    press(27);
+    /* A capture of symbols has TETRA. */
+    put_store(SYSTEMS, ONE("\"sourceType\":\"file\",\"filePath\":\"/r/a.bin\""));
+    edit(0);
+    pick_field("Mode");
+    pick_row(10);
+    expect_field("Mode", "TETRA");
+    save_form();
+    press(27);
+    put_store(SYSTEMS, ONE(RADIO ",\"decodeFlag\":\"-fT\""));
+    edit(0);
+    pick_field("Bandwidth");
+    pick_row(7);
+    pick_field("Save");
+    assert(strcmp(ui_chooser_test_item(0), "Go on editing") == 0);
+    press(27);
+    return finish_changed();
+}
+
+static int
+case_form_files(void) {
+    begin();
+    put_systems(60);
+    put_import("list.csv", GROUPS, "kind = group\nsid = 0\n");
+    edit(0);
+    pick_field("Talkgroup list");
+    static const char* const lists[] = {"list.csv", "None", NULL};
+    expect_chooser("Talkgroup list", lists);
+    pick_row(0);
+    expect_field("Talkgroup list", "list.csv");
+    put_import("list.csv", CHANS, "kind = group\nsid = 0\n"); /* another one by now */
+    pick_field("Save");
+    expect_told("A file is not as it was when it was picked. Nothing was changed. Pick it again.");
+    assert(!in_store(SYSTEMS, "list.csv"));
+    pick_field("Talkgroup list");
+    pick_row(0);
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, "list.csv"));
+    pick_row(0);
+    pick_row(0);
+    pick_field("Talkgroup list");
+    press(27);
+    expect_field("Talkgroup list", "list.csv");
+    pick_field("Talkgroup list");
+    pick_row(1);
+    pick_field("Save");
+    assert(!in_store(SYSTEMS, "list.csv"));
+    press(27);
+    /* A path can have a password or a key in it. */
+    put_store(SYSTEMS, ONE(RADIO ",\"chanCsvPath\":\"https://user:secret@h\",\"groupCsvPath\":\"/r/"
+                                 "list.csv?key=secret\",\"srcCsvPath\":\"//user:secret@h\""));
+    edit(0);
+    expect_field("Channel map", "not known");
+    expect_field("Talkgroup list", "list.csv");
+    expect_field("Radio IDs", "not known");
+    press(27);
+    return finish();
+}
+
+#define SITE(freq)                                                                                                     \
+    "[{\"uid\":\"" UID(                                                                                                \
+        1) "\",\"name\":\"One\",\"sourceType\":\"usb\",\"freqMhz\":\"" freq "\",\"decodeFlag\":\"-ft\","               \
+           "\"rrSid\":7,\"rrSiteId\":9,\"siteName\":\"North\",\"rrSiteFreqsHz\":[851012500,852012500]}]"
+
+/* A system tuned to what its site does not have is not that site. */
+static int
+case_form_site(void) {
+    begin();
+    put_store(SYSTEMS, SITE("851.0125"));
+    edit(0);
+    change("Frequency", "852.0125");
+    pick_field("Save");
+    assert(in_store(SYSTEMS, "North"));
+    pick_row(0);
+    pick_row(0);
+    change("Frequency", "853");
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(!in_store(SYSTEMS, "North") && in_store(SYSTEMS, "\"rrSiteId\":0"));
+    return finish();
+}
+
+static const char* const k_clash[] = {"Go on editing", "Open theirs", "Save mine anyway", NULL};
+
+static int
+case_form_clash(void) {
+    begin();
+    put_store(SYSTEMS, SITE("851.0125"));
+    edit(0);
+    change("Frequency", "853");
+    change("Gain", "5");
+    other_program_saves(SYSTEMS,
+                        "[{\"uid\":\"" UID(1) "\",\"name\":\"Theirs\",\"sourceType\":\"usb\",\"freqMhz\":\"854\","
+                                              "\"decodeFlag\":\"-ft\",\"gainDb\":9}]");
+    pick_field("Save");
+    expect_chooser("Another program changed this too: frequency (now 854 MHz), gain (now 9 dB), site.", k_clash);
+    pick_row(0);
+    expect_field("Frequency", "853 MHz");
+    pick_field("Save");
+    pick_row(1);
+    static const char* const sure[] = {"Cancel", "Open theirs", NULL};
+    expect_chooser("Open what the other program saved? What you changed here is lost.", sure);
+    pick_row(0);
+    expect_field("Gain", "5 dB");
+    pick_field("Save");
+    pick_row(2); /* mine over theirs, and what only they changed stays */
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, "\"853\"") && in_store(SYSTEMS, "\"gainDb\":5") && in_store(SYSTEMS, "Theirs"));
+    pick_row(0);
+    pick_row(0);
+    change("Gain", "6");
+    other_program_saves(SYSTEMS,
+                        "[{\"uid\":\"" UID(1) "\",\"name\":\"Third\",\"sourceType\":\"usb\",\"freqMhz\":\"855\","
+                                              "\"decodeFlag\":\"-ft\",\"gainDb\":8}]");
+    pick_field("Save");
+    pick_row(1);
+    pick_row(1);
+    expect_field("Name", "Third");
+    expect_field("Gain", "8 dB");
+    press(27); /* it is as it was opened: nothing to ask */
+    assert(ui_chooser_test_snapshot().count == 1);
+    press(27);
+    /* The question can be answered on a small screen, whatever the names are. */
+    static char theirs[1024];
+    static char long_name[201];
+    for (size_t i = 0; i + 1U < sizeof long_name; i++) {
+        long_name[i] = (char)('a' + (int)(i % 26U));
+    }
+    DSD_SNPRINTF(theirs, sizeof theirs,
+                 "[{\"uid\":\"" UID(
+                     1) "\",\"name\":\"%s\",\"sourceType\":\"usb\",\"freqMhz\":\"854.000000000000000000000000000001\","
+                        "\"gainDb\":9,"
+                        "\"ppm\":\"9\",\"hangtime\":\"9\",\"trunking\":true,\"bandwidthKhz\":24,\"extraArgs\":\"-l\","
+                        "\"decryptionProfileUid\":\"p1\"}]",
+                 long_name);
+    for (int many = 0; many < 6; many++) {
+        put_store("decryption_profiles.json", "[]");
+        put_store(SYSTEMS, ONE(RADIO));
+        edit(0);
+        change("Name", "Two");
+        static const char* const typed[][2] = {
+            {"Frequency", "853"}, {"Gain", "5"}, {"Hang time", "5"}, {"PPM correction", "5"}, {"Extra options", "-Z"}};
+        for (int i = 0; i < many; i++) {
+            change(typed[i][0], typed[i][1]);
+        }
+        put_store("decryption_profiles.json", "[" PROFILE("p1", "Blue", "p25") "]");
+        other_program_saves(SYSTEMS, theirs);
+        pick_field("Save");
+        const char* const asks = ui_chooser_test_title();
+        /* As the chooser counts on 40 columns and 12 lines: what the title has beside one answer. */
+        int at[4];
+        assert(ui_chooser_layout_for_test(asks, "", 20, 3 + 4, 12, 40, &at[0], &at[1], &at[2], &at[3]) == 1);
+        assert(ui_text_rows(ui_text_unicode_output(), asks, at[1] - 4) <= at[0] - 6 + 1);
+        assert(strstr(asks, many > 0 ? "frequency" : "name (now abcdefghijklmnopqrst...") != NULL);
+        /* What belongs to their record comes with it. */
+        pick_row(1);
+        pick_row(1);
+        expect_field("Decryption", "Profile Blue");
+        press(27);
+        press(27);
+    }
+    open_list();
+    press(27);
+    /* What is set for all systems is told as it is now. */
+    put_store("settings.json", "{\"receiver/choice\":\"{\\\"kind\\\":\\\"usb\\\"}\"}");
+    put_store(SYSTEMS, ONE(RADIO ",\"port\":7355"));
+    edit(0);
+    expect_field("Receiver", "RTL-SDR (USB), not used: one is set for all");
+    pick_field("Receiver");
+    pick_row(4);
+    put_store("settings.json", "{}");
+    other_program_saves(SYSTEMS, ONE("\"sourceType\":\"airspy\",\"freqMhz\":\"851.0125\",\"port\":7355"));
+    pick_field("Save");
+    expect_text(ui_chooser_test_title(), "Another program changed this too: receiver (now Airspy).");
+    pick_row(1);
+    pick_row(1);
+    press(27);
+    /* Nobody here knows how wide other letters are. */
+    put_store(SYSTEMS, ONE(RADIO));
+    edit(0);
+    change("Name", "Two");
+    other_program_saves(SYSTEMS, "[{\"uid\":\"" UID(1) "\",\"name\":\"\\u6771\\u4eac\"," RADIO "}]");
+    pick_field("Save");
+    expect_text(ui_chooser_test_title(), "Another program changed this too: name.");
+    pick_row(1);
+    pick_row(1);
+    press(27);
+    return finish();
+}
+
+static int
+case_form_gone(void) {
+    begin();
+    put_systems(60);
+    put_import("list.csv", GROUPS, "kind = group\nsid = 0\n");
+    edit(1);
+    pick_field("Talkgroup list");
+    pick_row(0);
+    pick_field("Save");
+    pick_row(1);
+    pick_row(0);
+    change("Gain", "5");
+    other_program_saves(SYSTEMS, "[]");
+    pick_field("Save");
+    static const char* const answers[] = {"Go on editing", "Save as a new one", "Discard", NULL};
+    expect_chooser("Another program removed this system.", answers);
+    pick_row(0);
+    expect_field("Gain", "5 dB");
+    pick_field("Save");
+    pick_row(1);
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, UID(2)) && in_store(SYSTEMS, "\"gainDb\":5") && in_store(SYSTEMS, "192.0.2.1")
+           && in_store(SYSTEMS, "list.csv"));
+    pick_row(0);
+    pick_row(0);
+    change("Gain", "6");
+    other_program_saves(SYSTEMS, "[" TOWER "]");
+    pick_field("Save");
+    pick_row(2);
+    assert(ui_chooser_test_snapshot().count == 1 && !in_store(SYSTEMS, UID(2)));
+    press(27);
+    /* A file that took the place of one of its own meanwhile does not go in with it. */
+    put_systems(60);
+    edit(1);
+    pick_field("Talkgroup list");
+    pick_row(0);
+    pick_field("Save");
+    pick_row(1);
+    pick_row(0);
+    change("Gain", "6");
+    put_import("list.csv", CHANS, "kind = group\nsid = 0\n");
+    other_program_saves(SYSTEMS, "[" TOWER "]");
+    pick_field("Save");
+    pick_row(1);
+    expect_told("A file is not as it was when it was picked. Nothing was changed. Pick it again.");
+    press(27);
+    pick_row(1);
+    return finish();
+}
+
+static int
+case_form_leave(void) {
+    begin();
+    put_systems(60);
+    edit(1);
+    press(27);
+    assert(ui_chooser_test_snapshot().count == 3 && ui_chooser_test_snapshot().sel == 1);
+    pick_row(1);
+    pick_row(0);
+    change("Gain", "5");
+    press(27);
+    static const char* const answers[] = {"Go on editing", "Discard", NULL};
+    expect_chooser("Discard what you changed?", answers);
+    press(27);
+    expect_field("Gain", "5 dB");
+    press(27);
+    pick_row(1);
+    assert(ui_chooser_test_snapshot().count == 3 && !in_store(SYSTEMS, "gainDb"));
+    /* The terminal closes with a question, a prompt, a chooser of files and a save open. */
+    for (int i = 0; i < 4; i++) {
+        pick_row(1);
+        pick_row(0);
+        if (i == 0) {
+            pick_field("Mode");
+        } else if (i == 1) {
+            pick_field("Gain");
+        } else if (i == 2) {
+            pick_field("Talkgroup list");
+        } else {
+            change("Gain", "5");
+            const int last = ui_chooser_test_snapshot().count - 2;
+            assert(ui_chooser_handle_key(KEY_HOME) == 1);
+            pick(last);
+            assert(ui_job_active());
+        }
+        ui_overlays_shutdown();
+        expect_closed();
+        open_list();
+    }
+    return finish();
+}
+
+/* The line for the end is the system's, by the name that it has then, and goes with it. */
+static int
+case_form_renamed(void) {
+    begin();
+    put_systems(60);
+    open_list();
+    expect_line(0, "dsd-neo --system \"County - Site A\"");
+    pick_row(0);
+    pick_row(0);
+    change("Name", "Hill");
+    pick_field("Save");
+    expect_text(g_last_line, "dsd-neo --system \"Hill\"");
+    expect_text(g_line_before, ""); /* as long as nobody had read the list again */
+    other_program_saves("saved_systems.json", "[]");
+    press(27);
+    open_list();
+    expect_text(g_last_line, "");
+    put_systems(60);
+    open_list();
+    /* Another one can have got the name of it. */
+    expect_line(0, "dsd-neo --system \"County - Site A\"");
+    pick_row(1);
+    pick_row(0);
+    change("Name", "County - Site A");
+    pick_field("Save");
+    expect_text(g_line_before, "");
+    expect_text(g_last_line, "dsd-neo --system system:" UID(1));
+    return finish();
+}
+
+/* ---- Each field: saved, left alone, and changed by both programs ---- */
+
+typedef struct {
+    const char* label;
+    const char* key;
+    const char* source;
+    /* What is typed, or the choice that is made where this is NULL. */
+    const char* typed;
+    int choice;
+    const char* saved;
+    /* What the form cannot change as it is, and what it says of that. */
+    const char* kept;
+    const char* says;
+    /* What another program saves meanwhile, and what the question calls it; NULL for a field with two values. */
+    const char* theirs;
+    const char* asks;
+} SavedField;
+
+static const SavedField k_fields[] = {
+    {"Name", "name", "usb", "Two", -1, "\"name\":\"Two\"", "\"name\":\"Caf\\u00e9\"", "in the desktop window: Caf?",
+     "\"name\":\"Three\"", "name (now Three)"},
+    {"Receiver", "sourceType", "usb", NULL, 2, "\"sourceType\":\"airspy\"", "\"sourceType\":\"file\"", "Recording",
+     "\"sourceType\":\"udp\"", "receiver (now UDP audio)"},
+    {"Serial", "rtlSerial", "usb", "77", -1, "\"rtlSerial\":\"77\"", "\"rtlSerial\":\"a:secret\"", "cannot be used",
+     "\"rtlSerial\":\"88\"", "serial"},
+    {"Host", "host", "rtltcp", "192.0.2.7", -1, "\"host\":\"192.0.2.7\"", "\"host\":\"user:secret@h\"",
+     "cannot be used", "\"host\":\"192.0.2.8\"", "host"},
+    {"Port", "port", "rtltcp", "4321", -1, "\"port\":4321", "\"port\":70000", "70000", "\"port\":5555",
+     "port (now 5555)"},
+    {"Frequency", "freqMhz", "usb", "852.5", -1, "\"freqMhz\":\"852.5\"", "\"freqMhz\":\"851\\u00b70\"",
+     "in the desktop window: 851?0", "\"freqMhz\":\"853.5\"", "frequency (now 853.5 MHz)"},
+    {"Mode", "decodeFlag", "usb", NULL, 3, "\"decodeFlag\":\"-fs\"", "\"decodeFlag\":\"-f1 -mc\"", "custom",
+     "\"decodeFlag\":\"-fn\"", "mode"},
+    {"Follow calls", "trunking", "usb", NULL, 0, "\"trunking\":false", "\"trunking\":\"yes\"", "On", NULL, NULL},
+    {"Gain", "gainDb", "usb", "20", -1, "\"gainDb\":20", "\"gainDb\":60", "49 dB", "\"gainDb\":30", "gain (now 30 dB)"},
+    {"PPM correction", "ppm", "usb", "3", -1, "\"ppm\":\"3\"", "\"ppm\":\"1\\u00b7\"", "in the desktop window: 1?",
+     "\"ppm\":\"4\"", "ppm correction"},
+    {"Bandwidth", "bandwidthKhz", "usb", NULL, 3, "\"bandwidthKhz\":8", "\"bandwidthKhz\":5", "5 kHz",
+     "\"bandwidthKhz\":12", "bandwidth"},
+    {"Hang time", "hangtime", "usb", "1.5", -1, "\"hangtime\":\"1.5\"", "\"hangtime\":\"1\\u00b75\"",
+     "in the desktop window: 1?5", "\"hangtime\":\"3\"", "hang time (now 3 s)"},
+    {"Channel map", "chanCsvPath", "usb", NULL, 0, "one-chan.csv", "\"chanCsvPath\":\"/own/caf\\u00e9.csv\"",
+     "caf?.csv", "\"chanCsvPath\":\"/own/b.csv\"", "channel map"},
+    {"Talkgroup list", "groupCsvPath", "usb", NULL, 0, "one-group.csv", "\"groupCsvPath\":\"/own/caf\\u00e9.csv\"",
+     "caf?.csv", "\"groupCsvPath\":\"/own/b.csv\"", "talkgroup list"},
+    {"Band plan", "p25BandplanCsvPath", "usb", NULL, 0, "one-iden.csv",
+     "\"p25BandplanCsvPath\":\"/own/caf\\u00e9.csv\"", "caf?.csv", "\"p25BandplanCsvPath\":\"/own/b.csv\"",
+     "band plan"},
+    {"Radio IDs", "srcCsvPath", "usb", NULL, 0, "one-src.csv", "\"srcCsvPath\":\"/own/caf\\u00e9.csv\"", "caf?.csv",
+     "\"srcCsvPath\":\"/own/b.csv\"", "radio ids"},
+    {"Decryption", "decryptionProfileUid", "usb", NULL, 1, "\"decryptionProfileUid\":\"p1\"",
+     "\"decryptionProfileUid\":\"gone\"", "A profile that does not fit", "\"decryptionProfileUid\":\"p2\"",
+     "decryption"},
+    {"Extra options", "extraArgs", "usb", "-l", -1, "\"extraArgs\":\"-l\"", "\"extraArgs\":\"-Z -H secret\\u00b7\"",
+     "-Z, -H (values hidden)", "\"extraArgs\":\"-H secret\"", "extra options"},
+};
+
+/* A system with @p value for the field of @p field, or without it. */
+static const char*
+system_with(const SavedField* field, const char* value) {
+    static const char* const others[][2] = {{"name", "\"name\":\"One\""},
+                                            {"freqMhz", "\"freqMhz\":\"851.0125\""},
+                                            {"decodeFlag", "\"decodeFlag\":\"-ft\""},
+                                            {"host", "\"host\":\"192.0.2.1\""},
+                                            {"port", "\"port\":1234"}};
+    static char text[1024];
+    DSD_SNPRINTF(text, sizeof text, "[{\"uid\":\"" UID(1) "\",\"unknown\":{\"a\":[1]}");
+    for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
+        if (strcmp(others[i][0], field->key) != 0) {
+            DSD_SNPRINTF(text + strlen(text), sizeof text - strlen(text), ",%s", others[i][1]);
+        }
+    }
+    if (strstr(value, "sourceType") == NULL) {
+        DSD_SNPRINTF(text + strlen(text), sizeof text - strlen(text), ",\"sourceType\":\"%s\"", field->source);
+    }
+    DSD_SNPRINTF(text + strlen(text), sizeof text - strlen(text), ",%s}]", value);
+    return text;
+}
+
+static void
+change_field(const SavedField* field) {
+    pick_field(field->label);
+    if (ui_chooser_active() && field->typed != NULL) {
+        pick_row(1); /* others in the place of those that it has */
+    }
+    if (field->typed != NULL) {
+        type_text(field->typed);
+    } else {
+        pick_row(field->choice);
+    }
+}
+
+/* The value as the store has it: an escape there is a letter here. */
+static int
+is_stored(const char* value) {
+    char text[128];
+    size_t used = 0U;
+    for (const char* c = value; *c != '\0' && used + 3U < sizeof text; c++) {
+        if (strncmp(c, "\\u00", 4U) == 0 && strlen(c) >= 6U) {
+            const char hex[] = {c[4], c[5], '\0'};
+            char* end = NULL;
+            const unsigned long letter = strtoul(hex, &end, 16);
+            assert(end == hex + 2);
+            text[used++] = (char)(0xC0 | (letter >> 6));
+            text[used++] = (char)(0x80 | (letter & 0x3F));
+            c += 5;
+        } else {
+            text[used++] = *c;
+        }
+    }
+    text[used] = '\0';
+    return in_store(SYSTEMS, text);
+}
+
+static void
+expect_no_secret(void) {
+    assert(strstr(ui_chooser_test_title(), "secret") == NULL && strstr(ui_chooser_test_title(), "5ec2e7") == NULL);
+    for (int i = 0; i < ui_chooser_test_snapshot().count; i++) {
+        assert(strstr(ui_chooser_test_item(i), "secret") == NULL && strstr(ui_chooser_test_item(i), "5ec2e7") == NULL);
+    }
+}
+
+static int
+field_case(const SavedField* field) {
+    static const char* const kinds[][2] = {
+        {"chan", CHANS}, {"group", GROUPS}, {"iden", "iden\n1\n"}, {"src", "id,name\n1,One\n"}};
+    begin();
+    put_store("decryption_profiles.json", "[" PROFILE("p1", "Blue", "p25") "]");
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        char name[32];
+        char record[32];
+        DSD_SNPRINTF(name, sizeof name, "one-%s.csv", kinds[i][0]);
+        DSD_SNPRINTF(record, sizeof record, "kind = %s\nsid = 0\n", kinds[i][0]);
+        put_import(name, kinds[i][1], record);
+    }
+    /* What it cannot show whole, or not at all, stays as it is stored when another field changes. */
+    put_store(SYSTEMS, system_with(field, field->kept));
+    edit(0);
+    expect_field(field->label, field->says);
+    expect_no_secret();
+    if (strcmp(field->key, "name") == 0) {
+        change("Hang time", "9");
+    } else {
+        change("Name", "Other");
+    }
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, strcmp(field->key, "name") == 0 ? "\"hangtime\":\"9\"" : "\"name\":\"Other\""));
+    assert(is_stored(field->kept) && in_store(SYSTEMS, "\"unknown\":{\"a\":[1]}"));
+    press(27);
+    /* Saved, with all else as it was. */
+    const char* const before = field->theirs != NULL ? "\"lastHeard\":1" : "\"trunking\":true";
+    put_store(SYSTEMS, system_with(field, before));
+    edit(0);
+    change_field(field);
+    pick_field("Save");
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, field->saved) && in_store(SYSTEMS, "\"unknown\":{\"a\":[1]}"));
+    press(27);
+    if (field->theirs == NULL) {
+        terminal_end();
+        return 0;
+    }
+    /* Another program changes it between the form and the save. */
+    put_store(SYSTEMS, system_with(field, before));
+    edit(0);
+    change_field(field);
+    other_program_saves(SYSTEMS, system_with(field, field->theirs));
+    pick_field("Save");
+    expect_no_secret();
+    char asks[128];
+    DSD_SNPRINTF(asks, sizeof asks, "Another program changed this too: %s.", field->asks);
+    expect_text(ui_chooser_test_title(), asks);
+    assert(in_store(SYSTEMS, field->theirs) && !in_store(SYSTEMS, field->saved));
+    pick_row(2);
+    expect_status(k_saved);
+    assert(in_store(SYSTEMS, field->saved) && !in_store(SYSTEMS, field->theirs));
+    return finish();
+}
+
+#define EACH_FIELD(X)                                                                                                  \
+    X(name)                                                                                                            \
+    X(receiver)                                                                                                        \
+    X(serial)                                                                                                          \
+    X(host)                                                                                                            \
+    X(port)                                                                                                            \
+    X(frequency)                                                                                                       \
+    X(mode)                                                                                                            \
+    X(follow_calls)                                                                                                    \
+    X(gain)                                                                                                            \
+    X(ppm) X(bandwidth) X(hang_time) X(channel_map) X(talkgroups) X(band_plan) X(radio_ids) X(decryption) X(options)
+
+enum {
+
+#define X(name) FIELD_##name,
+    EACH_FIELD(X)
+#undef X
+};
+
+#define X(name)                                                                                                        \
+    static int case_field_##name(void) { return field_case(&k_fields[FIELD_##name]); }
+EACH_FIELD(X)
+#undef X
+
 /* The terminal closes while the list is read, and while it is shown. */
 static int
 case_end(void) {
@@ -622,7 +1925,27 @@ test_cases(void) {
         {"remove", case_remove},
         {"remove_needed", case_remove_needed},
         {"remove_beside", case_remove_beside},
-        {"end", case_end},
+        {"form", case_form},
+        {"form_receiver", case_form_receiver},
+        {"form_withheld", case_form_withheld},
+        {"form_net", case_form_net},
+        {"form_typed", case_form_typed},
+        {"form_mode", case_form_mode},
+        {"form_wizard", case_form_wizard},
+        {"form_keys", case_form_keys},
+        {"form_options", case_form_options},
+        {"form_locked", case_form_locked},
+        {"form_faults", case_form_faults},
+        {"form_files", case_form_files},
+        {"form_site", case_form_site},
+        {"form_clash", case_form_clash},
+        {"form_gone", case_form_gone},
+        {"form_leave", case_form_leave},
+        {"form_renamed", case_form_renamed},
+#define X(name) {"field_" #name, case_field_##name},
+        EACH_FIELD(X)
+#undef X
+            {"end", case_end},
         {NULL, NULL},
     };
     return k_cases;

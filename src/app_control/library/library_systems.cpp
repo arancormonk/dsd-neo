@@ -8,6 +8,7 @@
 #include <dsd-neo/app_control/library_systems.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_fields.h>
@@ -28,10 +29,13 @@
 #include "../session/start_parts.h"
 #include "../session/text_rules.h"
 #include "library_references.h"
+#include "library_systems_list.h"
 #include "library_wait.h"
 
 using dsd_library::Library;
+using dsd_library::ListedSystem;
 using dsd_library::ListUser;
+using dsd_library::ModeName;
 using dsd_library::Row;
 using dsd_library::Saved;
 using dsd_library::Status;
@@ -42,48 +46,68 @@ using dsd_session::c_text;
 using dsd_session::from_c_text;
 using dsd_session::Text;
 
+namespace dsd_library {
+
+const std::array<ModeName, 13>&
+mode_names() {
+    static constexpr std::array<ModeName, 13> kModes = {{{u"", "Auto"},
+                                                         {u"-ft", "P25"},
+                                                         {u"-mq", "P25 LSM"},
+                                                         {u"-fs", "DMR"},
+                                                         {u"-fi", "NXDN48"},
+                                                         {u"-fn", "NXDN96"},
+                                                         {u"-fm", "dPMR"},
+                                                         {u"-fd", "D-STAR"},
+                                                         {u"-fy", "YSF"},
+                                                         {u"-fz", "M17"},
+                                                         {u"-fT", "TETRA"},
+                                                         {u"-fA", "NFM"},
+                                                         {u"-fM", "AM"}}};
+    return kModes;
+}
+
+std::string
+short_text(const std::string& text) {
+    constexpr std::size_t kMost = 40;
+    Text out = from_c_text(text);
+    std::replace_if(out.begin(), out.end(), [](char16_t c) { return c < u' ' || c == u'\x7F'; }, u'?');
+    return c_text(out.size() <= kMost ? out : out.substr(0, kMost / 2) + u"..." + out.substr(out.size() - kMost / 2));
+}
+
+std::string
+file_name_of(const Text& path) {
+    const std::string text = c_text(path);
+    if (text.find("://") != std::string::npos || text.compare(0, 2, "//") == 0) {
+        return "not known";
+    }
+    const std::string file = text.substr(0, text.find('?'));
+    return file.substr(file.find_last_of("/\\") + 1);
+}
+
+Text
+shared_path(Text path, char16_t separator) {
+    std::replace(path.begin(), path.end(), separator, u'/');
+    return path;
+}
+
+std::string
+said_of(const Saved& saved, const std::string& name) {
+    const dsd_session::Message message = library_said(saved, from_c_text(name));
+    return c_text(dsd_session::message_text(dsd_session::message_source(message.id), message.args));
+}
+
+} // namespace dsd_library
+
+dsd_app_systems::dsd_app_systems() : library(dsd_library::terminal_wait_ms()) {}
+
 namespace {
-
-struct ListedSystem {
-    Row row;
-    std::string uid;
-    std::string name;
-    std::string mode;
-    std::string frequency;
-    std::string receiver;
-    std::string start_line;
-    dsd_app_system_row shown = {};
-};
-
-} // namespace
-
-struct dsd_app_systems {
-    Library library{dsd_library::terminal_wait_ms()};
-    std::vector<ListedSystem> rows;
-    /* The scan lists that the last question told of. */
-    std::vector<Text> agreed;
-    std::string said;
-};
-
-namespace {
-
-struct Mode {
-    const char16_t* flag;
-    const char* label;
-};
-
-/* The modes that the window's picker has (DECODE_MODES in Util.js), by what they are called where there is little
-   room. */
-constexpr Mode kModes[] = {{u"", "Auto"},      {u"-ft", "P25"},    {u"-mq", "P25 LSM"}, {u"-fs", "DMR"},
-                           {u"-fi", "NXDN48"}, {u"-fn", "NXDN96"}, {u"-fm", "dPMR"},    {u"-fd", "D-STAR"},
-                           {u"-fy", "YSF"},    {u"-fz", "M17"},    {u"-fT", "TETRA"},   {u"-fA", "NFM"},
-                           {u"-fM", "AM"}};
 
 std::string
 mode_text(const Text& flag) {
-    const auto* const mode =
-        std::find_if(std::begin(kModes), std::end(kModes), [&flag](const Mode& one) { return flag == one.flag; });
-    return mode != std::end(kModes) ? mode->label : "custom";
+    const std::array<ModeName, 13>& modes = dsd_library::mode_names();
+    const auto mode =
+        std::find_if(modes.begin(), modes.end(), [&flag](const ModeName& one) { return flag == one.flag; });
+    return mode != modes.end() ? mode->label : "custom";
 }
 
 std::string
@@ -126,13 +150,7 @@ receiver_text(const dsd_session::OpenedReceiver& receiver) {
     if (receiver.source == u"udp") {
         return with_more("UDP", port);
     }
-    /* An address can have a password in it, and a key behind its "?". */
-    const std::string path = c_text(receiver.file_path.text);
-    if (path.find("://") != std::string::npos) {
-        return "not known";
-    }
-    const std::string file = path.substr(0, path.find('?'));
-    return file.substr(file.find_last_of("/\\") + 1);
+    return dsd_library::file_name_of(receiver.file_path.text);
 }
 
 /* How a start of @p system runs: its mode, what it opens, and the frequency that it tunes there. @p settings: what is set
@@ -230,13 +248,6 @@ listed(const Called& called, const Row& row, const dsd_library::StoredSettings* 
     return out;
 }
 
-/* The sentence for @p saved, about the system that it calls @p name. */
-std::string
-sentence(const Saved& saved, const std::string& name = std::string()) {
-    const dsd_session::Message message = dsd_library::library_said(saved, from_c_text(name));
-    return c_text(dsd_session::message_text(dsd_session::message_source(message.id), message.args));
-}
-
 Saved
 answer(Status status) {
     Saved out;
@@ -252,7 +263,7 @@ read_rows(dsd_app_systems* systems) {
         status = Status::CannotRead;
     }
     if (status != Status::Ok) {
-        systems->said = sentence(answer(status));
+        systems->said = dsd_library::said_of(answer(status));
         return false;
     }
     std::unique_ptr<dsd_library::StoredSettings> settings;
@@ -282,25 +293,16 @@ read_rows(dsd_app_systems* systems) {
 
 /* ---- Removing one ---- */
 
-/* @p name with what a line has room for, of a name that is longer its beginning and its end. */
-Text
-short_name(const Text& name) {
-    constexpr std::size_t kMost = 40;
-    Text out = from_c_text(c_text(name));
-    std::replace_if(out.begin(), out.end(), [](char16_t c) { return c < u' ' || c == u'\x7F'; }, u'?');
-    return out.size() <= kMost ? out : out.substr(0, kMost / 2) + u"..." + out.substr(out.size() - kMost / 2);
-}
-
 /* Tells of @p saved, and notes the scan lists that it names as those that the question told of. */
 dsd_app_systems_outcome
 told(dsd_app_systems* systems, Saved saved, const std::string& name) {
     for (ListUser& user : saved.users) {
-        user.name = short_name(user.name);
+        user.name = from_c_text(dsd_library::short_text(c_text(user.name)));
     }
     systems->agreed.clear();
     std::transform(saved.users.begin(), saved.users.end(), std::back_inserter(systems->agreed),
                    [](const ListUser& user) { return user.uid; });
-    systems->said = sentence(saved, name);
+    systems->said = dsd_library::said_of(saved, name);
     return !saved.users.empty() ? DSD_APP_SYSTEMS_ASK : DSD_APP_SYSTEMS_REFUSED;
 }
 
