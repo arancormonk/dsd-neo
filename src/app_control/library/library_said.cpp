@@ -92,4 +92,14 @@ library_said(const Saved& saved, const Text& name) {
     return {said != std::end(kSaid) ? said->id : MessageId::LibraryFailed, {}};
 }
 
+Message
+library_start_said(const Saved& saved) {
+    switch (saved.status) {
+        case Status::Busy: return {MessageId::LibraryStartBusy, {}};
+        case Status::CannotRead: return {MessageId::LibraryStartUnreadable, {}};
+        case Status::Failed: return {MessageId::LibraryStartFailed, {}};
+        default: return library_said(saved);
+    }
+}
+
 } // namespace dsd_library

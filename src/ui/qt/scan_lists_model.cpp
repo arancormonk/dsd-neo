@@ -205,6 +205,11 @@ ScanListsModel::ScanListsModel(QObject* parent) : QAbstractListModel(parent), m_
 
 void
 ScanListsModel::showShared() {
+    // A reading that failed takes nothing off the screen: the last rows stay, and nothing starts or goes by them.
+    if (isUnreadable() && !m_rows.isEmpty()) {
+        Q_EMIT countChanged(); // `unreadable`
+        return;
+    }
     const std::vector<dsd_library::Row>& stored = m_lists->shown().rows(dsd_library::Store::ScanLists);
     const QJsonArray objects = shared_objects(dsd_library::Store::ScanLists, stored);
     QList<QVariantMap> rows;
@@ -288,6 +293,7 @@ ScanListsModel::newEntryId() const {
 bool
 ScanListsModel::isSettled() {
     if (m_lists->settle(dsd_library::Store::ScanLists)) {
+        m_lists->readIfUnread(dsd_library::Store::ScanLists); // the rows are those of the last reading that went well
         return true;
     }
     dsd_library::Saved busy;
@@ -365,7 +371,6 @@ ScanListsModel::addShared(const QVariantMap& list) {
     if (!isSettled()) {
         return false;
     }
-    m_lists->readIfUnread(dsd_library::Store::ScanLists);
     QVariantMap draft = list;
     const std::vector<dsd_library::PickedFile> files = take_picked(&draft);
     const auto form = draft.take(kForm).value<OpenedRecord>();
@@ -472,6 +477,7 @@ ScanListsModel::dropRow(int row, QList<QVariantMap>&& next) {
 bool
 ScanListsModel::removeShared(int row, const OpenedRecord& opened) {
     const QVariantMap shown = m_rows.value(row);
+    const bool unread = isUnreadable();
     if (!isSettled()) {
         return false;
     }
@@ -479,11 +485,10 @@ ScanListsModel::removeShared(int row, const OpenedRecord& opened) {
     // As the user saw it, whatever was read since.
     const SharedRow gone = asked ? asked : shown.value(kOpened).value<SharedRow>();
     if (!gone) {
-        if (isUnreadable()) {
-            m_lists->readAgain();
-            dsd_library::Saved unread;
-            unread.status = dsd_library::Status::CannotRead;
-            m_lastSave = shared_answer(unread);
+        if (unread) {
+            dsd_library::Saved refused;
+            refused.status = dsd_library::Status::CannotRead;
+            m_lastSave = shared_answer(refused);
         }
         return false;
     }

@@ -563,6 +563,9 @@ class Library {
  */
 dsd_session::Message library_said(const Saved& saved, const Text& name = Text());
 
+/** @brief library_said() for a start, which saves nothing: what start_holds() came to. */
+dsd_session::Message library_start_said(const Saved& saved);
+
 } // namespace dsd_library
 
 #endif /* DSD_NEO_APP_CONTROL_LIBRARY_H */

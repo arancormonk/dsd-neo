@@ -3613,12 +3613,15 @@ test_limit_keeps_what_the_session_plays(void) {
 
 /* A limit that what a session plays kept the store over is applied as the hold ends, with nothing published: at the end
  * of a session that ran, or at once when the start did not happen. A session that ended without ever running holds its
- * file until a later one ran, since its start may still reach the decoder. */
+ * file until a later one ran, since its start may still reach the decoder; with a host whose starts do not come late it
+ * does not. */
 void
 test_limit_runs_as_a_sessions_hold_ends(void) {
-    for (const bool startRefused : {false, true}) {
+    enum class Ends { Ran, Refused, NeverRan };
+    for (const Ends ends : {Ends::Ran, Ends::Refused, Ends::NeverRan}) {
         Roots roots;
         Store s(roots.list(), false);
+        s.store.setStartsComeLate(ends != Ends::NeverRan);
         s.start();
         const QString folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
         s.store.endSession();
@@ -3631,8 +3634,11 @@ test_limit_runs_as_a_sessions_hold_ends(void) {
         s.store.setLimitMb(1);
         s.pass();
         expect("the held files stay over the limit", left_of_five(folder) == QLatin1String("01234"));
-        if (startRefused) {
+        if (ends == Ends::Refused) {
             s.store.endSession();
+        } else if (ends == Ends::NeverRan) {
+            s.store.hostSessionReport(true, true, false);
+            s.store.hostSessionReport(true, false, false);
         } else {
             s.store.hostSessionReport(true, true, false);
             s.store.hostSessionReport(true, false, false);

@@ -63,22 +63,11 @@ std::atomic<const LibrarySession*> g_protected{nullptr};
 std::mutex g_running_mutex;
 Fields g_running_receiver;
 
-/* library_said() for a start, which saves nothing. */
-Message
-said(const Saved& saved) {
-    switch (saved.status) {
-        case Status::Busy: return {MessageId::LibraryStartBusy, {}};
-        case Status::CannotRead: return {MessageId::LibraryStartUnreadable, {}};
-        case Status::Failed: return {MessageId::LibraryStartFailed, {}};
-        default: return library_said(saved);
-    }
-}
-
 Message
 said(Status status) {
     Saved saved;
     saved.status = status;
-    return said(saved);
+    return library_start_said(saved);
 }
 
 /* Arguments in the plan's form, wiped however it ends. */
@@ -583,7 +572,7 @@ LibrarySession::bootstrap(dsd_opts* opts, dsd_state* state, int* rc, int* exit_r
                     (void)is_whole(used.store); /* which one it is */
                 }
             }
-            refusal = said(holds);
+            refusal = library_start_said(holds);
         } else if (!take_turn()) {
             refusal = said(Status::Failed);
         }

@@ -225,6 +225,10 @@ struct OpenedReceiver {
 /** @brief The receiver @p system opens. An input that its typed options choose is not looked for. */
 OpenedReceiver opened_receiver(const SystemInput& system);
 
+/** @brief The files that an -i among the typed options of a start opens as the input, as that start reads them: the
+ * decode flag, @p system's extra options and the app's are one line to it. */
+std::vector<Text> typed_input_files(const SystemInput& system, const StartPrefs& prefs);
+
 /* ---- One field of options ---- */
 
 /** @brief Whether @p options shows no key, writes each short option alone and holds no start on one scan target. */

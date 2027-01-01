@@ -498,6 +498,22 @@ RecordingStore::start() {
 }
 
 void
+RecordingStore::keepUnprovenLocked() {
+    m_unproven.unite(m_active);
+    if (m_startsComeLate) {
+        m_unprovenInputs += m_inputs;
+    } else {
+        m_limitPending = m_limitPending || !m_inputs.isEmpty();
+    }
+}
+
+void
+RecordingStore::setStartsComeLate(bool late) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_startsComeLate = late;
+}
+
+void
 RecordingStore::hostSessionReport(bool known, bool active, bool running) {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -534,8 +550,7 @@ RecordingStore::hostSessionReport(bool known, bool active, bool running) {
                 m_limitPending = m_limitPending || !m_inputs.isEmpty() || !m_unprovenInputs.isEmpty();
                 m_unprovenInputs.clear();
             } else {
-                m_unproven.unite(m_active);
-                m_unprovenInputs += m_inputs;
+                keepUnprovenLocked();
             }
             m_active.clear();
             m_inputs.clear();
@@ -557,6 +572,7 @@ recording_store_follow_host(RecordingStore* store, DecoderHost* host) {
         store->hostSessionReport(host->sessionStateKnown(), host->sessionActive(),
                                  host->sessionState() == DecoderHost::Running);
     };
+    store->setStartsComeLate(host->startsComeLate());
     report();
     QObject::connect(host, &DecoderHost::sessionStateChanged, store, report);
     QObject::connect(host, &DecoderHost::sessionStateKnownChanged, store, report);

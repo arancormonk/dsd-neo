@@ -61,6 +61,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     /** Refused while a session has not ended yet, and once the app is closing. */
     bool start(const QStringList& argv) override;
     bool startConfig(const std::string& path, const std::string& profile) override;
+    bool takesStart() override;
     void stop() override;
     /** @brief stop(), but not at the user's word: calls still queued for upload are sent first. */
     void stopAfterUploads();
@@ -71,6 +72,11 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     bool
     closeQuits() const override {
         return true;
+    }
+
+    bool
+    startsComeLate() const override {
+        return false; // its thread has ended by then
     }
 
     /** @brief The ones this program was built with. */

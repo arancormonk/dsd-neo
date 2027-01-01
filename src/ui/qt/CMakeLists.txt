@@ -120,6 +120,7 @@ target_sources(
         shared_lists.cpp
         shared_owners.cpp
         shared_settings.cpp
+        shared_start.cpp
         store_notices.cpp # Issue #828
         rr_saved_password.cpp
         sign_in_autofill.cpp

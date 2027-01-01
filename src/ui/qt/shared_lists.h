@@ -50,6 +50,8 @@ using SharedRow = std::shared_ptr<const dsd_library::Row>;
 struct Opened {
     /** The records as it opened them, with what it has saved since; none for a form of new ones that are not saved. */
     std::vector<SharedRow> rows;
+    /** The one that it opened, as it was then, whatever it has saved since: a start of what was given with it goes by this. */
+    SharedRow first;
     /** The library that it tried to add to; empty before that. */
     std::string mark;
 };

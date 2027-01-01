@@ -1467,7 +1467,9 @@ CommandBridge::keepDmrChannelEdit(const DmrChannelRequest& q) {
             const OpenedRecord opened = saved || !asked ? present : asked;
             shared = {{QStringLiteral("saveText"), said.value(QStringLiteral("text")).toString()},
                       {QStringLiteral("opened"), QVariant::fromValue(opened)}};
-            if (present && said.value(QStringLiteral("reason")) == QLatin1String("clash")) {
+            // A row that stays while the lists cannot be read is not what is there now.
+            if (present && !m_savedSystems->isUnreadable()
+                && said.value(QStringLiteral("reason")) == QLatin1String("clash")) {
                 shared.insert(QStringLiteral("present"), QVariant::fromValue(present));
             }
         }

@@ -29,6 +29,7 @@ Item {
                 verify(scanLists.remove(0));
         }
         function cleanup() {
+            sharedFolder.endSession(); // of a start here, whose host has no decoder that gives the files back
             sharedFolder.setUncertain(false);
             testContext.setHostRunning(false);
             testContext.useLifecycleHost(false);
@@ -503,7 +504,7 @@ Item {
             compare(sheet.avoidFailedUid, uid);
         }
 
-        // It has no row once the systems cannot be read: the sheet says it then.
+        // Its row stays while the systems cannot be read, and says it. One that is gone by then has none: the sheet says it.
         function test_avoid_is_told_without_its_site() {
             testContext.useLifecycleHost(true);
             addSystem();
@@ -516,11 +517,14 @@ Item {
             sheet.setAvoid(1, true);
             sharedFolder.setUncertain(false);
             verify(savedSystems.unreadable);
+            compare(sheet.avoidFailedUid, savedSystems.get(1).uid);
+            verify(!line.visible, "it is said twice");
+            var others = stored();
+            others.splice(1, 1);
+            verify(sharedFolder.write("library/saved_systems.json", JSON.stringify(others)));
+            sharedFolder.lookAgain();
             compare(line.text, "The system reported an error, and it cannot be told whether this was saved. Look before you save it again.");
             verify(line.visible);
-            sharedFolder.lookAgain();
-            sheet.refresh();
-            verify(!line.visible, "it is said twice");
         }
 
         // Nothing that is remembered of the lists goes while they cannot be read, or not all of them: at the start, and when
@@ -552,6 +556,62 @@ Item {
             sharedFolder.lookAgain();
             compare(prefs.lastStartedCompanions.join(), both.join());
             compare(main.item.scanListsByUid(prefs.lastStartedCompanions).length, 1);
+        }
+
+        // A start of what the other program changed since is refused with the library's sentence. It is not the last one that
+        // was started, and the next one is of what is there now.
+        function test_start_of_what_changed() {
+            testContext.useLifecycleHost(true);
+            var uid = addSystem();
+            prefs.onboardingDone = true;
+            var main = createTemporaryQmlObject("import QtQuick; Loader {}", root);
+            main.source = uiDir + "/Main.qml";
+            verify(main.item !== null);
+            prefs.lastStartedUid = "another";
+            prefs.acceptedStartUid = "another";
+            var systems = stored();
+            systems[0].name = "Theirs";
+            verify(sharedFolder.write("library/saved_systems.json", JSON.stringify(systems)));
+            main.item.startSystem(0);
+            compare(main.item.startError, "It was changed meanwhile. Start it again.");
+            verify(!decoderHost.sessionActive);
+            compare(prefs.acceptedStartUid, "another");
+            compare(prefs.lastStartedUid, "another");
+            compare(savedSystems.get(0).name, "Theirs");
+            main.item.startSystem(0);
+            compare(main.item.startError, "");
+            verify(decoderHost.sessionActive);
+            compare(prefs.acceptedStartUid, uid);
+            decoderHost.stop();
+        }
+
+        readonly property string targets: "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\nnorth,dmr-conventional,460500000,,,,\n"
+        // Play of a list whose target file went with the other program's change: that it was changed is said, and not what
+        // the file of before is like. The next press is for what is there now.
+        function test_play_of_a_list_with_another_file() {
+            testContext.useLifecycleHost(true);
+            var record = "kind = targets\nsid = 0\nrows = 1 0\n";
+            verify(sharedFolder.put("a.csv", tc.targets, record));
+            verify(scanLists.add(Object.assign(scanLists.newDraft(), {name: "Evening"})));
+            var lists = storedLists();
+            Object.assign(lists[0], {isDraft: false, sourceType: "usb", targetSource: "csv", targetsCsvPath: sharedFolder.path("imports/a.csv")});
+            verify(sharedFolder.write("library/scan_lists.json", JSON.stringify(lists)));
+            sharedFolder.lookAgain();
+            prefs.onboardingDone = true;
+            var main = createTemporaryQmlObject("import QtQuick; Loader {}", root);
+            main.source = uiDir + "/Main.qml";
+            verify(main.item !== null);
+            lists[0].targetsCsvPath = sharedFolder.path("imports/b.csv");
+            verify(sharedFolder.put("b.csv", tc.targets, record));
+            verify(sharedFolder.write("library/scan_lists.json", JSON.stringify(lists)));
+            verify(sharedFolder.remove("a.csv"));
+            main.item.startScanList(0);
+            compare(main.item.startError, "It was changed meanwhile. Start it again.");
+            verify(!decoderHost.sessionActive);
+            main.item.startScanList(0);
+            compare(main.item.startError, "");
+            verify(decoderHost.sessionActive);
+            decoderHost.stop();
         }
 
         // Why an opened list is not there is the library's to say: removed, or not all of them could be read.

@@ -265,6 +265,10 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      */
     void hostSessionReport(bool known, bool active, bool running);
 
+    /** @brief Whether the host's starts come late (DecoderHost::startsComeLate()), as they do unless this says otherwise.
+     * When they do not, what a session that never ran was to play is let go with its end. */
+    void setStartsComeLate(bool late);
+
     void holdInput(const QString& path) override;
     /** @brief While the programs share their files (dsd_managed_current_mode(), as start() finds it) the folder is held
      * against every program (takeSessionHold()), and a disk that takes longer than two seconds gives none. */
@@ -982,6 +986,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* See which files @p kept's played ones are. It asks the storage about each, so without the store's lock. False when
      * one that the limit's owner keeps cannot be looked at. */
     bool lookAtKept(KeptFiles* kept) const;
+    /* A session ended that never ran: what it was to have stays held where its start can still come. */
+    void keepUnprovenLocked();
     /* Whether the limit's owner lets a removal for @p cause go, which stays so as long as @p hold. */
     bool limitOwnerLets(DeleteCause cause, std::shared_ptr<void>* hold);
     /* @p told, and when it is false the limit is due again in a while: its owner could not tell. */
@@ -1132,6 +1138,7 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     bool m_starterBegan = false;
     /* The host has seen the active session running. */
     bool m_sawRunning = false;
+    bool m_startsComeLate = true;
     /* Folders of sessions that ended without ever running: never compacted until a later session ran and ended. */
     QSet<QString> m_unproven;
     /* What the sessions play (holdInput()), let go as m_active and m_unproven let go of their folders. */

@@ -132,6 +132,12 @@ class QmlSharedFolder : public QObject {
         patienceNs() = on ? kNoPatienceNs : kPatienceNs;
     }
 
+    /** @brief The session of this program is over, which the decoder says elsewhere: no file is in use any more. */
+    Q_INVOKABLE void
+    endSession() const {
+        dsd_managed_session_end();
+    }
+
     /** @brief From now on nobody can tell whether a save of the library is in place, which it is; or, with @p on false,
      * everybody can again. With @p unread nothing can be read any more after such a save, until then. */
     Q_INVOKABLE void

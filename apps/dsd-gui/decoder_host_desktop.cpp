@@ -220,6 +220,13 @@ DecoderHostDesktop::terminalReason() const {
 }
 
 bool
+DecoderHostDesktop::takesStart() {
+    const QPointer<DecoderHostDesktop> self(this);
+    refresh();                                          // a session that has just ended makes room
+    return self != nullptr && !m_closing && !m_session; // it can be deleted by what heard of that end
+}
+
+bool
 DecoderHostDesktop::start(const QStringList& argv) {
     std::vector<std::string> args(static_cast<size_t>(argv.size()));
     for (size_t i = 0; i < args.size(); i++) {
@@ -240,13 +247,7 @@ DecoderHostDesktop::startConfig(const std::string& path, const std::string& prof
 bool
 DecoderHostDesktop::begin(std::vector<std::string> args, const RunSource& source) {
     dsd_qt::RecordingHold hold = takeSessionHold(); // first: what hears of an end may start a session of its own
-    const QPointer<DecoderHostDesktop> self(this);
-    refresh(); // a session that has just ended makes room
-    if (self == nullptr) {
-        wipe_args(args);
-        return false; // deleted by what heard of that end
-    }
-    if (m_closing || m_session) {
+    if (!takesStart()) {
         wipe_args(args);
         return false;
     }

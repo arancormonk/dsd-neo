@@ -1589,6 +1589,47 @@ Item {
             }
         }
 
+        // An entry goes from its list while the menu is open, and a saved system that another list needs is not there: the
+        // pick stops nothing, and neither can be picked any more. The rest are offered as they are called now.
+        function test_listen_offers_the_lists_as_they_are_now() {
+            var hospital = addScanList("Hospital", "ER desk", "852.0125");
+            var security = addScanList("Security", "Gate", "852.0125");
+            var third = addScanList("Works", "Yard", "852.0125");
+            try {
+                exploreOn("852.012500");
+                var button = listenButton();
+                tryVerify(function () { return button.visible; });
+                var stops = decoderHost.stopCalls();
+                button.activate();
+                var menu = findChild(app, "listenMenu");
+                tryVerify(function () { return menu.visible; });
+                compare(menu.actions.length, 3);
+                var change = function (uid, edit) {
+                    var list = scanLists.getByUid(uid);
+                    var entries = JSON.parse(JSON.stringify(list.entries));
+                    edit(entries);
+                    verify(scanLists.update(scanLists.rowForUid(uid), Object.assign({}, list, {entries: entries})));
+                };
+                change(hospital.uid, function (entries) { entries[0].enabled = false; });
+                change(security.uid, function (entries) { entries[0].name = "Front gate"; });
+                change(third.uid, function (entries) { entries.push({uid: scanLists.newEntryId(), name: "Gone", enabled: true, kind: "system", systemUid: "0a0b0c0d-0000-4000-8000-0000000000aa"}); });
+                findChild(menu, "actionMenuAction0").activate();
+                compare(decoderHost.stopCalls(), stops, "the pick stops nothing");
+                tryVerify(function () { return menu.visible; }, 5000, "the menu again");
+                compare(menu.actions.map(function (action) { return action.enabled; }).join(), "false,true,false");
+                compare(menu.actions[0].description, "This entry was removed from its list, or switched off there.");
+                compare(menu.actions[1].text, "Security / Front gate");
+                compare(menu.actions[2].description, "“Works”: A saved system in this list no longer exists.");
+                findChild(menu, "actionMenuAction1").activate();
+                tryCompare(decoderHost, "sessionState", 1);
+                compare(heldTarget(testContext.lastStartArgs()), security.entries[0].uid);
+            } finally {
+                endExplore();
+                testContext.setLifecyclePhase(2);
+                removeScanLists([hospital.uid, security.uid, third.uid]);
+            }
+        }
+
         // Issue #1044 (B1): one action alone, enabled as offered, whose start the decoder's check refuses: Listen checks
         // it once, stops nothing, and shows the menu with it disabled and why.
         function test_listen_refuses_a_lone_action_before_the_session_stops() {

@@ -503,6 +503,16 @@ case_anybody_uses(void) {
     dsd_managed_session_begin();
     assert(dsd_managed_session_narrow() == 0 && dsd_managed_use(in_dir("imports" SEP "a.csv")) == 1 && anybody_uses());
     dsd_managed_session_end();
+    /* A try that the other programs leave no room for has begun nothing, and the next one is a session like any. */
+    dsd_file_lock* theirs = NULL;
+    char dir[DSD_TEST_PATH_MAX];
+    assert(dsd_managed_lock(0, UINT64_MAX, &theirs) == DSD_MANAGED_OK);
+    assert(dsd_managed_session_try_begin(0) == -1 && dsd_managed_refusal()[0] != '\0');
+    assert(dsd_managed_session_dir(dir, sizeof dir) == -1);
+    dsd_file_lock_release(theirs);
+    assert(!anybody_uses() && dsd_managed_session_try_begin(0) == 0 && anybody_uses());
+    dsd_managed_session_end();
+    assert(!anybody_uses());
     return 0;
 }
 

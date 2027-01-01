@@ -283,6 +283,12 @@ class DecoderHost : public QObject {
         return false;
     }
 
+    /** @brief Whether a start can still reach the decoder once the host told that it came to nothing, as on Android. */
+    virtual bool
+    startsComeLate() const {
+        return true;
+    }
+
     /** @brief The kinds of receiver this build opens, of "usb" (RTL-SDR), "airspy" and "rtltcp". */
     virtual QStringList
     receiverKinds() const {
@@ -1388,6 +1394,13 @@ class DecoderHost : public QObject {
      * @return true when the engine accepted the configuration and started.
      */
     virtual bool start(const QStringList& argv) = 0;
+
+    /** @brief Whether start() would begin a session now: none of this process has to end first. As start() does, it
+     * tells of one that has just ended, which may start another or delete this. */
+    virtual bool
+    takesStart() {
+        return !sessionActive() && !engineBusy();
+    }
 
     /**
      * @brief The hold of the recording folder that the next start's argv names, right before that start; and nothing

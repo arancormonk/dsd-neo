@@ -839,11 +839,15 @@ Window {
             if (action.key === "scan") {
                 if (!(action.listUid in lists))
                     lists[action.listUid] = mainRoot.scanSwitchRefusal(action.listUid, "");
-                refusal = lists[action.listUid];
+                refusal = lists[action.listUid] || mainRoot.listTargetRefusal(action.listUid, action.targetId);
             } else {
                 refusal = mainRoot.listenRefusal(action);
             }
-            return Object.assign({}, action, refusal.length ? {enabled: false, description: refusal, refused: true}
+            // A check can have read the lists again: it is offered as it is called now.
+            var now = mainRoot.listenActions.find(function (other) {
+                return other.key === action.key && other.uid === action.uid && other.listUid === action.listUid && other.targetId === action.targetId;
+            });
+            return Object.assign({}, action, now || {}, refusal.length ? {enabled: false, description: refusal, refused: true}
                                                             : {enabled: true, description: "", refused: false});
         });
     }
@@ -908,10 +912,10 @@ Window {
     function savedStartRefusal(uid) {
         var row = savedSystems.rowForUid(uid);
         if (row < 0)
-            return qsTr("This source was removed. Choose another source.");
+            return sessionArgs.changedLists() || qsTr("This source was removed. Choose another source.");
         var system = savedSystems.get(row);
         if (system.avoidSite)
-            return qsTr("“%1” is avoided. Remove the avoid in its site list to start it.").arg(system.name);
+            return sessionArgs.changedLists() || qsTr("“%1” is avoided. Remove the avoid in its site list to start it.").arg(system.name);
         return "";
     }
     /**
@@ -978,7 +982,8 @@ Window {
         if (refusal.length)
             return refusal;
         var saved = savedSystems.get(savedSystems.rowForUid(uid));
-        return mainRoot.switchRefusalText(mainRoot.startRefusal(saved, false, [], "", "saved"), saved.name);
+        return sessionArgs.changedStart(saved, "saved").errorText
+            || mainRoot.switchRefusalText(mainRoot.startRefusal(saved, false, [], "", "saved"), saved.name);
     }
     /**
      * Issue #1044: the failure a screen with its own start controls (Signal
@@ -1009,6 +1014,16 @@ Window {
             return "";
         return refused.shortText ? refused.shortText : mainRoot.startErrorText(refused, name);
     }
+    // Why scan list @p listUid, as it is now, cannot be held on @p targetId, one of its own entries; empty for no target,
+    // and for one of a file, which the start reads.
+    function listTargetRefusal(listUid, targetId) {
+        var list = scanLists.getByUid(listUid);
+        if (!targetId || !list || !list.uid || list.targetSource === "csv")
+            return "";
+        return (list.entries || []).some(function (entry) {
+            return entry.uid === targetId && entry.enabled !== false;
+        }) ? "" : qsTr("This entry was removed from its list, or switched off there.");
+    }
     /**
      * Issue #1044 (B1): why scan list @p listUid cannot start held on
      * @p targetId in place of the running session, or empty: a removed or
@@ -1017,9 +1032,12 @@ Window {
     function scanSwitchRefusal(listUid, targetId) {
         var list = scanLists.getByUid(listUid);
         if (!list || !list.uid)
-            return qsTr("This source was removed. Choose another source.");
+            return sessionArgs.changedLists() || qsTr("This source was removed. Choose another source.");
         if (list.isDraft)
-            return scanListStarter.draftRefusal;
+            return sessionArgs.changedLists() || scanListStarter.draftRefusal;
+        var changed = sessionArgs.changedStart(list, "scan").errorText || mainRoot.listTargetRefusal(listUid, targetId);
+        if (changed)
+            return changed;
         var refused = mainRoot.startRefusal(list, true, [], targetId || "", "scan");
         return refused ? refused.shortText || refused.error : "";
     }
@@ -2600,12 +2618,12 @@ Window {
             return;
         var row = scanLists.rowForUid(uid);
         if (row < 0) {
-            mainRoot.refuseStart(qsTr("This source was removed. Choose another source."), null);
+            mainRoot.refuseStart(sessionArgs.changedLists() || qsTr("This source was removed. Choose another source."), null);
             return;
         }
         var list = scanLists.get(row);
         if (list.isDraft) {
-            mainRoot.refuseStart(scanListStarter.draftRefusal, {
+            mainRoot.refuseStart(sessionArgs.changedLists() || scanListStarter.draftRefusal, {
                 kind: "scan",
                 uid: uid,
                 companions: companionUids,
@@ -2672,12 +2690,17 @@ Window {
     function startWithMap(sys, row, scan, options) {
         var was = mainRoot.sessionStarting;
         mainRoot.sessionStarting = true;
+        // First of all: what it is made from is in the library like that, and stays. No check below reads a file or
+        // decides anything by a record that another program has changed.
+        var begun = sessionArgs.beginStart(sys || ({}), scan ? "scan" : row >= 0 ? "saved" : "", options && options.companions ? options.companions : [], decoderHost);
         try {
             // Nothing starts on settings that nobody could read yet.
             if (prefs.settingsProblem)
                 prefs.readSettings();
-            startSession(sys, row, scan, options);
+            startSession(sys, row, scan, options, begun);
         } finally {
+            if (begun.began)
+                sessionArgs.endStart();
             mainRoot.sessionStarting = was;
         }
     }
@@ -2761,7 +2784,7 @@ Window {
             return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
         if (["call-recording-option", "call-recording-static-wav", "fixed-stream-input", "extra-incomplete", "rtl-serial",
              "stop-generation", "extra-structure", "iq-capture-option", "iq-capture-file",
-             "iq-capture-request", "iq-capture-space", "iq-capture-route", "window-option"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
+             "iq-capture-request", "iq-capture-space", "iq-capture-route", "window-option", "library"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
             return built.errorText;
         if (built.error === "recording-missing")
             return qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(name);
@@ -2774,8 +2797,19 @@ Window {
             return Util.fill(qsTr("“%1” decodes AM, whose 6 kHz channel needs a DSP bandwidth of 8 kHz or more. Set the source's bandwidth, or the default bandwidth in Settings, to %2 kHz."), [name, built.bandwidthChoices]);
         return qsTr("The session options are invalid. Review them before starting.");
     }
-    // startWithMap()'s body.
-    function startSession(map, row, scan, options) {
+    // A start that the host did not take, or not now. One with nothing to publish over a run on screen (starting or
+    // running) leaves that run as it was: its source, @p previous, stays the one a failure names and Retry starts, and no
+    // card is put over it.
+    function startNotTaken(previous, name) {
+        if (decoderHost.failureText.length > 0)
+            return;
+        if (decoderHost.sessionState === 1 || decoderHost.sessionState === 2)
+            attemptedSource = previous;
+        else
+            mainRoot.startError = qsTr("“%1” could not be started.").arg(name);
+    }
+    // startWithMap()'s body. @p begun: what sessionArgs.beginStart() said.
+    function startSession(map, row, scan, options, begun) {
         var roam = !scan && options && options.roam ? options.roam : null;
         // Issue #940: "Start and record I/Q"'s capture, on this saved start's request only.
         var capture = !scan && !roam && row >= 0 && options && options.capture ? options.capture : null;
@@ -2813,7 +2847,15 @@ Window {
             remember: remember
         });
         completionMessage = "";
-        var refusal = mainRoot.startRefusal(map, scan, companions, holdTarget, row >= 0 ? "saved" : "");
+        if (begun.busy) {
+            if (roam)
+                siteRoaming.noteStartResult(roam.roamId, {ok: true, started: false});
+            iqRecorder.noteStart(capture, {ok: true, started: false});
+            siteRoaming.forgetSiteChoice();
+            mainRoot.startNotTaken(previousSource, sys.name);
+            return;
+        }
+        var refusal = begun.error ? begun : mainRoot.startRefusal(map, scan, companions, holdTarget, row >= 0 ? "saved" : "");
         if (refusal) {
             if (roam)
                 siteRoaming.noteStartResult(roam.roamId, {
@@ -2930,15 +2972,7 @@ Window {
                 attemptedSource = previousSource;
                 return;
             }
-            // A host that refuses with nothing to publish over a run on screen
-            // (starting or running) leaves that run as it was: its source stays
-            // the one a failure names and Retry starts, and no card is put over it.
-            if (decoderHost.failureText.length === 0) {
-                if (decoderHost.sessionState === 1 || decoderHost.sessionState === 2)
-                    attemptedSource = previousSource;
-                else
-                    mainRoot.startError = qsTr("“%1” could not be started.").arg(sys.name);
-            }
+            mainRoot.startNotTaken(previousSource, sys.name);
             return;
         }
         mainRoot.exploring = (row < 0) && !sys.signalSearch;

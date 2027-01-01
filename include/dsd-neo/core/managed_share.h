@@ -205,6 +205,10 @@ int dsd_managed_replace_chosen(const char* tmp, const char* path);
  */
 int dsd_managed_session_begin(void);
 
+/** @brief dsd_managed_session_begin() for a thread that shows a screen: it waits @p wait_ns at most for the other
+ * programs, and after -1 no session has begun, so there is nothing to end. */
+int dsd_managed_session_try_begin(uint64_t wait_ns);
+
 /** @brief From here on only the files used so far, and those used later, are on the lease. Before any question to the
  * user and any wait for a network peer. @return 0, or -1: the start must be refused, or every file would count as used
  * for as long as that takes. */

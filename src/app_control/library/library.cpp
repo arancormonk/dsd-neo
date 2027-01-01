@@ -27,7 +27,6 @@
 #include <utility>
 #include <vector>
 
-#include "../session/start_parts.h"
 #include "../session/text_rules.h"
 #include "library_change.h"
 #include "library_commit.h"

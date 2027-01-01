@@ -58,10 +58,6 @@ TypedStart typed_start(const SystemInput& system, const StartPrefs& prefs);
 /** @brief Whether @p source is a radio: an RTL-SDR, an Airspy or an rtl_tcp server. */
 bool is_radio(const Text& source);
 
-/** @brief The files that an -i among the typed options of a start opens as the input, as that start reads them: the
- * decode flag, @p system's extra options and the app's are one line to it. */
-std::vector<Text> typed_input_files(const SystemInput& system, const StartPrefs& prefs);
-
 /** @brief Every refusal that comes before the numbers, the profile and the keys. */
 Refusal build_refusal(const SystemInput& system, const StartPrefs& prefs);
 

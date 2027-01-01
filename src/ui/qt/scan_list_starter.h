@@ -12,6 +12,7 @@
 #include <QtGlobal>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 Q_MOC_INCLUDE("decoder_host.h")
@@ -22,6 +23,7 @@ class SavedSystemsModel;
 class DecryptionProfileProvider;
 class DecoderHost;
 class RecordingSessions;
+class SharedStart;
 struct SessionArgPrefs;
 struct SessionArgsFault;
 
@@ -183,18 +185,28 @@ class ScanListStarter : public QObject {
     /* Issue #697: an imported target CSV copied to the list's own file (scan_list_csv_path()), its companions still
        resolving, so the decoder names the list after it; @p source itself when no copy can be made. */
     static QString listCopyOf(const QVariantMap& list, const QString& source, int listNumber);
-    /* start()'s prepare: with the list's call recording folder when @p host can record it (@p recording set, the
-       folder's session begun). */
-    QVariantMap prepareForStart(const QVariantMap& list, const SessionArgPrefs& prefs, const DecoderHost* host,
-                                bool* recording, const QStringList& companionPaths, bool tetraTargets) const;
+    /* start()'s prepare of the first of @p lists: with its call recording folder when @p host can record it
+       (@p recording set, the folder's session begun), once no record of @p shared is another one by now. */
+    QVariantMap prepareForStart(const QVariantList& lists, const SessionArgPrefs& prefs, const DecoderHost* host,
+                                bool* recording, const QStringList& companionPaths, const SharedStart& shared) const;
+    /* The start that SessionArgsBuilder::beginStart() began, or one of @p lists with their systems that is begun here:
+       null when that is refused, with what the start comes to then. */
+    std::unique_ptr<SharedStart> beginShared(const QVariantList& lists, DecoderHost* host, QVariantMap* refusal) const;
+    /* Makes @p result a refusal when a record of @p shared is another one by now. */
+    static void refuseChanged(const QVariantList& lists, const SharedStart& shared, QVariantMap* result);
+    /* Removes what was generated for a start of @p list that did not happen. */
+    static void forgetCopies(const QVariantMap& list);
     /* Start the first of @p lists with @p companionPaths, the others' CSVs, built already; held on @p holdTargetId
        when it is not empty. */
     QVariantMap startPrepared(const QVariantList& lists, const SessionArgPrefs& prefs, DecoderHost* host,
-                              const QStringList& companionPaths, const QString& holdTargetId = QString()) const;
-    /* Hold the decryption profiles @p list's entries use for the session. */
-    void retainProfiles(const QVariantMap& list) const;
+                              const QStringList& companionPaths, const QString& holdTargetId,
+                              SharedStart* shared) const;
+    /* Hold the decryption profiles that the entries of @p lists use for the session of @p host. */
+    void retainProfiles(const QVariantList& lists, const DecoderHost* host) const;
     /* startLists()' checks before anything is written: each list's own, then whether it joins the first. Their
        warnings, each named by its list, go to @p warnings. */
+    /* The sentence for an entry of @p list that is on and whose system is gone; else empty. */
+    QString missingSystemError(const QVariantMap& list) const;
     /* preflightBundle()'s in-memory checks of one resolved list (gate r2 R20): {message, category}, or {}. */
     QVariantMap bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const;
     /* Issue #1044: preflightBundle()'s last check, the decoder's own of the whole session's argv in memory (every list,

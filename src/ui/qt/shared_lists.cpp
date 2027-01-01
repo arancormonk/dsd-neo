@@ -97,6 +97,7 @@ open_record(const SharedRow& row) {
     auto form = std::make_shared<Opened>();
     if (row) {
         form->rows.push_back(row);
+        form->first = row;
     }
     return form;
 }

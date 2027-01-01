@@ -30,6 +30,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <functional>
+#include <memory>
 #include <utility>
 
 #include <dsd-neo/app_control/session_message.h>
@@ -43,6 +44,7 @@ namespace dsd_qt {
 class AppPrefs;
 class DecoderHost;
 class SavedSystemsModel;
+class SharedStart;
 class DecryptionProfileProvider;
 class RecordingSessions;
 struct SessionArgsFault;
@@ -508,6 +510,10 @@ QString session_args_error_code(SessionArgsError error);
  */
 QVariantMap session_args_receiver_of_map(const QVariantMap& map);
 
+/** @brief The files that a start of @p map with @p prefs plays: its receiver's, and those of an -i among its typed
+ * options, as they are spelled and as the decoder opens them. */
+QStringList session_args_played_files(const QVariantMap& map, const SessionArgPrefs& prefs);
+
 /**
  * @brief The receiver a start of @p target (a saved system's, a scan list's or another start map's) opens, {kind,
  * serial} (issue #924, C3; gate r4 R22): session_args_receiver_of_map() of @p target with the app receiver of @p prefs
@@ -580,6 +586,26 @@ class SessionArgsBuilder : public QObject {
      * app's extra options hold the fault.
      */
     Q_INVOKABLE QVariantMap build(const QVariantMap& system, const QString& kind = QString()) const;
+    /**
+     * @brief The first thing of every start of the window: its records are in the library that the programs share as
+     * @p map and @p companions have them, and their files stay from here on. Before anything else about the start is
+     * read or decided; on the window's own lists it does nothing.
+     *
+     * @p kind is "saved", "scan", or another one for a start of no record. The next start() or startLists() goes on from
+     * it. endStart() comes after that, or in place of it.
+     * @return {} without a library; else {"began": true}; {"busy": true} when the host or another start is in the way, and
+     *         nothing is to be ended; or the refusal: {"error", "errorText", "uid", "category"}, "uid" the list or the
+     *         system that it is about, and for a scan "error" the sentence. What is shown was read again then.
+     */
+    Q_INVOKABLE QVariantMap beginStart(const QVariantMap& map, const QString& kind, const QVariantList& companions,
+                                       DecoderHost* host) const;
+    /** @brief The start that beginStart() began is over, whatever came of it. */
+    Q_INVOKABLE static void endStart();
+    /** @brief beginStart()'s refusal while a session runs that the start would take the place of; {} for none. */
+    Q_INVOKABLE QVariantMap changedStart(const QVariantMap& map, const QString& kind) const;
+    /** @brief When what is shown refuses a start: whether the library has become another one since it was read. It is
+     *  read again then, and the answer is the sentence for the user; else empty. */
+    Q_INVOKABLE static QString changedLists();
     /**
      * Resolve retained keys and start entirely in C++; adds a non-secret "started" boolean. A refusal carries
      * build()'s fields, "profileError" among them.
@@ -744,34 +770,47 @@ class SessionArgsBuilder : public QObject {
        DMR Tier III channels file (its path, when it has channels) and the recording folder, so the check judges the
        argv the start will hand the host. */
     void addStartPaths(QVariantMap* input, SessionArgPrefs* prefs, const QString& kind) const;
-    /* start()'s build: with the session's call recording folder when @p host can record it (@p recording set, the
-       folder's session begun). @p channelsUid: prepareDmrChannels()' answer for a saved system's start, else empty. */
-    /* @p prefs: the start's snapshot, given the recording folder its final build ran with. @p profileError: the last
-       build's (buildArgs()). */
-    QStringList buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
-                              const QString& kind, SessionArgsError* error, bool* recording, QString* channelsUid,
-                              QString* profileError, SessionArgsFault* fault) const;
-    /* A saved system's start: @p input with its DMR Tier III channels' file written and named. Writes nothing, and
-       drops a file an earlier start left, when it has none. A file that cannot be written names none: the start goes
-       on without the channels, and a notice (json_store_post_notice()) says so.
-       @return the system's uid when the argv passes its channels or has none to pass, else empty. The start withdraws
-       the notice only once that argv goes to the host. */
-    QString prepareDmrChannels(QVariantMap* input) const;
-    /* The recording session buildForStart() began ends when the start did not happen and no session runs. */
-    void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
 
     struct CaptureStart {
         QString path;
         int maxMb = 0;
     };
 
+    /* A start's argv on its way to the host. */
+    struct StartBuild;
+
+    /* Builds the argv for a start of @p input: with its channels, and when @p host can record it with the recording
+       folder, its session begun, which @p prefs, the start's snapshot, is given. Empty, or the refusal: the record of
+       @p shared is another one by now (lastLook()), or @p capture is not admitted. */
+    QVariantMap buildForStart(const QVariantMap& input, SessionArgPrefs* prefs, const DecoderHost* host,
+                              const QString& kind, const CaptureStart* capture, const SharedStart& shared,
+                              StartBuild* out) const;
+    void buildForRecording(SessionArgPrefs* prefs, const QString& kind, StartBuild* out) const;
+    /* A saved system's start: @p input with its DMR Tier III channels' file written and named. Writes nothing, and
+       drops a file an earlier start left, when it has none. A file that cannot be written names none: the start goes
+       on without the channels, and a notice (json_store_post_notice()) says so.
+       @return the system's uid when the argv passes its channels or has none to pass, else empty. The start withdraws
+       the notice only once that argv goes to the host. */
+    QString prepareDmrChannels(QVariantMap* input) const;
+    /* The recording session buildForRecording() began ends when the start did not happen and no session runs. */
+    void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
+
     /* Every start: @p expects says whether the expectations are a roam's; @p capture, startRecording()'s. */
     QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
                              qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
                              const CaptureStart* capture = nullptr) const;
-    /* Issue #940: the store's admission of @p capture on a @p built argv just before the host, or empty; a refusal
+    /* Issue #940: the store's admission of @p capture on a finished argv just before the host, or empty; a refusal
        ends the unstarted recording session the build began. */
-    QVariantMap admitCapture(const CaptureStart* capture, bool built, bool recording, const DecoderHost* host) const;
+    QVariantMap admitCapture(const CaptureStart* capture, bool recording, const DecoderHost* host) const;
+    /* The start that beginStart() began, or one that is begun here: null when that is refused, with the @p refusal. */
+    std::unique_ptr<SharedStart> beginShared(const QVariantMap& system, const QString& kind, DecoderHost* host,
+                                             QVariantMap* refusal) const;
+    /* The records of a start of @p map, as beginStart() has them. */
+    std::unique_ptr<SharedStart> recordsOf(const QVariantMap& map, const QString& kind,
+                                           const QVariantList& companions) const;
+    /* Whether the record is still the one that the argv of @p ready was made from, before a recording folder is made.
+       Empty, or the refusal; the channels' file that the build wrote is gone then. */
+    static QVariantMap lastLook(const StartBuild& ready, const SharedStart& shared);
     /* The decryption profile the started session uses is kept while it runs. */
     void retainProfile(const QVariantMap& system, bool started, const DecoderHost* host) const;
     /* Issue #940: @p capture's refusal for a start of @p input (resolved), or empty with @p prefs given it. */
