@@ -39,6 +39,10 @@ struct LoadedStore {
 struct Loaded {
     /** Ok, or why nothing could be read. */
     Status status = Status::CannotRead;
+    /** What the last try to read came to: on Busy all else is from the one before. */
+    Status last = Status::CannotRead;
+    /** Another one each time the rows are others. */
+    std::uint64_t revision = 0;
     /** The library's folder. */
     std::string dir;
     /** Empty unless the status is Ok; then no store can be read either. */
@@ -95,6 +99,9 @@ const char* name_of(Store store);
 /** @brief The library in the folder @p dir, wherever that is, as its files have it: a record without an id has none
  * here. For who made that folder, or keeps others from it: no lock is taken, and nothing is written. */
 Loaded read_folder(const std::string& dir);
+
+/** @brief Leaves no rows, as if nothing had been read. */
+void forget(Loaded* loaded);
 
 /** @brief Reads everything again. @p loaded is replaced unless the answer is Busy; then without rows, if it is not Ok. */
 Status refresh(Loaded* loaded, std::uint64_t deadline_ns);

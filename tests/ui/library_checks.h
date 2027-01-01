@@ -232,6 +232,8 @@ int added_again();
 int needed_systems();
 int start_holding();
 int protected_recordings();
+int owners_told();
+int owners_no_lock();
 int sentences();
 int session_started();
 int session_settings();

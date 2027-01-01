@@ -18,7 +18,9 @@ target_sources(
         library_imports.cpp
         library_merge.cpp
         library_namings.cpp
+        library_notices.cpp
         library_operations.cpp
+        library_owners.cpp
         library_pair_system.cpp
         library_pairs.cpp
         library_references.cpp

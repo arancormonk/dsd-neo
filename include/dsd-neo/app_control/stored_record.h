@@ -110,7 +110,10 @@ struct StoredRows {
         Damaged,
         /** Over 16 MB, as it is or as the window would write it, over a million values or 32 levels, or there is too
             little memory. Not damaged, for all this can tell. It has no rows. */
-        CannotRead
+        CannotRead,
+        /** Of a library: there is no file, and there should be one. It has no rows; of the settings there is one without
+            fields. Library::load() does not say it yet: such a store is Whole. */
+        Missing
     };
 
     State state = State::Whole;

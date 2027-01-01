@@ -11344,6 +11344,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       already, and only picks for that field count then. An append
       by a session in between is a change too: pick again. That holds for the files a profile was compiled into. A new
       field with a path belongs in `files_of()`.
+    - `library_owners.cpp` (`include/dsd-neo/app_control/library_owners.h`): whether the lists have all who own something
+      (`Library::owners()`), for whoever removes what nobody names, and the same with the lock right before a removal
+      and for the very rows by which that was chosen (`owners_hold()`, `revision()`). A system that is missing in a
+      damaged store is no deleted one. `reading()` says whether the rows are those of now: on `Busy` they are those
+      before, which are shown and decide nothing. `library_notices.cpp`
+      (`library_notices.h`) is for what each program says once. Tests: `APP_CONTROL_LIBRARY_OWNERS_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.

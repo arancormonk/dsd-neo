@@ -324,7 +324,7 @@ Library::replace_all(const Backup& backup, const ReplacePlan& shown) {
     });
     out.status = saved.status;
     if (out.status == Status::Ok || out.status == Status::MaybeSaved) {
-        *m_loaded = Loaded(); /* that was the old one: none, until this one is read */
+        forget(m_loaded.get()); /* that was the old one: none, until this one is read */
         try_to("reading the library after its replacement is",
                [&]() { (void)refresh(m_loaded.get(), deadline_in(m_wait_ms)); });
     }

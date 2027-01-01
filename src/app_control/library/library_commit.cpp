@@ -175,6 +175,8 @@ void
 adopt(const std::string& dir, const LibraryText& text, Loaded* loaded) {
     Loaded next;
     next.status = text.status;
+    next.last = text.status;
+    next.revision = loaded->revision + 1;
     next.dir = dir;
     next.mark_look = text.mark_look;
     if (text.status == Status::Ok) {
@@ -190,6 +192,9 @@ adopt(const std::string& dir, const LibraryText& text, Loaded* loaded) {
                 read = load_store(store, text.stores[static_cast<std::size_t>(store)], text.mark);
                 read.given = give_ids(store, &read.stored.rows, read.stored.rows.size());
             }
+        }
+        if (std::all_of(std::begin(kStores), std::end(kStores), stays)) {
+            next.revision = loaded->revision;
         }
         for (const Store store : kStores) { /* once nothing can fail any more */
             if (stays(store)) {
@@ -295,6 +300,7 @@ put(std::vector<StagedStore>* staged, std::uint64_t deadline_ns, Loaded* loaded)
             return arrived == StagedFile::Arrival::No ? Status::Failed : Status::MaybeSaved;
         }
         next.content.look = look_at(next.file.path());
+        ++loaded->revision;
         std::swap(loaded->at(next.store), next.content);
         (void)do_step(FileStep::Done, next.file.path(), []() { return true; });
     }
@@ -389,6 +395,7 @@ read_folder(const std::string& dir) {
     const LibraryText text = read_library(dir);
     Loaded out;
     out.status = text.status;
+    out.last = text.status;
     out.dir = dir;
     out.mark = text.mark;
     out.mark_look = text.mark_look;
@@ -400,22 +407,31 @@ read_folder(const std::string& dir) {
     return out;
 }
 
+void
+forget(Loaded* loaded) {
+    const std::uint64_t revision = loaded->revision + 1;
+    *loaded = Loaded();
+    loaded->revision = revision;
+}
+
 Status
 refresh(Loaded* loaded, std::uint64_t deadline_ns) {
     const std::string dir = library_dir();
     if (dir.empty()) {
-        *loaded = Loaded();
-        return dsd_managed_is_shared() != 0 ? Status::CannotRead : Status::NotShared;
+        forget(loaded);
+        loaded->last = dsd_managed_is_shared() != 0 ? Status::CannotRead : Status::NotShared;
+        return loaded->last;
     }
     (void)dsd_managed_take_slot(deadline_ns); /* without one it can be read all the same */
     ProgramLock lock;
     const dsd_managed_status locked = lock.take(true, deadline_ns);
     if (locked == DSD_MANAGED_BUSY) {
+        loaded->last = Status::Busy;
         return Status::Busy;
     }
     if (locked != DSD_MANAGED_OK) {
         LOG_ERROR("Library: %s is %s\n", dir.c_str(), dsd_managed_refusal());
-        *loaded = Loaded();
+        forget(loaded);
         return Status::CannotRead;
     }
     const LibraryText text = read_library(dir);
