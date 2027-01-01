@@ -6,6 +6,7 @@
 /* The window's side of the library that the programs share: what the models of saved systems and scan lists build on. */
 
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QFile>
 #include <QIODevice>
@@ -68,12 +69,20 @@ write_file(const QString& path, const QByteArray& bytes) {
     return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
 }
 
+/* The fields of @p record; a failure when it has none to give. */
+dsd_library::Fields
+fields_of(const QJsonObject& record) {
+    dsd_library::Fields fields;
+    expect("the fields of a record", dsd_qt::shared_fields(Store::Systems, record, &fields));
+    return fields;
+}
+
 Row
 draft_of(const QJsonObject& record, const Library& library) {
     Row row;
     row.mark = library.mark();
     row.uid = to_text(record.value(QStringLiteral("uid")).toString());
-    row.fields = dsd_qt::shared_fields(Store::Systems, record);
+    row.fields = fields_of(record);
     return row;
 }
 
@@ -87,12 +96,10 @@ test_records() {
                              {QStringLiteral("rrSiteFreqsHz"), QJsonArray{851012500, 851037500}},
                              {QStringLiteral("encKeyValue"), QStringLiteral("made up")},
                              {QStringLiteral("later"), QJsonObject{{QStringLiteral("than"), QStringLiteral("this")}}}};
-    const Row row{
-        {}, to_text(record.value(QStringLiteral("uid")).toString()), dsd_qt::shared_fields(Store::Systems, record)};
+    const Row row{{}, to_text(record.value(QStringLiteral("uid")).toString()), fields_of(record)};
     expect("a field for each member", row.fields.size() == static_cast<std::size_t>(record.size()));
     expect("and back", dsd_qt::shared_objects(Store::Systems, {row, row}) == QJsonArray({record, record}));
-    expect("none", dsd_qt::shared_objects(Store::Systems, {}).isEmpty()
-                       && dsd_qt::shared_fields(Store::Systems, QJsonObject()).empty());
+    expect("none", dsd_qt::shared_objects(Store::Systems, {}).isEmpty() && fields_of(QJsonObject()).empty());
 
     // A number beyond a double, which Qt does not read: the rest of the record and the other records are there.
     Row odd = row;
@@ -102,6 +109,12 @@ test_records() {
     without.remove(QStringLiteral("later"));
     expect("all but what Qt cannot read",
            dsd_qt::shared_objects(Store::Systems, {row, odd}) == QJsonArray({record, without}));
+    dsd_library::Fields draft;
+    expect("which no edit writes over",
+           dsd_qt::shared_changes(Store::Systems, odd, {{QStringLiteral("later"), 1}}, &draft) == Status::CannotRead
+               && dsd_qt::shared_changes(Store::Systems, odd, {{QStringLiteral("name"), 1}}, &draft) == Status::Ok);
+    expect("more than a store can hold",
+           !dsd_qt::shared_fields(Store::Systems, {{QStringLiteral("name"), QString(17 << 20, u'x')}}, &draft));
 
     QJsonObject edited = record;
     edited.insert(QStringLiteral("name"), QStringLiteral("B"));

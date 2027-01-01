@@ -33,6 +33,9 @@ Rectangle {
     property bool targetsRead: false
     // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
     property var pickedFiles: ({})
+    // The id of a new list of which nobody can tell whether it was saved: Save says it again, so that it is not there
+    // twice. Another draft knows nothing of it.
+    property string againUid: ""
     // Shared files: which version of the target file the preview is of. Another one while the targets are not a file's,
     // before the files were listed, and when the file or its record can be read again.
     readonly property string targetsVersion: {
@@ -394,6 +397,7 @@ Rectangle {
         scroll.contentY = 0;
         targetRows = [];
         pickedFiles = {};
+        againUid = "";
         if (csvMode && draft.targetsCsvPath)
             readTargets();
         scanAirspy.resetText();
@@ -535,7 +539,8 @@ Rectangle {
             showValidation(qsTr("Name this scan list."), nameField);
             return false;
         }
-        var value = selectedDraft();
+        // "opened" is among what scanLists.get() gave the draft.
+        var value = Object.assign({}, selectedDraft(), {pickedFiles: pickedFiles});
         var row = editUid.length ? scanLists.rowForUid(editUid) : -1;
         if (editUid.length && row < 0) {
             showValidation(qsTr("This scan list was removed."));
@@ -547,11 +552,15 @@ Rectangle {
                 return false;
             }
         } else {
+            if (againUid.length)
+                value.again = againUid;
             if (!scanLists.add(value)) {
+                if (scanLists.lastSave().uncertain === true)
+                    againUid = scanLists.lastSave().uid;
                 showValidation(qsTr("Could not save the scan list."));
                 return false;
             }
-            row = scanLists.count - 1;
+            row = againUid.length ? scanLists.rowForUid(againUid) : scanLists.count - 1;
         }
         editRow = row;
         draft = scanLists.get(row);

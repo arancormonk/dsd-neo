@@ -25,6 +25,8 @@ Item {
             verify(sharedFolder.clear());
             while (savedSystems.count)
                 verify(savedSystems.remove(0));
+            while (scanLists.count)
+                verify(scanLists.remove(0));
         }
         function cleanup() {
             sharedFolder.setUncertain(false);
@@ -163,6 +165,67 @@ Item {
             var path = sharedFolder.path("imports/heard.csv");
             flow.registered({uid: uid, path: path, tuning: flow.tuningOf(savedSystems.get(0)), startTuning: true}, true);
             compare(stored()[0].groupCsvPath, path, flow.message);
+        }
+
+        function storedLists() {
+            return JSON.parse(sharedFolder.read("library/scan_lists.json"));
+        }
+        function freshList(screen) {
+            screen.openFor(-1);
+            screen.draft = Object.assign({}, screen.draft, {name: "Evening", sourceType: "usb"});
+            screen.addFrequency("One", "dmr", "460.5");
+            compare(screen.entries.length, 1);
+        }
+        function test_scan_list_keeps_what_others_changed() {
+            var screen = form("ScanListScreen.qml");
+            freshList(screen);
+            screen.saveDraft();
+            compare(screen.validationText, "");
+            screen.openFor(0);
+            verify(!screen.hasUnsavedDraft(), "changed before anything was typed");
+            var lists = storedLists();
+            lists[0].defaultDwellMs = 900;
+            verify(sharedFolder.write("library/scan_lists.json", JSON.stringify(lists)));
+            sharedFolder.lookAgain();
+            screen.setDraft("name", "Mine");
+            verify(screen.hasUnsavedDraft());
+            screen.saveDraft();
+            compare(screen.validationText, "");
+            compare(storedLists()[0].name, "Mine");
+            compare(storedLists()[0].defaultDwellMs, 900);
+            // What is there now is what the next edit begins with.
+            screen.setDraft("defaultDwellMs", 1000);
+            screen.saveDraft();
+            compare(screen.validationText, "");
+            compare(storedLists()[0].defaultDwellMs, 1000);
+        }
+
+        function test_scan_list_is_added_once_data() {
+            return [{tag: "once more", closed: false}, {tag: "closed in between", closed: true}];
+        }
+        function test_scan_list_is_added_once(data) {
+            var screen = form("ScanListScreen.qml");
+            freshList(screen);
+            sharedFolder.setUncertain(true);
+            screen.saveDraft();
+            sharedFolder.setUncertain(false);
+            verify(screen.validationText.length > 0);
+            compare(storedLists().length, 1);
+            var entry = storedLists()[0].entries[0].uid;
+            if (data.closed)
+                freshList(screen);
+            // One that the other program added since is not the one that was saved.
+            var lists = storedLists();
+            lists.push({uid: "0e0e0e0e-0000-4000-8000-000000000001", name: "Theirs"});
+            verify(sharedFolder.write("library/scan_lists.json", JSON.stringify(lists)));
+            sharedFolder.lookAgain();
+            screen.setDraft("name", "Evening two");
+            screen.saveDraft();
+            verify(scanLists.lastSave().ok, scanLists.lastSave().text);
+            compare(storedLists().length, data.closed ? 3 : 2);
+            compare(storedLists()[data.closed ? 2 : 0].name, "Evening two");
+            compare(storedLists()[0].entries[0].uid, entry);
+            compare(screen.editUid, storedLists()[data.closed ? 2 : 0].uid);
         }
     }
 }

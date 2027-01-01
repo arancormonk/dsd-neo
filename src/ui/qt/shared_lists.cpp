@@ -18,9 +18,11 @@
 #include <cstddef>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/log.h>
 #include <iterator>
 #include <map>
 #include <string>
@@ -197,9 +199,100 @@ SharedLists::add(Store store, const std::vector<dsd_library::Row>& drafts,
 
 namespace {
 
+/* Puts into @p base what of the edit @p draft of @p opened is in @p present exactly so, with what follows from it. */
+void
+add_arrived(Store store, const dsd_library::Row& opened, const dsd_library::Fields& draft,
+            const dsd_library::Row& present, dsd_library::Fields* base) {
+    dsd_library::Fields mine = opened.fields;
+    for (const auto& field : draft) {
+        mine[field.first] = field.second;
+    }
+    dsd_library::settle(store, opened.fields, draft, &mine);
+    const std::vector<dsd_library::Text> others = dsd_library::differing_fields(store, mine, present.fields);
+    for (const auto& field : mine) {
+        const auto was = opened.fields.find(field.first);
+        if ((was == opened.fields.end() || was->second != field.second)
+            && std::find(others.begin(), others.end(), field.first) == others.end()) {
+            (*base)[field.first] = field.second;
+        }
+    }
+}
+
+} // namespace
+
+dsd_library::Saved
+SharedLists::edit(Store store, const SharedRow& opened, const QJsonObject& was, const QJsonObject& edited,
+                  const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
+                  std::vector<TriedEdit>* tried) {
+    dsd_library::Row base = *opened;
+    QJsonObject changed = changed_members(was, edited);
+    dsd_library::Saved out;
+    if (as_tried(opened, *tried) != opened) {
+        out.status = m_saves.load();
+        if (out.status == Status::Busy) {
+            return out; // what became of it is not known yet
+        }
+        const dsd_library::Row* const present = m_saves.find(store, opened->uid);
+        for (const TriedEdit& one : *tried) {
+            if (one.opened.lock() != opened) {
+                continue;
+            }
+            for (const auto& field : one.draft.fields) {
+                const QString key = to_qstring(field.first);
+                if (edited.contains(key)) {
+                    changed.insert(key, edited.value(key));
+                }
+            }
+            if (present != nullptr) {
+                add_arrived(store, *opened, one.draft.fields, *present, &base.fields);
+            }
+        }
+    }
+    dsd_library::Fields draft;
+    out.status = shared_changes(store, *opened, changed, &draft);
+    if (out.status != Status::Ok) {
+        return out;
+    }
+    out = m_saves.save(store, base, draft, files, check);
+    tried->erase(std::remove_if(tried->begin(), tried->end(),
+                                [&](const TriedEdit& one) {
+                                    return one.opened.expired()
+                                           || (out.status == Status::Ok && one.opened.lock() == opened);
+                                }),
+                 tried->end());
+    if (out.status == Status::MaybeSaved) {
+        tried->push_back({opened, {opened->mark, opened->uid, std::move(draft)}});
+    }
+    return out;
+}
+
+SharedRow
+as_tried(const SharedRow& opened, const std::vector<TriedEdit>& tried) {
+    const auto last = std::find_if(tried.rbegin(), tried.rend(),
+                                   [&opened](const TriedEdit& one) { return opened && one.opened.lock() == opened; });
+    if (last == tried.rend()) {
+        return opened;
+    }
+    dsd_library::Row row = *opened;
+    for (const auto& field : last->draft.fields) {
+        row.fields[field.first] = field.second;
+    }
+    return std::make_shared<const dsd_library::Row>(std::move(row));
+}
+
+namespace {
+
 QJsonArray
 array_of(const dsd_library::Json& text) {
     return QJsonDocument::fromJson(QByteArray::fromRawData(text.data(), static_cast<qsizetype>(text.size()))).array();
+}
+
+/* An object with @p field of a record alone; empty when Qt cannot read its value. */
+QJsonObject
+object_of(Store store, const dsd_library::Fields::value_type& field) {
+    return array_of(dsd_library::join_rows(store, {dsd_library::Row{{}, {}, {{field.first, field.second}}}}))
+        .at(0)
+        .toObject();
 }
 
 } // namespace
@@ -215,22 +308,38 @@ shared_objects(Store store, const std::vector<dsd_library::Row>& rows) {
     for (const dsd_library::Row& row : rows) {
         QJsonObject object;
         for (const auto& field : row.fields) {
-            const QJsonArray value =
-                array_of(dsd_library::join_rows(store, {dsd_library::Row{{}, {}, {{field.first, field.second}}}}));
-            object.insert(to_qstring(field.first), value.at(0).toObject().value(to_qstring(field.first)));
+            const QString key = to_qstring(field.first);
+            object.insert(key, object_of(store, field).value(key));
         }
         readable.append(object);
     }
     return readable;
 }
 
-dsd_library::Fields
-shared_fields(Store store, const QJsonObject& record) {
+bool
+shared_fields(Store store, const QJsonObject& record, dsd_library::Fields* fields) {
     QByteArray text = QJsonDocument(QJsonArray{record}).toJson(QJsonDocument::Compact);
     std::vector<dsd_library::Row> rows =
         dsd_library::split_rows(store, text.constData(), static_cast<std::size_t>(text.size()), {}).rows;
     DSD_SECURE_ZERO(text.data(), static_cast<std::size_t>(text.size()));
-    return rows.empty() ? dsd_library::Fields() : std::move(rows.front().fields);
+    if (rows.empty()) {
+        LOG_ERROR("Library: a record is too large to be saved\n");
+        return false;
+    }
+    *fields = std::move(rows.front().fields);
+    return true;
+}
+
+Status
+shared_changes(Store store, const dsd_library::Row& opened, const QJsonObject& changed, dsd_library::Fields* fields) {
+    if (!shared_fields(store, changed, fields)) {
+        return Status::Failed;
+    }
+    const bool seen = std::all_of(fields->begin(), fields->end(), [&](const dsd_library::Fields::value_type& field) {
+        const auto stored = opened.fields.find(field.first);
+        return stored == opened.fields.end() || !object_of(store, *stored).isEmpty();
+    });
+    return seen ? Status::Ok : Status::CannotRead;
 }
 
 QJsonObject

@@ -7966,7 +7966,9 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_shared_models
         ui/shared_models_checks.cpp
+        ui/test_ui_qt_shared_scan_lists.cpp
         ui/test_ui_qt_shared_systems.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
@@ -7976,6 +7978,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
     )
     target_include_directories(
@@ -8003,6 +8006,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_shared_models
         PROPERTIES AUTOMOC ON
     )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_shared_models)
     add_test(NAME UI_QT_SHARED_MODELS COMMAND dsd-neo_test_ui_qt_shared_models)
     set_tests_properties(UI_QT_SHARED_MODELS PROPERTIES SKIP_RETURN_CODE 77)
 

@@ -36,6 +36,8 @@ class OtherProgram {
     /** Each reads the library first. */
     dsd_library::Status change(const QString& uid, const QJsonObject& fields);
     dsd_library::Status remove(const QString& uid);
+    /** Gives @p field of a record a value that Qt cannot read: a number beyond a double between @p before and @p after. */
+    bool put_odd_number(const QString& uid, const char16_t* field, const QByteArray& before, const QByteArray& after);
     QString add(const QJsonObject& record);
     /** The record as it is stored now; empty for none. */
     QJsonObject stored(const QString& uid);
@@ -89,5 +91,6 @@ class FailingReads {
 };
 
 void check_shared_systems();
+void check_shared_scan_lists();
 
 #endif

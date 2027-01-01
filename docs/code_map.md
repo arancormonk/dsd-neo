@@ -28552,13 +28552,20 @@ Qt Quick frontend (`src/ui/qt`):
     no system that the save has just seen plays it. `saveRows()`, the store as a whole, refuses there, and with it
     `clearCsvPath()` and `invalidatePathProvenance()`, which nobody calls for shared files. Old forms are brought up to
     date in the rows alone.
+  - `ScanListsModel` does the same with `add()`, `save()`, `remove()` and `heard()`. An entry keeps what the window does
+    not know of it by its id.
   - The answers: QML gets the yes or no it gets on the window's own lists, and `lastSave()` has the rest until the next
     change that somebody asks this model for. After an uncertain one the lists are read again, and nothing that was made
     for it may be removed. An uncertain `add()` gives its ids in `lastSave().uids`; a form that saves again hands each
     back as "again", and one that was closed in between does not, so it adds another system. `SharedLists::add()` then
     says once more exactly what was tried (`TriedAdd`), adds what of it somebody removed since, and what the form has
-    otherwise by now is an edit of that in one write. The files that such a save may have named stay in
-    `filePathsAnswer()` until the systems were read whole.
+    otherwise by now is an edit of that in one write. An uncertain edit is kept with the record it began with
+    (`TriedEdit`): the next one of the same record, `SharedLists::edit()`, says each of its fields again as the form has
+    it by now, and what is stored exactly as it was tried is the base and no clash. The files that an uncertain save may
+    have named stay in `filePathsAnswer()` until the systems were read whole.
+  - What does not go through Qt: a value that Qt cannot read, such as a number beyond a double, is not shown, and an edit
+    that touches its field is refused as not readable (`shared_changes()`); all other fields can be saved. A record larger
+    than a store can be is refused before the library is asked (`shared_fields()`).
   - Limits: a listening session's list is attached, and an answer of the decoder kept, only while nobody else changed
     the same fields. Sites that are added take the files of the first one and a list that the card has under the names
     they have, also when such an import was renewed since. What another program does to the rest of a card in the moment
