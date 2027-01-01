@@ -262,6 +262,9 @@ class MetricsModel : public QObject {
     Q_PROPERTY(bool tunerControlled READ tunerControlled NOTIFY controlChanged)
     /* Issue #575: an I/Q replay refuses every tune, as an owner of the tuner does; it rides the same group. */
     Q_PROPERTY(bool replayInput READ replayInput NOTIFY controlChanged)
+    /* What is heard was recorded, or its source cannot tell that it was not (dsd_opts_input_is_live()); false while
+       there is no options snapshot. Same group. */
+    Q_PROPERTY(bool playedInput READ playedInput NOTIFY controlChanged)
     /* Issue #940: the I/Q capture the options snapshot asks for, and its path; same group. */
     Q_PROPERTY(bool iqCaptureActive READ iqCaptureActive NOTIFY controlChanged)
     Q_PROPERTY(QString iqCapturePath READ iqCapturePath NOTIFY controlChanged)
@@ -1103,6 +1106,11 @@ class MetricsModel : public QObject {
     bool
     replayInput() const {
         return m_view.replay_input;
+    }
+
+    bool
+    playedInput() const {
+        return m_view.played_input;
     }
 
     /**
@@ -2899,6 +2907,7 @@ class MetricsModel : public QObject {
         bool audio_muted = false;
         bool tuner_controlled = false;
         bool replay_input = false;
+        bool played_input = false;
         bool iq_capture_active = false;
         QString iq_capture_path;
         qint64 iq_capture_max_bytes = 0;
@@ -3171,8 +3180,9 @@ class MetricsModel : public QObject {
         bool
         inputKindEquals(const View& other) const {
             return tuner_controlled == other.tuner_controlled && replay_input == other.replay_input
-                   && tunable == other.tunable && iq_capture_active == other.iq_capture_active
-                   && iq_capture_path == other.iq_capture_path && iq_capture_max_bytes == other.iq_capture_max_bytes;
+                   && played_input == other.played_input && tunable == other.tunable
+                   && iq_capture_active == other.iq_capture_active && iq_capture_path == other.iq_capture_path
+                   && iq_capture_max_bytes == other.iq_capture_max_bytes;
         }
 
         bool

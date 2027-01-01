@@ -465,7 +465,9 @@ Item {
     // one's own after an Activity recreation, which leaves no system map. Empty
     // for rtl_tcp, network audio and files, whose pill stays an indicator.
     readonly property string sessionReceiver: decoderHost.localDeviceBrokered !== true ? "" : receiverLost ? receiverStatus.kind : system && (system.sourceType === "usb" || system.sourceType === "airspy") ? system.sourceType : ""
-    readonly property string liveLabel: receiverLost ? qsTr("LOST") : decoderHost.running ? (system && system.sourceType === "file" ? qsTr("PLAYING") : qsTr("LIVE")) : decoderHost.statusText.toUpperCase()
+    // What is heard was recorded. Of a config file's entry only the decoder knows.
+    readonly property bool playsRecording: !!system && (system.config === true ? metrics.playedInput === true : system.sourceType === "file")
+    readonly property string liveLabel: receiverLost ? qsTr("LOST") : decoderHost.running ? (playsRecording ? qsTr("PLAYING") : qsTr("LIVE")) : decoderHost.statusText.toUpperCase()
     function openReceiverSheet() {
         receiverSheet.openFor(receiverLost);
     }
@@ -4249,7 +4251,7 @@ Item {
         // uploads can take minutes, and the user's Stop then ends the session
         // for good instead of moving it to the next site.
         readonly property bool switchStopping: decoderHost.switchStopping === true
-        text: decoderHost.sessionState === 3 && !switchStopping ? qsTr("Stopping…") : screen.system && screen.system.sourceType === "file" ? qsTr("Stop replay") : qsTr("Stop listening")
+        text: decoderHost.sessionState === 3 && !switchStopping ? qsTr("Stopping…") : screen.playsRecording ? qsTr("Stop replay") : qsTr("Stop listening")
         // 1 is DecoderHost.Starting.
         readonly property bool startStoppable: decoderHost.sessionState === 1 && decoderHost.stopsWhileStarting === true
         enabled: (!decoderHost.transitioning || switchStopping || startStoppable) && !keySheet.visible

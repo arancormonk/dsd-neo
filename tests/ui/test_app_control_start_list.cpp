@@ -96,6 +96,27 @@ listed() {
     CHECK(line(list.entries[7]) == "config:config.ini:Car|old.json:Car|DMR|0|USB|0|");
     CHECK(list.entries[7].config_path == config && list.entries[7].config_profile == "Car");
 
+    /* Each profile has an id of its own, which is shown whole, and is found by that and by its name. */
+    put_text(config, "[profile.a\tb]\nmode.decode = \"dmr\"\n[profile.a\\tb]\nmode.decode = \"ysf\"\n"
+                     "[profile.\xE9]\nmode.decode = \"dmr\"\n[profile.\xEA]\nmode.decode = \"ysf\"\n"
+                     "[profile.a\\x09b]\nmode.decode = \"m17\"\n[profile.\xC3\xA9]\nmode.decode = \"m17\"\n");
+    list = start_list(&library);
+    CHECK(list.entries.size() == 12);
+    const char* const ids[] = {"a\\x09b", "a\\tb", "\\xE9", "\\xEA", "a\\x5Cx09b", "\xC3\xA9"};
+    for (std::size_t i = 0; i < 6; ++i) {
+        const StartEntry& entry = list.entries[6 + i];
+        CHECK(dsd_library::shown_text(entry.id) == std::string("config.ini:") + ids[i]);
+        CHECK(dsd_library::entries_named(list.entries, dsd_library::text_from_utf8(dsd_library::shown_text(entry.id)))
+              == std::vector<std::size_t>({6 + i}));
+    }
+    const auto named = [&list](const char* name) {
+        return dsd_library::entries_named(list.entries, dsd_library::text_from_utf8(name));
+    };
+    CHECK(named("config.ini:a\tb") == std::vector<std::size_t>({6}));
+    CHECK(named("config.ini:\xE9") == std::vector<std::size_t>({8, 9})); /* no text tells them apart */
+    put_text(config, "[input]\nsource = \"rtl\"\nrtl_freq = \"145M\"\n[mode]\ndecode = "
+                     "\"tdma\"\n[profile.Car]\nmode.decode = \"dmr\"\n");
+
     /* While the settings cannot be read nobody knows on what a system runs. */
     put_text(store_file(Store::Settings), "{");
     list = start_list(&library);

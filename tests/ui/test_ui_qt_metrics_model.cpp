@@ -2615,7 +2615,7 @@ test_replay_input() {
     opts.audio_in_type = AUDIO_IN_RTL;
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl");
     model.refresh(&opts, &state);
-    expect("a live tuner is not a replay", model.radioInput() && !model.replayInput());
+    expect("a live tuner is not a replay", model.radioInput() && !model.replayInput() && !model.playedInput());
 
     int before = controls;
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "iqreplay:capture.iq.json");
@@ -2638,12 +2638,16 @@ test_replay_input() {
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "iqreplay:capture.iq.json");
     model.refresh(&opts, &state);
     expect("audio input is not a replay", !model.radioInput() && !model.replayInput());
+    expect("a file is played", model.playedInput());
+    opts.audio_in_type = AUDIO_IN_UDP;
+    model.refresh(&opts, &state);
+    expect("what comes over the network is not", !model.playedInput());
 
     opts.audio_in_type = AUDIO_IN_RTL;
     model.refresh(&opts, &state);
-    expect("replaying again", model.replayInput());
+    expect("replaying again", model.replayInput() && model.playedInput());
     model.clear();
-    expect("a cleared model reports no replay", !model.replayInput());
+    expect("a cleared model reports no replay", !model.replayInput() && !model.playedInput());
     freeState(&state);
 }
 

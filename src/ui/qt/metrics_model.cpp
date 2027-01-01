@@ -1045,6 +1045,7 @@ decryption_slot_views(const dsd_opts* opts, const dsd_state* state) {
 
 void
 MetricsModel::fillDecoderView(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot, double now_m) {
+    next.played_input = dsd_opts_input_is_live(opts_snapshot) == 0;
     const auto* configured = dsd_scan_mode_configured_view(snapshot);
     next.configured_force = configured ? configured->force_key : snapshot->M;
     next.effective_force = snapshot->M;

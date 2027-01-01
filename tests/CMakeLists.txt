@@ -9328,6 +9328,7 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/decryption_profiles_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_targets.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/config_entries_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_starter.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args.cpp
             # Issue #644: the known-frequency index Main offers Listen with its settings from.
@@ -36376,6 +36377,43 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_scan_list_roundtrip
     )
 
+    # The config file's entries as rows of the window.
+    add_executable(
+        dsd-neo_test_ui_qt_config_entries_model
+        ui/test_ui_qt_config_entries_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/config_entries_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/decoder_host.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/json_store.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_config_entries_model
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_config_entries_model
+        PRIVATE
+            dsd-neo_library
+            Qt6::Gui
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_config_entries_model
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_config_entries_model
+        PROPERTIES AUTOMOC ON
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_config_entries_model)
+    add_test(
+        NAME UI_QT_CONFIG_ENTRIES_MODEL
+        COMMAND dsd-neo_test_ui_qt_config_entries_model
+    )
+
     # What the window makes of stored scan lists: arguments, target files, refusals, and the names and widths it takes
     # from the table of protocols.
     add_executable(
@@ -38263,7 +38301,11 @@ if(NOT ANDROID)
     set_tests_properties(GUI_ENGINE_RUN PROPERTIES TIMEOUT 120)
 endif()
 if(DSD_ENABLE_QT_UI AND NOT ANDROID)
-    add_executable(dsd-neo_test_gui_decoder_host gui/test_gui_decoder_host.cpp)
+    add_executable(
+        dsd-neo_test_gui_decoder_host
+        gui/test_gui_decoder_host.cpp
+        ui/shared_imports_probe.c
+    )
     target_include_directories(
         dsd-neo_test_gui_decoder_host
         PRIVATE ${PROJECT_SOURCE_DIR}/include
@@ -38273,6 +38315,14 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_test(
+        NAME GUI_DECODER_HOST_LIBRARY
+        COMMAND dsd-neo_test_gui_decoder_host --library
+    )
+    set_tests_properties(
+        GUI_DECODER_HOST_LIBRARY
+        PROPERTIES SKIP_RETURN_CODE 77
+    )
     add_executable(
         dsd-neo_test_gui_show_in_folder
         gui/test_gui_show_in_folder.cpp
@@ -38418,6 +38468,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
     set_tests_properties(
         GUI_CONSOLE_CAPTURE
         GUI_DECODER_HOST
+        GUI_DECODER_HOST_LIBRARY
         GUI_QUIT
         GUI_SELF_TEST
         GUI_SINGLE_INSTANCE

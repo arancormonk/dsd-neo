@@ -26,6 +26,10 @@
 #include <string>
 #include <vector>
 
+namespace dsd_session {
+struct ConfigEntry;
+} // namespace dsd_session
+
 namespace dsd_library {
 
 /* ---- What a saved system looks like in a list ---- */
@@ -60,7 +64,8 @@ enum class StartKind { System, ScanList, Config };
 
 struct StartEntry {
     StartKind kind = StartKind::System;
-    /** The record's id, or that of the config. */
+    /** The record's id, or that of the config: "config.ini", or "config.ini:" and the name of the profile. What a screen
+     * cannot show of such a name is there as "\xNN" for each byte, so that no two profiles have one id. */
     Text id;
     Text name;
     /** What it decodes (SystemLook::mode): "P25 trunked", "scan list"; empty when a config leaves it open. */
@@ -78,6 +83,9 @@ struct StartEntry {
     std::string config_profile;
 };
 
+/** @brief @p config as the list has it. */
+StartEntry config_start_entry(const dsd_session::ConfigEntry& config);
+
 struct StartList {
     /** Of Library::load(). Unless it is Ok, only configs are listed. */
     Status status = Status::Failed;
@@ -93,8 +101,8 @@ struct StartList {
 StartList start_list(Library* library);
 
 /** @brief The places in @p entries of those that @p asked names: by their id, else by the name as it is written, else by
- * the name in any case of A to Z. A config is asked for by its id alone: the name of its file can be that of a system.
- * None, or several, when it names no single one. */
+ * the name in any case of A to Z. A config is asked for by its id, or by that with the profile's name as it is in the
+ * file: the name of the file can be that of a system. None, or several, when it names no single one. */
 std::vector<std::size_t> entries_named(const std::vector<StartEntry>& entries, const Text& asked);
 
 /** @brief The places in @p entries of those with @p part in their name, in any case of A to Z. */
@@ -103,8 +111,7 @@ std::vector<std::size_t> entries_with(const std::vector<StartEntry>& entries, co
 /** @brief The name of @p kind before an id: "system", "scan" or "config". */
 const char* start_kind_name(StartKind kind);
 
-/** @brief The id of @p entry with its kind, which names it alone: "system:0a0b...". Two profiles of a config whose names
- * are no UTF-8 can have one in common. */
+/** @brief The id of @p entry with its kind, which names it alone: "system:0a0b...". */
 Text full_id(const StartEntry& entry);
 
 /** @brief @p text in UTF-8 for one line of a screen or a file: a tab as "\t" and a line end as "\n" in letters, and

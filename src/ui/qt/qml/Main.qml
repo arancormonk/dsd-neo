@@ -35,6 +35,8 @@ Window {
         var source = attemptedSource ? attemptedSource.system : null;
         if (!source)
             return "";
+        if (attemptedSource.kind === "config")
+            return source.detail;
         var label = source.sourceType === "airspy" ? qsTr("Airspy R2 / Mini") : source.sourceType === "rtltcp" ? "RTL-TCP " + source.host + ":" + source.port : source.sourceType === "tcp" ? "TCP audio " + source.host + ":" + source.port : source.sourceType === "udp" ? qsTr("UDP audio port %1").arg(source.port) : source.sourceType === "file" ? qsTr("Replay: %1").arg(source.filePath.substring(source.filePath.lastIndexOf('/') + 1)) : qsTr("USB RTL-SDR");
         return source.extraArgs ? qsTr("Configured source: %1 (Advanced arguments are also in use)").arg(label) : label;
     }
@@ -62,6 +64,9 @@ Window {
             return qsTr("The replay file could not be opened. Reselect an available, supported file.");
         if (kind === 7)
             return qsTr("The receiver could not be opened or stopped receiving. Check its USB connection and settings.");
+        // A config file's entry is not set up here: the decoder says what is wrong with it.
+        if (kind === 6 && attemptedSource && attemptedSource.kind === "config" && hostFailure.length)
+            return hostFailure;
         if (kind === 6)
             return qsTr("The source configuration could not be applied. Review its settings and imported files.");
         // Kinds 8 and up belong to the start attempt itself, never to an
@@ -886,7 +891,9 @@ Window {
             }
             return;
         }
-        if (request.kind === "scan")
+        if (request.kind === "config")
+            startConfigEntry(request.uid);
+        else if (request.kind === "scan")
             startScanByUid(request.uid, request.companions || [], request.holdTarget || "");
         else
             startSavedByUid(request.uid);
@@ -1909,6 +1916,8 @@ Window {
                 var host = decoderHost;
                 mainRoot.completionMessage = host.terminalReason === 1 ? qsTr("Replay completed: %1").arg(mainRoot.attemptedSource.system.filePath.substring(mainRoot.attemptedSource.system.filePath.lastIndexOf('/') + 1)) : host.terminalReason === 2 ? qsTr("Replay stopped") : "";
             }
+            if (decoderHost.sessionState === 0 && mainRoot.attemptedSource && mainRoot.attemptedSource.kind === "config" && decoderHost.terminalReason === 1)
+                mainRoot.completionMessage = qsTr("Replay completed: %1").arg(mainRoot.attemptedSource.system.name);
             if (decoderHost.sessionState === 0 && mainRoot.pendingRestart)
                 Qt.callLater(mainRoot.finishPendingRestart);
             mainRoot.settleRestartStart();
@@ -2334,6 +2343,66 @@ Window {
         } : capture ? {
             capture: capture
         } : undefined);
+    }
+    /**
+     * Start the entry @p id of the user's config file (ConfigEntriesModel), as
+     * the file says: no setting, receiver or folder of the window's has a part
+     * in it, and it is not remembered as the last one that was started.
+     */
+    function startConfigEntry(id) {
+        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4)
+            return;
+        mainRoot.dropPendingStarts("start");
+        var entry = configEntries.entry(id);
+        var source = {config: true, name: entry.name || "", detail: entry.detail || ""};
+        attemptedSource = {kind: "config", uid: id, companions: [], remember: true, category: "", overridden: false, input: source, system: source};
+        completionMessage = "";
+        dismissedFailure = "";
+        mainRoot.startError = "";
+        if (decoderHost.sessionState === 4)
+            decoderHost.stop();
+        callHistory.holdCaptureForStart();
+        uiController.flushHistory();
+        // As startWithMap(): the Monitor takes its calls once they are this session's.
+        mainRoot.sessionStarting = true;
+        try {
+            startConfigSession(id, entry, source);
+        } finally {
+            mainRoot.sessionStarting = false;
+        }
+    }
+    function startConfigSession(id, entry, source) {
+        if (!configEntries.start(id, decoderHost)) {
+            callHistory.releaseCaptureHold();
+            configEntries.refresh();
+            if (decoderHost.failureText.length === 0)
+                mainRoot.startError = entry.name ? qsTr("“%1” could not be started.").arg(entry.name) : qsTr("This source was removed. Choose another source.");
+            return;
+        }
+        mainRoot.sessionReceiver = ({});
+        mainRoot.sessionSystem = source;
+        mainRoot.sessionTuning = ({});
+        mainRoot.sessionScanList = false;
+        mainRoot.sessionStartKind = "config";
+        mainRoot.sessionAdopted = false;
+        mainRoot.sessionSerial += 1;
+        mainRoot.sessionStartUid = "";
+        mainRoot.sessionStartCompanions = [];
+        mainRoot.sessionCompanions = [];
+        mainRoot.forgetOperatorHold();
+        mainRoot.captureSessionTargets();
+        mainRoot.scanWarnings = "";
+        siteRoaming.noteSessionStart("config", "", 0);
+        mainRoot.awaitingSessionInitialized = false;
+        mainRoot.sessionReachedRunning = decoderHost.sessionState === 2;
+        mainRoot.sessionRow = -1;
+        mainRoot.exploring = false;
+        mainRoot.exploreRemembered = true;
+        mainRoot.lastExploreFreqMhz = "";
+        uiController.flushHistoryBeforeStart();
+        callHistory.beginSessionWithOwners(source.name, "", "", ({}));
+        monitorView.historySession = callHistory.session;
+        talkgroups.historySession = callHistory.session;
     }
     // Home's site chooser for the system at @a row, as its card's sites button
     // opens it.
@@ -3145,6 +3214,7 @@ Window {
                     source: mainRoot.sourceLabel(),
                     canRetry: !decoderHost.sessionActive && !decoderHost.transitioning,
                     retryText: mainRoot.receiverNoticeShown ? qsTr("Reconnect") : qsTr("Retry"),
+                    canEdit: !mainRoot.attemptedSource || mainRoot.attemptedSource.kind !== "config",
                     editText: mainRoot.showFailure && mainRoot.failureRepair() === "appExtras" ? qsTr("Edit arguments") : qsTr("Edit source")
                 })
             // B1: an Airspy is as much a brokered receiver as an RTL-SDR.
@@ -3195,6 +3265,9 @@ Window {
             }
             onPlayScanList: function (row) {
                 mainRoot.startScanList(row);
+            }
+            onPlayConfigEntry: function (entryId) {
+                mainRoot.startConfigEntry(entryId);
             }
             onPlayScanLists: function (row, companionUids) {
                 mainRoot.startScanBundle(row, companionUids);
@@ -4227,7 +4300,7 @@ Window {
         z: 22
         anchors.fill: safeArea
         restoreFlow: backupFlow
-        replaying: !!mainRoot.sessionSystem && mainRoot.sessionSystem.sourceType === "file"
+        replaying: !!mainRoot.sessionSystem && (mainRoot.sessionSystem.config === true ? metrics.playedInput === true : mainRoot.sessionSystem.sourceType === "file")
         onHandOffRequested: function (target, reference, name, type) {
             mainRoot.routeIncoming(target, reference, name, type);
         }

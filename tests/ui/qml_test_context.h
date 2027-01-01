@@ -90,6 +90,7 @@
 #include <condition_variable>
 #include <ctime>
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/scan_list_view.h>
 #include <dsd-neo/core/alias_learn.h>
@@ -109,6 +110,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/runtime/analog_tones.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_row_edit.h>
@@ -117,8 +119,10 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 #include "../test_support/qt_library_import.h"
 #include "../test_support/qt_test_paths.h"
 #include "decryption_profiles_model.h"
@@ -129,6 +133,7 @@
 #include "call_history_filter.h"
 #include "call_history_model.h"
 #include "capture_store.h"
+#include "config_entries_model.h"
 #include "decode_mode_flag.h"
 #include "decoder_host.h"
 #include "diagnostics_log.h"
@@ -348,6 +353,15 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
         }
         return acceptStart;
     }
+
+    /* As start(), with what it was asked for. */
+    bool
+    startConfig(const std::string& path, const std::string& profile) override {
+        lastConfig = {QString::fromStdString(path), QString::fromStdString(profile)};
+        return start({});
+    }
+
+    QStringList lastConfig;
 
     /* The argv of the last start asked for, accepted or not: what the session-args builder made of the system. */
     QStringList lastArgv;
@@ -8088,6 +8102,32 @@ class Setup : public QObject {
         }
     }
 
+    /** @brief The path and the profile of the config file's entry that the host was asked to start last. */
+    Q_INVOKABLE QStringList
+    lastConfigStarted() const {
+        return m_lifecycle_host->lastConfig;
+    }
+
+    /** @brief What the user's config file has from now on: a map for each entry, with its "profile" ("" for the file
+     *         itself), its "refusal" and the numbers of its "source" and "mode" (dsd-neo/runtime/config.h). The rows of
+     *         `configEntries` have it once they were read again. */
+    Q_INVOKABLE void
+    setConfigFile(const QVariantList& entries) {
+        std::vector<dsd_session::ConfigEntry> all;
+        for (const QVariant& value : entries) {
+            const QVariantMap map = value.toMap();
+            dsd_session::ConfigEntry entry;
+            entry.path = "/home/user/.config/dsd-neo/config.ini";
+            entry.profile = map.value(QStringLiteral("profile")).toString().toStdString();
+            entry.refusal = map.value(QStringLiteral("refusal")).toString().toStdString();
+            entry.source = static_cast<dsdneoUserInputSource>(map.value(QStringLiteral("source")).toInt());
+            entry.mode = static_cast<dsdneoUserDecodeMode>(map.value(QStringLiteral("mode")).toInt());
+            all.push_back(entry);
+        }
+        const std::lock_guard<std::mutex> lock(m_config_lock);
+        m_config_file = std::move(all);
+    }
+
     /** @brief Issue #924 (gate r1 F8): publish @p stand as `scanListStarter`, a case's stand-in that adds what the
      *         starter does not have yet; null publishes the real starter again. */
     Q_INVOKABLE void
@@ -8904,6 +8944,7 @@ class Setup : public QObject {
         metrics[QStringLiteral("radioInput")] = true;
         // Whether the input in force is an I/Q replay (issue #575): live input at rest, so tuning stays offered.
         metrics[QStringLiteral("replayInput")] = false;
+        metrics[QStringLiteral("playedInput")] = false;
         // Whether DSD-neo tunes the radio (issue #743): a live tuner at rest; an I/Q replay or stream is not.
         metrics[QStringLiteral("tunable")] = true;
         metrics[QStringLiteral("streamActive")] = false;
@@ -9518,6 +9559,13 @@ class Setup : public QObject {
         ctx->setContextProperty(QStringLiteral("decryptionProfiles"), profiles);
         ctx->setContextProperty(QStringLiteral("scanListStarter"), starter);
         m_scan_list_starter = starter;
+        ctx->setContextProperty(QStringLiteral("configEntries"),
+                                new dsd_qt::ConfigEntriesModel(
+                                    [this] {
+                                        const std::lock_guard<std::mutex> lock(m_config_lock);
+                                        return m_config_file;
+                                    },
+                                    engine));
         ctx->setContextProperty(QStringLiteral("sessionArgs"), session_args);
         // Issue #940: the I/Q capture store over the test's own data folder, as qt_ui.cpp's wire_captures() makes it.
         auto* captures = new dsd_qt::CaptureStore({dsd_qt::json_store_root() + QStringLiteral("/Call recordings")},
@@ -9669,6 +9717,8 @@ class Setup : public QObject {
     ImportOnlyHost* m_lifecycle_host = nullptr;
     dsd_qt::SiteRoaming* m_site_roaming = nullptr;
     QObject* m_scan_list_starter = nullptr;
+    std::mutex m_config_lock;
+    std::vector<dsd_session::ConfigEntry> m_config_file;
     dsd_qt::LocationFeed* m_location_feed = nullptr;
     dsd_qt::LocationRequests* m_location_requests = nullptr;
     qint64 m_roaming_now = 1000000;

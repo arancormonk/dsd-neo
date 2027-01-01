@@ -20,7 +20,9 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/history_tap.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/runtime/git_ver.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
@@ -37,6 +39,7 @@
 #include "call_history_playlist.h"
 #include "capture_store.h"
 #include "command_bridge.h"
+#include "config_entries_model.h"
 #include "decoder_host.h"
 #include "decryption_profiles_model.h"
 #include "diagnostics_log.h"
@@ -483,6 +486,13 @@ publish_radio_reference(QQmlContext* context, DecoderHost* host, RadioReferenceM
     context->setContextProperty(QStringLiteral("rrPlaces"), new RrPlaceService(radioReference, systems, owner));
 }
 
+// The entries of the user's config file, which start only beside the library that the programs share.
+static ConfigEntriesModel*
+make_config_entries(QObject* owner) {
+    const bool shown = dsd_library::source() == DSD_APP_LISTS_LIBRARY;
+    return new ConfigEntriesModel(shown ? &dsd_session::config_entries : ConfigEntriesModel::Read(), owner);
+}
+
 /* Listen's shortcuts, and its saved-system cards (one per site group, searched and sorted), Nearest offered where the
    platform can take a location fix. */
 static void
@@ -492,6 +502,7 @@ publish_listen(QQmlContext* context, ListenPins* pins, SavedSystemsModel* system
     auto* cards = new SavedSystemCards(systems, prefs, importedFiles, owner);
     cards->setLocationSupported(host->locationSupported());
     context->setContextProperty(QStringLiteral("savedSystemCards"), cards);
+    context->setContextProperty(QStringLiteral("configEntries"), make_config_entries(owner));
 }
 
 /* #800: the one-shot location broker every "use my location" goes through (the RadioReference nearby lookup among

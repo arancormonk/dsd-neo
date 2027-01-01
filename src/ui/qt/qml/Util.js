@@ -747,6 +747,9 @@ function fmtDuration(secs) {
 
 // Uppercased mono meta for the monitor header: "851.375 MHZ · TRUNKED · USB".
 function monitorMeta(sys) {
+    // A config file's entry: what the file says of it (ConfigEntriesModel).
+    if (sys.config === true)
+        return String(sys.detail || "").toUpperCase()
     if (sys.sourceType === "file")
         return qsTr("Replay") + " · " + String(sys.filePath || "").split('/').pop()
     var parts = []

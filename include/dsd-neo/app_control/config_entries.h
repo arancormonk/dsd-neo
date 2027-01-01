@@ -29,6 +29,8 @@ struct ConfigEntry {
     /** What it sets, UNSET for what it leaves open: an input without what it takes to open one, too. */
     dsdneoUserInputSource source = DSDCFG_INPUT_UNSET;
     dsdneoUserDecodeMode mode = DSDCFG_MODE_UNSET;
+    /** Its output is "null": nothing of it is heard. */
+    bool silent = false;
 };
 
 /**
