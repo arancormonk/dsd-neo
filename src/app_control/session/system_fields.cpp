@@ -78,9 +78,12 @@ hex_key_width_valid(const Text& type, const Text& hex) {
     return width && !made_of(hex, u"0");
 }
 
+/* The ending with its length, which a text made of it would have to count. */
+template <std::size_t Size>
 bool
-ends_with(const Text& text, const Text& ending) {
-    return text.size() >= ending.size() && text.compare(text.size() - ending.size(), ending.size(), ending) == 0;
+ends_with(const Text& text, const char16_t (&ending)[Size]) {
+    constexpr std::size_t kLength = Size - 1;
+    return text.size() >= kLength && text.compare(text.size() - kLength, kLength, ending, kLength) == 0;
 }
 
 } // namespace

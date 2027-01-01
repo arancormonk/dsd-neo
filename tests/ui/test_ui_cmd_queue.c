@@ -4342,6 +4342,16 @@ test_tone_filter_set_warns_when_unheard(void) {
  * carried goes with it (issue #522). One that cannot open its input changes nothing, the received tone included, and
  * fails the command.
  */
+/* What dsd_app_command_watch() told: "<" before a command, and after it what is played then. */
+static char g_watched[256];
+
+static void
+note_command(const dsd_opts* opts, void* user) {
+    const size_t used = strlen(g_watched);
+    (void)user;
+    DSD_SNPRINTF(g_watched + used, sizeof g_watched - used, "%s;", opts != NULL ? opts->audio_in_dev : "<");
+}
+
 static int
 test_input_switch_clears_received_tone(void) {
     int rc = 0;
@@ -4418,7 +4428,11 @@ test_input_switch_clears_received_tone(void) {
     const int type_before = opts.audio_in_type;
     rc |= expect_int("failed wav input queued", post_string(DSD_APP_CMD_INPUT_WAV_SET, "missing.wav"),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "kept");
+    dsd_app_command_watch(note_command, NULL);
     rc |= expect_int("failed wav input drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("the watch is told before and after", g_watched, "<;kept;");
+    dsd_app_command_watch(NULL, NULL);
     rc |= expect_int("failed wav input fails the command", dsd_app_command_test_last_failed(), 1);
     rc |= expect_int("failed wav input keeps the input", opts.audio_in_type, type_before);
     rc |= expect_received_tone_kept("failed wav input keeps the received tone", &state, seeded);

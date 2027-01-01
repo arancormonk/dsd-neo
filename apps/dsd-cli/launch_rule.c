@@ -62,3 +62,13 @@ dsd_launch_choose(const dsd_launch_facts* facts) {
     }
     return DSD_LAUNCH_WINDOW_IF_IT_CAN;
 }
+
+int
+dsd_launch_forbids_questions(const dsd_launch_facts* facts) {
+    return is_on(facts->no_bootstrap);
+}
+
+int
+dsd_launch_asks(const dsd_launch_facts* facts) {
+    return facts->argc <= 1 && !is_set(facts->config) && !dsd_launch_forbids_questions(facts);
+}

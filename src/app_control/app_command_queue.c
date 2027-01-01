@@ -15159,6 +15159,23 @@ ui_save_owed_talkgroups(dsd_state* state) {
     return atomic_load(&g_tg_save_owed) != 0 && tg_save_make_up(state);
 }
 
+/* dsd_app_command_watch(): the decoder thread's alone. */
+static dsd_app_command_ran_fn g_command_ran;
+static void* g_command_ran_user;
+
+void
+dsd_app_command_watch(dsd_app_command_ran_fn ran, void* user) {
+    g_command_ran = ran;
+    g_command_ran_user = user;
+}
+
+static void
+ui_tell_watch(const dsd_opts* opts) {
+    if (g_command_ran != NULL) {
+        g_command_ran(opts, g_command_ran_user);
+    }
+}
+
 int
 dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     int n_applied = 0;
@@ -15215,7 +15232,9 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         const uint32_t msg_seq_before = cfg_begin_config_command(state);
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
+        ui_tell_watch(NULL);
         const int result = ui_apply_drained_cmd(opts, state, &cmd, &codes, msg_seq_before);
+        ui_tell_watch(opts);
         ui_say_unsaved_talkgroups(state, refused, msg_seq_before);
         refused = 0;
         dsd_engine_receiver_gate_hold(0);

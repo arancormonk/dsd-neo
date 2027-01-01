@@ -41,6 +41,13 @@ typedef struct {
  */
 dsd_launch_choice dsd_launch_choose(const dsd_launch_facts* facts);
 
+/** @brief Whether DSD_NEO_NO_BOOTSTRAP forbids every question. */
+int dsd_launch_forbids_questions(const dsd_launch_facts* facts);
+
+/** @brief Whether a start in the terminal asks what to start: nothing says it, and no question is forbidden. Whether
+ * there is somebody to ask is for the caller to see. */
+int dsd_launch_asks(const dsd_launch_facts* facts);
+
 #ifdef __cplusplus
 }
 #endif

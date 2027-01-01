@@ -212,6 +212,9 @@ LibrarySession::take_recording_folder(const SessionHost& host, const Text& name,
     if (!host.recording_root.empty()) {
         (void)dsd_app_recording_folder(host.recording_root.c_str(), "saved", dsd_session::c_text(m_chosen.uid).c_str(),
                                        dsd_session::c_text(name).c_str(), &m_recording);
+    } else if (prefs->record_calls) {
+        LOG_WARN("Your calls are not recorded in this session: your data folder, where the recordings go, cannot be "
+                 "named, or its path is too long.\n");
     }
     const std::string folder = m_recording != nullptr ? dsd_app_recording_hold_path(m_recording) : "";
     prefs->recording_folder = path_argument(folder, kFolderPathBytes);
@@ -369,7 +372,8 @@ LibrarySession::opened() {
         return;
     }
     try {
-        note("what was started last", m_library.last_started(m_chosen.mark, u"saved", m_chosen.uid, {}));
+        const Text kind(u"saved", 5); /* with its length, or GCC 15 warns of an overlong read when it links */
+        note("what was started last", m_library.last_started(m_chosen.mark, kind, m_chosen.uid, {}));
         note("when it was heard last",
              m_library.heard(Store::Systems, m_chosen.mark, m_chosen.uid, std::int64_t{dsd_realtime_time()}));
     } catch (const std::exception& error) {

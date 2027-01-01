@@ -39,6 +39,7 @@
 #include "frontend.h"
 #include "launch_rule.h"
 #include "launch_window.h"
+#include "start_session.h"
 
 /* The variable @p name in @p buf, or NULL without it. One longer than that ends in a mark, so that it is not taken for the
  * short value it starts with. */
@@ -51,21 +52,11 @@ read_variable(const char* name, char* buf, size_t size) {
     return need > 0 ? buf : NULL;
 }
 
-/* Open the desktop window where this start asks for one and this session shows it. Whether that was all: *exit_rc then
- * holds what to exit with. Otherwise the command line goes on. */
+/* Open the desktop window where the start that @p facts tell of asks for one and this session shows it. Whether that was
+ * all: *exit_rc then holds what to exit with. Otherwise the command line goes on. */
 static int
-start_was_the_windows(int argc, char** argv, int* exit_rc) {
-    char config[32];
-    char no_bootstrap[32];
-    char api_port[DSD_ENV_PATH_MAX]; // as much as the command line reads of it
-    dsd_launch_facts facts;
-    facts.argc = argc;
-    facts.first_argument = argc > 1 ? argv[1] : NULL;
-    facts.second_argument = argc > 2 ? argv[2] : NULL;
-    facts.config = read_variable("DSD_NEO_CONFIG", config, sizeof config);
-    facts.no_bootstrap = read_variable("DSD_NEO_NO_BOOTSTRAP", no_bootstrap, sizeof no_bootstrap);
-    facts.api_port = read_variable("DSD_NEO_API_PORT", api_port, sizeof api_port);
-    const dsd_launch_choice choice = dsd_launch_choose(&facts);
+start_was_the_windows(const dsd_launch_facts* facts, char** argv, int* exit_rc) {
+    const dsd_launch_choice choice = dsd_launch_choose(facts);
     if (choice == DSD_LAUNCH_TERMINAL) {
         return 0;
     }
@@ -91,8 +82,17 @@ start_was_the_windows(int argc, char** argv, int* exit_rc) {
     return 0;
 }
 
+/* What was @p chosen from the list, or, for NULL, the command line as it was typed. */
 static int
-run_command_line(int argc, char** argv) {
+bootstrap(int argc, char** argv, dsd_start_session* chosen, dsd_opts* opts, dsd_state* state, int* exit_rc) {
+    if (chosen != NULL) {
+        return dsd_start_session_bootstrap(chosen, opts, state, exit_rc);
+    }
+    return dsd_runtime_bootstrap(argc, argv, opts, state, NULL, exit_rc);
+}
+
+static int
+run_command_line(int argc, char** argv, dsd_start_session* chosen) {
     dsd_opts* opts = calloc(1, sizeof(dsd_opts));
     dsd_state* state = calloc(1, sizeof(dsd_state));
     if (!opts || !state) {
@@ -114,7 +114,7 @@ run_command_line(int argc, char** argv) {
     }
 
     int exit_rc = 1;
-    int bootstrap_rc = dsd_runtime_bootstrap(argc, argv, opts, state, NULL, &exit_rc);
+    int bootstrap_rc = bootstrap(argc, argv, chosen, opts, state, &exit_rc);
     if (bootstrap_rc != DSD_BOOTSTRAP_CONTINUE) {
         /* No run, so no output was opened: the options only ask for them, and a run opens them when it starts (issue
            #1023). The release drops the session's requests and closes anything an embedder attached by hand. */
@@ -163,6 +163,26 @@ run_command_line(int argc, char** argv) {
 
 int
 main(int argc, char** argv) {
-    int window_rc = 0;
-    return start_was_the_windows(argc, argv, &window_rc) ? window_rc : run_command_line(argc, argv);
+    char config[32];
+    char no_bootstrap[32];
+    char api_port[DSD_ENV_PATH_MAX]; // as much as the command line reads of it
+    dsd_launch_facts facts;
+    facts.argc = argc;
+    facts.first_argument = argc > 1 ? argv[1] : NULL;
+    facts.second_argument = argc > 2 ? argv[2] : NULL;
+    facts.config = read_variable("DSD_NEO_CONFIG", config, sizeof config);
+    facts.no_bootstrap = read_variable("DSD_NEO_NO_BOOTSTRAP", no_bootstrap, sizeof no_bootstrap);
+    facts.api_port = read_variable("DSD_NEO_API_PORT", api_port, sizeof api_port);
+
+    int rc = 0;
+    if (start_was_the_windows(&facts, argv, &rc)) {
+        return rc;
+    }
+    dsd_start_session* chosen = NULL;
+    if (dsd_start_session_choose(argc, argv, &facts, &chosen, &rc)) {
+        return rc;
+    }
+    rc = run_command_line(argc, argv, chosen);
+    dsd_start_session_end(chosen);
+    return rc;
 }

@@ -85,8 +85,9 @@ typedef void (*dsd_app_tidy_path_fn)(void* to, const char* path);
 /** @brief The limit in the shared library, as it is when it is applied. While it cannot be told nothing is removed. */
 #define DSD_APP_TIDY_SHARED_LIMIT INT64_C(-1)
 
-/** @brief One pass. The functions are called on the thread of the pass, which holds `tidy.lock` and maybe one recording
- *  folder then, and no mutex: they must not ask for either. They must not throw. */
+/** @brief One pass. The functions are called on the thread of the pass, which holds `tidy.lock` then, maybe one recording
+ *  folder and the saved systems against a save, and no mutex: they must not ask for any of them, and must not wait. They
+ *  must not throw. */
 typedef struct {
     const char* root; /**< dsd_app_recording_root(), spelled as for dsd_app_recording_folder() */
     int64_t limit;    /**< in bytes, 0 for none; DSD_APP_TIDY_SHARED_LIMIT for that of the shared settings */
@@ -94,7 +95,7 @@ typedef struct {
      *  spells it: from before the start looks at the file until the session has ended. Asked again right before each
      *  removal, so it only copies what it has. Returns 0, or -1 when it cannot tell now. NULL: nothing is played. */
     int (*played)(void* user, dsd_app_tidy_path_fn add, void* to);
-    int (*stop)(void* user); /**< whether to stop; asked every few files and before each removal. NULL: never */
+    int (*stop)(void* user); /**< whether to stop; asked every few files and right before each removal. NULL: never */
     void* user;              /**< for both */
 } dsd_app_tidy_request;
 

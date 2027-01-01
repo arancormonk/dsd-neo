@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""dsd-neo starts what is saved in the shared library: by number, by name, by id.
+
+Usage: test_cli_start_systems.py <dsd-neo> <dsd-neo on a library> <case>
+
+The second program is dsd-neo that works on a library. The first does not: it knows neither the list nor its options.
+For Linux, where the folder of the recordings follows the environment.
+"""
+
+import json
+import os
+import pty
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+A = "0a0b0c0d-0000-4000-8000-00000000000a"
+B = "0a0b0c0d-0000-4000-8000-00000000000b"
+C = "0a0b0c0d-0000-4000-8000-00000000000c"
+SCAN = "0a0b0c0d-0000-4000-8000-00000000000d"
+QUIET = ("--frontend", "none", "-o", "null")
+LIMIT = 60
+CHANGED = "in the desktop window (dsd-neo --frontend gui), or with \"Systems...\" in the menu of a running session."
+failures = []
+
+
+def check(what, ok, detail=""):
+    if not ok:
+        failures.append(what)
+        print("FAIL: {}\n{}".format(what, detail), file=sys.stderr)
+
+
+class Place:
+    """A home of its own, with a config folder and a recording to play."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.config = os.path.join(folder, "config", "dsd-neo")
+        self.data = os.path.join(folder, "data")
+        os.makedirs(self.config)
+        self.audio = os.path.join(folder, "a.wav")
+        with wave.open(self.audio, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(48000)
+            audio.writeframes(bytes(2 * 48000))
+
+    def environment(self, extra):
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("DSD_", "LC_", "LANG"))}
+        for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"):
+            env.pop(name, None)
+        env.update(LC_ALL="C.UTF-8", HOME=self.folder, XDG_CONFIG_HOME=os.path.dirname(self.config), XDG_DATA_HOME=self.data,
+                   DSD_TEST_CONFIG_DIR=self.config, PULSE_SERVER="unix:" + os.path.join(self.folder, "none"))
+        env.update(extra or {})
+        return env
+
+    def run(self, program, *arguments, extra=None):
+        """Without a terminal."""
+        done = subprocess.run([program] + list(arguments), env=self.environment(extra), stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=LIMIT, check=False)
+        return done.returncode, done.stdout.decode(), done.stderr.decode()
+
+    def run_until(self, program, text):
+        """Without a terminal and without an option, which goes on for ever where no sound comes: it ends once it has said
+        text."""
+        with subprocess.Popen([program], env=self.environment(None), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT) as process:
+            seen = ""
+            for line in process.stdout:
+                seen += line.decode("utf-8", "replace")
+                if text in seen:
+                    process.terminate()
+        return seen
+
+    def ask(self, program, answers, *arguments, extra=None, until=None):
+        """On a terminal: each of answers, or what it gives, is typed once the text before it is there. None is the end of
+        the input. Once all are typed, a program that has said until is ended: without that one with the default input
+        goes on for ever where no sound comes."""
+        master, slave = pty.openpty()
+        process = subprocess.Popen([program] + list(arguments), env=self.environment(extra), stdin=slave, stdout=slave,
+                                   stderr=slave, start_new_session=True)
+        os.close(slave)
+        seen = b""
+        waiting = list(answers)
+        new = 0
+        end = time.monotonic() + LIMIT
+        while time.monotonic() < end:
+            if until and not waiting and until.encode() in seen:
+                process.terminate()
+                until = None
+            if waiting and waiting[0][0].encode() in seen[new:] and seen.endswith((b": ", b"> ")):  # all of it
+                new = len(seen)
+                text = waiting[0][1]() if callable(waiting[0][1]) else waiting[0][1]
+                os.write(master, b"\x04" if text is None else text.encode() + b"\n")
+                waiting.pop(0)
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    some = os.read(master, 65536)
+                except OSError:
+                    some = b""
+                if not some:
+                    break
+                seen += some
+            elif process.poll() is not None:
+                break
+        if process.poll() is None and time.monotonic() >= end:
+            process.kill()
+        os.close(master)
+        return process.wait(), seen.decode("utf-8", "replace").replace("\r\n", "\n"), waiting
+
+    def store(self, name):
+        return os.path.join(self.config, "library", name + ".json")
+
+    def save(self, name, records):
+        with open(self.store(name), "w", encoding="utf-8") as out:
+            json.dump(records, out)
+
+    def saved(self, name):
+        with open(self.store(name), encoding="utf-8") as text:
+            return json.load(text)
+
+    def system(self, uid, name, **more):
+        return dict({"uid": uid, "name": name, "sourceType": "file", "filePath": self.audio, "decodeFlag": "-fs"}, **more)
+
+    def recordings(self):
+        return [os.path.join(folder, name) for folder, _, names in os.walk(self.data) for name in names]
+
+
+def without_a_library(place, program):
+    for options in (("--systems",), ("--list-systems",), ("--system", "County")):
+        code, _, err = place.run(program, *options)
+        check("old lists: {} is unknown".format(options[0]), code == 1 and "Unrecognized option (argument 1)" in err, err)
+    _, out, _ = place.ask(program, [("Choose input source", None)], until="Starting interactive setup")
+    check("old lists: the setup asks", "Starting interactive setup" in out and "Your systems" not in out, out)
+
+
+def an_empty_one(place, program):
+    code, out, err = place.run(program, "--list-systems")
+    check("empty: prints nothing", code == 0 and out == "", err)
+    _, out, _ = place.ask(program, [("Choose input source", None)], until="Starting interactive setup")
+    check("empty: the setup asks at once", "Your systems" not in out and "Starting interactive setup" in out, out)
+
+
+def by_option(place, program):
+    place.run(program, "--list-systems")
+    place.save("saved_systems", [place.system(A, "County", lastHeard=5), place.system(B, "Two"), place.system(C, "two\n\tb"),
+                                 place.system("0a0b0c0d-0000-4000-8000-00000000000e", "Two"),
+                                 {"uid": "0a0b0c0d-0000-4000-8000-00000000000f", "name": "Town", "sourceType": "usb"},
+                                 place.system("0a0b0c0d-0000-4000-8000-000000000010", "Far", rrSid=1, rrSiteId=2, avoidSite=True),
+                                 place.system("0a0b0c0d-0000-4000-8000-000000000011", "Odd", extraArgs="--print-config"),
+                                 {"uid": "0a0b0c0d-0000-4000-8000-000000000012", "name": "--api-token=x", "sourceType": "usb"},
+                                 place.system("0a0b0c0d-0000-4000-8000-000000000013", "--api-token=y"),
+                                 place.system("0a0b0c0d-0000-4000-8000-000000000014", "--api-token=y")])
+    place.save("scan_lists", [{"uid": SCAN, "name": "Night", "sourceType": "usb"}])
+    code, out, err = place.run(program, "--list-systems")
+    lines = out.split("\n")
+    check("printed", code == 0 and lines[0] == "system\t" + A + "\tCounty" and "scan\t" + SCAN + "\tNight" in lines
+          and "system\t" + C + "\ttwo\\n\\tb" in lines and len(lines) == 12, out + err)
+
+    for options, words in ((("--system", "two"), ("Several are called \"two\"", "system:" + B)),
+                           (("--system", "no\x1b[2J"), ("Nothing in your list has that name.",)),
+                           (("--system", "--api-token=secret"), ("Nothing in your list has that name.",)),
+                           (("--system", "--API-token=x"), ("It cannot start here: ",)),
+                           (("--system", "--api-token=Y"), ("Several have that name. Ask for one by its id:",)),
+                           (("--system", "nobody"), ("Nothing in your list is called \"nobody\".",)),
+                           (("--system", "Town"), ("cannot start here: no frequency", CHANGED)),
+                           (("--system", "Far"), ("cannot start here: avoided in its site list", CHANGED)),
+                           (("--system", "Odd"), ("The program sets the display", CHANGED)),
+                           (("--system", "night"), ("cannot start here: start it in the desktop window",)),
+                           (("--system", "County", "-fs"), ("Beside --system",)),
+                           (("--system", "County", "-o", "nowhere"), ("-o",)),
+                           (("--systems",), ("takes a terminal",))):
+        code, out, err = place.run(program, *options)
+        check("refused: {}".format(options), code == 1 and all(word in err for word in words) and "\x1b" not in err and "secret" not in err and "oken=" not in err, err)
+    check("refused: nothing was made", place.recordings() == [])
+
+    place.save("scan_lists", [{"uid": A, "name": "Night", "sourceType": "usb"}])
+    _, out, _ = place.run(program, "--list-systems")
+    check("printed: an id that two have", "system\tsystem:" + A + "\tCounty" in out and "scan\tscan:" + A + "\tNight" in out
+          and "system\t" + B + "\t" in out, out)
+    with open(place.store("scan_lists"), "w", encoding="utf-8") as out:
+        out.write("[")
+    code, _, err = place.run(program, "--system", "night")
+    check("not all of it can be read", code == 1 and "may be one of them" in err and "Nothing in your list" not in err, err)
+    place.save("scan_lists", [{"uid": SCAN, "name": "Night", "sourceType": "usb"}])
+
+    began = int(time.time())
+    for asked in ("county", A, "system:" + A):
+        code, out, err = place.run(program, "--system", asked, *QUIET)
+        check("started: " + asked, code == 0, err)
+    heard = {row["uid"]: row.get("lastHeard", 0) for row in place.saved("saved_systems")}
+    settings = place.saved("settings")
+    check("started: noted", heard[A] >= began and heard[B] == 0 and settings["listen/lastStartedUid"] == A
+          and settings["listen/lastStartedKind"] == "saved", str(heard) + str(settings))
+    names = [os.path.basename(path) for path in place.recordings()]
+    check("started: one recording folder, and the limit was looked at", names.count("folder.json") == 1 and "tidy.lock" in names,
+          str(names))
+    check("started: nothing of it is left", os.listdir(os.path.join(place.config, "library.sessions", "01")) in ([], ["files"]),
+          str(os.listdir(os.path.join(place.config, "library.sessions"))))
+
+    place.save("settings", {"recording/recordCalls": True})
+    code, _, err = place.run(program, "--system", A, *QUIET, extra={"XDG_DATA_HOME": "/" + "x" * 5000})
+    check("started: without a folder to record to", code == 0 and "Your calls are not recorded in this session" in err, err)
+
+
+def by_number(place, program):
+    code, out, left = place.ask(program, [("> ", "zzz"), ("> ", "night"), ("> ", ""), ("> ", "1")], "--systems", *QUIET)
+    check("asked", code == 0 and not left and "   1  County  " in out and "Nothing has \"zzz\" in its name." in out
+          and "With \"night\" in the name" in out and "cannot start here: start it in the desktop window." in out, out)
+    code, out, left = place.ask(program, [("> ", None)])
+    check("asked: the end of the input", code == 0 and not left and "Starting interactive setup" not in out, out)
+    _, out, left = place.ask(program, [("> ", "n"), ("Choose input source", None)], until="Starting interactive setup")
+    check("asked: something new", not left and "Starting interactive setup" in out, out)
+    _, out, left = place.ask(program, [("> ", "n"), ("Choose input source", None)], "--systems", *QUIET,
+                             until="Starting interactive setup")
+    check("asked with the option: something new", not left and "Starting interactive setup" in out, out)
+    for options, extra in (((), {"DSD_NEO_NO_BOOTSTRAP": "1"}), (("-i", place.audio, "-fs") + QUIET, None)):
+        _, out, _ = place.ask(program, [], *options, extra=extra, until="Audio In")
+        check("not asked: {} {}".format(options, extra), "Your systems" not in out and "interactive setup" not in out, out)
+    code, out, _ = place.ask(program, [], "--systems", extra={"DSD_NEO_NO_BOOTSTRAP": "1"})
+    check("not asked: the option", code == 1 and "forbids every question" in out, out)
+    out = place.run_until(program, "Audio In")
+    check("not asked: no terminal", "Your systems" not in out and "interactive setup" not in out, out)
+
+
+def of_a_config(place, program):
+    config = os.path.join(place.config, "config.ini")
+    text = ("[input]\nsource = \"file\"\nfile_path = \"{0}/a.wav\"\n[mode]\ndecode = \"dmr\"\n"
+            "[profile.car]\ninput.file_path = \"{0}/car.wav\"\n")
+    shutil.copy(place.audio, os.path.join(place.folder, "car.wav"))
+    with open(config, "w", encoding="utf-8") as out:
+        out.write(text.format(place.folder))
+    before = os.stat(config)
+    for asked, played in (("config.ini", "a.wav"), ("config.ini:car", "car.wav")):
+        code, _, err = place.run(program, "--system", asked, *QUIET)
+        check("config: " + asked, code == 0 and "Audio In Device: {}/{}\n".format(place.folder, played) in err, err)
+    with open(config, encoding="utf-8") as now:
+        check("config: as it was", now.read() == text.format(place.folder))
+    after = os.stat(config)
+    check("config: not written", (before.st_mtime_ns, before.st_ino) == (after.st_mtime_ns, after.st_ino))
+    code, out, _ = place.ask(program, [("> ", lambda: (os.remove(config), "1")[1])], "--systems", *QUIET)
+    check("config: gone after it was chosen", code == 1 and not os.path.exists(config), out)
+
+
+class Listening:
+    """A session of the system A on a source of sound that goes on until the session ends."""
+
+    def __init__(self, place, program, settings=None, extra=None, **more):
+        self.place = place
+        self.source = socket.create_server(("127.0.0.1", 0))
+        self.source.settimeout(LIMIT)
+        place.run(program, "--list-systems")
+        place.save("saved_systems", [place.system(A, "County", sourceType="tcp", host="127.0.0.1",
+                                                  port=self.source.getsockname()[1], **more)])
+        place.save("settings", settings or {})
+        self.process = subprocess.Popen([program, "--system", A] + list(QUIET), env=place.environment(extra),
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.peer = self.source.accept()[0]
+        self.peer.settimeout(0.02)
+        check("listening: noted", self.wait(lambda: place.saved("saved_systems")[0].get("lastHeard", 0) > 0))
+
+    def wait(self, done):
+        """Plays on until done() or the time is up."""
+        end = time.monotonic() + LIMIT
+        while time.monotonic() < end and self.process.poll() is None:
+            if done():
+                return True
+            try:
+                self.peer.sendall(bytes(960))
+            except OSError:
+                time.sleep(0.01)
+        return bool(done())
+
+    def stop(self, number=signal.SIGINT):
+        """What it exits with, and what it said."""
+        began = time.monotonic()
+        self.process.send_signal(number)
+        self.peer.close()
+        try:
+            _, err = self.process.communicate(timeout=LIMIT)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            _, err = self.process.communicate()
+        self.source.close()
+        return self.process.returncode, err.decode("utf-8", "replace"), time.monotonic() - began
+
+
+def check_given_back(what, place):
+    """No file made for a start is left, and no other program has to wait for anything."""
+    slot = os.path.join(place.config, "library.sessions", "01")
+    left = [name for name in os.listdir(slot) if name != "files"]
+    with open(os.path.join(slot, "files"), "rb") as lease:
+        used = lease.read()
+    check(what + ": given back", left == [] and used == b"terminal program\0\0", "{} {}".format(left, used))
+
+
+def without_an_engine(place, program, has_terminal_ui):
+    """The setup holds a file of the library by then, and a front end that this build does not have ends it."""
+    place.run(program, "--list-systems")
+    imports = os.path.join(place.config, "imports")
+    os.makedirs(imports, exist_ok=True)
+    channels = os.path.join(imports, "map.csv")
+    with open(channels, "w", encoding="utf-8") as out:
+        out.write("ch,freq\n1,451000000\n")
+    answers = [("> ", "n"), ("Selection [1]: ", "5"), ("TCP host", ""), ("TCP port", ""), ("Selection [1]: ", "4"),
+               ("Is this a trunked system?", "y"), ("Channel map", channels), ("Group list", ""),
+               ("Use PulseAudio for output?", "n"), ("Mute audio output", "y")]
+    if has_terminal_ui:  # a build without one does not ask for it
+        answers.append(("Enable terminal frontend", "n"))
+    code, out, left = place.ask(program, answers, "--systems", "--api", "8080")
+    check("no engine: refused", code == 1 and not left and "Imported channel map" in out and "API" in out, out)
+    check_given_back("no engine", place)
+
+
+def ended_by_a_signal(place, program):
+    for number in (signal.SIGINT, signal.SIGTERM):
+        session = Listening(place, program, dmrChannels=[{"lpcn": 1, "hz": 451000000}])
+        made = os.path.join(place.config, "library.sessions", "01", "1")
+        check("signal: its channels were there", os.path.isdir(made))
+        code, err, _ = session.stop(number)
+        check("signal: {}".format(number), code == 0, "{}\n{}".format(code, err))
+        check_given_back("signal: {}".format(number), place)
+
+
+def refused(place, program):
+    place.run(program, "--list-systems")
+    taken = socket.socket()  # which nobody else gets, and where nobody listens
+    taken.bind(("127.0.0.1", 0))
+    port = taken.getsockname()[1]
+    channels = [{"lpcn": 1, "hz": 451000000}]
+    for what, system in (("by the bootstrap", place.system(A, "County", chanCsvPath="/no/such/map.csv", dmrChannels=channels)),
+                         ("by its input", place.system(A, "County", sourceType="tcp", host="127.0.0.1", port=port,
+                                                       dmrChannels=channels))):
+        place.save("saved_systems", [system])
+        code, _, err = place.run(program, "--system", A, *QUIET)
+        check("refused " + what, code == 1, "{}\n{}".format(code, err))
+        check("refused {}: not noted".format(what), "lastHeard" not in place.saved("saved_systems")[0])
+        check("refused {}: no look at the limit".format(what), not any(path.endswith("tidy.lock") for path in place.recordings()))
+        check_given_back("refused " + what, place)
+    taken.close()
+
+
+def recorder(place):
+    """What makes a recording in the folder of the system A, each older than the limit allows beside another one."""
+    folder = os.path.join(place.data, "dsd-neo", "DSD-neo", "Call recordings", "County (0a0b0c0d)")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "folder.json"), "w", encoding="utf-8") as out:
+        json.dump({"kind": "saved", "name": "County", "uid": A}, out)
+
+    def record(name, start=1):
+        with open(os.path.join(folder, name), "wb") as audio:
+            audio.truncate(300000000)  # which takes no room
+        with open(os.path.join(folder, "recordings.jsonl"), "a", encoding="utf-8") as journal:
+            journal.write(json.dumps({"v": 1, "type": "publish", "t": 1, "id": name, "file": name, "start": start}) + "\n")
+        return os.path.join(folder, name)
+
+    return record
+
+
+def the_last_pass(place, program):
+    record = recorder(place)
+
+    first = record("1.wav")
+    session = Listening(place, program, {"recording/limitMb": 250})
+    check("last pass: the first one", session.wait(lambda: not os.path.exists(first)))
+    second = record("2.wav")
+    code, err, _ = session.stop()
+    check("last pass: after the session", code == 0 and not os.path.exists(second), "{}\n{}".format(code, err))
+    check_given_back("last pass", place)
+
+
+def switched_to_a_recording(place, program):
+    """Once the session plays something else than at its start, no recording goes any more, whichever it plays."""
+    record = recorder(place)
+    played = record("1.wav", 1)
+    other = record("2.wav", 2)
+    session = Listening(place, program, extra={"DSD_TEST_SWITCH_TO": played})
+    files = "/proc/{}/fd".format(session.process.pid)
+
+    def plays_it():
+        try:
+            return played in [os.path.realpath(os.path.join(files, name)) for name in os.listdir(files)]
+        except OSError:
+            return False
+
+    check("switched: it plays", session.wait(plays_it))
+    place.save("settings", {"recording/limitMb": 250})
+    code, err, _ = session.stop()
+    check("switched: both stay", code == 0 and os.path.exists(played) and os.path.exists(other), "{}\n{}".format(code, err))
+
+
+def a_disk_that_does_not_answer(place, program):
+    sign = os.path.join(place.folder, "looks")
+    session = Listening(place, program, extra={"DSD_TEST_DISK_HANGS": sign})
+    check("no answer: it was asked", session.wait(lambda: os.path.exists(sign)))
+    code, err, seconds = session.stop()
+    check("no answer: it ends", code == 0 and seconds < 20, "{} {}\n{}".format(code, seconds, err))
+    check_given_back("no answer", place)
+
+
+def main():
+    dsd_neo, on_a_library = (os.path.abspath(path) for path in sys.argv[1:3])
+    cases = {
+        "listed": lambda place: (without_a_library(place, dsd_neo), an_empty_one(place, on_a_library),
+                                 by_option(place, on_a_library)),
+        "asked": lambda place: (by_option(place, on_a_library), by_number(place, on_a_library)),
+        "config": lambda place: of_a_config(place, on_a_library),
+        "signal": lambda place: ended_by_a_signal(place, on_a_library),
+        "refused": lambda place: (refused(place, on_a_library), without_an_engine(place, on_a_library, sys.argv[4] == "1")),
+        "last_pass": lambda place: the_last_pass(place, on_a_library),
+        "switched": lambda place: switched_to_a_recording(place, on_a_library),
+        "no_answer": lambda place: a_disk_that_does_not_answer(place, on_a_library),
+    }
+    with tempfile.TemporaryDirectory() as folder:
+        cases[sys.argv[3]](Place(folder))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

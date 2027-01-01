@@ -711,6 +711,18 @@ case_asked_again() {
     tidy(1000, DSD_APP_TIDY_HELD_BACK, 1);
     CHECK(left("A") == "3 4 5");
     g_can_tell = true;
+    /* Nobody waits for the pass any more after that was asked, right before the removal. */
+    g_when_asked = []() {
+        if (g_asked == 2) {
+            g_stop = []() {
+                g_stop = nullptr; /* said once is enough */
+                return true;
+            };
+        }
+    };
+    tidy(1000, DSD_APP_TIDY_STOPPED, 0);
+    CHECK(left("A") == "3 4 5");
+    g_stop = nullptr;
     /* It changes faster than it can be counted: that ends, and the next pass goes on. */
     g_when_asked = []() { g_played = {std::to_string(g_asked)}; };
     tidy(1000, DSD_APP_TIDY_HELD_BACK, 0);
@@ -1515,7 +1527,7 @@ case_stop() {
     int stopped = 0;
     for (stops_at = 1;; ++stops_at) {
         asked = 0;
-        const Pass pass(1000);
+        const Pass pass(999); /* one alone is too much: none stays, wherever the passes stop */
         removed += pass.removed;
         if (pass.answer == DSD_APP_TIDY_DONE) {
             break;
@@ -1657,10 +1669,10 @@ case_root_gone() {
                 }
             };
             gone = false;
-            g_stop = [go]() { /* at the start, while it counts, before a removal */
+            g_stop = [go]() { /* at the start, while it counts, after a removal */
                               static int asked = 0;
                               asked++;
-                              if (when < 2 ? asked == (when == 0 ? 1 : 3) : g_asked == 2) {
+                              if (when < 2 ? asked == (when == 0 ? 1 : 3) : !is_there(wav("A/1"))) {
                                   g_stop = nullptr;
                                   asked = 0;
                                   go();

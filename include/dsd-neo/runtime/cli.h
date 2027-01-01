@@ -340,6 +340,10 @@ void dsd_bootstrap_choose_audio_input(dsd_opts* opts);
  * @return 0, or -1 when the setup stopped (a channel map that failed to import): the start is refused. */
 int dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state);
 
+/** @brief Print @p question and read the answer, a line without its end, as the setup does. What does not fit @p buf is
+ * dropped. @return @p buf, or NULL at the end of the input. */
+char* dsd_bootstrap_ask_line(const char* question, char* buf, int size);
+
 #ifdef __cplusplus
 }
 #endif

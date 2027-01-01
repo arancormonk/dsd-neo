@@ -16,14 +16,25 @@
 
 static int g_engine_calls;
 static int g_engine_hooks_present;
+static int g_engine_start_rc;
 
 int
 dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
-    (void)opts;
-    (void)state;
     g_engine_calls++;
     g_engine_hooks_present = hooks ? 1 : 0;
+    if (hooks) {
+        g_engine_start_rc = hooks->start(opts, state, hooks->context);
+        hooks->stop(opts, state, hooks->context);
+    }
     return 23;
+}
+
+static const dsd_opts* g_started_with;
+
+static void
+started(const dsd_opts* opts, void* user) {
+    g_started_with = opts;
+    (*(int*)user)++;
 }
 
 static int
@@ -49,6 +60,15 @@ main(void) {
     rc |= expect_int("headless return", dsd_cli_frontend_run(&opts, &state), 23);
     rc |= expect_int("headless engine calls", g_engine_calls, 1);
     rc |= expect_int("headless lifecycle hooks", g_engine_hooks_present, 0);
+
+    /* Who waits for the input to be open is told by the run's start, also without a frontend, until it asks no more. */
+    static int starts; /* the frontend holds it until it is asked no more */
+    dsd_cli_frontend_on_start(started, &starts);
+    rc |= expect_int("told return", dsd_cli_frontend_run(&opts, &state), 23);
+    rc |= expect_int("told once", starts == 1 && g_started_with == &opts && g_engine_start_rc == 0, 1);
+    dsd_cli_frontend_on_start(NULL, NULL);
+    rc |= expect_int("untold return", dsd_cli_frontend_run(&opts, &state), 23);
+    rc |= expect_int("untold", starts == 1 && g_engine_hooks_present == 0, 1);
 
     opts.frontend_kind = DSD_FRONTEND_TERMINAL;
     g_engine_calls = 0;
