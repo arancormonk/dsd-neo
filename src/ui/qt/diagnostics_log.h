@@ -77,7 +77,7 @@ class DiagnosticsLog {
     using LoadHook = void (*)();
 
     // Extra platform facts for the process line (Android: boot count, device) and any lines that
-    // follow it (Android: recent app exits). Registered before installTap().
+    // follow it (Android: recent app exits). Registered before holdRecords() and installTap().
     using PlatformFactsProvider = std::pair<QString, QStringList> (*)();
     // Told once the lines the provider gave are synced to the log, on the log's build thread, so the platform marks
     // them logged only then: marked when they were read, a process that died before the sync lost them for good
@@ -85,6 +85,10 @@ class DiagnosticsLog {
     using PlatformLinesLogged = void (*)();
 
     static DiagnosticsLog& instance();
+    // The first half of installTap(), which a start calls that has work to do before it may have threads: the runtime
+    // log's records are kept from here, bounded and redacted, and no thread is started and no file touched. They reach
+    // the log once it is built, by installTap() or by instance().
+    static void holdRecords();
     // Installs the runtime log tap and returns at once: the log itself (its directory and saved records) is built on
     // a thread of its own and then published. Until then records wait, bounded and redacted.
     static void installTap();
@@ -196,7 +200,7 @@ class DiagnosticsLog {
     static constexpr int kAttemptDedupeMs = 60000;
 
     static DiagnosticsLog* create();
-    // Under the host lock, once installTap() has run: the process line, the records held for the log, a held
+    // Under the host lock, once holdRecords() has run: the process line, the records held for the log, a held
     // startup-window request; then the log is ready.
     static void publish(DiagnosticsLog& log);
     // On the build thread, after the publish: flush, and tell the platform its lines are durable (PlatformLinesLogged).

@@ -29291,6 +29291,8 @@ Qt Quick frontend (`src/ui/qt`):
   records, a held startup-window request, `ready`), so a thread that waited for the construction (the stderr pump, a
   session note) writes after them. Held records are formatted as `submit()` would format them, prefix included, so the
   producer-line exemptions apply to them. On Android the caller can be the main thread (the service's `nativeInit`).
+  `holdRecords()` is the half of it before the thread (facts, directory name, tap): a start that has to do without
+  threads and files for now calls it first, and the records wait as they do during the construction.
   Until the publish, the tap, `submitHostDiagnostic()` and `armStartupDiagnostics()` only touch the bounded pending
   state, and `flushDiagnostics()` waits for the publish within its own bound. Android's main-thread entry points
   (`nativeHostDiagnostic`, `nativeArmStartupDiagnostics`, `nativeFlushDiagnostics`) and

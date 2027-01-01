@@ -3399,6 +3399,33 @@ platformLinesLogged() {
     g_loadChanged.notify_all();
 }
 
+// The first half alone keeps the records, for a start that may have no thread yet and has not decided what it works on:
+// the log is not built, so there is no folder, and what is kept reaches it later.
+static void
+heldRecordsNeedNoLog() {
+    DiagnosticsLog::holdRecords();
+    DiagnosticsLog::holdRecords(); // one tap, however often
+    dsd_neo_log_write(LOG_LEVEL_INFO, "decoder line before the log\n");
+    DiagnosticsLog::submitHostDiagnostic(QStringLiteral("usb: reported before the log"));
+    check(!DiagnosticsLog::flushDiagnostics(50), "a flush reported durable before there was a log");
+    check(!DiagnosticsLog::installedForTest(), "holdRecords() published the log");
+    check(DiagnosticsLog::directoryResolvedOnForTest() == std::this_thread::get_id(),
+          "the log's directory was not resolved by holdRecords()");
+    check(!QFileInfo::exists(QFileInfo(g_platformHostLog).path()), "holdRecords() made the log's folder");
+    std::lock_guard<std::mutex> lock(g_loadMutex);
+    check(!g_loadEntered, "holdRecords() loaded the saved records");
+}
+
+// What heldRecordsNeedNoLog() left is in @p rows once each, after @p process and before @p during.
+static void
+checkRecordsBeforeTheLog(const QStringList& rows, qsizetype process, qsizetype during) {
+    const auto decoder = QStringLiteral("[decoder] [info] decoder line before the log ");
+    const auto host = QStringLiteral("[host] [info] usb: reported before the log");
+    check(rows.count(decoder) == 1 && rows.count(host) == 1, "a record from before the log was not kept once");
+    check(process < rows.indexOf(decoder) && rows.indexOf(decoder) < rows.indexOf(host) && rows.indexOf(host) < during,
+          "the records from before the log are not in their order");
+}
+
 // installTap() runs on Android's main thread (the service's nativeInit), as do the host records, the startup-window
 // arming and the teardown flush. None of them waits for the log's construction: the tap returns at once, the records
 // and the arming are held and applied at the publish, and a flush waits for the publish only within its own bound.
@@ -3408,6 +3435,7 @@ installTapDoesNotWaitForTheLoad() {
     g_platformHostLog =
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/diagnostics/host.log");
     DiagnosticsLog::setPlatformFactsProvider(platformFacts, platformLinesLogged);
+    heldRecordsNeedNoLog();
     DiagnosticsLog::installTap();
     {
         std::lock_guard<std::mutex> lock(g_loadMutex);
@@ -3526,6 +3554,7 @@ installTapDoesNotWaitForTheLoad() {
     const auto directAt = rows.indexOf(QStringLiteral("[stderr] [info] direct line during the load"));
     check(process >= 0 && process < heldAt && heldAt < directAt,
           "a record written during the build came before this run's process line or the held records");
+    checkRecordsBeforeTheLog(rows, process, heldAt);
 }
 
 // A host pair that cannot rotate notes it where the host records are read, so decoder output cannot evict the note.
