@@ -448,8 +448,9 @@ Library::save_all(Store store, const std::vector<RecordEdit>& edits, const Check
         return out;
     }
     Saved saved = guarded([&]() {
+        const Text id = u"uid";
         std::vector<RecordEdit> all = edits;
-        std::for_each(all.begin(), all.end(), [](RecordEdit& edit) { edit.draft.erase(u"uid"); });
+        std::for_each(all.begin(), all.end(), [&id](RecordEdit& edit) { edit.draft.erase(id); });
         const std::string from = all.empty() ? std::string() : all.front().opened.mark;
         Saved done;
         if (all.empty()
