@@ -11,6 +11,8 @@
 #ifndef DSD_NEO_APPS_DSD_GUI_END_PROCESS_H_
 #define DSD_NEO_APPS_DSD_GUI_END_PROCESS_H_
 
+#include <string>
+
 namespace dsd_gui {
 
 /**
@@ -18,6 +20,14 @@ namespace dsd_gui {
  * clean-up. What was printed and not flushed is lost.
  */
 [[noreturn]] void end_process(int code);
+
+/**
+ * @brief end_process() after @p ms, unless the process has ended by then: the last resort for a disk or a reader that never
+ * answers.
+ * @param word What is written to stderr then, past its buffer and its lock, which a thread that hangs can have.
+ * It ends at most a second later for that, also when nobody reads it.
+ */
+void end_within(int ms, int code, std::string word = {});
 
 } // namespace dsd_gui
 

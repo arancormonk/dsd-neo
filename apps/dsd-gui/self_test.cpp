@@ -23,8 +23,10 @@
 #include <dsd-neo/core/safe_api.h>
 #include <initializer_list>
 #include <stdio.h>
+#include <string>
 
 #include "diagnostics_log.h"
+#include "end_process.h"
 #include "json_store.h"
 
 namespace dsd_gui {
@@ -113,6 +115,11 @@ self_test_start(const QQmlApplicationEngine& engine, const QString& picture) {
         QCoreApplication::exit(1);
     });
     window->requestUpdate();
+}
+
+void
+self_test_closes_within(int ms) {
+    end_within(ms, kSelfTestHungClosing, "self-test: closing took longer than " + std::to_string(ms / 1000) + " s\n");
 }
 
 } // namespace dsd_gui

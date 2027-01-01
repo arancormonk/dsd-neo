@@ -119,7 +119,7 @@ Generated (do not edit/commit):
     plays; a session whose input has ended reads as running while its last calls are uploaded, and Stop drops those.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
-    stores are its own and are removed.
+    stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
   (`Desktop.text(phone, computer)`), the receivers offered (`opens()`, `firstKind()`, `hasReceiver`) and how wide a page's column grows.
   `ui_words.h` does the words for the UI's C++; `main.cpp` turns it to a computer's.

@@ -58,6 +58,12 @@ constexpr int kSelfTestLimitMs = 60000;
  */
 void self_test_start(const QQmlApplicationEngine& engine, const QString& picture);
 
+/** What a self-test ends with when its window did not close in time. */
+constexpr int kSelfTestHungClosing = 3;
+
+/** @brief End the process with kSelfTestHungClosing after @p ms and say so on stderr, unless it has ended by then. */
+void self_test_closes_within(int ms);
+
 } // namespace dsd_gui
 
 #endif /* DSD_NEO_APPS_DSD_GUI_SELF_TEST_H_ */
