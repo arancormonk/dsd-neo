@@ -7,6 +7,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/session_fields.h>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/key_profile_ref.h>
@@ -128,6 +129,18 @@ is_readable_file(const Text& path) {
         throw std::bad_alloc();
     }
     return answer != 0;
+}
+
+dsd_session::Message
+profile_refused(ProfileRefusal refusal) {
+    using dsd_session::MessageId;
+    switch (refusal) {
+        case ProfileRefusal::None: break;
+        case ProfileRefusal::Missing: return {MessageId::ProfileMissing, {}};
+        case ProfileRefusal::SaveAgain: return {MessageId::ProfileSaveAgain, {}};
+        case ProfileRefusal::KeyFile: return {MessageId::ProfileKeyFile, {}};
+    }
+    return {};
 }
 
 ProfileRefusal

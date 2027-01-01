@@ -24,7 +24,13 @@ using dsd_session::MessageId;
 using dsd_session::SessionArgsError;
 using dsd_session::StartPrefs;
 
-/* Each of the shared settings under the name that a start has for it. */
+bool
+is_whole(const Library& library, Store store) {
+    return library.state(store) == StoredRows::State::Whole;
+}
+
+} // namespace
+
 StartPrefs
 start_prefs(const StoredSettings& settings) {
     StartPrefs prefs;
@@ -50,24 +56,6 @@ start_prefs(const StoredSettings& settings) {
 }
 
 Message
-profile_message(ProfileRefusal refusal) {
-    switch (refusal) {
-        case ProfileRefusal::None: break;
-        case ProfileRefusal::Missing: return {MessageId::ProfileMissing, {}};
-        case ProfileRefusal::SaveAgain: return {MessageId::ProfileSaveAgain, {}};
-        case ProfileRefusal::KeyFile: return {MessageId::ProfileKeyFile, {}};
-    }
-    return {};
-}
-
-bool
-is_whole(const Library& library, Store store) {
-    return library.state(store) == StoredRows::State::Whole;
-}
-
-} // namespace
-
-Message
 plan_start(const Library& library, const Row& row, StartPlan* plan) {
     if (!is_whole(library, Store::Systems) || !is_whole(library, Store::Settings)) {
         return {MessageId::LibraryStartUnreadable, {}};
@@ -90,7 +78,7 @@ plan_start(const Library& library, const Row& row, StartPlan* plan) {
     if (refused == ProfileRefusal::None) {
         plan->profile = library.find(Store::Profiles, stored.profile_uid);
     }
-    return profile_message(refused);
+    return profile_refused(refused);
 }
 
 Message

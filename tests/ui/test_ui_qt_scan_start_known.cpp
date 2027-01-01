@@ -12,7 +12,9 @@
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -30,8 +32,15 @@
 #include <QtGlobal>
 #include <cstdio>
 #include <qtenvironmentvariables.h>
+#include <string>
 #include <utility>
+#include <vector>
 
+#include <dsd-neo/app_control/scan_start.h>
+#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_plan.h>
+#include <dsd-neo/app_control/session_scan_targets.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
 
 #include "../test_support/qt_test_paths.h"
@@ -44,6 +53,7 @@
 #include "scan_entry_name.h"
 #include "scan_list_starter.h"
 #include "scan_lists_model.h"
+#include "session_input_qt.h"
 
 namespace {
 
@@ -276,6 +286,84 @@ start_answer(const Window& window, const QVariantMap& list) {
         + warnings_of(built));
 }
 
+/* The records of @p stored as the library has them. */
+std::vector<dsd_library::Row>
+rows_of(dsd_library::Store store, const QJsonArray& stored) {
+    const QByteArray text = QJsonDocument(stored).toJson();
+    return dsd_library::split_rows(store, text.constData(), static_cast<std::size_t>(text.size()), "").rows;
+}
+
+QString
+told_note(const dsd_session::ScanNote& note) {
+    const QString sentence = dsd_qt::session_sentence(note.message);
+    return note.name.present ? dsd_qt::to_qstring(note.name.text) + QStringLiteral(": ") + sentence : sentence;
+}
+
+/* start_answer() of a program without the window, from the same records, when the file of the list is written to
+   @p path. */
+QString
+library_answer(const Files& files, const QVariantMap& list, const QString& path) {
+    const std::vector<dsd_library::Row> rows =
+        rows_of(dsd_library::Store::ScanLists, {QJsonObject::fromVariantMap(list)});
+    check(rows.size() == 1);
+    const dsd_session::StartPrefs prefs;
+    const dsd_library::ScanPlan plan =
+        dsd_library::plan_scan(dsd_library::read_scan_list(rows.at(0).fields), rows.at(0).uid,
+                               rows_of(dsd_library::Store::Systems, stored_systems(files)),
+                               rows_of(dsd_library::Store::Profiles, stored_profiles(files)), prefs);
+    QStringList warnings;
+    for (const dsd_session::ScanNote& note : plan.warnings) {
+        warnings << told_note(note);
+    }
+    const QString warns =
+        warnings.isEmpty() ? QString() : QStringLiteral(" / warns ") + known_answers::line_of(warnings);
+    QString refusal = told_note(plan.refusal);
+    /* Nothing that could run comes with a refusal. */
+    check(refusal.isEmpty() || (plan.csv.empty() && plan.targets_csv.empty() && plan.first_freq_mhz.empty()));
+    dsd_session::ScanArgs built;
+    if (refusal.isEmpty()) {
+        built = dsd_session::build_scan(plan.list, {{dsd_qt::to_text(path)}, plan.first_freq_mhz, plan.tetra}, prefs);
+        refusal = dsd_qt::session_sentence(built.refusal);
+    }
+    if (!refusal.isEmpty()) {
+        return files.told(QStringLiteral("item: ") + refusal + warns);
+    }
+    check(QFileInfo(path).completeBaseName() == dsd_qt::to_qstring(plan.file_stem));
+    QStringList args;
+    for (const dsd_session::Text& argument : built.args) {
+        args << files.told(dsd_qt::to_qstring(argument));
+    }
+    const QString text = QString::fromStdString(plan.csv);
+    return files.told(known_answers::line_of(args) + QStringLiteral(" / ")
+                      + QString::number(text.count(QLatin1Char('\n')) - 1) + QStringLiteral(" in ")
+                      + QString(text).replace(QLatin1Char('\n'), QLatin1Char('|')) + warns);
+}
+
+/* Checks that a program without the window answers @p list as the window did, @p answer, when the file of the list is
+   written to @p path. It may name the entry besides: that name, or empty. */
+QString
+expect_same(const Window& window, const QVariantMap& list, const QString& path, const QString& answer) {
+    const QString other = library_answer(window.files, list, path);
+    const QString item = QStringLiteral("item: ");
+    const qsizetype added = other.size() - answer.size();
+    if (answer.startsWith(item) && added > 2 && other.mid(item.size() + added - 2, 2) == QLatin1String(": ")
+        && item + other.mid(item.size() + added) == answer) {
+        return other.mid(item.size(), added - 2);
+    }
+    expect_text("without the window", 0, other, answer);
+    return {};
+}
+
+/* Both programs start @p list alike. */
+QString
+both_answer(const Window& window, const QVariantMap& list) {
+    const QString answer = start_answer(window, list);
+    (void)expect_same(window, list,
+                      dsd_qt::scan_list_csv_path(list.value("uid").toString(), list.value("name").toString(), 1),
+                      answer);
+    return answer;
+}
+
 /* Lists with more than one thing in them, in full. */
 const char* const kStarts[] = {
     "--frontend none -i rtl:0:151M:30:0:72:0:2 --squelch-analog-default noise+10 -o pulse --tg-lockout-persist -t 2.0 "
@@ -344,7 +432,7 @@ void
 test_starts(const Files& files, const Window& window) {
     QStringList answers;
     for (const QVariant& list : started_lists(files)) {
-        answers << start_answer(window, list.toMap());
+        answers << both_answer(window, list.toMap());
     }
     known_answers::expect_table("starts", answers, kStarts);
 }
@@ -391,7 +479,21 @@ const char* const kRefused[] = {
     kAirspyRange,
     kTetraRate,
     "item: CSV paths cannot contain comma, quote, CR or LF.",
-    "item: Dwell and hold must be 250..600000 ms, or 0 to inherit."};
+    "item: Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "item: Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "item: Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "item: Dwell and hold must be 250..600000 ms, or 0 to inherit.",
+    "item: Choose either manual entries or an imported target CSV.",
+    "item: A CSV file is missing or unreadable. Select an existing imported CSV.",
+    "item: The selected target CSV is unavailable. Import it again or select another imported target CSV.",
+    "item: The decryption profile is missing. Select another profile.",
+    "item: A saved system in this list no longer exists.",
+    "item: Enter a valid frequency in MHz."};
+
+/* The entries that a program without the window names besides, each with its line above. */
+const char* const kNamed[] = {"2 Lost",       "4 Again",           "6 Missing",         "8 Simulcast",
+                              "11 Simulcast", "12 Simulcast",      "13 Entry number 1", "31 Lost",
+                              "33 155.5 MHz", "34 Entry number 2", "35 Entry number 2"};
 
 QVariantList
 refused_lists(const Files& files) {
@@ -423,15 +525,30 @@ refused_lists(const Files& files) {
             list_of({frequency_of("a", "p25", "10")}, {{"sourceType", "airspy"}}),
             list_of({entry_of(12)}, {{"bandwidthKhz", 48}}),
             list_of({}, {{"targetSource", "csv"}, {"targetsCsvPath", files.path("c.csv")}, {"srcCsvPath", half}}),
-            list_of({}, {{"targetSource", "csv"}, {"targetsCsvPath", files.path("c.csv")}, {"defaultHoldMs", 1}})};
+            list_of({}, {{"targetSource", "csv"}, {"targetsCsvPath", files.path("c.csv")}, {"defaultHoldMs", 1}}),
+            list_of(one, {{"defaultDwellMs", 0.2}}),
+            list_of(one, {{"defaultHoldMs", false}}),
+            list_of({}, {{"targetSource", "csv"}, {"targetsCsvPath", files.path("c.csv")}, {"defaultDwellMs", true}}),
+            list_of(one, {{"targetSource", "cvs"}}),
+            list_of({entry_of(2), entry_of(17)}),
+            list_of({}, {{"targetSource", "csv"}, {"targetsCsvPath", files.path("gone.csv")}}),
+            list_of({entry_of(99, {{"enabled", false}}),
+                     frequency_of("a", "p25", " 155.5 ", changed(with_profile("nobody"), {{"name", " "}}))}),
+            list_of({entry_of(2), entry_of(99)}),
+            list_of({entry_of(2), frequency_of("a", "p25", "")})};
 }
 
 void
 test_refusals(const Files& files, const Window& window) {
     QStringList answers;
+    QStringList named;
     for (const QVariant& value : refused_lists(files)) {
         const QVariantMap list = value.toMap();
         answers << refusal_of(window, window.starter.build(list));
+        const QString name = expect_same(window, list, QString(), answers.last());
+        if (!name.isEmpty()) {
+            named << QString::number(answers.size() - 1) + QStringLiteral(" ") + name;
+        }
         /* The editor's check says the same, but for a draft, which it saves. */
         const QVariantMap saved = window.starter.validateSaved(list);
         if (list.value("isDraft").toBool()) {
@@ -441,6 +558,7 @@ test_refusals(const Files& files, const Window& window) {
         }
     }
     known_answers::expect_table("refusals", answers, kRefused);
+    known_answers::expect_table("names of refused entries", named, kNamed);
 }
 
 /* Every system and every protocol with every choice of keys. */
@@ -453,14 +571,51 @@ test_every_choice(const Window& window) {
     QStringList answers;
     for (const QVariant& choice : choices) {
         for (int system = 1; system <= window.systems.count(); ++system) {
-            answers << start_answer(window, list_of({entry_of(system, choice.toMap())}));
+            answers << both_answer(window, list_of({entry_of(system, choice.toMap())}));
         }
         for (const char* protocol :
              {"p25", "dmr", "nxdn", "nxdn48", "dpmr", "dstar", "ysf", "m17", "tetra_dmo", "nfm", "am", "", "edacs"}) {
-            answers << start_answer(window, list_of({frequency_of("f", protocol, "155.5", choice.toMap())}));
+            answers << both_answer(window, list_of({frequency_of("f", protocol, "155.5", choice.toMap())}));
         }
     }
     expect_answers("every choice of keys", answers, "0786ddebfb044927");
+}
+
+/* What the two programs could take in another order: of two systems that are refused the first in the order of the
+   systems is told, and nothing is asked of an entry that is switched off. And what only warns: a width that the rate
+   cannot filter. */
+void
+test_orders(const Window& window) {
+    (void)both_answer(window, list_of({entry_of(21), entry_of(19)}));
+    (void)both_answer(window,
+                      list_of({entry_of(2), entry_of(3, changed(with_profile("nobody"), {{"enabled", false}}))}));
+    (void)both_answer(window, list_of({entry_of(3), entry_of(3, changed(with_profile("basic"), {{"uid", "again"}}))}));
+    check(
+        both_answer(window, list_of({entry_of(13), entry_of(14)}, {{"bandwidthKhz", 8}})).contains("Skipped at every"));
+}
+
+/* What a list names from the current folder on, and through a link whose folder no row can name. */
+void
+test_relative_paths(const Files& files, const Window& window) {
+    const QString before = QDir::currentPath();
+    check(QDir::setCurrent(files.path("")) && QDir().mkpath(QStringLiteral("maps,old"))
+          && QDir().mkpath(QStringLiteral("deep")));
+    files.write("maps,old/r.csv", "a,b\n1,2\n");
+    files.write("here.csv", "a,b\n1,2\n");
+    QStringList names{QStringLiteral("here.csv"), QStringLiteral("./deep/../here.csv"), files.path("deep/../here.csv"),
+                      QStringLiteral("maps,old/r.csv")};
+    if (QFile::link(QStringLiteral("maps,old"), QStringLiteral("maps")) && QFileInfo(QStringLiteral("maps")).isDir()) {
+        names << QStringLiteral("maps/r.csv");
+    }
+    for (const QString& name : std::as_const(names)) {
+        const QString answer = both_answer(window, list_of({entry_of(2)}, {{"groupCsvPath", name}}));
+        check(answer.startsWith(QLatin1String("item: ")) == name.startsWith(QLatin1String("maps,old")));
+    }
+    check(!both_answer(window, list_of({entry_of(2)}, {{"srcCsvPath", "here.csv"}})).contains("item: "));
+    /* Without the half character it would be the file that is there. */
+    const QString half = QStringLiteral("here") + QChar(0xD800) + QStringLiteral(".csv");
+    check(both_answer(window, list_of({entry_of(2)}, {{"groupCsvPath", half}})).contains("missing or unreadable"));
+    check(QDir::setCurrent(before));
 }
 
 /* ---- The table of protocols ---- */
@@ -648,6 +803,8 @@ main(int argc, char** argv) {
         test_starts(files, window);
         test_refusals(files, window);
         test_every_choice(window);
+        test_orders(window);
+        test_relative_paths(files, window);
     }
     test_editor();
     test_known_frequencies(files);

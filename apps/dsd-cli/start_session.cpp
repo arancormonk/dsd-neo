@@ -345,7 +345,7 @@ prepare(dsd_start_session* chosen) {
     if (dsd_app_recording_root(root, sizeof root) == 0) {
         chosen->host.recording_root = root;
     }
-    return chosen->session.prepare({chosen->mark, entry.id}, chosen->host);
+    return chosen->session.prepare(dsd_library::ChosenSystem{chosen->mark, entry.id}, chosen->host);
 }
 
 /* dsd_app_command_ran_fn: a command can switch the input. Nothing is asked here that waits. */

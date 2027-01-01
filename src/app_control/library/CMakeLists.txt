@@ -33,6 +33,7 @@ target_sources(
         record_compare.cpp
         recording_folder.cpp
         recording_tidy.cpp
+        scan_plan.cpp
         scan_start.cpp
         start_list.cpp
         start_plan.cpp

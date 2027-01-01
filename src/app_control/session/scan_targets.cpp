@@ -76,6 +76,9 @@ struct Writer {
     const ScanTargetsInput& list;
     std::set<Text> places;
     std::set<Text> ids;
+    std::set<Text> files;
+    /* The one that is written, by its place in the list; -1 before the first. */
+    int entry = -1;
     Args rows;
     BuiltScanTargets out;
 };
@@ -198,9 +201,17 @@ find_place(Target* target, Writer* writer) {
     return nothing();
 }
 
+void
+note_path(const Text& path, Writer* writer) {
+    if (!path.empty() && writer->files.insert(path).second) {
+        writer->out.paths.push_back(path);
+        writer->out.path_entries.push_back(writer->entry);
+    }
+}
+
 /* Checks the files @p target names and lists those its row passes. */
 Message
-find_paths(const Target& target, std::vector<Text>* paths) {
+find_paths(const Target& target, Writer* writer) {
     const SystemInput& system = target.system;
     if (!system.channel_csv.empty() && !system.trunking) {
         return target.protocol->trunking ? Message{MessageId::TargetMapNeedsTrunk, {}}
@@ -221,9 +232,7 @@ find_paths(const Target& target, std::vector<Text>* paths) {
         if (!scan_path_fits(*path)) {
             return {MessageId::TargetPath, {}};
         }
-        if (!path->empty()) {
-            paths->push_back(*path);
-        }
+        note_path(*path, writer);
     }
     return nothing();
 }
@@ -576,7 +585,7 @@ add_target(const ScanEntryInput& entry, Writer* writer) {
         error = find_place(&target, writer);
     }
     if (error.id == MessageId::None) {
-        error = find_paths(target, &writer->out.paths);
+        error = find_paths(target, writer);
     }
     /* An analog channel has nothing to decrypt and no talkgroups, so what its system has of them is left out. */
     if (error.id == MessageId::None && target.protocol->analog_kind < 0) {
@@ -612,16 +621,6 @@ write_file(const Args& rows, std::string* csv) {
     for (const Text& row : rows) {
         append_c_text(row, csv);
     }
-}
-
-/* Each of @p paths where it stands first. */
-std::vector<Text>
-each_once(const std::vector<Text>& paths) {
-    std::vector<Text> out;
-    std::set<Text> seen;
-    std::copy_if(paths.begin(), paths.end(), std::back_inserter(out),
-                 [&seen](const Text& path) { return seen.insert(path).second; });
-    return out;
 }
 
 BuiltScanTargets
@@ -675,25 +674,29 @@ build_scan_targets(const ScanTargetsInput& list) {
     }
     Writer writer(list);
     for (const Text* path : {&list.group_csv, &list.source_csv}) {
-        if (!path->empty()) {
-            writer.out.paths.push_back(*path);
-        }
+        note_path(*path, &writer);
     }
     for (const ScanEntryInput& entry : list.entries) {
-        if (entry.enabled && refusal.message.id == MessageId::None) {
+        ++writer.entry;
+        if (entry.enabled) {
             refusal = add_target(entry, &writer);
         }
+        if (refusal.message.id != MessageId::None) {
+            break;
+        }
     }
-    if (refusal.message.id == MessageId::None && writer.rows.empty()) {
+    const int refused = refusal.message.id != MessageId::None ? writer.entry : -1;
+    if (refused < 0 && writer.rows.empty()) {
         refusal.message.id = MessageId::ScanListEmpty;
     }
     if (refusal.message.id != MessageId::None) {
         erase_args(&writer.rows);
-        return refused_targets(std::move(refusal), std::move(writer.out.warnings));
+        BuiltScanTargets out = refused_targets(std::move(refusal), std::move(writer.out.warnings));
+        out.refused_entry = refused;
+        return out;
     }
     write_file(writer.rows, &writer.out.csv);
     erase_args(&writer.rows);
-    writer.out.paths = each_once(writer.out.paths);
     return std::move(writer.out);
 }
 

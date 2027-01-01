@@ -14,6 +14,7 @@
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -171,6 +172,23 @@ path_seen_from(const std::string& folder, const std::string& file) {
         out += to[i] + "/";
     }
     return out.empty() ? "." : out.substr(0, out.size() - 1);
+}
+
+std::string
+absolute_path(const std::string& path) {
+    PathParts parts = parts_of(path);
+    if (dsd_path_is_absolute(path.c_str()) == 0) {
+        char here[4096];
+        if (dsd_path_canonical(".", here, sizeof here) != 0) {
+            return path;
+        }
+        parts = parts_of(std::string(here) + "/" + path);
+    }
+    std::string out = parts.root;
+    for (const std::string& part : parts.below) {
+        out += "/" + part;
+    }
+    return parts.below.empty() ? out + "/" : out;
 }
 
 std::string

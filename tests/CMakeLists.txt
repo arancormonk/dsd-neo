@@ -5653,6 +5653,13 @@ foreach(
         session_bootstrap_fails
         session_config
         session_memory
+        session_scan
+        session_scan_file
+        session_scan_used
+        session_scan_meant
+        session_scan_refused
+        session_scan_changed
+        session_scan_memory
         listed
         looks
         obstacles
