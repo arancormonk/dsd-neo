@@ -9,5 +9,6 @@
 #define DSD_NEO_TESTS_UI_SHARED_PROFILES_CHECKS_H
 
 void check_shared_settings();
+void check_shared_ranges();
 
 #endif

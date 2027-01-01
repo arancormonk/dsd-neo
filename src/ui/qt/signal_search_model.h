@@ -6,6 +6,8 @@
 #ifndef DSD_NEO_QT_SIGNAL_SEARCH_MODEL_H
 #define DSD_NEO_QT_SIGNAL_SEARCH_MODEL_H
 #include <QByteArray>
+#include <QJsonArray>
+#include <QtGlobal>
 // QVariantList's template instantiations need QList in some consumers.
 #include <QList> // IWYU pragma: keep
 #include <QMap>
@@ -21,6 +23,13 @@
 #include <stdint.h>
 #include <utility>
 
+#include "shared_lists.h"
+#include "shared_settings.h"
+
+namespace dsd_library {
+struct Row;
+}
+
 namespace dsd_qt {
 class AppPrefs;
 class DecoderHost;
@@ -28,6 +37,13 @@ class KnownFrequencyIndex;
 class MetricsModel;
 class PendingExport;
 class SessionArgsBuilder;
+
+/** What a form of a range saved last into the library: what it began with then, and the range. */
+struct RangeForm {
+    OpenedRecord settings;
+    SharedRow base; // the record of settings then: another one once the save arrived
+    QVariantMap range;
+};
 
 class SignalSearchModel : public QObject {
     Q_OBJECT
@@ -126,7 +142,19 @@ class SignalSearchModel : public QObject {
      */
     static bool storedRangeRow(const QVariantMap& stored, QVariantMap* range);
     Q_INVOKABLE QVariantMap defaultRange() const;
-    Q_INVOKABLE QString saveRange(int row, const QVariantMap& value);
+    /**
+     * @brief Adds the range @p value, or puts it in the place of @p row.
+     * @param opened The range as the form showed it. In the library, where another program can have changed the ranges
+     *        since, it says which one is meant.
+     *        The form gives its openForm() in @p value as "form": when nobody could tell whether the range was saved, what
+     *        it saves next is an edit of it if it was, and a new one or the same edit if not.
+     * @return Why it was not saved, or empty.
+     */
+    Q_INVOKABLE QString saveRange(int row, const QVariantMap& value, const QVariantMap& opened = QVariantMap());
+
+    /** @brief What a form of a range begins with, for saveRange(): each time it opens another one. */
+    Q_INVOKABLE QVariant openForm() const;
+
     Q_INVOKABLE void removeRange(int row);
     Q_INVOKABLE void moveRange(int row, int direction);
     Q_INVOKABLE QString arm();
@@ -208,9 +236,14 @@ class SignalSearchModel : public QObject {
   private:
     DecoderHost* m_host;
     KnownFrequencyIndex* m_index;
+    SharedSettings m_shared;
+    /* The library's ranges, with those that this version cannot read, and where each of m_ranges is among them: nowhere
+       for a default that is only shown. */
+    QJsonArray m_stored;
+    QList<qsizetype> m_storedAt;
     QVariantList m_ranges, m_history, m_avoids, m_sessionAvoids;
     QVariantMap m_status;
-    QString m_error, m_storeMessage;
+    QString m_error, m_rangesError, m_storeMessage;
     QVariantList m_storeFiles;
     QTimer m_timer;
     std::function<QString(const QVariantList&)> m_resumeCheck;
@@ -231,6 +264,17 @@ class SignalSearchModel : public QObject {
     void submitArm();
     void disarm();
     bool persistRanges(const QVariantList& list);
+    void rangesDone(const QString& failure);
+    /* The ranges of the library; @p suggest the default one when it has none. */
+    void showShared(bool suggest);
+    bool shareRanges(const QJsonArray& next, const OpenedRecord& form = nullptr);
+    bool rangesShared(const QVariantMap& answer);
+    QString shareRange(int row, const QVariantMap& range, const QVariantMap& opened, RangeForm* form);
+    QString shareForm(int row, const QVariantMap& range, const QVariantMap& opened, RangeForm* form);
+    QString shareFormRanges(const QJsonArray& next, const QVariantMap& range, RangeForm* form);
+    bool settled();
+    bool isStillAt(int row);
+    bool isNew(const QVariantMap& range, const dsd_library::Row& before) const;
     bool refreshAvoids();
     void refreshHistory();
     void readHistory();

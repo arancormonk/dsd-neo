@@ -28720,6 +28720,17 @@ Qt Quick frontend (`src/ui/qt`):
   (`test_ui_qt_shared_settings.cpp`), `tests/ui/qml_shared/tst_shared_settings.qml`, `tst_shared_starts.qml`. Limit: a
   number that Qt cannot read, in a settings file that was changed by hand, shows as the default, and the window does not
   write over it.
+- Signal search's ranges in the library (`SignalSearchModel`, the setting `search/ranges`): an edit changes the one
+  range that was meant in the stored list. A range that this version cannot read stays where it is, and so does what it
+  does not know of one. The form and the switch of a range hand back the range as they showed it (`saveRange(row, value,
+  opened)`): after another program put the list in another order the edit finds its range, and one that is others now is
+  not overwritten. The default range that is shown while there is none is stored when it is edited, not when another one
+  is added. Each form of a range has an object of its own (`openForm()`, "form" in the value) with the range as it saved
+  it last: when nobody could tell what became of that, the next save of the form finds the range by its content and
+  edits it, or adds it when it is not there. Every change finds out about an open save first and is worked out on what
+  is stored then; a row that is another range by that time is not moved or removed. A move counts the ranges that are
+  shown, and one that is not keeps its place. Limit: of two ranges that are the same in all that is shown, the first one
+  is changed. Tests: `test_ui_qt_shared_ranges.cpp`.
 - Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
   `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,

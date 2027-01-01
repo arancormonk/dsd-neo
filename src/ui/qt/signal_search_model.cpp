@@ -27,6 +27,7 @@
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/input_spec.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/signal_search.h>
 #include <iterator>
 #include <memory>
@@ -219,17 +220,39 @@ SignalSearchModel::storedRangeRow(const QVariantMap& stored, QVariantMap* range)
     return true;
 }
 
-SignalSearchModel::SignalSearchModel(DecoderHost* host, KnownFrequencyIndex* index, QObject* parent)
-    : QObject(parent), m_host(host), m_index(index) {
-    auto array = json_store_load_array(QStringLiteral("signal-search-ranges.json"));
-    for (const auto& value : array) {
+static constexpr const char kRangesSetting[] = "search/ranges";
+
+/* The ranges of @p stored that can be read, and in @p at where each is. */
+static QVariantList
+shownRanges(const QJsonArray& stored, QList<qsizetype>* at) {
+    QVariantList out;
+    for (qsizetype i = 0; i < stored.size(); ++i) {
         QVariantMap range;
-        if (storedRangeRow(value.toObject().toVariantMap(), &range)) {
-            m_ranges.append(range);
+        if (SignalSearchModel::storedRangeRow(stored.at(i).toObject().toVariantMap(), &range)) {
+            out.append(range);
+            if (at != nullptr) {
+                at->append(i);
+            }
         }
     }
-    if (m_ranges.isEmpty()) {
-        m_ranges.append(defaultRange());
+    return out;
+}
+
+SignalSearchModel::SignalSearchModel(DecoderHost* host, KnownFrequencyIndex* index, QObject* parent)
+    : QObject(parent), m_host(host), m_index(index) {
+    if (m_shared.used()) {
+        showShared(true);
+        m_shared.whenRead(this, [this](const QStringList& changed) {
+            if (changed.contains(QLatin1String(kRangesSetting))) {
+                showShared(true);
+                Q_EMIT rangesChanged();
+            }
+        });
+    } else {
+        m_ranges = shownRanges(json_store_load_array(QStringLiteral("signal-search-ranges.json")), nullptr);
+        if (m_ranges.isEmpty()) {
+            m_ranges.append(defaultRange());
+        }
     }
     // The version 1 journal's name: the store writes signal-search-history.v2 beside it, migrating from it once, and
     // keeps the avoid list (backed up as kAvoidsFileName) at signal-search-history.v1.avoids.json.
@@ -335,27 +358,149 @@ SignalSearchModel::persistRanges(const QVariantList& list) {
     for (const auto& r : list) {
         array.append(QJsonObject::fromVariantMap(r.toMap()));
     }
-    const QString failed = tr("Ranges could not be saved. Check available storage and try again.");
     if (!json_store_save_array(QStringLiteral("signal-search-ranges.json"), array)) {
-        m_error = failed;
-        Q_EMIT changed();
+        rangesDone(tr("Ranges could not be saved. Check available storage and try again."));
         return false;
     }
     m_ranges = list;
     Q_EMIT rangesChanged();
-    if (m_error == failed) { // a retry that saved ends only its own failure
-        m_error.clear();
-        Q_EMIT changed();
-    }
+    rangesDone(QString());
     return true;
 }
 
+void
+SignalSearchModel::rangesDone(const QString& failure) {
+    // A retry that saved ends only its own failure.
+    const bool tell = !failure.isEmpty() || (!m_rangesError.isEmpty() && m_error == m_rangesError);
+    m_rangesError = failure;
+    if (tell) {
+        m_error = failure;
+        Q_EMIT changed();
+    }
+}
+
+void
+SignalSearchModel::showShared(bool suggest) {
+    m_stored = m_shared.value(QLatin1String(kRangesSetting), QVariant()).toJsonArray();
+    m_storedAt.clear();
+    m_ranges = shownRanges(m_stored, &m_storedAt);
+    if (m_ranges.isEmpty() && suggest) {
+        m_ranges.append(defaultRange());
+    }
+}
+
+/* Saves @p next in the place of the library's ranges, for the form @p form if there is one. Refused, the page has what is
+   stored now. */
+bool
+SignalSearchModel::shareRanges(const QJsonArray& next, const OpenedRecord& form) {
+    QStringList others;
+    return rangesShared(m_shared.save({{QLatin1String(kRangesSetting), next}}, &others, form));
+}
+
+/* Finds out what became of an open save, and shows the ranges that are stored then. False while that cannot be told. */
+bool
+SignalSearchModel::settled() {
+    if (!m_shared.isOpen()) {
+        return true;
+    }
+    const QVariantMap busy = m_shared.settle();
+    return busy.isEmpty() || rangesShared(busy);
+}
+
+QVariant
+// cppcheck-suppress functionStatic -- Q_INVOKABLE entry point on the QML context object.
+SignalSearchModel::openForm() const {
+    return QVariant::fromValue(std::make_shared<RangeForm>());
+}
+
+/* Shows what a save came to, and says why it was refused. */
+bool
+SignalSearchModel::rangesShared(const QVariantMap& answer) {
+    const bool saved = answer.value(QStringLiteral("ok")).toBool();
+    showShared(!saved);
+    Q_EMIT rangesChanged();
+    const QString text = answer.value(QStringLiteral("text")).toString();
+    if (!saved) {
+        LOG_WARN("The setting %s: %s\n", kRangesSetting, qUtf8Printable(text));
+    }
+    rangesDone(saved ? QString() : text);
+    return saved;
+}
+
+/* Whether @p range is among the stored ranges, and was not so in @p before: of a list that another program changed as well
+   that tells that the save with it arrived. */
+bool
+SignalSearchModel::isNew(const QVariantMap& range, const dsd_library::Row& before) const {
+    return m_ranges.contains(QVariant(range))
+           && !shownRanges(settings_object(before).value(QLatin1String(kRangesSetting)).toArray(), nullptr)
+                   .contains(QVariant(range));
+}
+
+/* Adds @p range, or puts it in the place of the row @p row, which the form showed as @p opened. What @p form saved before
+   without an answer is its range when it arrived. */
 QString
-SignalSearchModel::saveRange(int row, const QVariantMap& value) {
+SignalSearchModel::shareForm(int row, const QVariantMap& range, const QVariantMap& opened, RangeForm* form) {
+    if (!settled()) {
+        return m_error;
+    }
+    if (form->base && (opened_row(form->settings) != form->base || isNew(form->range, *form->base))) {
+        row = static_cast<int>(m_ranges.indexOf(QVariant(form->range)));
+        return shareRange(row, range, form->range, form);
+    }
+    if (row >= 0) {
+        return shareRange(row, range, opened, form);
+    }
+    if (m_ranges.size() >= DSD_SEARCH_MAX_RANGES) {
+        return tr("Up to 16 ranges are supported."); // the other program can have added some since
+    }
+    QJsonArray next = m_stored;
+    next.append(QJsonObject::fromVariantMap(range));
+    return shareFormRanges(next, range, form);
+}
+
+QString
+SignalSearchModel::shareFormRanges(const QJsonArray& next, const QVariantMap& range, RangeForm* form) {
+    form->settings = m_shared.open();
+    form->base = opened_row(form->settings);
+    form->range = range;
+    return shareRanges(next, form->settings) ? QString() : m_error;
+}
+
+QString
+SignalSearchModel::shareRange(int row, const QVariantMap& range, const QVariantMap& opened, RangeForm* form) {
+    qsizetype at = row;
+    QVariantMap before;
+    if (storedRangeRow(opened, &before) && m_ranges.value(at).toMap() != before) {
+        at = m_ranges.indexOf(QVariant(before)); // the other program has put them in another order
+    }
+    if (at < 0 || at >= m_ranges.size()) {
+        return tr("Another program changed or removed this range. Close this form and open the range again.");
+    }
+    QJsonArray next = m_stored;
+    if (m_storedAt.isEmpty()) {
+        next.append(QJsonObject::fromVariantMap(range));
+    } else {
+        const qsizetype place = m_storedAt.at(at);
+        QJsonObject edited = next.at(place).toObject(); // with what this version does not know
+        for (auto it = range.cbegin(); it != range.cend(); ++it) {
+            edited.insert(it.key(), QJsonValue::fromVariant(it.value()));
+        }
+        next[place] = edited;
+    }
+    return shareFormRanges(next, range, form);
+}
+
+QString
+SignalSearchModel::saveRange(int row, const QVariantMap& value, const QVariantMap& opened) {
     dsd_signal_search_range r;
     QString validationError = parseRange(value, &r);
     if (!validationError.isEmpty()) {
         return validationError;
+    }
+    if (m_shared.used() && row >= -1) {
+        RangeForm alone;
+        const auto form = value.value(QStringLiteral("form")).value<std::shared_ptr<RangeForm>>();
+        return shareForm(row, rangeMap(r), opened, form ? form.get() : &alone);
     }
     if (row < 0 && m_ranges.size() >= DSD_SEARCH_MAX_RANGES) {
         return tr("Up to 16 ranges are supported.");
@@ -371,9 +516,32 @@ SignalSearchModel::saveRange(int row, const QVariantMap& value) {
     return persistRanges(list) ? QString() : m_error;
 }
 
+/* Whether the page's rows are what is stored, for a change that means one of them by its place. When an open save is found
+   out about first they can be others: then the page shows them, and the user asks again. */
+bool
+SignalSearchModel::isStillAt(int row) {
+    const QVariantList shown = m_ranges;
+    if (!settled()) {
+        return false;
+    }
+    if (m_ranges == shown || (m_ranges.size() == shown.size() && m_ranges.value(row) == shown.value(row))) {
+        return true;
+    }
+    rangesDone(tr("The ranges changed meanwhile. Nothing was changed here."));
+    return false;
+}
+
 void
 SignalSearchModel::removeRange(int row) {
-    if (row < 0 || row >= m_ranges.size()) {
+    if (row < 0 || row >= m_ranges.size() || !isStillAt(row)) {
+        return;
+    }
+    if (m_shared.used()) {
+        QJsonArray next = m_stored;
+        if (!m_storedAt.isEmpty()) {
+            next.removeAt(m_storedAt.at(row));
+        }
+        shareRanges(next);
         return;
     }
     auto list = m_ranges;
@@ -383,8 +551,18 @@ SignalSearchModel::removeRange(int row) {
 
 void
 SignalSearchModel::moveRange(int row, int direction) {
-    int to = row + direction;
-    if (row < 0 || row >= m_ranges.size() || to < 0 || to >= m_ranges.size()) {
+    const int to = row + direction;
+    if (row < 0 || row >= m_ranges.size() || to < 0 || to >= m_ranges.size() || !isStillAt(row)) {
+        return;
+    }
+    if (m_shared.used()) {
+        QJsonArray next = m_stored;
+        for (int at = row, step = to < row ? -1 : 1; at != to; at += step) { // one that is not shown keeps its place
+            const QJsonValue passed = next.at(m_storedAt.at(at + step));
+            next[m_storedAt.at(at + step)] = next.at(m_storedAt.at(at));
+            next[m_storedAt.at(at)] = passed;
+        }
+        shareRanges(next);
         return;
     }
     auto list = m_ranges;

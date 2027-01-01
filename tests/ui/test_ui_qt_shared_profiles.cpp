@@ -10,6 +10,7 @@
 void
 check_shared_systems() {
     check_shared_settings();
+    check_shared_ranges();
 }
 
 void

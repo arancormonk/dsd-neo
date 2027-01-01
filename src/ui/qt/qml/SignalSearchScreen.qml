@@ -1370,7 +1370,7 @@ Item {
                             text: modelData.name + " · " + modelData.startMHz + "–" + modelData.endMHz + " MHz"
                             checked: modelData.enabled
                             enabled: screen.editable
-                            onClicked: searchModel.saveRange(index, Object.assign({}, modelData, { enabled: checked }))
+                            onClicked: searchModel.saveRange(index, Object.assign({}, modelData, { enabled: checked }), modelData)
                         }
                         Flow {
                             width: parent.width

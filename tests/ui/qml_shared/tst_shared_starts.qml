@@ -35,6 +35,7 @@ Item {
             armed = given || ranges;
             return "";
         }
+        function openForm() { return undefined; }
         function searchBandwidthKhz() { return 48; }
         property int cancels: 0
         function cancelArm() { cancels++; }

@@ -8079,6 +8079,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_shared_profiles
         ui/shared_models_checks.cpp
         ui/test_ui_qt_shared_profiles.cpp
+        ui/test_ui_qt_shared_ranges.cpp
         ui/test_ui_qt_shared_settings.cpp
         ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     )
