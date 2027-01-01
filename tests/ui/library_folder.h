@@ -77,6 +77,9 @@ void library_folder_answer_looks(const char* end, int (*answer)(int nth));
 void library_folder_lie_about_moves(int on);
 /** Has the @p nth read from now on fail, the first being 1; 0 for none. */
 void library_folder_fail_read(int nth);
+/** What library_window.cpp calls for dsd_path_free_bytes(); and has that answer @p bytes, below 0 what is true. */
+int64_t test_path_free_bytes(const char* path);
+void library_folder_free_bytes(int64_t bytes);
 /** Has nobody be able to tell which file a path whose end is @p end leads to; "" for none. */
 void library_folder_fail_object(const char* end);
 /** How many paths of records were resolved so far. */

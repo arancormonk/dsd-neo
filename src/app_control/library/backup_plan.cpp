@@ -43,30 +43,6 @@ has_own_keys(const Fields& fields) {
     return system.profile_uid.empty() && (!system.key_type.empty() || !system.key_csv.empty());
 }
 
-/* For each of @p imports the number of the other half of its RadioReference pair, or its own when it is in none. */
-std::vector<std::size_t>
-other_halves(const std::vector<ImportCopy>& imports) {
-    std::vector<std::size_t> out(imports.size());
-    std::map<std::string, std::size_t> halves; /* by the path that both have in common, and which half */
-    for (std::size_t i = 0; i < imports.size(); ++i) {
-        char stem[DSD_APP_IMPORT_STEM_MAX] = "";
-        int is_chan = 0;
-        const std::string& file = imports[i].file;
-        out[i] = i;
-        if (dsd_app_import_half_of(file.c_str(), &imports[i].record.rr, &is_chan, stem, sizeof stem) != 0) {
-            continue;
-        }
-        const std::string common = file.substr(0, file.rfind(is_chan != 0 ? " chan.csv" : " group.csv"));
-        halves[common + (is_chan != 0 ? "/chan" : "/group")] = i;
-        const auto other = halves.find(common + (is_chan != 0 ? "/group" : "/chan"));
-        if (other != halves.end() && imports[other->second].record.rr.sid == imports[i].record.rr.sid) {
-            out[i] = other->second;
-            out[other->second] = i;
-        }
-    }
-    return out;
-}
-
 class Planner {
   public:
     Planner(const Holding& backup, const Holding& here, bool replaces)
@@ -319,6 +295,29 @@ class Translator {
 };
 
 } // namespace
+
+std::vector<std::size_t>
+other_halves(const std::vector<ImportCopy>& imports) {
+    std::vector<std::size_t> out(imports.size());
+    std::map<std::string, std::size_t> halves; /* by the path that both have in common, and which half */
+    for (std::size_t i = 0; i < imports.size(); ++i) {
+        char stem[DSD_APP_IMPORT_STEM_MAX] = "";
+        int is_chan = 0;
+        const std::string& file = imports[i].file;
+        out[i] = i;
+        if (dsd_app_import_half_of(file.c_str(), &imports[i].record.rr, &is_chan, stem, sizeof stem) != 0) {
+            continue;
+        }
+        const std::string common = file.substr(0, file.rfind(is_chan != 0 ? " chan.csv" : " group.csv"));
+        halves[common + (is_chan != 0 ? "/chan" : "/group")] = i;
+        const auto other = halves.find(common + (is_chan != 0 ? "/group" : "/chan"));
+        if (other != halves.end() && imports[other->second].record.rr.sid == imports[i].record.rr.sid) {
+            out[i] = other->second;
+            out[other->second] = i;
+        }
+    }
+    return out;
+}
 
 Adding
 work_out(const Holding& backup, const Holding& here, bool replaces) {

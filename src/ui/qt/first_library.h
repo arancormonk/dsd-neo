@@ -11,14 +11,36 @@
 #ifndef DSD_NEO_SRC_UI_QT_FIRST_LIBRARY_H_
 #define DSD_NEO_SRC_UI_QT_FIRST_LIBRARY_H_
 
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <string>
+
+namespace dsd_library {
+struct WindowBrought;
+} // namespace dsd_library
 
 namespace dsd_qt {
 
+namespace backup {
+enum class ApplyOutcome;
+} // namespace backup
+
 /** @brief The settings of the window that the programs share (AppPrefs::readShared()), as the library stores them, in
  * @p fields. They hold the RadioReference key. False when they cannot be read now: the file cannot, or this run reads a
- * scratch copy of it (settings_recovery.h), which can lack some. More than 16 MB of them count as too little memory. */
+ * scratch copy of it (settings_recovery.h), which can lack some. More than 16 MB of them count as too little memory.
+ * Limit: Qt does not tell when it could read only the beginning of the file. */
 bool settings_for_library(dsd_library::Fields* fields);
+
+/**
+ * @brief What the window gives to dsd_library::start(). For the thread that has Qt's settings, before the first model.
+ *
+ * It may make the first library when @p restore, what became of a waiting restore at this start, has settled. Everything
+ * else is for the maker to see.
+ * @param config_dir The folder of config.ini.
+ * @param brought Outlives the start, and is set when it made the first library.
+ */
+dsd_library::StartRequest first_library_request(const std::string& config_dir, backup::ApplyOutcome restore,
+                                                dsd_library::WindowBrought* brought);
 
 } // namespace dsd_qt
 

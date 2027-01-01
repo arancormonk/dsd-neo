@@ -300,6 +300,18 @@ library_folder_fail_read(int nth) {
     g_failing_read = nth;
 }
 
+static int64_t g_free_bytes = -1;
+
+int64_t
+test_path_free_bytes(const char* path) {
+    return g_free_bytes >= 0 ? g_free_bytes : dsd_path_free_bytes(path);
+}
+
+void
+library_folder_free_bytes(int64_t bytes) {
+    g_free_bytes = bytes;
+}
+
 uint64_t
 test_mono_ns(void) {
     return g_stopped_at != 0U ? g_stopped_at + g_slept : dsd_realtime_mono_ns();

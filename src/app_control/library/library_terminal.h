@@ -25,9 +25,8 @@
 #include <array>
 #include <cstddef>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/library_window.h>
 #include <string>
-
-#include "terminal_systems.h"
 
 namespace dsd_library {
 

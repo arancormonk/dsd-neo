@@ -14,6 +14,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <string>
 
 namespace dsd_library {
 
@@ -34,6 +35,19 @@ class ImportList {
         return answer == DSD_APP_IMPORTS_READ   ? Status::Ok
                : answer == DSD_APP_IMPORTS_BUSY ? Status::Busy
                                                 : Status::CannotRead;
+    }
+
+    /** @brief dsd_app_import_list_read_in(): of a config folder that nobody else changes now, without a lock. */
+    Status
+    read_in(const std::string& config_dir) {
+        dsd_app_import_list_free(&m_list);
+        return dsd_app_import_list_read_in(config_dir.c_str(), &m_list) == DSD_APP_IMPORTS_READ ? Status::Ok
+                                                                                                : Status::CannotRead;
+    }
+
+    const dsd_app_import_list&
+    list() const {
+        return m_list;
     }
 
     const dsd_app_import_entry*

@@ -266,6 +266,14 @@ int start_terminal_disk_full();
 int start_terminal_memory();
 int start_terminal_killed();
 int start_terminal_both_at_once();
+int window_made();
+int window_nothing();
+int window_again();
+int window_same_imports();
+int window_reasons();
+int window_memory();
+int window_killed();
+int window_both_at_once();
 /** @brief Whether this program can run out of memory on purpose. */
 bool can_be_short_of_memory();
 /** @brief Runs @p work with all allocations from the one with the number @p nth on failing. @return Whether one did. */
@@ -275,8 +283,10 @@ int faults_part(const std::string& name, const std::string& word);
 int removal_part(const std::string& name, const std::string& word);
 int adding_part(const std::string& name, const std::string& word);
 int start_part_of(const std::string& name, const std::string& word);
+int window_part(const std::string& name, const std::string& word);
 /** @brief Gives back what a start keeps, and removes what one leaves. */
 void start_clean_up();
+void window_clean_up();
 /** @brief Does @p order in the other program (Peer::ask()) if it is one for these cases. */
 bool obey_reference(Library* library, const std::vector<std::string>& order, Status* answer);
 bool obey_removal(Library* library, const std::vector<std::string>& order, Status* answer);

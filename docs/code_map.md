@@ -11229,6 +11229,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       has `library.lock` by its path (`lock_programs()`) from there until after the rename. So nobody sees a shared
       folder without a library, and a failure leaves a terminal that never shared. `TerminalBrought` has the numbers
       for the user. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
+    - The window's is `make_of_window()` (`<dsd-neo/app_control/library_window.h>`, `library_window.cpp`), with
+      `first_library_request()` (`src/ui/qt/first_library.cpp`) for `start()`: it may make one when no restore waits. It
+      reads the window's lists (`window_lists()`) the list of the imports and config.ini, shares, stages copies of the
+      window's files (`Arrivals`), and has `library.lock` from before they go in until the library is in its place.
+      **Nothing is taken back after a stop or a failure**: the files that are in are whole, and the next try uses each
+      import that is the same as one of the window's and that nobody names, so there is no list of what was copied. A
+      RadioReference pair is used whole or brought whole. A file of the terminal's that is used so keeps its system
+      unless a saved system of the window names it (`first_stores()`). When it fails after it shared, this run goes on
+      sharing on old lists. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
+      `UI_QT_BACKUP_LIBRARY_FIRST_LIBRARY`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
       is there. With it and without a library everybody may make an empty one, and nobody is asked: the lists were
       removed by hand, and old stores do not come back by themselves. Who wants them back removes that file too.
@@ -11410,7 +11420,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
         `Backup::settings` has the settings that the programs share, by `settings_table()`: **a setting that comes to be
         shared needs its line there** (`UI_QT_BACKUP_ADDING` compares it with `AppPrefs`).
       - `library_arrivals.cpp`: `Ours`, the imports here as they were seen and what names them, and `Arrivals`, the
-        files of the backup that come in, for the adding and the replacement alike.
+        files of the backup that come in, for the adding, the replacement and the window's first library alike.
       - Each file that comes in and is not RadioReference's gets a bundle of its own with a new id, with companions or
         without: no name in a list here leads there, and none in it to a file here, unless it is cut off. A
         companion is known by its path from the folder of its import, never by the id of the bundle, so no text is
@@ -11450,8 +11460,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       file for another kind than the list of imported files says. A file of the window's `imports` that is gone is named
       by no system and no scan list afterwards, as after each start of the window. Each file to copy is opened once:
       what cannot be read now for a reason outside of it is an obstacle; a damaged store gives what can be told of it.
-      Both that and what stays are named in the result. It writes nothing and takes no lock, and **nothing calls it
-      yet.** The settings are the window's to give (`settings_for_library()`, `src/ui/qt/first_library.cpp`, of
+      Both that and what stays are named in the result. It writes nothing and takes no lock, and `make_of_window()`
+      calls it. The settings are the window's to give (`settings_for_library()`, `src/ui/qt/first_library.cpp`, of
       `AppPrefs::readShared()`), which says when they cannot be read. Tests: `APP_CONTROL_WINDOW_LISTS`,
       `UI_QT_BACKUP_LIBRARY_SETTINGS_FOR_LIBRARY`.
     - `load()` gives records and scan entries without an id, or with one that came before, a new one and saves that; for

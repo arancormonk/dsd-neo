@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_plan.h>
@@ -192,9 +193,9 @@ radio_of(const dsdneoUserConfig& config) {
 
 bool
 names_radio(const dsdneoUserConfig& config) {
-    const dsdneoUserInputSource source = config.has_input != 0 ? config.input_source : DSDCFG_INPUT_UNSET;
-    return source == DSDCFG_INPUT_RTL || source == DSDCFG_INPUT_RTLTCP || source == DSDCFG_INPUT_AIRSPY
-           || source == DSDCFG_INPUT_SOAPY;
+    const dsdneoUserInputSource input = config.has_input != 0 ? config.input_source : DSDCFG_INPUT_UNSET;
+    return input == DSDCFG_INPUT_RTL || input == DSDCFG_INPUT_RTLTCP || input == DSDCFG_INPUT_AIRSPY
+           || input == DSDCFG_INPUT_SOAPY;
 }
 
 Receiver

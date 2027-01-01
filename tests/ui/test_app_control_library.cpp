@@ -1814,7 +1814,15 @@ const Named kCases[] = {{"unshared", unshared},
                         {"start_terminal_disk_full", start_terminal_disk_full},
                         {"start_terminal_memory", start_terminal_memory},
                         {"start_terminal_killed", start_terminal_killed},
-                        {"start_terminal_both_at_once", start_terminal_both_at_once}};
+                        {"start_terminal_both_at_once", start_terminal_both_at_once},
+                        {"window_made", window_made},
+                        {"window_nothing", window_nothing},
+                        {"window_again", window_again},
+                        {"window_same_imports", window_same_imports},
+                        {"window_reasons", window_reasons},
+                        {"window_memory", window_memory},
+                        {"window_killed", window_killed},
+                        {"window_both_at_once", window_both_at_once}};
 
 const Named kParts[] = {
     {"peer", be_peer}, {"stay", stay}, {"look", look}, {"look-not-private", look_not_private}, {"swap", swap}};
@@ -1823,6 +1831,7 @@ const Named kParts[] = {
 void
 clean_up() {
     start_clean_up();
+    window_clean_up();
     for (const char* const folder : {"imports" SEP ".staging", "imports" SEP "bundles", "before", "other"}) {
         (void)dsd_remove_tree(at(folder).c_str());
     }
@@ -1848,7 +1857,7 @@ run(int argc, char** argv) {
         }
         int rc = -1;
         for (int (*const more)(const std::string&, const std::string&) :
-             {faults_part, removal_part, adding_part, start_part_of}) {
+             {faults_part, removal_part, adding_part, start_part_of, window_part}) {
             rc = rc >= 0 ? rc : more(argv[2], argv[4]);
         }
         return rc;

@@ -15,36 +15,12 @@
 #include <array>
 #include <cstddef>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <string>
 #include <vector>
 
 namespace dsd_library {
-
-/** Why an import stays a file and nothing more. The first that fits counts. */
-enum class StaysFile {
-    /** Its record cannot be read. */
-    Unreadable,
-    /** Not from RadioReference, or no talkgroup list or channel map. */
-    OtherKind,
-    /** Its record does not say how to receive the system, or not in a way that can be used. */
-    NoRecipe,
-    /** Its path is no UTF-8, so that a saved system would name another file. */
-    PathNoText,
-    /** config.ini could not be read whole, or no start takes it. */
-    ConfigNotRead,
-    /** config.ini names the RTL-SDR by its number, which says nothing on another day. */
-    ReceiverNumber,
-    /** config.ini names a receiver by a serial that is not valid. */
-    ReceiverSerial,
-    /** config.ini names a SoapySDR device, which no saved system can have yet. */
-    ReceiverSoapy,
-    /** A start would refuse the system on that receiver (saved_row_error()): TETRA at another bandwidth than it needs,
-        a frequency that an Airspy does not tune, an address that is none, a squelch that no option takes. */
-    CannotStart
-};
-
-constexpr std::size_t kStaysFileReasons = 9;
 
 struct TerminalSystems {
     /** A new record for each import or pair, in the order of their paths, without a mark and without an id. */
