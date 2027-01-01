@@ -65,15 +65,17 @@ listed() {
             + record("3", R"("name":"C","sourceType":"file","filePath":"/a.wav","freqMhz":"1","lastHeard":9)") + ","
             + record("4", R"("name":"D","sourceType":"airspy","freqMhz":"120","decodeFlag":"-fM -X",)"
                           R"("rrSid":1,"rrSiteId":2,"avoidSite":true)"),
-        record("5", R"("name":"E","sourceType":"usb","entries":[{"kind":"freq","freqMhz":"450"}],"lastHeard":8)") + ","
-            + record("6", R"("name":"F","isDraft":true)"),
+        record(
+            "5",
+            R"("name":"E","sourceType":"usb","entries":[{"kind":"freq","protocol":"dmr","freqMhz":"450"}],"lastHeard":8)")
+            + "," + record("6", R"("name":"F","isDraft":true)"),
         "");
     share();
     Library library(kPatientMs);
     StartList list = start_list(&library);
     CHECK(list.status == Status::Ok && list.whole && list.mark == kMark && list.entries.size() == 6);
     CHECK(line(list.entries[0]) == std::string("system:") + kUid + "3|C|Auto|0|file|9|");
-    CHECK(line(list.entries[1]) == std::string("scan:") + kUid + "5|E|scan list|0||8|start it in the desktop window");
+    CHECK(line(list.entries[1]) == std::string("scan:") + kUid + "5|E|scan list|0||8|");
     CHECK(line(list.entries[2]) == std::string("system:") + kUid + "2|B|TETRA|0|USB|7|no frequency");
     CHECK(line(list.entries[3]) == std::string("system:") + kUid + "1|A|P25 trunked|851012500|USB|-1|");
     CHECK(line(list.entries[4])
@@ -152,6 +154,35 @@ obstacles() {
     CHECK(narrow(start_list(&library).entries[0].obstacle) == "no frequency");
     put_text(store_file(Store::Settings), "{");
     CHECK(narrow(start_list(&library).entries[0].obstacle) == "your lists cannot be read whole");
+    return 0;
+}
+
+/* So it is for a scan list, with the entry that it is about. */
+int
+scan_obstacles() {
+    CHECK(dsd_test_isolate_env(library_folder_marks()) == 0);
+    make_library();
+    share();
+    Library library(kPatientMs);
+    const std::string system = "{\"uid\":\"" + std::string(kSystem) + R"(","name":"Town","sourceType":"usb",)";
+    const auto obstacle = [&library](const std::string& systems, const std::string& list) {
+        put_stores(systems, R"({"uid":"list","name":"Night","lastHeard":1,"sourceType":"usb")" + list + "}", "");
+        const StartList all = start_list(&library);
+        CHECK(!all.entries.empty() && all.entries[0].kind == dsd_library::StartKind::ScanList);
+        return narrow(all.entries[0].obstacle);
+    };
+    const std::string on_system =
+        R"(,"entries":[{"uid":"a","kind":"system","systemUid":")" + std::string(kSystem) + "\"}]";
+    const std::string on_frequency = R"(,"entries":[{"uid":"a","kind":"freq","protocol":"dmr","freqMhz":"450")";
+    CHECK(obstacle(system + R"("freqMhz":"450","decodeFlag":"-fs"})", on_system).empty());
+    CHECK(obstacle("", on_system).find("cannot be scanned: ") != std::string::npos);
+    CHECK(obstacle("", on_frequency + R"(,"decryptionMode":"profile","decryptionProfileUid":"gone"}])")
+          == "450 MHz cannot be scanned: " + sentence(dsd_session::MessageId::ProfileMissing));
+    CHECK(obstacle("", "") == sentence(dsd_session::MessageId::ScanListEmpty));
+    /* What its arguments are refused for, and what cannot be read: only what it uses. */
+    CHECK(!obstacle("", on_frequency + R"(}],"ppm":"x")").empty());
+    CHECK(obstacle("null", on_system) == "your lists cannot be read whole");
+    CHECK(obstacle("null", on_frequency + "}]").empty());
     return 0;
 }
 

@@ -5665,6 +5665,7 @@ foreach(
         listed
         looks
         obstacles
+        scan_obstacles
         setup_kept
         setup_record
         setup_not_kept
@@ -13903,20 +13904,21 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             dsd-neo_feature_codec2
             ${LIBS}
     )
-    foreach(
-        _case
-        IN
-        ITEMS
-            listed
-            asked
-            setup
-            config
-            signal
-            refused
-            last_pass
-            switched
-            no_answer
+    set(_start_cases
+        listed
+        asked
+        setup
+        config
+        signal
+        refused
+        last_pass
+        switched
+        no_answer
     )
+    if(DSD_HAS_RADIO)
+        list(APPEND _start_cases scan)
+    endif()
+    foreach(_case IN LISTS _start_cases)
         string(TOUPPER ${_case} _case_upper)
         add_test(
             NAME CLI_START_SYSTEMS_${_case_upper}

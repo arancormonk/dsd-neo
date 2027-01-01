@@ -62,7 +62,7 @@ some() {
         entry(u"County - Site A", u"P25 trunked", 851012500, u"USB", kNow - std::int64_t{2} * 86400 - 5),
         entry(u"County - Site B", u"P25 trunked", 852500000, u"USB", 0),
         entry(u"Town", u"DMR", 0, u"", 0, u"no frequency"),
-        entry(u"Night round", u"scan list", 0, u"", 0, u"start it in the desktop window"),
+        entry(u"Night round", u"scan list", 0, u"", 0, u"draft"),
         entry(u"config.ini", u"DMR", 0, u"RTL-TCP", 0),
     };
     out.back().kind = StartKind::Config;
@@ -78,7 +78,7 @@ check_page() {
                              "   1  County - Site A         P25 trunked       851.0125  USB      2 days ago\n"
                              "   2  County - Site B         P25 trunked       852.5000  USB      never\n"
                              "   3  Town                    DMR              no frequency\n"
-                             "   4  Night round             scan list        start it in the desktop window\n"
+                             "   4  Night round             scan list        draft\n"
                              "   5  config.ini              DMR                         RTL-TCP\n";
     expect(prompt.page() == want, __LINE__, prompt.page());
 }
@@ -160,9 +160,7 @@ check_answers() {
     CHECK(prompt.page().find("County - Site A") != std::string::npos);
     CHECK(prompt.answer("") == Chosen::Entry && prompt.choice() == 0);
     CHECK(prompt.answer("night") == Chosen::AskAgain && prompt.answer("") == Chosen::AskAgain);
-    CHECK(prompt.page().find(
-              "4 cannot start here: start it in the desktop window.\nWith \"night\" in the name (Enter for 4,")
-          == 0);
+    CHECK(prompt.page().find("4 cannot start here: draft.\nWith \"night\" in the name (Enter for 4,") == 0);
     /* What Enter is for stands under each answer. */
     CHECK(prompt.answer("site b") == Chosen::AskAgain && prompt.answer("3") == Chosen::AskAgain);
     CHECK(prompt.page().find("3 cannot start here: no frequency.\nWith \"site b\" in the name (Enter for 2, n for")

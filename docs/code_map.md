@@ -11386,9 +11386,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SESSION_CXX`.
     - `include/dsd-neo/app_control/start_list.h` (`start_list.cpp`): systems, scan lists and configs as one list, with
       what each says in its line (`look_of()`, `heard_ago()`), why one cannot start, and which one a name or an id asks
-      for. Why is what the start itself would say first: `start_plan.cpp` (`plan_start()`, `plan_arguments()`) is the code
-      of both. What a name has in it goes to a terminal through `shown_text()` alone. Tests: `APP_CONTROL_LIBRARY_LISTED`,
-      `APP_CONTROL_LIBRARY_LOOKS`, `APP_CONTROL_LIBRARY_OBSTACLES`, `APP_CONTROL_LIBRARY_ASKED_FOR`.
+      for. Why is what the start itself would say first: `start_plan.cpp` (`plan_start()`, `plan_arguments()`, and for a
+      scan list `plan_scan_start()`, `scan_arguments()`) is the code of both. What a name has in it goes to a terminal
+      through `shown_text()` alone. Tests: `APP_CONTROL_LIBRARY_LISTED`, `APP_CONTROL_LIBRARY_LOOKS`,
+      `APP_CONTROL_LIBRARY_OBSTACLES`, `APP_CONTROL_LIBRARY_SCAN_OBSTACLES`, `APP_CONTROL_LIBRARY_ASKED_FOR`.
     - `include/dsd-neo/app_control/setup_system.h` (`setup_system.cpp`): the setup's options as a saved system, when a
       start of it gives the same ones. A record is made of them, its start's arguments go through the decoder's own
       parser into options of their own (without a word in the log, `dsd_neo_log_hush()`), and all of `dsd_opts` is

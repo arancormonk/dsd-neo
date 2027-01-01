@@ -7,11 +7,15 @@
 
 #include "start_plan.h"
 
+#include <algorithm>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/scan_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_plan.h>
+#include <dsd-neo/app_control/session_scan_targets.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -100,6 +104,65 @@ start_refusal(const Library& library, const Row& row) {
     if (refusal.id == MessageId::None) {
         std::vector<Text> args;
         refusal = plan_arguments(plan, &args);
+        dsd_session::erase_args(&args);
+    }
+    return refusal;
+}
+
+Message
+scan_note_message(const dsd_session::ScanNote& note) {
+    if (!note.name.present) {
+        return note.message;
+    }
+    const Text sentence = dsd_session::message_text(dsd_session::message_source(note.message.id), note.message.args);
+    return {MessageId::ScanEntryRefused, {note.name.text, sentence}};
+}
+
+ScanStart::ScanStart() = default;
+ScanStart::~ScanStart() = default;
+
+Message
+plan_scan_start(const Library& library, const Row& row, ScanStart* start) {
+    if (!is_whole(library, Store::ScanLists) || !is_whole(library, Store::Settings)) {
+        return {MessageId::LibraryStartUnreadable, {}};
+    }
+    start->prefs = start_prefs(read_settings(library.rows(Store::Settings).front().fields));
+    const StoredScanList list = read_scan_list(row.fields);
+    const bool names_systems = std::any_of(list.entries.begin(), list.entries.end(), [](const StoredScanEntry& entry) {
+        return entry.enabled && entry.kind == u"system";
+    });
+    if (names_systems && !is_whole(library, Store::Systems)) {
+        return {MessageId::LibraryStartUnreadable, {}};
+    }
+    start->plan.reset(new ScanPlan(
+        plan_scan(list, row.uid, library.rows(Store::Systems), library.rows(Store::Profiles), start->prefs)));
+    const ScanPlan& plan = *start->plan;
+    const bool asks_profiles = plan.refusal.message.id == MessageId::ProfileMissing
+                               || std::any_of(plan.used.begin(), plan.used.end(),
+                                              [](const UsedRecord& used) { return used.store == Store::Profiles; });
+    if (asks_profiles && !is_whole(library, Store::Profiles)) {
+        return {MessageId::LibraryStartUnreadable, {}};
+    }
+    return scan_note_message(plan.refusal);
+}
+
+Message
+scan_arguments(const ScanStart& start, const Text& targets, std::vector<Text>* args) {
+    const ScanPlan& plan = *start.plan;
+    dsd_session::ScanArgs built =
+        dsd_session::build_scan(plan.list, {{targets}, plan.first_freq_mhz, plan.tetra}, start.prefs);
+    dsd_session::erase_args(args);
+    args->swap(built.args);
+    return built.refusal;
+}
+
+Message
+scan_start_refusal(const Library& library, const Row& row) {
+    ScanStart start;
+    Message refusal = plan_scan_start(library, row, &start);
+    if (refusal.id == MessageId::None) {
+        std::vector<Text> args;
+        refusal = scan_arguments(start, start.plan->file_stem + u".csv", &args);
         dsd_session::erase_args(&args);
     }
     return refusal;

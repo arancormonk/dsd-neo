@@ -31,6 +31,7 @@
 #include <dsd-neo/runtime/path_policy.h>
 #include <exception>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -179,12 +180,6 @@ note_text(const dsd_session::ScanNote& note) {
     return note.name.present ? note.name.text + u": " + sentence : sentence;
 }
 
-Message
-note_message(const dsd_session::ScanNote& note) {
-    return note.name.present ? Message{MessageId::ScanEntryRefused, {note.name.text, note_text({note.message, {}})}}
-                             : note.message;
-}
-
 struct NamedByTargets {
     Text written;
     std::string path;
@@ -204,7 +199,7 @@ Message
 about_row(const ScanPlan& plan, std::size_t row, Message message) {
     return row < 2 || row - 2 >= plan.targets.size()
                ? message
-               : note_message({std::move(message), {true, plan.targets[row - 2]}});
+               : scan_note_message({std::move(message), {true, plan.targets[row - 2]}});
 }
 
 /* What the decoder's reader says of the targets that were written, about the target that it names: "row 3 ...". */
@@ -458,36 +453,20 @@ LibrarySession::prepare_scan(const SessionHost& host) {
     if (refusal.id != MessageId::None) {
         return refusal;
     }
-    StartPrefs prefs = start_prefs(read_settings(m_library.rows(Store::Settings).front().fields));
-    const StoredScanList list = read_scan_list(m_used.front().row.fields);
-    const bool names_systems = std::any_of(list.entries.begin(), list.entries.end(), [](const StoredScanEntry& entry) {
-        return entry.enabled && entry.kind == u"system";
-    });
-    if (names_systems && !is_whole(Store::Systems)) {
-        return said(Status::CannotRead);
+    ScanStart scan;
+    refusal = plan_scan_start(m_library, m_used.front().row, &scan);
+    if (refusal.id == MessageId::LibraryStartUnreadable) { /* the log says which of them it is */
+        (void)is_whole(Store::Systems);
+        (void)is_whole(Store::Profiles);
     }
-    const ScanPlan plan =
-        plan_scan(list, m_uid, m_library.rows(Store::Systems), m_library.rows(Store::Profiles), prefs);
-    const bool asks_profiles = plan.refusal.message.id == MessageId::ProfileMissing
-                               || std::any_of(plan.used.begin(), plan.used.end(),
-                                              [](const UsedRecord& used) { return used.store == Store::Profiles; });
-    if (asks_profiles && !is_whole(Store::Profiles)) {
-        return said(Status::CannotRead);
+    if (refusal.id != MessageId::None) {
+        return refusal;
     }
-    if (plan.refusal.message.id != MessageId::None) {
-        return note_message(plan.refusal);
-    }
+    const ScanPlan& plan = *scan.plan;
     m_used.insert(m_used.end(), plan.used.begin(), plan.used.end());
     /* Once before anything is made for it, and again with what was made. */
     PlannedArguments planned;
-    const auto build = [&](const Text& path) {
-        dsd_session::ScanArgs built =
-            dsd_session::build_scan(plan.list, {{path}, plan.first_freq_mhz, plan.tetra}, prefs);
-        dsd_session::erase_args(&planned.args);
-        planned.args.swap(built.args);
-        return built.refusal;
-    };
-    refusal = build(plan.file_stem + u".csv");
+    refusal = scan_arguments(scan, plan.file_stem + u".csv", &planned.args);
     Text path;
     if (refusal.id == MessageId::None) {
         refusal = write_targets(plan, &path);
@@ -496,8 +475,8 @@ LibrarySession::prepare_scan(const SessionHost& host) {
         refusal = use_what_targets_name(plan, path);
     }
     if (refusal.id == MessageId::None) {
-        take_recording_folder(host, list.name, &prefs);
-        refusal = build(path);
+        take_recording_folder(host, read_scan_list(m_used.front().row.fields).name, &scan.prefs);
+        refusal = scan_arguments(scan, path, &planned.args);
     }
     if (refusal.id == MessageId::None) {
         take_arguments(host, planned.args);

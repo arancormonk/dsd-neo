@@ -254,6 +254,7 @@ int session_scan_memory();
 int listed();
 int looks();
 int obstacles();
+int scan_obstacles();
 int setup_kept();
 int setup_record();
 int setup_not_kept();
