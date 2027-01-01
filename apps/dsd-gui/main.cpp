@@ -9,6 +9,7 @@
  */
 
 #include <QCoreApplication>
+#include <QEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
@@ -292,6 +293,9 @@ main(int argc, char* argv[]) {
     end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
     place.reset();               // it can have the window's last place to write
     engine.reset();              // the models save what they hold as they go, before the host they read
+    // What the UI left to be deleted later, such as the pictures of its canvases: no event loop comes to it any more, and
+    // it needs Qt's libraries as they are now.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     host.reset();
     dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns
     // The decoder's last lines, once nothing prints any more.
