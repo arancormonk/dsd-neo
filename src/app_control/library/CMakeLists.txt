@@ -34,6 +34,8 @@ target_sources(
         recording_folder.cpp
         recording_tidy.cpp
         scan_start.cpp
+        start_list.cpp
+        start_plan.cpp
         stored_json.cpp
         stored_profile.cpp
         stored_scan_list.cpp

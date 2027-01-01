@@ -43,11 +43,12 @@
 
 namespace dsd_session {
 struct ConfigEntry;
-struct DmrChannel;
 struct StartPrefs;
 } // namespace dsd_session
 
 namespace dsd_library {
+
+struct StartPlan;
 
 /** A saved system that was chosen from the list. */
 struct ChosenSystem {
@@ -103,7 +104,8 @@ class LibrarySession {
     void opened();
 
     /** @brief Gives everything back. The files made for the start go with it, or later when they cannot go now
-     * (dsd_managed_session_dir()). Nothing when there is nothing. */
+     * (dsd_managed_session_dir()). Nothing when there is nothing. A program that ends without it, killed or by Ctrl+C while
+     * a server does not answer, leaves them to the next start, which takes them away. */
     void end();
 
   private:
@@ -112,8 +114,7 @@ class LibrarySession {
     enum class Stage { Empty, Prepared, Started };
 
     dsd_session::Message prepare_system(const ChosenSystem& chosen, const SessionHost& host);
-    dsd_session::Message read_records(const ChosenSystem& chosen, dsd_session::SystemInput* system,
-                                      std::vector<dsd_session::DmrChannel>* channels, dsd_session::StartPrefs* prefs);
+    dsd_session::Message read_records(const ChosenSystem& chosen, StartPlan* plan);
     void take_recording_folder(const SessionHost& host, const Text& name, dsd_session::StartPrefs* prefs);
     bool is_whole(Store store) const;
     bool take_turn();

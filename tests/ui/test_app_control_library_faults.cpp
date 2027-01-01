@@ -52,15 +52,23 @@ bool g_failed;
 /* Never inlined: seen from a caller, free() for what some other operator new gave would look like a mistake. */
 #define REPLACED_OPERATOR __attribute__((noinline))
 
+/* The one that std::stable_sort() asks, which does without. */
 REPLACED_OPERATOR void*
-operator new(std::size_t size) {
+operator new(std::size_t size, const std::nothrow_t& /*nothrow*/) noexcept {
     void* const storage = g_successful == 0 ? nullptr : std::malloc(size > 0 ? size : 1);
     if (storage == nullptr) {
         g_failed = true;
-        throw std::bad_alloc();
-    }
-    if (g_successful > 0) {
+    } else if (g_successful > 0) {
         --g_successful;
+    }
+    return storage;
+}
+
+REPLACED_OPERATOR void*
+operator new(std::size_t size) {
+    void* const storage = operator new(size, std::nothrow);
+    if (storage == nullptr) {
+        throw std::bad_alloc();
     }
     return storage;
 }
@@ -72,6 +80,11 @@ operator delete(void* storage) noexcept {
 
 REPLACED_OPERATOR void
 operator delete(void* storage, std::size_t /*size*/) noexcept {
+    std::free(storage);
+}
+
+REPLACED_OPERATOR void
+operator delete(void* storage, const std::nothrow_t& /*nothrow*/) noexcept {
     std::free(storage);
 }
 #endif
