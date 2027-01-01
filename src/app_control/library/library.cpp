@@ -545,7 +545,7 @@ Library::recording_protection(const Pairing& data, RecordingProtection* out) {
             }
             add_typed_inputs(system_input(system), prefs, &next.played);
         }
-        next.limit = std::int64_t{std::max(settings.recording_limit_mb, 0)} * 1024 * 1024;
+        next.limit = std::int64_t{std::max(settings.recording_limit_mb, 0)} * 1000000;
         *out = std::move(next);
         return true;
     } catch (const std::exception& error) {

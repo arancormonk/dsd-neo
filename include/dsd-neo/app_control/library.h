@@ -159,7 +159,7 @@ struct RecordingProtection {
      * expanded is one from the folder that a program is started in, which says nothing in another program: every
      * recording with its file name stays then, whatever the case of its letters. */
     std::vector<std::string> played;
-    /** In bytes; 0 is none. */
+    /** In bytes, 1,000,000 for each MB that the user chose, as the window counts; 0 is none. */
     std::int64_t limit = 0;
 };
 

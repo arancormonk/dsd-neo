@@ -630,7 +630,7 @@ losses_of_settings() {
     CHECK(library.save(Store::Settings, library.rows(Store::Settings)[0], fields(R"({"recording/limitMb":250})")).status
           == Status::Ok);
     CHECK(library.accept(library.damage()).status == Status::Ok);
-    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{250} * 1024 * 1024);
+    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{250} * 1000000);
     /* Whether one is there is a part of what was shown. */
     remove_store(Store::Settings);
     CHECK(library.load() == Status::Ok);

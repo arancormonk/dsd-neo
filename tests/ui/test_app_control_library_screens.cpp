@@ -380,7 +380,7 @@ protected_recordings() {
     constexpr dsd_library::OwnerUse kUse = dsd_library::OwnerUse::SystemsAndSettings;
     CHECK(
         !library.recording_protection(dsd_library::Pairing(), &told)); /* whose recordings they are, nobody can tell */
-    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{1000} * 1024 * 1024);
+    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{1000} * 1000000);
     CHECK(told.played == std::vector<std::string>({"/r/a.wav", "/r/b.wav"}));
     /* As a start reads them: without the blank at the end, which is none of ASCII's, and a system's with the app's. */
     put_text(store_file(Store::Settings), "{\"decode/extraArgs\":\"-i /r/c.wav\xC2\xA0\"}");
@@ -392,7 +392,7 @@ protected_recordings() {
     CHECK(library.recording_protection(ours, &told) && told.played == std::vector<std::string>({"/r/d.wav"}));
     put_text(store_file(Store::Systems), systems);
     put_text(store_file(Store::Settings), R"({"decode/extraArgs":"-i /r/c.wav","recording/limitMb":250})");
-    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{250} * 1024 * 1024);
+    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{250} * 1000000);
     CHECK(std::count(told.played.begin(), told.played.end(), "/r/a.wav") == 1);
     CHECK(std::count(told.played.begin(), told.played.end(), "/r/c.wav") == 4); /* no system's, and each one's */
     put_text(store_file(Store::Settings), R"({"recording/limitMb":0})");

@@ -11420,6 +11420,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - `recording_protection()` has what the storage limit needs: the limit, what saved systems play, and each file that
       a typed `-i` opens, read from a system's options and those for all as a start reads them (`typed_input_files()`).
       One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
+      A MB is 1,000,000 bytes, as the window counts.
       `protection_holds()` gives the shared lock with its yes, so that no program saves until the recording is removed.
       It does not wait, and with a lock that is broken for this program both say no.
     - `include/dsd-neo/app_control/library_session.h` (`library_session.cpp`): a start of a saved system or of a scan
