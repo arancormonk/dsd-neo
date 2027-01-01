@@ -2316,6 +2316,9 @@ struct dsd_state {
        Set on the decoder thread with config_autosave_enabled cleared; nothing clears it, so neither a later load that
        applies in full nor a save that adopts the autosave turns autosave back on. */
     int config_autosave_off_session;
+    /* What the session was started from (dsd_start_kind), set by the bootstrap; 0 for a command line. In any other one no
+       save writes over a file (dsd_app_config_save()). */
+    int config_start_kind;
     int numtdulc;
     int firstframe;
     char slot0light[8];

@@ -74,6 +74,8 @@ struct StartPrefs {
     bool check_structure = true;
     /** The host is a desktop window, whose own options no field may name (window_extra_error()). */
     bool desktop_window = false;
+    /** An entry of the shared library is started, whose fields may not name those options in any program. */
+    bool library_start = false;
     /** DSD_NEO_CONFIG as the decoder will read it, for a typed --profile; empty for none. */
     std::string config_path;
 };

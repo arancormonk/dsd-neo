@@ -220,6 +220,32 @@ typed_system(const Text& decode_flag, const Text& extra_args) {
     return system;
 }
 
+/* What the program decides, in the fields of an entry of the shared library: refused in every program, each with its own
+   words. A command line's own start may have it. */
+void
+test_host_options() {
+    dsd_session::StartPrefs window;
+    window.desktop_window = true;
+    window.library_start = true;
+    dsd_session::StartPrefs terminal;
+    terminal.library_start = true;
+    for (const Text& options : {Text(u"--list-profiles"), Text(u"--config x.ini"), Text(u"--profile car"), Text(u"-N"),
+                                Text(u"-o null"), Text(u"--print-config"), Text(u"--api 8080")}) {
+        dsd_session::StartPrefs in_app = terminal;
+        in_app.extra_args = options;
+        const auto error = [](const Text& extra, const dsd_session::StartPrefs& prefs) {
+            dsd_session::SystemInput system = typed_system(u"-fs", extra);
+            system.tuner.freq_mhz = u"451.0125";
+            return dsd_session::build_start(system, prefs).refusal.error;
+        };
+        check(error(options, terminal) == SessionArgsError::HostOption);
+        check(error(u"", in_app) == SessionArgsError::HostOption);
+        check(error(options, window) == SessionArgsError::WindowOption);
+        check(error(options, dsd_session::StartPrefs()) != SessionArgsError::HostOption);
+        check(error(u"-F", terminal) == SessionArgsError::None);
+    }
+}
+
 void
 test_receiver_options() {
     const auto conflict = [](const Text& decode_flag, const Text& extra_args, const Text& app_extra_args) {
@@ -785,6 +811,7 @@ main() {
     test_keys();
     test_radio_settings();
     test_option_gates();
+    test_host_options();
     test_receiver_options();
     test_capture_route();
     test_decode_flag_bandwidth();

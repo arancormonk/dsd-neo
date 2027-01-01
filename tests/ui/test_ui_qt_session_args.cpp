@@ -2611,8 +2611,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is an I/Q capture start's own request (issue #940)",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::IqCaptureRequest);
+    expect("the last error value is a library entry's option that the program owns",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::HostOption);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }

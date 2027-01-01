@@ -44,6 +44,43 @@ extern "C" {
 int dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                           int* out_exit_rc);
 
+/** What a start comes from, which decides about config files. */
+typedef enum {
+    /** A command line, as typed: the config it asks for, or DSD_NEO_CONFIG's, and the autosave into that where a typed
+        start has one. */
+    DSD_START_TYPED = 0,
+    /** A config file that was chosen from a list. The file has to load, with its profile and all that it includes, or
+        the start is refused. */
+    DSD_START_LISTED_CONFIG,
+    /** An entry of the shared library: no config file has a part in the start. */
+    DSD_START_LIBRARY
+} dsd_start_kind;
+
+/** What a start comes from, with the file of a DSD_START_LISTED_CONFIG. */
+typedef struct {
+    dsd_start_kind kind;
+    const char* config_path;    /**< as a --config has it: expanded once */
+    const char* config_profile; /**< NULL or "" for none */
+} dsd_start_policy;
+
+/**
+ * @brief dsd_runtime_bootstrap() for a start that comes from what @p policy says; NULL is DSD_START_TYPED, for which it
+ * does just that.
+ *
+ * For the other two kinds DSD_NEO_CONFIG chooses no file, and it stays as it is for everybody else. An option of the
+ * bootstrap's own in @p argv (a config or profile, their checks and lists, the setup) refuses the start, and nothing is
+ * ever asked. The autosave is off, and no load and no save in the session turns it on. No save writes over a file
+ * (dsd_app_config_save()). A config that the user loads once the session runs is loaded as in any other.
+ *
+ * They take @p opts and @p state as initOpts() and initState() leave them: what an earlier session set there stays. A
+ * start that is refused may have changed both, which are of no use then.
+ *
+ * The arguments of a DSD_START_LISTED_CONFIG are what the program itself decides, its front end and its output. They
+ * come after the config, and leave the trunking and the scan of it alone, which a typed command line can turn off.
+ */
+int dsd_runtime_bootstrap_as(const dsd_start_policy* policy, int argc, char** argv, dsd_opts* opts, dsd_state* state,
+                             int* out_argc_effective, int* out_exit_rc);
+
 /**
  * @brief The start's argv checked as dsd_runtime_bootstrap() checks it first (issue #1037): a lone `.ini` argument is
  * the config's path, and the rest must pass dsd_cli_check_argv(), dsd_cli_check_values() and then

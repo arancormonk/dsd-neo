@@ -2526,6 +2526,39 @@ dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoU
     return finish_public_load(load_config_internal(root_path, profile_name, cfg, 0, stack, 1), cfg);
 }
 
+int
+dsd_user_config_load_whole(const char* path, const char* profile_name, dsdneoUserConfig* cfg) {
+    if (!cfg) {
+        return -1;
+    }
+    int rc = dsd_user_config_load_profile(path, profile_name, cfg);
+    if (rc == 0 && cfg->includes_left_out != 0) {
+        rc = DSD_USER_CONFIG_INCLUDES_LEFT_OUT;
+    } else if (rc == 0 && dsd_user_config_if_keys_refused_key(cfg) != nullptr) {
+        rc = DSD_USER_CONFIG_IF_KEYS_REFUSED;
+    }
+    if (rc != 0) {
+        DSD_SECURE_ZERO(cfg, sizeof *cfg); /* it can hold a key */
+        user_cfg_reset(cfg);
+    }
+    return rc;
+}
+
+const char*
+dsd_user_config_load_failure(int rc) {
+    switch (rc) {
+        case DSD_USER_CONFIG_NOT_FOUND: return "the file is not there";
+        case DSD_USER_CONFIG_OPEN_FAILED: return "the file cannot be opened";
+        case DSD_USER_CONFIG_READ_ERROR: return "a file of it cannot be read to its end";
+        case DSD_USER_CONFIG_VERSION_UNSUPPORTED: return "its version is not 1";
+        case DSD_USER_CONFIG_PROFILE_NOT_FOUND: return "it has no such profile";
+        case DSD_USER_CONFIG_DEVICE_NAME_REFUSED: return "a text in it is too long or cannot be used";
+        case DSD_USER_CONFIG_INCLUDES_LEFT_OUT: return "a file that it includes cannot be used";
+        case DSD_USER_CONFIG_IF_KEYS_REFUSED: return "an if_ key in it needs source = \"ifaudio\" in the same section";
+        default: return "its path cannot be used";
+    }
+}
+
 static int
 extract_profile_section_name(char* line, const char** out_profile_name) {
     if (!line || !out_profile_name) {

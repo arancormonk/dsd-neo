@@ -12,13 +12,15 @@
  * replay's clock. No radio and no sound card: file, UDP and replay inputs, null output.
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <dsd-neo/core/safe_api.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/bootstrap.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
@@ -34,6 +36,7 @@
 
 #include "engine_run.h"
 #include "gui_test_ports.h"
+#include "test_env.h"
 #include "test_support.h"
 
 using dsd_gui::EngineRun;
@@ -221,15 +224,72 @@ test_one_after_another() {
 #endif
 }
 
+std::string
+text_of(const std::string& path) {
+    std::string text(65536, '\0');
+    FILE* fp = dsd_fopen_existing_regular_file(path.c_str(), "rb");
+    if (fp == nullptr) {
+        return "";
+    }
+    text.resize(fread(&text[0], 1U, text.size(), fp));
+    return fclose(fp) == 0 ? text : "";
+}
+
+/* A config from a list is the same file after its session, byte for byte and by its time, where a typed session saves
+   into it. Then one from the shared library has no config at all, and a config that is gone is not made. */
+void
+test_a_listed_config_is_not_written(const char* dir) {
+    const std::string config = std::string(dir) + "/listed.ini";
+    std::string audio = g_audio;
+    std::replace(audio.begin(), audio.end(), '\\', '/');
+    const std::string text = "# mine\n[input]\nsource = \"file\"\nfile_path = \"" + audio
+                             + "\"\n[mode]\ndecode = \"dmr\"\n[profile.car]\nmode.decode = \"nxdn48\"\n";
+    FILE* fp = dsd_fopen_private(config.c_str(), "wb");
+    check("listed: set up", fp != nullptr && fputs(text.c_str(), fp) >= 0 && fclose(fp) == 0);
+
+    dsd_file_mark_t before = {};
+    dsd_file_mark_t after = {};
+    check("listed: a look", dsd_path_file_mark(config.c_str(), &before) == 0);
+    for (const char* profile : {"", "car"}) {
+        const dsd_gui::RunSource listed = {DSD_START_LISTED_CONFIG, config, profile};
+        EngineRun run;
+        run.execute({"--frontend", "none", "-o", "null"}, listed);
+        check("listed: plays to its end", run.status().end == RunEnd::Completed && run.status().ran);
+        check("listed: the same file", dsd_path_file_mark(config.c_str(), &after) == 0
+                                           && dsd_file_mark_same(&before, &after) == 1 && text_of(config) == text);
+    }
+    /* A typed start would take this one, and save into it, as the last run here shows. */
+    check("library: a config is named", dsd_test_setenv("DSD_NEO_CONFIG", config.c_str(), 1) == 0);
+    EngineRun library;
+    library.execute({"--frontend", "none", "-o", "null", "-fs", "-i", g_audio}, {DSD_START_LIBRARY, "", ""});
+    check("library: plays to its end", library.status().end == RunEnd::Completed);
+    check("library: no config is made", dsd_path_exists_nofollow(dsd_user_config_default_path()) == 0);
+    check("library: the same file", text_of(config) == text);
+
+    check("typed: plays to its end",
+          run_to_end({"--frontend", "none", "-o", "null", "-fs", "-i", g_audio}).end == RunEnd::Completed);
+    check("typed: saves into it", text_of(config) != text && text_of(config).find("[mode]") != std::string::npos);
+    check("library: none is named", dsd_test_unsetenv("DSD_NEO_CONFIG") == 0);
+
+    check("listed: gone", remove(config.c_str()) == 0);
+    EngineRun gone;
+    gone.execute({"--frontend", "none", "-o", "null"}, {DSD_START_LISTED_CONFIG, config, ""});
+    const RunStatus status = gone.status();
+    check("gone: refused with its reason", status.end == RunEnd::Failed && !status.ran
+                                               && status.failure.kind == DSD_INPUT_FAILURE_CONFIGURATION
+                                               && status.error.find("the file is not there") != std::string::npos);
+    check("gone: none is made", dsd_path_exists_nofollow(config.c_str()) == 0);
+}
+
 } // namespace
 
 int
 main() {
-    // The caller's settings file: the decoder saves into it what a session ran with.
-    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     char dir[DSD_TEST_PATH_MAX];
     if (!dsd_test_mkdtemp(dir, sizeof dir, "gui_engine_run")
-        || dsd_test_path_join(g_audio, sizeof g_audio, dir, "a.wav") != 0 || !write_audio(g_audio)) {
+        // The caller's settings file: the decoder saves into it what a session ran with.
+        || dsd_test_isolate_env(dir) != 0 || dsd_test_path_join(g_audio, sizeof g_audio, dir, "a.wav") != 0
+        || !write_audio(g_audio)) {
         DSD_FPRINTF(stderr, "FAIL: the fixtures could not be made\n");
         return 1;
     }
@@ -237,6 +297,7 @@ main() {
     test_a_stop_before_the_session();
     test_a_stop_at_each_point();
     test_one_after_another();
+    test_a_listed_config_is_not_written(dir);
     check("the folder goes", remove(g_audio) == 0 && dsd_test_rmdir(dir) == 0);
     if (g_failures == 0) {
         DSD_FPRINTF(stdout, "GUI_ENGINE_RUN: all passed\n");

@@ -109,6 +109,11 @@ constexpr MessageRow kMessages[] = {
      "This system's input is an I/Q capture, which a File source can't play: it would be read as audio. Edit the "
      "system and choose an audio or symbol recording (.wav, .bin), or replay the capture with --iq-replay."},
     {MessageId::IqCaptureRequest, "The I/Q capture could not be set up. Try Start and record I/Q again."},
+    {MessageId::HostOption,
+     "The program sets the display (-N, --frontend), the sound output (-o), the settings file (--config, --profile) "
+     "and "
+     "the control API (--api) itself, and a saved system can't run options that only print or ask something (such as "
+     "-h, -O, --list-profiles or --interactive-setup). Remove them from the extra decoder arguments."},
     {MessageId::EndpointHost, "Enter a host name or IPv4 address."},
     {MessageId::EndpointPort, "Enter a port from 1 to 65535."},
     {MessageId::CheckAirspySettings, "Check the Airspy settings."},
@@ -304,6 +309,7 @@ constexpr ErrorRow kErrors[] = {
     {SessionArgsError::IqCaptureOption, MessageId::IqCaptureOption, "iq-capture-option"},
     {SessionArgsError::IqCaptureFile, MessageId::IqCaptureFile, "iq-capture-file"},
     {SessionArgsError::IqCaptureRequest, MessageId::IqCaptureRequest, "iq-capture-request"},
+    {SessionArgsError::HostOption, MessageId::HostOption, "host-option"},
 };
 
 constexpr std::size_t kMessageCount = sizeof(kMessages) / sizeof(kMessages[0]);

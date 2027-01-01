@@ -1954,6 +1954,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/session_plan.h
   CXX
 )
+# The config file and its profiles as entries of a list. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_config_entries_cxx
+  HEADERS_PUBLIC_APP_CONTROL_CONFIG_ENTRIES_CXX
+  dsd-neo/app_control/config_entries.h
+  CXX
+)
 # The saved systems, scan lists and settings as they are stored. C++ only.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_stored_record_cxx
@@ -16110,6 +16117,18 @@ set_tests_properties(
     APP_CONTROL_TERMINAL_SYSTEMS
     PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
 )
+
+# What a start takes of a config file, by what it comes from: a command line, a listed config, the shared library. And
+# the list of configs to start from.
+add_executable(
+    dsd-neo_test_runtime_start_policy
+    runtime/test_runtime_start_policy.cpp
+)
+target_link_libraries(
+    dsd-neo_test_runtime_start_policy
+    PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+)
+add_test(NAME RUNTIME_START_POLICY COMMAND dsd-neo_test_runtime_start_policy)
 
 set(_DSD_BOOTSTRAP_FIXTURE_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/runtime_bootstrap_fixtures"

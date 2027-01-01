@@ -1544,6 +1544,22 @@ int dsd_config_path_names_variable(const char* input, const char* prefix);
  */
 int dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoUserConfig* cfg);
 
+/** dsd_user_config_load_whole() results beside those of dsd_user_config_load_profile(): an include was left out
+    (dsdneoUserConfig::includes_left_out); an IF key stands where no start takes it
+    (dsd_user_config_if_keys_refused_key()). */
+#define DSD_USER_CONFIG_INCLUDES_LEFT_OUT (-9)
+#define DSD_USER_CONFIG_IF_KEYS_REFUSED   (-10)
+
+/**
+ * @brief dsd_user_config_load_profile() for who must not take a part of a config for all of it: a load that left an
+ * include out, or that a start refuses for its IF keys, fails too, and @p cfg then holds nothing.
+ * @return 0, a result of dsd_user_config_load_profile(), or one of the two above.
+ */
+int dsd_user_config_load_whole(const char* path, const char* profile_name, dsdneoUserConfig* cfg);
+
+/** @brief What the result @p rc of a failed load says, to follow "the config is not loaded: ". */
+const char* dsd_user_config_load_failure(int rc);
+
 /**
  * @brief List available profile names in a config file.
  *

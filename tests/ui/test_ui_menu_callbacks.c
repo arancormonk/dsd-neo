@@ -697,6 +697,21 @@ test_path_and_file_callbacks(void) {
     return rc;
 }
 
+/* A config that the session has to leave as it is: said as that, not as a failure. */
+static int
+test_config_save_kept(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    DSD_MEMSET(&state, 0, sizeof state);
+    UiCtx ctx = make_ctx(&opts, &state);
+
+    reset_capture();
+    g_config_save_rc = DSD_APP_CONFIG_SAVE_KEPT;
+    cb_config_save_as(&ctx, "/tmp/save.toml");
+    return expect_str("config save kept status", g_status, UI_CONFIG_SAVE_KEPT_TEXT);
+}
+
 static int
 test_config_callbacks_apply_and_report_failures(void) {
     int rc = 0;
@@ -1760,6 +1775,7 @@ int
 main(void) {
     int rc = 0;
     rc |= test_path_and_file_callbacks();
+    rc |= test_config_save_kept();
     rc |= test_config_callbacks_apply_and_report_failures();
     rc |= test_typed_callbacks_clamp_and_cancel();
     rc |= test_key_callbacks_validate_and_pack();

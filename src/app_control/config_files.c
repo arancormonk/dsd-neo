@@ -10,9 +10,11 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -145,10 +147,29 @@ dsd_app_config_default_missing(char* path, size_t path_size) {
     return 1;
 }
 
+/* Whether a session nobody typed leaves @p path as it is: the default config in any case, and every other place unless it
+   is certain that nothing is there, where the writer would put the file. */
+static int
+config_save_is_kept(const char* path, const dsd_state* state) {
+    if (state->config_start_kind == (int)DSD_START_TYPED) {
+        return 0;
+    }
+    char place[DSD_PATH_USER_READ_MAX];
+    const char* def = dsd_user_config_default_path();
+    return (def != NULL && strcmp(path, def) == 0) || dsd_path_expand_user(path, place, sizeof place) != 0
+           || dsd_path_exists_nofollow(place) != 0;
+}
+
 int
 dsd_app_config_save(const char* path, const dsd_opts* opts, const dsd_state* state, int adopt_autosave) {
     if (!path || !*path || !opts || !state || (adopt_autosave && !config_path_fits(path))) {
         return -1;
+    }
+    if (config_save_is_kept(path, state)) {
+        LOG_WARN("WARNING: Config not saved to %s: a session of a saved system or a listed config writes over no file, "
+                 "and never makes the default one. Use a new name.\n",
+                 path);
+        return DSD_APP_CONFIG_SAVE_KEPT;
     }
     if (state->config_snapshot_unsavable) {
         /* The snapshot lost its copy of the retained [input] (issue #1027): the file is left as it was. */

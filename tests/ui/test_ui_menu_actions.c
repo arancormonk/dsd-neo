@@ -2567,6 +2567,14 @@ test_config_and_pulse_failure_variants(void) {
     rc |= expect_str("save default unnamed status", g_status,
                      "Config saved; autosave target not changed: /tmp/default.toml");
 
+    /* A file that the session has to leave as it is: said as that, not as a failure. */
+    for (int i = 0; i < 2; i++) {
+        reset_capture();
+        g_save_rc = DSD_APP_CONFIG_SAVE_KEPT;
+        (i == 0 ? act_config_save_current : act_config_save_default)(&ctx);
+        rc |= expect_str("save kept status", g_status, UI_CONFIG_SAVE_KEPT_TEXT);
+    }
+
     reset_capture();
     g_default_config_path = "";
     act_config_save_default(&ctx);

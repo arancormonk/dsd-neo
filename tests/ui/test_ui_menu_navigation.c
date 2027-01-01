@@ -19,6 +19,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/unicode.h>
 #include <dsd-neo/ui/menu_core.h>
@@ -1268,7 +1269,14 @@ main(void) {
     assert(g_default_missing_calls == 1);
     assert(strcmp(g_status, "No default config; use Config menu to save to /home/u/.config/dsd-neo/config.ini") == 0);
     assert(ui_menu_handle_key(27, opts, state) == 1);
+    /* Nor does it in a session that nobody typed, which makes none. */
     g_status[0] = '\0';
+    state->config_start_kind = (int)DSD_START_LIBRARY;
+    ui_menu_open_async(opts, state);
+    assert(g_status[0] == '\0');
+    assert(ui_menu_handle_key(27, opts, state) == 1);
+    state->config_start_kind = (int)DSD_START_TYPED;
+    g_default_missing_calls = 1;
     g_default_missing_path = NULL;
     ui_menu_open_async(opts, state);
     assert(g_default_missing_calls == 2);

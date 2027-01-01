@@ -172,7 +172,7 @@ EngineRun::listenForErrors() {
 }
 
 void
-EngineRun::execute(std::vector<std::string> args) {
+EngineRun::execute(std::vector<std::string> args, const RunSource& source) {
     struct StopListening {
         ~StopListening() { dsd_neo_log_capture_error(nullptr, 0); }
     } const stopListening;
@@ -204,11 +204,11 @@ EngineRun::execute(std::vector<std::string> args) {
         finish(RunEnd::Failed, 1);
         return;
     }
-    configureAndRun(args, opts.get(), state.get());
+    configureAndRun(args, source, opts.get(), state.get());
 }
 
 void
-EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_state* state) {
+EngineRun::configureAndRun(std::vector<std::string>& args, const RunSource& source, dsd_opts* opts, dsd_state* state) {
     m_checkpoint("configure");
     std::string program = "dsd-neo";
     std::vector<char*> argv;
@@ -217,8 +217,9 @@ EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_s
     std::transform(args.begin(), args.end(), std::back_inserter(argv), [](std::string& arg) { return &arg[0]; });
     argv.push_back(nullptr);
     int exitCode = 0;
-    const int configured =
-        dsd_runtime_bootstrap(static_cast<int>(argv.size()) - 1, argv.data(), opts, state, nullptr, &exitCode);
+    const dsd_start_policy policy = {source.kind, source.configPath.c_str(), source.configProfile.c_str()};
+    const int configured = dsd_runtime_bootstrap_as(&policy, static_cast<int>(argv.size()) - 1, argv.data(), opts,
+                                                    state, nullptr, &exitCode);
     wipe_args(args);
     if (configured != DSD_BOOTSTRAP_CONTINUE) {
         // Nothing was opened: a run opens its outputs when it starts. A one-shot option is no session either.
