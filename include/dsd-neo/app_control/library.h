@@ -380,10 +380,30 @@ class Library {
      * store is not told; while the scan lists cannot be read at all it is CannotRead.
      *
      * A decryption profile goes only while no saved system, no scan entry that takes keys and no session uses it, and
-     * not when another one has its id (SameId). Of the files that its `compiled` names, those in
-     * `library/decryption/<uid>` are the caller's to remove then, each by its own name; any other is the user's.
+     * not when another one has its id (SameId). The files that were made for it stay until remove_made_files().
      */
     Saved remove(Store store, const Row& opened, const std::vector<Text>& agreed = {});
+
+    /**
+     * @brief Removes the key files that were made for the decryption profile @p removed, once remove() took it out, or for
+     * a save of it that did not go in: those in `library/decryption/<uid>` that it names.
+     *
+     * Only one whose name is as they are made, and that name no record mentions by now, in a field or through a channel
+     * map or target list. What the user attached has another name. All stay while nobody can tell what every record
+     * mentions, and while something of the lists is lost.
+     * @return Ok, InUse when a session uses one, which stays, or why they stayed, which is in the log.
+     */
+    Saved remove_made_files(const Row& removed);
+
+    /**
+     * @brief Removes every key file in the folders of `library/decryption` that no record mentions, as said for
+     * remove_made_files(), and that is more than an hour old: until then somebody can be about to save its profile. They are of
+     * earlier saves, and of a program that ended before it saved a profile or could not remove them with it.
+     *
+     * @return Ok when all was looked at, InUse when a session uses one, or why not all was done. The log has that once in
+     * a run.
+     */
+    Saved remove_left_key_files();
 
     /**
      * @brief Whether a start may go on: each of @p used is in the library as it was used, and it is the same library.

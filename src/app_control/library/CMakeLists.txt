@@ -16,6 +16,7 @@ target_sources(
         library_editor.cpp
         library_files.cpp
         library_imports.cpp
+        library_key_files.cpp
         library_left.cpp
         library_losses.cpp
         library_merge.cpp

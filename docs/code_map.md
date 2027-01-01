@@ -11393,6 +11393,19 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       already, and only picks for that field count then. An append
       by a session in between is a change too: pick again. That holds for the files a profile was compiled into. A new
       field with a path belongs in `files_of()`.
+    - `library_key_files.cpp`: the removal of the key files that were made for decryption profiles, in
+      `library/decryption/<uid>`. Each name holds an id of its own, so the name alone decides: one goes only when its
+      whole name is exactly as `ProfileCompiler` makes them, with an id made at random, or the unfinished form of that,
+      and when no record mentions that name, in a field (`files_of()`) or through any channel map or target list, one of
+      the user's own too. Compared is what is behind the last separator, in either case of A to Z. No path is followed
+      and no file compared, so a moved config folder, a relative path and another spelling need nothing of their own.
+      The lists are read under the shared lock; that their paths still lead to them, that it is a regular file, that
+      none of the folders from the library on is a link, that no session uses it and how old it is, is asked again under
+      the exclusive one, right before it goes. None goes while anything of the lists is lost. `remove_made_files()` is
+      for a profile that was removed, or for a save that turned out not to be in. `remove_left_key_files()` is for all
+      folders: what is more than an hour old. It removes no folder: somebody can be about to write there. Whatever kept
+      it from its work, the lock between the programs too, is in the log once in a run, and it does not count as done.
+      Tests: `APP_CONTROL_LIBRARY_REMOVED_MADE`, `APP_CONTROL_LIBRARY_REMOVED_KEY_FILES`.
     - `library_owners.cpp` (`include/dsd-neo/app_control/library_owners.h`): whether the lists have all who own
       something (`Library::owners()`), for whoever removes what nobody names, and the same with the lock right before
       a removal and for the very rows by which that was chosen (`owners_hold()`, `revision()`). A system that is

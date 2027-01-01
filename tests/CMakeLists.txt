@@ -5516,6 +5516,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_key_files.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_left.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_losses.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
@@ -5555,6 +5556,11 @@ set_source_files_properties(
     PROPERTIES
         COMPILE_DEFINITIONS
             "dsd_path_canonical=test_path_canonical;dsd_path_object=test_path_object"
+)
+# This asks the test how late it is: key files are left alone until they are an hour old.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_key_files.cpp
+    PROPERTIES COMPILE_DEFINITIONS "dsd_realtime_time=test_time"
 )
 # This asks the test for the data folder: that of the user who runs it is nobody's to write into.
 set_source_files_properties(
@@ -5650,6 +5656,8 @@ foreach(
         removed_changed
         removed_in_use
         removed_names
+        removed_made
+        removed_key_files
         removed_damaged
         removed_modes
         removed_left
