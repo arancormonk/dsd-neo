@@ -48,19 +48,24 @@ settings_for_library(dsd_library::Fields* fields) {
 }
 
 dsd_library::StartRequest
-first_library_request(const std::string& config_dir, backup::ApplyOutcome restore,
+first_library_request(const std::string& config_dir, bool makes_first, backup::ApplyOutcome restore, bool mended,
                       dsd_library::WindowBrought* brought) {
     const std::string program = "desktop window";
     dsd_library::StartRequest out;
     out.config_dir = config_dir;
+    out.data_dir = json_store_root().toStdString();
     out.program = program;
+    if (!makes_first) {
+        return out;
+    }
     out.may_make = [restore]() {
         return dsd_library::Obstacle{
             backup::restore_settled(restore) ? DSD_APP_LISTS_NO_REASON : DSD_APP_LISTS_RESTORE_WAITS, ""};
     };
-    out.make = [config_dir, program, brought]() {
+    out.make = [config_dir, program, mended, brought]() {
         dsd_library::WindowSource lists;
         lists.data_dir = json_store_root().toStdString();
+        lists.settings_mended = mended;
         return settings_for_library(&lists.settings)
                    ? dsd_library::make_of_window(config_dir, program, lists, brought)
                    : dsd_library::Obstacle{DSD_APP_LISTS_UNREADABLE, settings_recovery_prefs_file_name().toStdString()};

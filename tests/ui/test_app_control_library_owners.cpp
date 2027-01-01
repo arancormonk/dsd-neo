@@ -884,6 +884,31 @@ folder_names() {
     return 0;
 }
 
+/* Whose the folder is can be looked at before there is a library, and nothing comes of that. */
+int
+folder_looked_at() {
+    using dsd_library::FolderBefore;
+    const std::string data = in_temporary("data");
+    const std::string config = library_folder_config();
+    const std::string note = data + "/shared-with";
+    const auto look = [&]() { return dsd_library::folder_before(data, config); };
+    CHECK(look() == FolderBefore::Free && !is_there(data));
+    CHECK(dsd_mkdir(data.c_str(), 0700) == 0);
+    put_text(data + "/saved_systems.json", "[]");
+    CHECK(look() == FolderBefore::Free && !is_there(note) && !is_there(note + ".lock"));
+    for (const char* const text : {R"({"folders":["/else/dsd-neo"]})", R"({"notBrought":true})", "{", ""}) {
+        put_text(note, text);
+        CHECK(look()
+              == (std::strstr(text, "else") != nullptr         ? FolderBefore::Others
+                  : std::strstr(text, "notBrought") != nullptr ? FolderBefore::NotBrought
+                                                               : FolderBefore::Untold));
+        CHECK(text_at(note) == text);
+    }
+    CHECK(dsd_remove_file(note.c_str()) == 0 && dsd_remove_file((data + "/saved_systems.json").c_str()) == 0);
+    CHECK(dsd_library::pair_folder(data, config).is == Pairing::Is::Ours && look() == FolderBefore::Free);
+    return 0;
+}
+
 /* Another program comes to the data folder with its lists after it was asked whose that is. */
 int
 folder_held() {

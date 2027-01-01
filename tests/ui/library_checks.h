@@ -84,6 +84,9 @@ std::string system_with(const std::string& more);
 std::string settings_of_user(const Fields& settings, dsd_library::Made* made);
 /** @brief The path of the note of what was lost. */
 std::string loss_note_file();
+
+/** What the library takes for the window's data folder where it asks the system; null for none. */
+extern const char* g_user_data_dir;
 /** @brief Writes three stores, each with the records that are in it, of which nothing was lost. */
 void put_stores(const std::string& systems, const std::string& lists, const std::string& profiles);
 /** @brief The path of the import @p name. */
@@ -252,6 +255,7 @@ int losses_accepted_halfway();
 int losses_of_settings();
 int folder_changed_meanwhile();
 int folder_held();
+int folder_looked_at();
 int folder_names();
 int folder_once_a_run();
 int folder_shared_with();
@@ -342,12 +346,16 @@ int start_terminal_made();
 int start_terminal_changed();
 int start_terminal_nothing();
 int start_terminal_wrong();
+int start_terminal_leaves();
+int start_terminal_in_c();
 int start_terminal_reasons();
 int start_terminal_disk_full();
 int start_terminal_memory();
 int start_terminal_killed();
 int start_terminal_both_at_once();
 int window_made();
+int window_pairs();
+int window_mended();
 int window_nothing();
 int window_again();
 int window_same_imports();

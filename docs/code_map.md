@@ -2636,7 +2636,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     What is set is read back: owner, no rights for others and on macOS no access list; on Windows a protected list of
     exactly two grants, this user and the system, set with `SetKernelObjectSecurity()`, since `SetSecurityInfo()` would
     rewrite the lists of everything below. `dsd_private_dir_there()` is the same for a folder that is there and makes
-    none. Core's `managed_share.c` uses both. Tests: `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
+    none. Core's `managed_share.c` uses both. `dsd_path_is_own()` says whether a folder is this user's. Tests:
+    `PLATFORM_PRIVATE_DIR_*` (the Windows cases are
     their own source), `PLATFORM_SHARED_FILE_SEAMS`
   - A replacement that reports: `dsd_replace_file_with_temp_report()` renames as `dsd_replace_file_with_temp()` does
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
@@ -11242,11 +11243,23 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       again from the first look if it does not get it; after two seconds of that another program works on old lists,
       and this one does too. The time for which another program is alone does not count. After each lock it looks
       again.
-    - What is not known is not absent (`Trouble::passes`): after a look that failed, whatever becomes of the lock then,
-      and after a lock that fails for another reason than no right, no such locks or a full disk, or that this start
-      had before, the answer is `DSD_APP_LISTS_NONE`, and the start can be asked again. So it is when another program
-      is alone for too long. Where there is no right, are no such locks or is no room, old lists need no lock, since
-      nobody can make a library there. Limit: a full disk can get room again.
+    - What is not known is not absent (`Trouble::passes`): after a look that failed, whatever becomes of the lock
+      then, and after a lock that fails for another reason than no right, no such locks or a full disk, or that this
+      start had before, the answer is `DSD_APP_LISTS_NONE`, and the start can be asked again. So it is when another
+      program is alone for too long. Where there is no right, are no such locks or is no room, old lists need no lock,
+      since nobody can make a library there. A full disk can get room again, so whoever changes old lists asks
+      `dsd_app_old_lists_may_change()` right before it: a run that did not get the lock asks for it again there, keeps
+      it when there still is no library, and else may not change them, for the change would stay behind.
+    - **Who was on a library never gets the old lists again**, whatever stands in the way: every way out of the start
+      that would end with them asks `probe()` first, and with `library`, `library.sessions/before` or `library.made`
+      there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
+      do `is_other_users()`, for whoever makes a folder before the start, and `folder_before()` (`library_owners.h`),
+      which tells whose the data folder is.
+    - Old lists on purpose, without a lock and with nothing made or shared: no config folder or a relative one; a config
+      or data folder of another user, as with `sudo` (`is_other_users()`, which asks the nearest folder that is there,
+      before one is made); and `only_joins`, a run without a screen, where no library is. Such a run uses one that is
+      there, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
+    - Every start on a library notes it in the window's data folder (`StartRequest::data_dir`, `pair_folder()`).
     - All waits for others end 15 seconds after the start began (`m_until`), the one for `library.lock` in a recovery
       too, and once more only after this program tried to make a library. A turn that decides nothing after that is the
       last one.
@@ -11259,18 +11272,26 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `put_new()` of `library_whole.cpp`: the stores, then the mark, synced and read back, then the rename.
       `build_new()` first removes what a stopped maker left in `new`. `make_whole()` is both, with a last look before
       the rename and nothing left of what was not put in place; `make_empty()` is that without a record.
-    - The terminal's are `terminal_may_make()` and `make_of_terminal()` (`library_terminal.{h,cpp}`). It makes one only
-      while the window's data folder has none of the five stores of `backup_store_names()` and no `restore-pending`
-      (`UI_QT_BACKUP_ARCHIVE` compares the names), which is asked again right before the rename. A window folder with
-      ".." in its path, which Qt takes out of the name and the system does not, or behind a link that leads nowhere now
-      may have old lists. **A library is made once, so only of what could be read**: a config.ini, an include
-      (`dsdneoUserConfig::includes_unopened`) or an import that cannot be read now for a reason outside of it means none
-      this time, and what is wrong in itself keeps nobody waiting. The library
-      has the systems and settings of `terminal_systems()` and all four stores. The terminal shares only once the
-      library is there, by the start as always: before, it reads the imports with `dsd_app_import_list_read_in()` and
-      has `library.lock` by its path (`lock_programs()`) from there until after the rename. So nobody sees a shared
-      folder without a library, and a failure leaves a terminal that never shared. `TerminalBrought` has the numbers
-      for the user. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
+    - Both makers have `shared-with.lock` in the window's data folder from before they read until the library is in
+      its place and its config folder is noted there (`FolderMaker`, `library_pairing.h`). Where the note cannot be
+      read or locked none is made in this run. When it names another config folder, or says that old lists were not
+      brought, the window's old stores stay out of the new library. A stop between the rename and the note makes the
+      folder one of which the user is asked once.
+    - The terminal's are `terminal_may_make()` and `make_of_terminal()` (`library_terminal.{h,cpp}`), which
+      `dsd_app_library_start_terminal()` gives to the start. It makes one only while nothing says that the window was
+      used here: in the data folder none of the five stores of `backup_store_names()` (`UI_QT_BACKUP_ARCHIVE` compares
+      the names), no copy of an unreadable one, no `restore-pending` and no `window.lock`; in the config folder, and
+      where the system has the window's settings whatever the environment says (`dsd_user_settings_dir()`), no
+      `dsd-neo-app.ini`, no copy of it and no `window.lock`. That is asked again right before the rename. A window
+      folder with ".." in its path, which Qt takes out of the name and the system does not, or behind a link that
+      leads nowhere now may have old lists. **A library is made once, so only of what could be read**: a config.ini,
+      an include (`dsdneoUserConfig::includes_unopened`) or an import that cannot be read now for a reason outside of
+      it means none this time, and what is wrong in itself keeps nobody waiting. The library has the systems and
+      settings of `terminal_systems()` and all four stores. The terminal shares only once the library is there, by the
+      start as always: before, it reads the imports with `dsd_app_import_list_read_in()` and has `library.lock` by its
+      path (`lock_programs()`) from there until after the rename. So nobody sees a shared folder without a library,
+      and a failure leaves a terminal that never shared. `TerminalBrought` has the numbers for the user. **Nothing
+      calls it yet.** Tests: `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
     - The window's is `make_of_window()` (`<dsd-neo/app_control/library_window.h>`, `library_window.cpp`), with
       `first_library_request()` (`src/ui/qt/first_library.cpp`) for `start()`: it may make one when no restore waits. It
       reads the window's lists (`window_lists()`) the list of the imports and config.ini, shares, stages copies of the
@@ -11282,22 +11303,23 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       sharing on old lists. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
       `UI_QT_BACKUP_LIBRARY_FIRST_LIBRARY`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
-      is there. With it and without a library everybody may make an empty one, and nobody is asked: the lists were
-      removed by hand, and old stores do not come back by themselves. Who wants them back removes that file too.
+      is there. With it and without a library everybody with a screen may make an empty one, and nobody is asked: the
+      lists were removed by hand, and old stores do not come back by themselves. Who wants them back removes that file
+      too.
     - `before` without `library` is a replacement that was not finished: it gets its name back if it has a mark, with
       `library.lock` held (`lock_programs()`). When others keep this program from being alone and it gets the lock
-      shared, they are on old lists, and so is it. Beside a library that can be read
-      whole `before` is left from a finished replacement and becomes an `old-<number>`; those are removed by whoever
-      has the takeover lock alone. A library that is gone when it is loaded is not decided on: the start looks again.
+      shared, they are on old lists, and this one is on none. Beside a library that can be read whole `before` is left
+      from a finished replacement and becomes an `old-<number>`; those are removed by whoever has the takeover lock
+      alone. A library that is gone when it is loaded is not decided on: the start looks again.
     - A move is done when the folder is at its new place and gone from the old one (`has_moved()`), whatever the system
       said, and a library is taken for one only after its mark was read.
     - The decision and its lock are kept together, after all that can throw (`decide()`); what a step throws is an
       obstacle.
     - The start calls `dsd_managed_share()` only once the library is there. A maker that puts imports in shares before,
       and goes on sharing when it fails: ask `source()`. The terminal's puts none in.
-    - `read_folder()` (`library_commit.cpp`) reads a library in any folder, without a lock, and gives no ids.
-    - Lock order: `library.takeover.lock`, `library.lock`, the mutex of `managed_file.h`. `library_start_steps.h` has
-      the steps a test can stop a start at. Tests: `APP_CONTROL_LIBRARY_START_*`,
+    - `read_folder()` (`library_commit.cpp`) reads a library in any folder, without a lock.
+    - Lock order: `library.takeover.lock`, `shared-with.lock`, `library.lock`, the mutex of `managed_file.h`.
+      `library_start_steps.h` has the steps a test can stop a start at. Tests: `APP_CONTROL_LIBRARY_START_*`,
       `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_START[_CXX]`.
   - `include/dsd-neo/app_control/library.h` (C++ only): `Library` loads the stores, changes one record at a time and
     saves it without losing what another program changed. It needs `dsd_managed_share()` (see Core), which says where the
@@ -30393,7 +30415,9 @@ Qt Quick frontend (`src/ui/qt`):
   (`tools/check_arch_rules.sh`, run by the pre-push hook and the CI guardrails job). The same rules cover the two
   programs that host the engine, `apps/` and `android/` (vendored code aside). Of the backend they may include the
   engine's host API (`engine/engine.h`) and the receiver's device calls (`io/rtl_device.h`, `io/rtl_device_select.h`),
-  and nothing else from `engine/`, `io/`, `dsp/`, `protocol/` or `fec/`; `rtl_stream_*` is refused in every frontend. In
+  and nothing else from `engine/`, `io/`, `dsp/`, `protocol/` or `fec/`; `rtl_stream_*` is refused in every frontend.
+  Only the two desktop programs in `apps/` start the library (`library_start.h`), once, with what
+  `src/app_control/library/` and `src/ui/qt/first_library.cpp` give them. In
   `android/`, JNI and NDK headers stay in the three sources no host test compiles (`dsdneo_jni.cpp`,
   `decoder_host_android.cpp`, `main.cpp`), Qt stays out of `run_status`, `session_objects`, `session_state_map`,
   `start_argv`, `start_status` and `teardown_receiver`, and the terminal UI's headers are refused. Test:

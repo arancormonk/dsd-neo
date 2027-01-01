@@ -19,6 +19,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -216,7 +217,7 @@ terminal_request(dsd_library::TerminalBrought* brought) {
     StartRequest out;
     out.config_dir = library_folder_config();
     out.program = "terminal program";
-    out.may_make = []() { return dsd_library::terminal_may_make(window_folder()); };
+    out.may_make = []() { return dsd_library::terminal_may_make(window_folder(), library_folder_config()); };
     out.make = [brought]() { return dsd_library::make_of_terminal(library_folder_config(), window_folder(), brought); };
     return out;
 }
@@ -545,6 +546,9 @@ class Program {
     std::string m_name;
     dsd_test_process* m_process;
 };
+
+/* Where the system has the window's settings; "" for no answer of its own. */
+std::string g_settings_dir;
 
 } // namespace
 
@@ -1922,7 +1926,7 @@ check_terminal_old(dsd_app_lists_reason why, const std::string& name) {
 static void
 check_window_folder_told() {
     const auto asked = [](const std::string& name) {
-        const Obstacle told = dsd_library::terminal_may_make(in_temporary(name));
+        const Obstacle told = dsd_library::terminal_may_make(in_temporary(name), library_folder_config());
         CHECK(told.reason == DSD_APP_LISTS_NO_REASON || told.reason == DSD_APP_LISTS_WINDOW_STORES);
         CHECK(told.name.empty());
         return told.reason == DSD_APP_LISTS_NO_REASON;
@@ -1942,7 +1946,7 @@ check_window_folder_told() {
     CHECK(dsd_mkdir(in_temporary("away").c_str(), 0700) == 0);
     CHECK(asked("link") && asked("link" SEPARATOR "dsd-neo" SEPARATOR "DSD-neo"));
     put_text(in_temporary("away" SEPARATOR "scan_lists.json"), "[]");
-    CHECK(dsd_library::terminal_may_make(link).name == link + "/scan_lists.json");
+    CHECK(dsd_library::terminal_may_make(link, library_folder_config()).name == link + "/scan_lists.json");
     remove_link(link);
     remove_tree(in_temporary("away"));
 }
@@ -1972,6 +1976,92 @@ unread_part(const std::string& word) {
     return 0;
 }
 
+/* Each thing that says that the window was used here is left to the window, in both folders and where the system puts
+   its settings. */
+int
+start_terminal_leaves() {
+    find_config_there();
+    remove_file(at("library.lock"));
+    const std::string data = window_folder();
+    const std::string config = library_folder_config();
+    const std::string by_system = in_temporary("by system");
+    CHECK(dsd_mkdir(by_system.c_str(), 0700) == 0);
+    g_settings_dir = by_system;
+    std::vector<std::string> signs = {data + "/shared-with", data + "/window.lock"};
+    for (const char* const store : {"saved_systems.json", "scan_lists.json", "decryption_profiles.json",
+                                    "imported_files.json", "signal-search-ranges.json"}) {
+        signs.push_back(data + '/' + store);
+        signs.push_back(data + '/' + store + ".unreadable-1");
+        signs.push_back(data + '/' + store + ".unreadable-99");
+    }
+    for (const std::string& place : {config, by_system}) {
+        for (const char* const name : {"/dsd-neo-app.ini", "/dsd-neo-app.ini.unreadable-2", "/window.lock"}) {
+            signs.push_back(place + name);
+        }
+    }
+    for (const std::string& sign : signs) {
+        begin_terminal();
+        put_text(sign, R"({"notBrought":true})");
+        check_terminal_old(DSD_APP_LISTS_WINDOW_STORES, sign);
+        CHECK(text_at(sign) == R"({"notBrought":true})");
+        remove_file(sign);
+    }
+    begin_terminal();
+    put_text(data + "/shared-with", "{");
+    check_terminal_old(DSD_APP_LISTS_UNREADABLE, data + "/shared-with");
+    /* It is another config folder's: then what is there is in that library, and this one gets the terminal's own. */
+    begin_terminal();
+    const std::string theirs = R"({"folders":["/else/dsd-neo"]})";
+    put_text(data + "/shared-with", theirs);
+    put_text(data + "/saved_systems.json", "[]");
+    dsd_library::TerminalBrought brought;
+    StartRequest asked = terminal_request(&brought);
+    asked.data_dir = data;
+    dsd_library::pair_forget_for_test();
+    check_library(dsd_library::start(asked, nullptr), DSD_APP_LISTS_MADE, terminal_names());
+    CHECK(dsd_library::pair_folder(data, config).is == dsd_library::Pairing::Is::Several);
+    CHECK(text_at(data + "/shared-with").find("/else/dsd-neo") != std::string::npos);
+    /* Else the folder is this library's, and that is noted by the maker, before anybody asks. */
+    begin_terminal();
+    dsd_library::pair_forget_for_test();
+    check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_MADE, terminal_names());
+    CHECK(text_at(data + "/shared-with").find("\"folders\"") != std::string::npos);
+    CHECK(dsd_library::pair_folder(data, config).is == dsd_library::Pairing::Is::Ours);
+    return 0;
+}
+
+/* The same in the terminal's own folders, as its main() asks for it. */
+int
+start_terminal_in_c() {
+    find_config_there();
+    const std::string config = at("dsd-neo");
+    const std::string data = window_folder();
+    g_user_data_dir = data.c_str();
+    begin_terminal();
+    move_in_config("imports", "dsd-neo" SEPARATOR "imports");
+    const auto start = [](int screen, int first) {
+        dsd_library::start_forget_for_test();
+        return dsd_app_library_start_terminal(screen, first);
+    };
+    /* Not without a screen, nor where no first one is to be made. */
+    CHECK(start(0, 1).lists == DSD_APP_LISTS_OLD && start(1, 0).lists == DSD_APP_LISTS_OLD);
+    CHECK(!is_there(config + "/library") && !is_there(data + "/shared-with"));
+    library_folder_give_away(data.c_str());
+    dsd_app_library_started started = start(1, 1);
+    CHECK(started.lists == DSD_APP_LISTS_OLD && started.obstacle.reason == DSD_APP_LISTS_OTHER_OWNER);
+    library_folder_give_away("");
+    put_text(data + "/scan_lists.json", "[]");
+    started = start(1, 1);
+    CHECK(started.lists == DSD_APP_LISTS_OLD && started.obstacle.reason == DSD_APP_LISTS_WINDOW_STORES);
+    remove_file(data + "/scan_lists.json");
+    started = start(1, 1);
+    CHECK(started.lists == DSD_APP_LISTS_LIBRARY && started.made == DSD_APP_LISTS_MADE && started.readable == 1);
+    CHECK(names_in(config + "/library") == terminal_names() && is_there(data + "/shared-with"));
+    CHECK(start(0, 0).lists == DSD_APP_LISTS_LIBRARY);
+    g_user_data_dir = nullptr;
+    return 0;
+}
+
 int
 start_terminal_reasons() {
     find_config_there();
@@ -1993,7 +2083,7 @@ start_terminal_reasons() {
     library_folder_fail_look("imported_files.json", 0);
     check_terminal_old(DSD_APP_LISTS_UNREADABLE, window_folder() + "/imported_files.json");
     library_folder_fail_look("", 0);
-    CHECK(dsd_library::terminal_may_make("").reason == DSD_APP_LISTS_WINDOW_STORES);
+    CHECK(dsd_library::terminal_may_make("", library_folder_config()).reason == DSD_APP_LISTS_WINDOW_STORES);
     CHECK(!is_there(at("library.lock"))); /* so far nothing was tried */
     check_window_folder_told();
 
@@ -2214,3 +2304,13 @@ start_clean_up() {
 }
 
 } // namespace library_checks
+
+extern "C" int
+test_user_settings_dir(char* out, std::size_t out_size) {
+    if (library_checks::g_settings_dir.empty()) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    DSD_SNPRINTF(out, out_size, "%s", library_checks::g_settings_dir.c_str());
+    return 0;
+}

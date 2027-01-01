@@ -5,10 +5,14 @@
 
 /**
  * @file
- * @brief Where start() (library_start.h) is, for a test that stops it there.
+ * @brief start() (<dsd-neo/app_control/library_start.h>) for the files beside it, and where it is, for a test that
+ * stops it there.
  */
 #ifndef DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_START_STEPS_H_
 #define DSD_NEO_SRC_APP_CONTROL_LIBRARY_LIBRARY_START_STEPS_H_
+
+#include <dsd-neo/app_control/library_start.h>
+#include <functional>
 
 namespace dsd_library {
 
@@ -28,6 +32,9 @@ enum class StartStep {
     Loaded,       /**< the library was loaded */
     Decided       /**< all is settled, and the lock given back unless it is kept */
 };
+
+/** @brief start() with what @p request gives, for a caller in C. What is thrown is an obstacle. */
+dsd_app_library_started start_in_c(const std::function<StartRequest()>& request);
 
 #ifdef DSD_NEO_TEST_HOOKS
 /** Called at each step; null for nothing. */

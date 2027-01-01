@@ -5,10 +5,12 @@
 
 #include "library_terminal.h"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -16,6 +18,8 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/user_data_dir.h>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +28,9 @@
 #include "library_files.h"
 #include "library_made.h"
 #include "library_merge.h"
+#include "library_pairing.h"
+#include "library_start_steps.h"
+#include "library_wait.h"
 #include "library_whole.h"
 #include "terminal_systems.h"
 
@@ -35,6 +42,11 @@ constexpr std::uint64_t kLockWaitNs = 5000000000;
 
 /* A restore that is prepared or under way (src/ui/qt/backup_apply.h). */
 constexpr const char* kWindowRestore = "restore-pending";
+
+/* The window's settings (src/ui/qt/app_prefs.cpp), and what it holds while it runs
+   (apps/dsd-gui/single_instance.cpp). */
+constexpr const char* kWindowSettings = "dsd-neo-app.ini";
+constexpr const char* kWindowLock = "window.lock";
 
 struct Imports {
     dsd_app_import_list list = {};
@@ -90,26 +102,81 @@ stores_of(TerminalSystems all) {
     return out;
 }
 
-} // namespace
-
+/* The first of @p names in @p dir that is there, or nobody can tell, as a sign of the window. */
 Obstacle
-terminal_may_make(const std::string& window_dir) {
-    if (window_dir.empty() || leads_up(window_dir)) {
-        return not_told(window_dir);
-    }
-    /* The restore first: it goes once the stores it brought are there. */
-    Obstacle restore = unless_absent(beside(window_dir, kWindowRestore), DSD_APP_LISTS_RESTORE_WAITS);
-    for (const char* const store : kWindowStores) {
-        Obstacle there = unless_absent(beside(window_dir, store), DSD_APP_LISTS_WINDOW_STORES);
+sign_in(const std::string& dir, const std::vector<std::string>& names) {
+    for (const std::string& name : names) {
+        Obstacle there = unless_absent(beside(dir, name.c_str()), DSD_APP_LISTS_WINDOW_STORES);
         if (there.reason != DSD_APP_LISTS_NO_REASON) {
             return there;
         }
     }
-    return restore.reason == DSD_APP_LISTS_NO_REASON && is_out_of_reach(window_dir) ? not_told(window_dir) : restore;
+    return Obstacle();
+}
+
+/* The window's stores in its data folder, and what else it leaves there. */
+Obstacle
+sign_of_stores(const std::string& window_dir) {
+    for (const char* const store : kWindowStores) {
+        std::vector<std::string> names = kept_copies(window_dir, store);
+        names.insert(names.begin(), store);
+        Obstacle there = sign_in(window_dir, names);
+        if (there.reason != DSD_APP_LISTS_NO_REASON) {
+            return there;
+        }
+    }
+    return Obstacle();
+}
+
+/* The window's settings in the config folder, and where it has them when it was started without this environment. */
+Obstacle
+sign_of_settings(const std::string& config_dir) {
+    std::array<char, 4096> by_system = {};
+    std::vector<std::string> places = {config_dir};
+    if (dsd_user_settings_dir(by_system.data(), by_system.size()) == 0) {
+        places.emplace_back(by_system.data());
+    }
+    for (const std::string& place : places) {
+        std::vector<std::string> names = kept_copies(place, kWindowSettings);
+        names.insert(names.begin(), {kWindowSettings, kWindowLock});
+        Obstacle there = sign_in(place, names);
+        if (there.reason != DSD_APP_LISTS_NO_REASON) {
+            return there;
+        }
+    }
+    return Obstacle();
+}
+
+} // namespace
+
+Obstacle
+terminal_may_make(const std::string& window_dir, const std::string& config_dir) {
+    if (window_dir.empty() || leads_up(window_dir)) {
+        return not_told(window_dir);
+    }
+    /* The restore first: it goes once the stores it brought are there. */
+    const Obstacle restore = unless_absent(beside(window_dir, kWindowRestore), DSD_APP_LISTS_RESTORE_WAITS);
+    const FolderBefore before = folder_before(window_dir, config_dir);
+    if (before == FolderBefore::NotBrought || before == FolderBefore::Untold) {
+        return {before == FolderBefore::Untold ? DSD_APP_LISTS_UNREADABLE : DSD_APP_LISTS_WINDOW_STORES,
+                beside(window_dir, "shared-with")};
+    }
+    Obstacle there = before == FolderBefore::Others ? Obstacle() : sign_of_stores(window_dir);
+    if (there.reason == DSD_APP_LISTS_NO_REASON && before != FolderBefore::Others) {
+        there = restore.reason != DSD_APP_LISTS_NO_REASON ? restore : sign_in(window_dir, {kWindowLock});
+    }
+    if (there.reason == DSD_APP_LISTS_NO_REASON) {
+        there = sign_of_settings(config_dir);
+    }
+    return there.reason == DSD_APP_LISTS_NO_REASON && is_out_of_reach(window_dir) ? not_told(window_dir) : there;
 }
 
 Obstacle
 make_of_terminal(const std::string& config_dir, const std::string& window_dir, TerminalBrought* brought) {
+    FolderMaker folder(window_dir, config_dir, kLockWaitNs); /* its lock comes before the one between the programs */
+    if (folder.before() == FolderBefore::Untold) {
+        return folder.obstacle();
+    }
     ProgramsLock lock = no_programs_lock();
     Trouble trouble = lock_programs(config_dir, dsd_realtime_mono_ns() + kLockWaitNs, &lock);
     if (trouble) {
@@ -130,12 +197,43 @@ make_of_terminal(const std::string& config_dir, const std::string& window_dir, T
     made.left.imports = std::move(all.left);
     note_made(made, &all.settings);
     out.staying = all.staying;
-    Obstacle failed =
-        make_whole(config_dir, stores_of(std::move(all)), {}, [&]() { return terminal_may_make(window_dir); });
+    Obstacle failed = make_whole(config_dir, stores_of(std::move(all)), {},
+                                 [&]() { return terminal_may_make(window_dir, config_dir); });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = out;
+        folder.made();
     }
     return failed;
 }
 
 } // namespace dsd_library
+
+dsd_app_library_started
+dsd_app_library_start_terminal(int has_screen, int makes_first) {
+    const dsd_app_library_started out = dsd_library::start_in_c([has_screen, makes_first]() {
+        std::array<char, 4096> data_dir = {};
+        const char* const config = dsd_user_config_default_path();
+        const std::string path = config != nullptr ? config : "";
+        const std::size_t end = path.find_last_of(dsd_library::kSeparators);
+        dsd_library::StartRequest asked;
+        asked.config_dir = path.substr(0, end == std::string::npos ? 0 : end);
+        asked.data_dir = dsd_user_data_dir(data_dir.data(), data_dir.size()) == 0 ? data_dir.data() : "";
+        asked.program = "terminal program";
+        asked.only_joins = has_screen == 0;
+        if (makes_first != 0) {
+            const std::string config_dir = asked.config_dir;
+            const std::string window_dir = asked.data_dir;
+            asked.may_make = [=]() { return dsd_library::terminal_may_make(window_dir, config_dir); };
+            asked.make = [=]() {
+                dsd_library::TerminalBrought brought; /* which the library notes too (library_notices.h) */
+                return dsd_library::make_of_terminal(config_dir, window_dir, &brought);
+            };
+        }
+        return asked;
+    });
+    if (out.lists == DSD_APP_LISTS_LIBRARY) {
+        dsd_library::Library library(dsd_library::terminal_wait_ms());
+        (void)library.remove_left_records(); /* of imports whose files are gone */
+    }
+    return out;
+}

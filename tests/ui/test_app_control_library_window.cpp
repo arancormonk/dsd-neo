@@ -17,6 +17,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_notices.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -36,6 +37,7 @@
 #include "library_files.h"
 #include "library_folder.h"
 #include "library_made.h"
+#include "library_pairing.h"
 #include "library_start_steps.h"
 #include "library_terminal.h"
 #include "second_process.h"
@@ -130,14 +132,14 @@ begin_window() {
             "kind = group\nsid = 9\nsystem_name = Metro\nprotocol = p25\ntune_hz = 851012500\ntrunking = 1\n");
 }
 
-/* The files below @p folder by their names, without those that a change stages. */
+/* The files below @p folder by their names, without those that a change stages and the note of whose the folder is. */
 Files
 files_in(const std::string& folder) {
     Files out;
     std::vector<std::string> names;
     CHECK(dsd_library::list_files(folder, &names));
     for (const std::string& name : names) {
-        if (name.compare(0, 9, ".staging/") != 0) {
+        if (name.compare(0, 9, ".staging/") != 0 && name.compare(0, 11, "shared-with") != 0) {
             std::string path = folder;
             path.append("/").append(name);
             out[name] = text_at(path);
@@ -267,7 +269,7 @@ start_beside(const std::string& word) {
     const std::string who = word.substr(0, 1);
     if (who == "t") {
         asked.program = "terminal program";
-        asked.may_make = []() { return dsd_library::terminal_may_make(window_folder()); };
+        asked.may_make = []() { return dsd_library::terminal_may_make(window_folder(), library_folder_config()); };
         asked.make = [&of_terminal]() {
             return dsd_library::make_of_terminal(library_folder_config(), window_folder(), &of_terminal);
         };
@@ -308,6 +310,84 @@ window_made() {
     CHECK(text_at(at("imports") + kSeparator + "County group.csv") == kGroups);
     CHECK(text_at(at("imports") + kSeparator + "County chan.csv") == kChannels);
     CHECK(!is_there(at("imports") + kSeparator + "own.csv"));
+    return 0;
+}
+
+/* The folder with the old stores is this library's once they are in it, and only then. */
+int
+window_pairs() {
+    const std::string note = window_folder() + "/shared-with";
+    const std::string config = library_folder_config();
+    find_config_there();
+    WindowBrought brought;
+    const auto start_and_pair = [&]() {
+        StartRequest asked = request(&brought);
+        asked.data_dir = window_folder();
+        dsd_library::pair_forget_for_test();
+        CHECK(dsd_library::start(asked, nullptr).made == DSD_APP_LISTS_MADE);
+        return dsd_library::pair_folder(window_folder(), config).is;
+    };
+    begin_window();
+    CHECK(start_and_pair() == dsd_library::Pairing::Is::Ours && brought.systems == 2);
+    /* Another library has what was there: only the terminal's import and the window's settings go in. */
+    const std::string theirs = R"({"folders":["/else/dsd-neo"]})";
+    begin_window();
+    put_text(note, theirs);
+    CHECK(start_and_pair() == dsd_library::Pairing::Is::Several);
+    CHECK(brought.systems == 0 && brought.scan_lists == 0 && brought.terminal_systems == 1);
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok && library.rows(Store::Systems).size() == 1);
+    CHECK(dsd_library::read_settings(library.rows(Store::Settings)[0].fields).ppm == 3);
+    /* So it is with those that were left on purpose, and the note stays. */
+    begin_window();
+    put_text(note, R"({"notBrought":true})");
+    CHECK(start_and_pair() == dsd_library::Pairing::Is::NotBrought && brought.systems == 0);
+    CHECK(text_at(note) == R"({"notBrought":true})");
+    /* It cannot be told: none is made, and the next start does. */
+    begin_window();
+    put_text(note, "[]");
+    (void)start_now(&brought, DSD_APP_LISTS_UNREADABLE);
+    CHECK(text_at(note) == "[]" && dsd_remove_file(note.c_str()) == 0);
+    dsd_file_lock* other = nullptr;
+    CHECK(dsd_file_lock_take((note + ".lock").c_str(), 1, 0, &other) == DSD_FILE_LOCK_OK);
+    library_folder_limit_waits(50);
+    dsd_library::start_forget_for_test();
+    (void)start_now(&brought, DSD_APP_LISTS_OTHERS_RUN);
+    library_folder_limit_waits(0);
+    dsd_file_lock_release(other);
+    dsd_library::start_forget_for_test();
+    CHECK(start_and_pair() == dsd_library::Pairing::Is::Ours);
+    /* Stopped between the two it has to be asked once whose the folder is. */
+    begin_window();
+    dsd_library::step_hook_for_test([](FileStep step, const char* path) {
+        errno = EIO;
+        return step == FileStep::Write && std::strstr(path, "shared-with") != nullptr ? StepFate::Fail : StepFate::Go;
+    });
+    CHECK(start_now(&brought).made == DSD_APP_LISTS_MADE && brought.systems == 2);
+    dsd_library::step_hook_for_test(nullptr);
+    dsd_library::pair_forget_for_test();
+    CHECK(dsd_library::pair_folder(window_folder(), config).is == dsd_library::Pairing::Is::NotBrought);
+    return 0;
+}
+
+/* Settings that were damaged and mended can lack some: the library knows that. */
+int
+window_mended() {
+    find_config_there();
+    begin_window();
+    WindowBrought brought;
+    StartRequest asked = request(&brought);
+    asked.make = [&brought]() {
+        dsd_library::WindowSource source;
+        source.data_dir = window_folder();
+        source.settings_mended = true;
+        return dsd_library::make_of_window(library_folder_config(), "desktop window", source, &brought);
+    };
+    CHECK(dsd_library::start(asked, nullptr).made == DSD_APP_LISTS_MADE);
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok && library.damage().all.size() == 1);
+    CHECK(library.damage().all[0].store == Store::Settings
+          && library.damage().all[0].why == dsd_library::Damage::Why::SettingsMended && library.damage().unsets_limit);
     return 0;
 }
 
@@ -561,6 +641,8 @@ window_killed() {
     int ended = kStopped;
     int with_files = 0;
     int alone = 0;
+    int to_ask = 0;
+    const std::string config = library_folder_config();
     do {
         begin_window();
         const Files before = files_in(window_folder());
@@ -585,7 +667,13 @@ window_killed() {
         });
         CHECK(static_cast<Files::difference_type>(files.size()) - records == (is_half ? 8 : 7));
         CHECK(files_in(window_folder()) == before && !is_there(at("library.sessions") + kSeparator + "new"));
+        /* Whose the folder is was noted, or has to be asked once: never that it is another one's. */
+        dsd_library::pair_forget_for_test();
+        const dsd_library::Pairing::Is is = dsd_library::pair_folder(window_folder(), config).is;
+        CHECK(is == dsd_library::Pairing::Is::Ours || (there && is == dsd_library::Pairing::Is::NotBrought));
+        to_ask += is == dsd_library::Pairing::Is::NotBrought ? 1 : 0;
     } while (ended != 0);
+    CHECK(to_ask > 0 || kStride > 1);
     std::printf("%d steps, %d times files without a library, %d times half a pair\n", number, with_files, alone);
     CHECK(number > 60 && with_files > 5 / kStride && alone < with_files && (alone > 0 || kStride > 1));
     return 0;

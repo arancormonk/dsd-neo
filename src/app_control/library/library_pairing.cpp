@@ -10,8 +10,10 @@
 #include "library_pairing.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <dsd-neo/app_control/library_owners.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
@@ -398,6 +400,65 @@ hold_folder(const std::string& data_dir, const std::string& config_dir, dsd_file
         LOG_ERROR("Library: whose the data folder is cannot be told now: %s\n", error.what());
     }
     return false;
+}
+
+FolderBefore
+folder_before(const std::string& data_dir, const std::string& config_dir) {
+    SharedWith with;
+    const FileText text = read_file(note_in(data_dir));
+    if (text.state != FileText::State::Missing && !read_shared_with(text, &with)) {
+        return FolderBefore::Untold;
+    }
+    const std::string ours = noted_name(config_dir);
+    return with.not_brought                ? FolderBefore::NotBrought
+           : others_in(with, ours).empty() ? FolderBefore::Free
+                                           : FolderBefore::Others;
+}
+
+FolderMaker::FolderMaker(const std::string& data_dir, const std::string& config_dir, std::uint64_t wait_ns)
+    : m_data_dir(data_dir), m_config_dir(config_dir), m_wait_ns(wait_ns),
+      m_obstacle({DSD_APP_LISTS_UNREADABLE, note_in(data_dir)}) {
+    const int error = make_folders(data_dir);
+    if (error != 0) {
+        m_obstacle = trouble_of(error, data_dir).what;
+        return;
+    }
+    const std::string path = note_in(data_dir) + ".lock";
+    const dsd_file_lock_status status = dsd_file_lock_take(path.c_str(), 0, dsd_realtime_mono_ns() + wait_ns, &m_lock);
+    if (status == DSD_FILE_LOCK_BUSY) {
+        m_obstacle = {DSD_APP_LISTS_OTHERS_RUN, ""};
+    } else if (status != DSD_FILE_LOCK_OK) {
+        m_obstacle = obstacle_of(errno, path);
+    }
+}
+
+FolderMaker::~FolderMaker() { dsd_file_lock_release(m_lock); }
+
+FolderBefore
+FolderMaker::before() const {
+    return m_lock != nullptr ? folder_before(m_data_dir, m_config_dir) : FolderBefore::Untold;
+}
+
+void
+FolderMaker::made() const {
+    bool is_noted = false;
+    try {
+        SharedWith with;
+        const std::string path = note_in(m_data_dir);
+        const FileText text = read_file(path);
+        const std::string ours = noted_name(m_config_dir);
+        is_noted = text.state == FileText::State::Missing || read_shared_with(text, &with);
+        if (is_noted && !with.not_brought && !has_folder(with, ours)) {
+            with.folders.push_back(ours);
+            is_noted = write_note(path, text, with, dsd_realtime_mono_ns() + m_wait_ns);
+        }
+    } catch (const std::exception& error) {
+        is_noted = false; /* the library is there, whatever comes of this */
+        LOG_ERROR("Library: %s\n", error.what());
+    }
+    if (!is_noted) {
+        LOG_ERROR("Library: it cannot be noted in %s whose lists it has now\n", m_data_dir.c_str());
+    }
 }
 
 #ifdef DSD_NEO_TEST_HOOKS

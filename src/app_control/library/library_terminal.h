@@ -38,13 +38,17 @@ struct TerminalBrought {
 };
 
 /**
- * @brief Whether the terminal may make the first library: no store of the window is in @p window_dir, and no restore
- * waits there.
+ * @brief Whether the terminal may make the first library: nothing says that the window was used on this computer.
+ *
+ * That is, in @p window_dir, one of its stores or the copy of an unreadable one, a restore that waits, a note that old
+ * lists were not brought (`shared-with`), and its `window.lock`; and in @p config_dir, and where the system puts them
+ * (dsd_user_settings_dir()), its settings or a copy of them, and `window.lock`. When the note names another config
+ * folder, that one's library has what is in @p window_dir, and only the settings count.
  * @param window_dir The window's data folder (dsd_user_data_dir()), which need not be there. It may not when that could
  *                   not be told: "", a path with ".." in it, which the window can take for another folder, or one behind
  *                   a link that leads nowhere now. The reason is DSD_APP_LISTS_WINDOW_STORES then, without a name.
  */
-Obstacle terminal_may_make(const std::string& window_dir);
+Obstacle terminal_may_make(const std::string& window_dir, const std::string& config_dir);
 
 /**
  * @brief Makes the library of the terminal's imports in @p config_dir, which has to be the folder of the config.ini at
@@ -52,7 +56,8 @@ Obstacle terminal_may_make(const std::string& window_dir);
  *
  * `library.lock` is held from before the first import is read until the library is in its place, so that nobody who
  * shares the folder changes an import meanwhile. It is waited for 5 seconds. Right before the rename
- * terminal_may_make() is asked again.
+ * terminal_may_make() is asked again. The lock of `shared-with` in @p window_dir is held from before that until the
+ * config folder is noted there; where it cannot be had or the note not be read, no library is made.
  * @param brought Set only when there is no obstacle.
  */
 Obstacle make_of_terminal(const std::string& config_dir, const std::string& window_dir, TerminalBrought* brought);

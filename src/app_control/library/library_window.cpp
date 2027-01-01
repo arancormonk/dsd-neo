@@ -33,7 +33,9 @@
 #include "library_arrivals.h"
 #include "library_commit.h"
 #include "library_files.h"
+#include "library_losses.h"
 #include "library_made.h"
+#include "library_pairing.h"
 #include "library_whole.h"
 #include "terminal_systems.h"
 #include "window_lists.h"
@@ -125,7 +127,17 @@ using ManagedLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_relea
 Obstacle
 make_of_window(const std::string& config_dir, const std::string& program, const WindowSource& lists,
                WindowBrought* brought) {
-    WindowLists window = window_lists(lists.data_dir, lists.settings);
+    FolderMaker folder(lists.data_dir, config_dir,
+                       kLockWaitNs); /* its lock comes before the one between the programs */
+    const FolderBefore before = folder.before();
+    if (before == FolderBefore::Untold) {
+        return folder.obstacle();
+    }
+    WindowLists window;
+    window.settings = lists.settings;
+    if (before == FolderBefore::Free) { /* else what is there is another library's, or was left on purpose */
+        window = window_lists(lists.data_dir, lists.settings);
+    }
     if (window.obstacle.reason != DSD_APP_LISTS_NO_REASON) {
         return std::move(window.obstacle);
     }
@@ -154,6 +166,9 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
         return failed;
     }
     std::vector<Damage::One> lost = window.lost;
+    if (lists.settings_mended) {
+        add_loss(Store::Settings, Damage::Why::SettingsMended, std::string(), &lost);
+    }
     std::vector<Change::Write> stores = first_stores(
         window, terminal, &lost, [&](const ImportPlace& place) { return path_here(sources, here, arrivals, place); });
     WindowBrought out;
@@ -186,6 +201,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = std::move(out);
+        folder.made();
     }
     return failed;
 }

@@ -90,6 +90,22 @@ Pairing pair_folder(const std::string& data_dir, const std::string& config_dir, 
  * then the answer says how it is, for the user to be asked again. */
 Pairing take_folder(const Pairing& shown, const std::string& config_dir);
 
+/** What folder_before() tells. */
+enum class FolderBefore {
+    /** Nobody's yet, or this config folder's: what is in it can be brought along. */
+    Free,
+    /** Another config folder is noted: its library has what was there. */
+    Others,
+    /** Its old lists were left as they are, for a library that was there already. */
+    NotBrought,
+    /** It cannot be told now. */
+    Untold
+};
+
+/** @brief Whose @p data_dir is, for one who is to make the first library in @p config_dir, by a look without the lock:
+ * nothing is noted or made, unlike with pair_folder(). */
+FolderBefore folder_before(const std::string& data_dir, const std::string& config_dir);
+
 /** Gives a lock back, for std::unique_ptr. */
 struct LockRelease {
     void

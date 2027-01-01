@@ -2712,7 +2712,11 @@ test_host_document_copies() {
 void
 test_terminal_leaves_old_lists_to_the_window() {
     const QTemporaryDir dir;
-    const auto asked = [&dir]() { return dsd_library::terminal_may_make(dir.path().toStdString()).reason; };
+    const auto asked = [&dir]() {
+        return dsd_library::terminal_may_make(dir.path().toStdString(),
+                                              dir.filePath(QStringLiteral("config")).toStdString())
+            .reason;
+    };
     expect("the terminal may make the first library beside no store", asked() == DSD_APP_LISTS_NO_REASON);
     for (const QString& store : dsd_qt::backup::backup_store_names()) {
         QFile file(dir.filePath(store));

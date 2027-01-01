@@ -5573,7 +5573,7 @@ set_source_files_properties(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
     PROPERTIES
         COMPILE_DEFINITIONS
-            "dsd_path_exists_nofollow=test_path_exists;dsd_path_type_nofollow=test_path_type;dsd_move_to_free=test_move_to_free;dsd_path_is_own=test_path_is_own"
+            "dsd_path_exists_nofollow=test_path_exists;dsd_path_type_nofollow=test_path_type;dsd_move_to_free=test_move_to_free;dsd_path_is_own=test_path_is_own;dsd_user_data_dir=test_user_data_dir;dsd_user_settings_dir=test_user_settings_dir"
 )
 target_include_directories(
     dsd-neo_test_app_control_library
@@ -5695,6 +5695,7 @@ foreach(
         losses_of_settings
         folder_changed_meanwhile
         folder_held
+        folder_looked_at
         folder_names
         folder_once_a_run
         folder_shared_with
@@ -5785,12 +5786,16 @@ foreach(
         start_terminal_changed
         start_terminal_nothing
         start_terminal_wrong
+        start_terminal_leaves
+        start_terminal_in_c
         start_terminal_reasons
         start_terminal_disk_full
         start_terminal_memory
         start_terminal_killed
         start_terminal_both_at_once
         window_made
+        window_pairs
+        window_mended
         window_nothing
         window_again
         window_same_imports

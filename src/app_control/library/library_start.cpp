@@ -711,30 +711,37 @@ probe(const std::string& config_dir) {
 } // namespace dsd_library
 
 dsd_app_library_started
-dsd_app_library_start(const dsd_app_library_request* request) {
+dsd_library::start_in_c(const std::function<StartRequest()>& request) {
     dsd_app_library_started out = {};
-    const dsd_library::Obstacle thrown = dsd_library::obstacle_from(
+    const Obstacle thrown = obstacle_from(
         [&]() {
-            dsd_library::StartRequest asked;
-            asked.config_dir = request->config_dir != nullptr ? request->config_dir : "";
-            asked.data_dir = request->data_dir != nullptr ? request->data_dir : "";
-            asked.program = request->program != nullptr ? request->program : "";
-            asked.only_joins = request->only_joins != 0;
-            asked.may_make = dsd_library::step_of(request->may_make, request->user);
-            asked.make = dsd_library::step_of(request->make, request->user);
-            const dsd_library::Started started = dsd_library::start(asked, nullptr);
+            const Started started = start(request(), nullptr);
             out.lists = started.source;
             out.made = started.made;
-            out.readable = started.loaded == dsd_library::Status::Ok ? 1 : 0;
-            dsd_library::copy_obstacle(started.obstacle, &out.obstacle);
-            return dsd_library::Obstacle();
+            out.readable = started.loaded == Status::Ok ? 1 : 0;
+            copy_obstacle(started.obstacle, &out.obstacle);
+            return Obstacle();
         },
         std::string());
     if (thrown.reason != DSD_APP_LISTS_NO_REASON) {
-        out.lists = dsd_library::undecided();
+        out.lists = undecided();
         out.obstacle.reason = thrown.reason;
     }
     return out;
+}
+
+dsd_app_library_started
+dsd_app_library_start(const dsd_app_library_request* request) {
+    return dsd_library::start_in_c([request]() {
+        dsd_library::StartRequest asked;
+        asked.config_dir = request->config_dir != nullptr ? request->config_dir : "";
+        asked.data_dir = request->data_dir != nullptr ? request->data_dir : "";
+        asked.program = request->program != nullptr ? request->program : "";
+        asked.only_joins = request->only_joins != 0;
+        asked.may_make = dsd_library::step_of(request->may_make, request->user);
+        asked.make = dsd_library::step_of(request->make, request->user);
+        return asked;
+    });
 }
 
 dsd_app_lists

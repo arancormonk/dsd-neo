@@ -128,6 +128,17 @@ typedef struct {
  */
 dsd_app_library_started dsd_app_library_start(const dsd_app_library_request* request);
 
+/**
+ * @brief dsd_app_library_start() for the terminal program, with its own folders (dsd_user_config_default_path(),
+ * dsd_user_data_dir()).
+ *
+ * The first library is made of its imports and config.ini, and only where nothing says that the window was used here:
+ * that one brings its lists along itself. On the library the records of imports whose files are gone are removed.
+ * @param has_screen Whether somebody is there to see it; 0 only joins (dsd_app_library_request::only_joins).
+ * @param makes_first Whether a first library may be made.
+ */
+dsd_app_library_started dsd_app_library_start_terminal(int has_screen, int makes_first);
+
 /** @brief What the start decided, on any thread. */
 dsd_app_lists dsd_app_library_source(void);
 
