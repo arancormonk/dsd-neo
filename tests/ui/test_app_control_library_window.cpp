@@ -379,8 +379,9 @@ window_again() {
     return 0;
 }
 
-/* An import of the terminal that is the same as one of the window's is there once. It is a system unless a system of the
-   window names it, and a pair here is used for a pair that is the same, whatever pair was asked before. */
+/* An import of the terminal that is the same as one of the window's is there once. It is a system unless the window has
+   that very system, whatever it is called there: one that only names its files, with a profile or on another receiver, is
+   another one. A pair here is used for a pair that is the same, whatever pair was asked before. */
 int
 window_same_imports() {
     find_config_there();
@@ -396,21 +397,39 @@ window_same_imports() {
         put_new(at("imports") + "/" + stem + " chan.csv.rr",
                 "kind = chan\nsid = 7\nsite_ids = 1\nname = County chan.csv\n" + more);
     };
-    for (const bool is_named : {false, true}) {
+    const std::string site =
+        "[{'name':'My county','chanCsvPath':'@/imports/County chan.csv','groupCsvPath':'@/imports/"
+        "County group.csv','freqMhz':'851.0125','decodeFlag':'-ft -^','trunking':true,'rrSid':7,"
+        "'rrSiteId':1,'siteName':'A','siteLat':1.5,'siteLon':2.5,'hasSitePos':true,"
+        /* As the window's form saves it. */
+        "'airspy':{'serial':'','gain_mode':'linearity'},'gainDb':-1,'ppm':'','hangtime':'','bandwidthKhz':-1,"
+        "'biasTee':-1,'rtlSerial':'','extraArgs':'','filePath':'','decryptionProfileUid':'','encKeyType':"
+        "'','encKeyConfigured':false,'encForceKey':0,'avoidSite':false,'rememberTalkgroups':true,'place':{},"
+        "'keyCsvPath':'','keyCsvHex':false,'p25BandplanCsvPath':'','srcCsvPath':'','dmrChannels':[],"
+        "'lastHeard':0,'radioSettings':{}";
+
+    struct Case {
+        std::string systems; /* of the window; empty for those of begin_window() */
+        std::size_t windows;
+        std::size_t terminals; /* Metro is one of them */
+    };
+
+    const std::vector<Case> cases = {{"[]", 0, 2},
+                                     {"", 2, 2},
+                                     {site + ",'sourceType':'usb','host':'192.0.2.10','port':1234}]", 1, 1},
+                                     {site + ",'sourceType':'rtltcp','host':'192.0.2.10','port':1234}]", 1, 2}};
+    for (const Case& one : cases) {
         begin_window();
         put_pair("County", kGroups, kChannels, true);
-        if (!is_named) {
-            put_store("saved_systems.json", "[]");
+        if (!one.systems.empty()) {
+            put_store("saved_systems.json", one.systems);
         }
         WindowBrought brought;
         CHECK(start_now(&brought).made == DSD_APP_LISTS_MADE);
         CHECK(count_of(kGroups) == 1 && count_of(kChannels) == 1);
-        CHECK(brought.terminal_systems == (is_named ? 1U : 2U) && brought.files == 5);
+        CHECK(brought.terminal_systems == one.terminals && brought.files == 5);
         const dsd_library::Loaded now = dsd_library::read_folder(at("library"));
-        CHECK(now.at(Store::Systems).stored.rows.size() == (is_named ? 3U : 2U));
-        if (is_named) {
-            check_library();
-        }
+        CHECK(now.at(Store::Systems).stored.rows.size() == one.windows + one.terminals);
         dsd_library::start_forget_for_test();
     }
 

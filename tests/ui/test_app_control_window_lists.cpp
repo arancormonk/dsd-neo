@@ -626,7 +626,8 @@ with_the_terminals() {
                                        settings);
     TerminalSystems terminal;
     terminal.systems.emplace_back();
-    terminal.systems.back().fields = stored_record_checks::fields("{\"name\":\"T\",\"addedBy\":\"terminal\"}");
+    terminal.systems.back().fields =
+        stored_record_checks::fields("{\"name\":\"T\",\"freqMhz\":\"450\",\"addedBy\":\"terminal\"}");
     terminal.settings =
         stored_record_checks::fields(filled("{'rr/username':'somebody','rr/appKey':'made up','decode/autoPpm':true}"));
     std::vector<Damage::One> lost;
@@ -645,6 +646,76 @@ with_the_terminals() {
     }
     const Row& list = rows_of(stores, Store::ScanLists)[0];
     CHECK(!list.uid.empty() && !dsd_library::read_scan_list(list.fields).entries.at(0).uid.empty());
+}
+
+/* A system of the terminal is left out only where the window has the same one: what a start would do tells, not a file
+   that both name. */
+void
+the_same_system() {
+    const std::string common = "'sourceType':'usb','freqMhz':'851.0125','decodeFlag':'-ft','trunking':true,";
+    const std::string files = "'chanCsvPath':'/i/A chan.csv','groupCsvPath':'/i/A group.csv'";
+    const std::string window =
+        "[{'uid':'#1','name':'My county','lastHeard':5,'rrSid':7,'rrSiteId':1,'siteName':'A','siteLat':"
+        "1.5,'siteLon':2.5,'hasSitePos':true,'rrSiteFreqsHz':[851012500],"
+        + common + files;
+    const auto count = [&window](const std::string& terminal, const std::string& more = std::string()) {
+        const WindowLists lists = lists_of({{kSystems, window + more + "}]"}});
+        TerminalSystems other;
+        other.systems.emplace_back();
+        other.systems.back().fields = stored_record_checks::fields(filled("{'addedBy':'terminal'," + terminal + "}"));
+        const std::vector<Change::Write> stores = stores_of(lists, other);
+        const std::vector<Row>& systems = rows_of(stores, Store::Systems);
+        CHECK(value(systems.at(0).fields, u"name") == u"My county");
+        return systems.size();
+    };
+    /* The same site, imported in both programs and called otherwise; what the terminal leaves out or spells otherwise. */
+    const std::string named = "'name':'County \xE2\x80\x94 A','rtlSerial':'','rrSid':7,'rrSiteId':1,'siteName':'A',";
+    CHECK(count(named + common + files) == 1);
+    CHECK(count(named + common + "'chanCsvPath':'/i/./A chan.csv','groupCsvPath':'/i//A group.csv'") == 1);
+    CHECK(count(named + common + files + ",'host':'192.0.2.10','port':1234,'airspy':{'serial':'1'},'filePath':'/a.wav'")
+          == 1);
+    /* Another site with the same list of radio IDs, the same site on another receiver, and one with other files. */
+    CHECK(count("'name':'B','sourceType':'usb','freqMhz':'852.5','decodeFlag':'-ft','trunking':true," + files) == 2);
+    CHECK(count(named + common + "'chanCsvPath':'/i/B chan.csv','groupCsvPath':'/i/A group.csv'") == 2);
+    CHECK(count(named + common + files + ",'sourceType':'rtltcp','host':'192.0.2.1','port':1234") == 2);
+    /* Two servers are two receivers, and so are two ports of one. */
+    const std::string full = named + common + files;
+    const std::string server = ",'sourceType':'rtltcp','host':'192.0.2.1','port':1234";
+    CHECK(count(full + server, server + ",'rtlSerial':'7'") == 1);
+    CHECK(count(full + server, ",'sourceType':'rtltcp','host':'192.0.2.2','port':1234") == 2);
+    CHECK(count(full + server, ",'sourceType':'rtltcp','host':'192.0.2.1','port':1235") == 2);
+    for (const char* const more :
+         {"'rtlSerial':'42'", "'gainDb':20", "'ppm':'3'", "'avoidSite':true", "'decodeFlag':'-mq'",
+          "'extraArgs':'-v 1'", "'decryptionProfileUid':'p'", "'new':1", "'radioSettings':{'squelch':'-50'}"}) {
+        std::string terminal = full;
+        if (count(terminal.append(",").append(more)) != 2) {
+            DSD_FPRINTF(stderr, "dropped: %s\n", more);
+            CHECK(false);
+        }
+    }
+}
+
+/* A thousand of each are compared by what they have in common, and not each with every other one. */
+void
+many_systems() {
+    const auto numbered = [](int number, const char* more) {
+        const std::string place = std::to_string(number);
+        return "{'name':'S" + place + "','sourceType':'usb','freqMhz':'" + std::to_string(450 + number % 50) + "."
+               + place + "','decodeFlag':'-ft','chanCsvPath':'/i/" + place
+               + " chan.csv','groupCsvPath':'/i/all group.csv'" + more + "}";
+    };
+    std::string window = "[" + numbered(0, "");
+    TerminalSystems terminal;
+    for (int i = 1; i < 1000; ++i) {
+        window.append(",").append(numbered(i, ""));
+    }
+    for (int i = 0; i < 1000; ++i) { /* every second one is there too */
+        terminal.systems.emplace_back();
+        terminal.systems.back().fields =
+            stored_record_checks::fields(filled(numbered(i % 2 == 0 ? i : i + 1000, ",'addedBy':'terminal'")));
+    }
+    const WindowLists lists = lists_of({{kSystems, window + "]"}});
+    CHECK(rows_of(stores_of(lists, terminal), Store::Systems).size() == 1500);
 }
 
 } // namespace
@@ -669,6 +740,8 @@ main() {
     kept_as_they_are();
     obstacles();
     with_the_terminals();
+    the_same_system();
+    many_systems();
     CHECK(dsd_remove_tree(folder) == 0);
     return 0;
 }

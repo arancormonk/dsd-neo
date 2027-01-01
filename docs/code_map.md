@@ -11272,7 +11272,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       **Nothing is taken back after a stop or a failure**: the files that are in are whole, and the next try uses each
       import that is the same as one of the window's and that nobody names, so there is no list of what was copied. A
       RadioReference pair is used whole or brought whole. A file of the terminal's that is used so keeps its system
-      unless a saved system of the window names it (`first_stores()`). When it fails after it shared, this run goes on
+      unless the window has the same system (`first_stores()`). When it fails after it shared, this run goes on
       sharing on old lists. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
       `UI_QT_BACKUP_LIBRARY_FIRST_LIBRARY`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
@@ -11633,7 +11633,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       records of its three stores, the ranges of a Signal search among the settings, and the imported files to copy,
       each with its record and the files of its bundle. `first_stores()` makes the four stores of that, of the paths
       that the files get (`rename_files()`, also in a profile's compiled form, which stays), and of
-      `terminal_systems()`. **In doubt a file stays where it is and is named there**: one that only a record names, a
+      `terminal_systems()`. Of those one is left out that the window has too: that differs in nothing but its name, its
+      ids, where its site is, who made it and when it was heard (`is_same_system()`; what the record has for another kind
+      of receiver is not looked at). One file in both is not enough: two sites can share a list. **In doubt a file stays where it is and is named there**: one that only a record names, a
       link, a bundle that has one, a list that is damaged or has a relative name that does not lead down to a file of
       its bundle, a path with `..` or that `~` or `$` changes, a file outside of `imports`. So does a field that takes a
       file for another kind than the list of imported files says. A file of the window's `imports` that is gone is named

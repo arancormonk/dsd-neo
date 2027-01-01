@@ -6,6 +6,7 @@
 #include "window_lists.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <dsd-neo/app_control/library_owners.h>
@@ -397,21 +398,81 @@ is_led(const WindowLists& window, Store store, const Fields& fields, const Named
                           : kind != "targets";
 }
 
-/* Adds the systems @p terminals to the window's @p rows, but for one of whose files one of the window's names too: that
-   system would be there twice. */
+/* Takes out of the system @p fields what no start on its receiver reads. The window's form saves all of it: a host for a
+   receiver on USB too, the one that the form proposes. */
+void
+leave_out_other_receivers(Fields* fields) {
+    struct OnlyFor {
+        const char16_t* key = nullptr;
+        std::vector<Text> kinds;
+    };
+
+    static const std::array<OnlyFor, 5> kFields = {{{u"airspy", {u"airspy"}},
+                                                    {u"filePath", {u"file"}},
+                                                    {u"host", {u"rtltcp", u"tcp"}},
+                                                    {u"port", {u"rtltcp", u"tcp", u"udp"}},
+                                                    {u"rtlSerial", {u"usb"}}}};
+    const Text kind = text_of(value_in(*fields, u"sourceType"));
+    for (const OnlyFor& one : kFields) {
+        if (std::find(one.kinds.begin(), one.kinds.end(), kind) == one.kinds.end()) {
+            fields->erase(one.key);
+        }
+    }
+}
+
+/* A system as it is compared: with its files by one spelling, and without what no start reads. */
+Fields
+compared(Fields fields) {
+    rename_files(
+        Store::Systems,
+        [](const NamedFile& file) {
+            const std::string plain = plain_path(file.path);
+            return plain.empty() ? file.path : dsd_session::from_c_text(plain);
+        },
+        &fields);
+    leave_out_other_receivers(&fields);
+    return fields;
+}
+
+/* What two systems have in common that are one: the files of the site, and what is tuned on what. Few others have it in
+   common, so only those are compared in full. @p fields: as compared(). */
+Text
+key_of(const Fields& fields) {
+    const StoredSystem system = read_system(fields);
+    Text out = system.source + u'\n' + system.freq_mhz;
+    for (const Text* const part : {&system.channel_csv, &system.group_csv, &system.host, &system.file_path}) {
+        out += u'\n' + *part;
+    }
+    return out;
+}
+
+/* Whether the systems @p a and @p b, as compared(), are one, which is there twice: they differ in nothing but what they are
+   called, their ids, where the site is, which the window alone knows, who made them and when they were heard, and so
+   start the same. Two that name one file need not be the same: two sites can share a list of radio IDs. */
+bool
+is_same_system(const Fields& a, const Fields& b) {
+    static const Text kNoDifference[] = {u"addedBy",  u"hasSitePos",    u"lastHeard", u"name",    u"place",   u"rrSid",
+                                         u"rrSiteId", u"rrSiteFreqsHz", u"siteLat",   u"siteLon", u"siteName"};
+    const std::vector<Text> others = differing_fields(Store::Systems, a, b);
+    return std::all_of(others.begin(), others.end(), [](const Text& key) {
+        return std::find(std::begin(kNoDifference), std::end(kNoDifference), key) != std::end(kNoDifference);
+    });
+}
+
+/* Adds the systems @p terminals to the window's @p rows, but for one that the window has too, whatever it calls it. */
 void
 add_terminals(const std::vector<Row>& terminals, std::vector<Row>* rows) {
-    std::set<std::string> named;
+    std::multimap<Text, Fields> windows;
     for (const Row& row : *rows) {
-        const std::vector<NamedFile> files = files_of(Store::Systems, row.fields);
-        std::transform(files.begin(), files.end(), std::inserter(named, named.end()),
-                       [](const NamedFile& file) { return plain_path(file.path); });
+        Fields fields = compared(row.fields);
+        Text key = key_of(fields);
+        windows.emplace(std::move(key), std::move(fields));
     }
-    named.erase(std::string());
-    std::copy_if(terminals.begin(), terminals.end(), std::back_inserter(*rows), [&named](const Row& row) {
-        const std::vector<NamedFile> files = files_of(Store::Systems, row.fields);
-        return std::none_of(files.begin(), files.end(),
-                            [&named](const NamedFile& file) { return named.count(plain_path(file.path)) != 0; });
+    std::copy_if(terminals.begin(), terminals.end(), std::back_inserter(*rows), [&windows](const Row& row) {
+        const Fields fields = compared(row.fields);
+        const auto alike = windows.equal_range(key_of(fields));
+        return std::none_of(alike.first, alike.second,
+                            [&fields](const auto& other) { return is_same_system(fields, other.second); });
     });
 }
 
