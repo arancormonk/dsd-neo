@@ -5,6 +5,7 @@
 Usage: test_cli_launch_window.py <dsd-neo> <stand-in> <packaging/macos/dsd-neo-gui.sh>
 """
 
+import contextlib
 import os
 import shutil
 import signal
@@ -93,6 +94,17 @@ def until(process, text, limit=60.0):
     finally:
         watchdog.cancel()
     return "".join(lines)
+
+
+def until_stopped(child, limit=60.0):
+    """Wait until the process is stopped, which it says right before: continued by then, it would stop for good."""
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], stdout=subprocess.PIPE, check=False).stdout
+        if text_of(state).strip().startswith("T"):
+            return
+        time.sleep(0.02)
+    check("the window's program stops", False)
 
 
 class MacPackage(Install):
@@ -192,7 +204,8 @@ def signals(install):
     process = install.start("open:6:stop")
     child = int(until(process, "stand-in: stops").split()[-1])
     os.kill(child, signal.SIGHUP)
-    os.kill(child, signal.SIGCONT)
+    with contextlib.suppress(ProcessLookupError):  # ended already, when it came before the stop
+        os.kill(child, signal.SIGCONT)
     err = text_of(process.communicate(timeout=60)[1])
     check("the window's program ended by the user", process.returncode == 128 + signal.SIGHUP and FELL_BACK not in err,
           "rc {} {}".format(process.returncode, err))
@@ -202,6 +215,7 @@ def signals(install):
     # Stopped for a while before its word: that is no end of it.
     process = install.start("open:6:stop", *ASKED)
     child = int(until(process, "stand-in: stops").split()[-1])
+    until_stopped(child)
     time.sleep(0.5)  # long enough to be looked at a few times
     os.kill(child, signal.SIGCONT)
     err = text_of(process.communicate(timeout=60)[1])
