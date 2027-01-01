@@ -1635,7 +1635,7 @@ second_together(void) {
     assert(g_opts->trunk_enable == 1);
 
     /* The map that the window imported with its keys. */
-    char picked[DSD_TEST_PATH_MAX] = "";
+    static char picked[DSD_TEST_PATH_MAX]; /* static: a chooser and a prompt hold it after this returns */
     ui_csv_import_picker_open("chan", "A map", "", 1024, take_picked, picked);
     let_it_finish();
     int row = 0;
