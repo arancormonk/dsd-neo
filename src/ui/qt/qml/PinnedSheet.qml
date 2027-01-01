@@ -56,6 +56,12 @@ ModalSheet {
             (neighbour ? (neighbour as PinRow).unpin : doneButton).forceActiveFocus();
         }
         listenPins.unpinKey(key);
+        // Refused, the row stays: so does the reader, to press it again.
+        for (var i = 0; focused && entryFor(key) !== null && i < rowRepeater.count; ++i) {
+            var row = rowRepeater.itemAt(i) as PinRow;
+            if (row && row.key === key)
+                row.unpin.forceActiveFocus();
+        }
     }
     function entryFor(key) {
         for (var entry of listenPins.entries) {
@@ -83,6 +89,9 @@ ModalSheet {
         wrapMode: Text.Wrap
         color: Theme.textSecondary
         font.pixelSize: Theme.fontSize(13)
+    }
+    PinRefusal {
+        width: parent.width
     }
     ReadableText {
         objectName: "pinnedSheetEmpty"

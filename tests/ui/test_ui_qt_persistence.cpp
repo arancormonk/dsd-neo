@@ -1336,6 +1336,51 @@ test_units_preference() {
     expect("switching back to imperial persists", !restored.metricUnits());
 }
 
+/* What the window saves together, on lists of its own: one setting after the other in this order, each in the file
+ * before the next. */
+void
+test_saved_together() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, "dsd-neo", "dsd-neo-app");
+    AppPrefs prefs;
+    prefs.rememberStarted("saved", "u1", {"l1"});
+    prefs.saveExplore({{"sourceType", "usb"}, {"host", "a.example"}, {"port", 1001}}, "851.5");
+    prefs.saveSearch("usb", "a.example", 1001);
+    QStringList steps;
+    const auto note = [&stored, &steps](const QStringList& keys) {
+        return [&stored, &steps, keys] {
+            stored.sync();
+            QStringList now;
+            for (const QString& key : keys) {
+                const QVariant value = stored.value(key);
+                now.append(value.typeId() == QMetaType::Int ? value.toString()
+                                                            : value.toStringList().join(QLatin1Char('+')));
+            }
+            steps.append(now.join(QLatin1Char(' ')));
+        };
+    };
+    const auto started = note({"listen/lastStartedCompanions", "listen/lastStartedKind", "listen/lastStartedUid"});
+    QObject::connect(&prefs, &AppPrefs::lastStartedCompanionsChanged, &prefs, started);
+    QObject::connect(&prefs, &AppPrefs::lastStartedKindChanged, &prefs, started);
+    QObject::connect(&prefs, &AppPrefs::lastStartedUidChanged, &prefs, started);
+    prefs.rememberStarted("scan", "l2", {"l2", "l3"});
+    expect("together: what was started", steps == QStringList({"l2+l3 saved u1", "l2+l3 scan u1", "l2+l3 scan l2"}));
+    steps.clear();
+    QObject::connect(&prefs, &AppPrefs::exploreChanged, &prefs,
+                     note({"explore/sourceType", "explore/host", "explore/port", "explore/freqMhz"}));
+    prefs.saveExplore({{"sourceType", "rtltcp"}, {"host", "b.example"}, {"port", 1002}}, "852.5");
+    prefs.saveExplore({}, "853.5");
+    expect("together: Explore", steps
+                                    == QStringList({"rtltcp a.example 1001 851.5", "rtltcp b.example 1001 851.5",
+                                                    "rtltcp b.example 1002 851.5", "rtltcp b.example 1002 852.5",
+                                                    "rtltcp b.example 1002 853.5"}));
+    steps.clear();
+    QObject::connect(&prefs, &AppPrefs::searchChanged, &prefs,
+                     note({"search/sourceType", "search/host", "search/port"}));
+    prefs.saveSearch("rtltcp", "b.example", 1002);
+    expect("together: Search",
+           steps == QStringList({"rtltcp a.example 1001", "rtltcp b.example 1001", "rtltcp b.example 1002"}));
+}
+
 /* Issue #1052: how much Signal search detection history is kept. The newest 1,000 of any age unless chosen, one of the
  * offered limits, and anything else reads and is written as the default. */
 void
@@ -5276,6 +5321,15 @@ test_pinned_pref_round_trip() {
     expect("pinned: none removes the key", !prefs_file().contains(QStringLiteral("listen/pinned")));
 }
 
+/* The pins as they are stored: in the window's own file, or in the library, which is read for it. */
+QVariantList
+stored_pins() {
+    if (dsd_qt::SharedLists* const lists = dsd_qt::SharedLists::instance()) {
+        lists->readAgain();
+    }
+    return AppPrefs().pinned();
+}
+
 /* A pins fixture: the live prefs and both models emptied, then a ListenPins over them. */
 struct PinsWorld {
     AppPrefs prefs;
@@ -5287,6 +5341,8 @@ struct PinsWorld {
         empty_systems(systems);
         while (lists.count() && lists.remove(0)) {}
         expect("pins: the lists empty", lists.count() == 0);
+        prefs.setPinned({}); // those of the library are not in the file
+        expect("pins: none are left", prefs.pinned().isEmpty());
     }
 
     QString
@@ -5423,8 +5479,7 @@ test_pin_unpin_is_pinned() {
     expect("pins: a refusal stores nothing", pins.count() == 2);
     expect("pins: pinning leaves what Listen last started",
            w.prefs.lastStartedKind() == "scan" && w.prefs.lastStartedUid() == "last-uid");
-    AppPrefs reread;
-    expect("pins: pins persist", reread.pinned().size() == 2);
+    expect("pins: pins persist", stored_pins().size() == 2);
 }
 
 /* Six is the cap, and pins whose targets are missing count toward it: they are never dropped to make room. */
@@ -5607,8 +5662,7 @@ test_prune_on_remove() {
     }
     expect("prune: its pin goes, and only its",
            pin_keys(pins) == QStringList{"scan:" + other, QStringLiteral("search:")});
-    AppPrefs reread;
-    expect("prune: the prune is stored", reread.pinned().size() == 2);
+    expect("prune: the prune is stored", stored_pins().size() == 2);
     expect("prune: the rest of the group stays", w.systems.rowForUid(lead) >= 0);
 }
 
@@ -5661,10 +5715,7 @@ test_system_pin_follows_group_when_row_leaves() {
     expect("follow: the group's card is pinned", pins.isPinned("system", second) && pins.isPinned("system", third));
     expect("follow: named as the system", entry_for(pins, "system:" + second).value("label") == "County");
     expect("follow: the edited row's own card is not pinned", !pins.isPinned("system", lead));
-    {
-        const AppPrefs reread;
-        expect("follow: the move is stored", reread.pinned().first().toMap().value("uid").toString() == second);
-    }
+    { expect("follow: the move is stored", stored_pins().first().toMap().value("uid").toString() == second); }
 
     expect("follow: the library file goes", w.systems.clearCsvPath(path));
     expect("follow: a removed file moves it again",
@@ -5731,9 +5782,8 @@ struct MergedCardPins {
 
     static QStringList
     stored_keys() {
-        const AppPrefs reread;
         QStringList keys;
-        for (const QVariant& value : reread.pinned()) {
+        for (const QVariant& value : stored_pins()) {
             keys.append(value.toMap().value("kind").toString() + ":" + value.toMap().value("uid").toString());
         }
         return keys;
@@ -5742,7 +5792,8 @@ struct MergedCardPins {
 
 /* A card has one system pin. Two stored for the sites of one card (the USB card and the rtl_tcp card of a system,
  * one card now) are one: the later one is removed from the store, the first position kept, at startup and when the
- * pins are restored, and no intermediate entries show both. Site pins and missing targets stay. */
+ * pins are restored, and no intermediate entries show both. Site pins and missing targets stay. In the library the
+ * later one stays stored until the user pins or unpins. */
 void
 test_one_system_pin_per_card() {
     MergedCardPins m;
@@ -5753,7 +5804,11 @@ test_one_system_pin_per_card() {
     ListenPins pins(&m.w.prefs, &m.w.systems, &m.w.lists);
     const QStringList atStart{"system:" + m.usb, "system:" + solo, "system:" + gone};
     expect("one pin: a repeat is dropped at startup", pin_keys(pins) == atStart && pins.count() == 3);
-    expect("one pin: and from the store", MergedCardPins::stored_keys() == atStart);
+    const bool on_library = m.w.prefs.sharesLists();
+    expect("one pin: and from the store",
+           MergedCardPins::stored_keys()
+               == (on_library ? QStringList{"system:" + m.usb, "system:" + solo, "system:" + m.tcp, "system:" + gone}
+                              : atStart));
 
     bool published = false;
     QObject::connect(&pins, &ListenPins::entriesChanged, &pins,
@@ -5761,7 +5816,9 @@ test_one_system_pin_per_card() {
     m.w.prefs.setPinned({pin_of("system", m.tcp), pin_of("site", m.usb), pin_of("system", m.usb)});
     const QStringList restored{"system:" + m.tcp, "site:" + m.usb};
     expect("one pin: a restored repeat is dropped, the first kept, a site pin too",
-           pin_keys(pins) == restored && MergedCardPins::stored_keys() == restored);
+           pin_keys(pins) == restored
+               && MergedCardPins::stored_keys()
+                      == (on_library ? QStringList{"system:" + m.tcp, "site:" + m.usb, "system:" + m.usb} : restored));
     expect("one pin: never published with both", !published);
 }
 
@@ -5841,8 +5898,7 @@ test_one_system_pin_through_splits() {
            w.systems.update(w.systems.rowForUid(c), {{"freqMhz", "853.5"}}));
     expect("splits: no pin comes back on it",
            pin_keys(pins) == QStringList{"system:" + b} && !pins.isPinned("system", c));
-    const AppPrefs reread;
-    expect("splits: stored once", reread.pinned().size() == 1);
+    expect("splits: stored once", stored_pins().size() == 1);
 }
 
 /* Startup clears every missing library file in one turn, one after another (prune_missing_csv_paths()). Each clear
@@ -5859,9 +5915,8 @@ test_system_pin_through_sequential_invalidations() {
     expect("sequential: clear A", w.systems.clearCsvPath(fileA));
     expect("sequential: clear B", w.systems.clearCsvPath(fileB));
     expect("sequential: the pin ends on B", pin_keys(pins) == QStringList{"system:" + b});
-    const AppPrefs reread;
     expect("sequential: stored on B",
-           reread.pinned().size() == 1 && reread.pinned().first().toMap().value("uid").toString() == b);
+           stored_pins().size() == 1 && stored_pins().first().toMap().value("uid").toString() == b);
 }
 
 /* A group is named once, as its card is: the lead's name without the " — site" an import generated, and a removal
@@ -6076,8 +6131,7 @@ test_failed_remove_keeps_pin() {
     expect("failed remove: the pin stays, found",
            pins.isPinned("system", solo) && entry_for(pins, "system:" + solo).value("found").toBool());
     expect("failed remove: store unblocked", unblock_systems_store());
-    AppPrefs reread;
-    expect("failed remove: the pin is still stored", reread.pinned().size() == 1);
+    expect("failed remove: the pin is still stored", stored_pins().size() == 1);
 }
 
 /* Explore's pin says what a tap does: start, once its radio is chosen, else open its setup. */
@@ -6361,6 +6415,7 @@ main(int argc, char** argv) {
     test_map_prefs();
     test_hangtime_unreadable_value();
     test_recording_prefs();
+    test_saved_together();
     test_search_history_prefs();
     test_iq_capture_limit_pref();
     test_analog_max_gap_pref();

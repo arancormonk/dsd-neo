@@ -28677,6 +28677,60 @@ Qt Quick frontend (`src/ui/qt`):
     save is open. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
     `UI_QT_SHARED_MODELS` beside another program, and `UI_QT_PERSISTENCE_LIBRARY`, the cases of `UI_QT_PERSISTENCE` on
     the library.
+- The library's settings in the window (`shared_settings.{h,cpp}`): `AppPrefs` has the keys of `sharedKeys()` and
+  `listen/lastStartedCompanions` from there and saves them there, and has them in its own file while the window works on
+  its own lists. A setter saves its one key. What belongs together is one save: the receiver with the bias tee
+  (`setAppReceiver()`), what was started (`rememberStarted()`), Explore's and Search's radio (`saveExplore()`,
+  `saveSearch()`; on the window's own lists each is its setters, one after the other). What another program changed
+  besides is taken over with the save and told with the settings' own signals. A key that it changed too is refused: the
+  getter has what is stored now, `settingRefused(name, text)` has the sentence, and the next try begins from there. The
+  sentence names a value only where the library says that it may be shown, and the log has the key and the reason, never
+  a value. What becomes of an uncertain save is `SharedLists`' to find out; until it is known the value on the screen
+  may not be what is stored, so choosing it is no shortcut (`AppPrefs::isSame()`). The receiver and the bias tee are one
+  choice at every way in (`shareReceiver()`): both are to be stored as they are shown, or neither is. Settings that were
+  read stay as they were read last while a later reading fails or finds them damaged, as shown and for what is decided
+  by them, and every save is refused until they can be read: that they are whole is asked once more right when a save
+  goes in (`SharedSettings::ifWhole()`). Settings that were never read since the window started show as their defaults,
+  which are nobody's choice: `AppPrefs::settingsProblem()` says so on the settings page, no start goes on
+  (`SessionArgPrefs::settingsUnread`, `SessionArgsError::SettingsUnread`) but that of a config file's entry, in which no
+  setting has a part, no storage limit applies to recordings, and the first save is refused and reads. A start reads
+  them first (`readSettings()`). Once they can be read they are shown, and none of the defaults is saved. Nothing is
+  written to tidy up: scan companions whose list is gone are left out where a start uses them, and go with the next
+  start. A second pin of one card is not shown and stays stored, whatever is pinned, moved or removed
+  (`AppPrefs::changePins()` has the pins as they are stored, and only the one that is meant is changed); unpinning the
+  card takes all of its pins. A stored pin is known by what it is read as (`AppPrefs::pinAsRead()`), however its id is
+  spelled. Pins that are not shown take a place too (`ListenPins::full()`), and a pin that finds none once an open save
+  is settled is refused where it was asked for (`pinRefused()`). An empty list of pins is stored as `[]`. A start of
+  Explore or Signal search is an attempt, a whole value that is made once (`Main.qml`, `attemptMap()`): its own
+  receiver, the frequency, and a search's ranges. What its form showed is saved as one choice also when nothing differs
+  from what is shown. When another program changed any of it nothing starts: the form shows what is stored, and the next
+  press starts. When it cannot be saved otherwise the start goes on, its map has the sentence (`unsaved`), and the
+  session says it while it runs (`saveNotice`). A wait for USB, a Retry and a Reconnect start the attempt as it was, a
+  search with the ranges that it had (`SignalSearchModel::arm(ranges)`), and save nothing. A receiver that is set for
+  all is not in the attempt (`onOwnReceiver()`): each start lays it over that, and the form then saves only the
+  frequency. Where an Explore session got to is written at its stop only when its start was saved and the frequency that
+  it started with, or that it wrote last, is still stored (`AppPrefs::moveExplore()`). Signal search reads settings that
+  were never read before it arms its ranges, and when that changes what the fields show the user starts again.
+  `SettingsScreen` shows the refusal above the page, with what the running session did with that choice, and a text that
+  was typed stays in its field (`PlexTextField.saveTyped()`), a gain also when Automatic is stored by then;
+  `PinRefusal.qml` says it of a pin, on Home and in the sheets that pin; the account editor checks no account while a
+  field shows what is not stored, and keeps a typed password for the username that the field showed then: another one,
+  or the stored one set back, drops it. The model gets a password only once the username beside it is the stored one
+  (`ownerStored()`, and `SignInAutofill` for one that is filled in). Tests: `UI_QT_SHARED_PROFILES`
+  (`test_ui_qt_shared_settings.cpp`), `tests/ui/qml_shared/tst_shared_settings.qml`, `tst_shared_starts.qml`. Limit: a
+  number that Qt cannot read, in a settings file that was changed by hand, shows as the default, and the window does not
+  write over it.
+- Signal search's ranges in the library (`SignalSearchModel`, the setting `search/ranges`): an edit changes the one
+  range that was meant in the stored list. A range that this version cannot read stays where it is, and so does what it
+  does not know of one. The form and the switch of a range hand back the range as they showed it (`saveRange(row, value,
+  opened)`): after another program put the list in another order the edit finds its range, and one that is others now is
+  not overwritten. The default range that is shown while there is none is stored when it is edited, not when another one
+  is added. Each form of a range has an object of its own (`openForm()`, "form" in the value) with the range as it saved
+  it last: when nobody could tell what became of that, the next save of the form finds the range by its content and
+  edits it, or adds it when it is not there. Every change finds out about an open save first and is worked out on what
+  is stored then; a row that is another range by that time is not moved or removed. A move counts the ranges that are
+  shown, and one that is not keeps its place. Limit: of two ranges that are the same in all that is shown, the first one
+  is changed. Tests: `test_ui_qt_shared_ranges.cpp`.
 - Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
   `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,

@@ -28,6 +28,7 @@ Item {
         property int cancels: 0
         function control(action, session, hit) { lastAction = action; }
         function arm() { return armError; }
+        function openForm() { return undefined; }
         function searchBandwidthKhz() { return 48; }
         function cancelArm() { cancels++; }
         function systemForHit(hit, source) {

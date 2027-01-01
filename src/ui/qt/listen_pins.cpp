@@ -12,6 +12,7 @@
 #include <QMap>
 #include <QSet>
 #include <QVariant>
+#include <QtGlobal>
 #include <algorithm>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <iterator>
@@ -125,11 +126,17 @@ ListenPins::ListenPins(AppPrefs* prefs, SavedSystemsModel* systems, ScanListsMod
     if (m_systems != nullptr) {
         connect(m_systems, &SavedSystemsModel::sitesChanged, this, [this]() { modelChanged(); });
         connect(m_systems, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                [this](const QModelIndex&, int first, int last) { holdPrune(withoutSystems(first, last)); });
+                [this](const QModelIndex&, int first, int last) {
+                    m_pendingMoves.clear();
+                    holdPrune(withoutSystems(first, last, &m_pendingMoves));
+                });
     }
     if (m_lists != nullptr) {
         connect(m_lists, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                [this](const QModelIndex&, int first, int last) { holdPrune(withoutLists(first, last)); });
+                [this](const QModelIndex&, int first, int last) {
+                    m_pendingMoves.clear();
+                    holdPrune(withoutLists(first, last, &m_pendingMoves));
+                });
     }
     refresh(false);
 }
@@ -148,7 +155,13 @@ ListenPins::count() const {
 
 bool
 ListenPins::full() const {
-    return count() >= kCap;
+    return storedCount() >= kCap;
+}
+
+/* How many pins there are: in the library with those that are not shown, which take a place all the same. */
+int
+ListenPins::storedCount() const {
+    return m_prefs != nullptr && m_prefs->sharesLists() ? m_prefs->storedPins() : count();
 }
 
 void
@@ -158,12 +171,11 @@ ListenPins::refresh(bool topology) {
     dropRepeatedSystems();
     QVariantList next;
     if (m_prefs != nullptr) {
-        for (const QVariant& stored : m_prefs->pinned()) {
+        for (const QVariant& stored : counted()) {
             next.append(resolve(stored.toMap()));
         }
     }
     const int oldCount = count();
-    const bool oldFull = full();
     const bool changed = next != m_entries;
     if (changed) {
         m_entries = next;
@@ -172,7 +184,8 @@ ListenPins::refresh(bool topology) {
     if (count() != oldCount) {
         Q_EMIT countChanged();
     }
-    if (full() != oldFull) {
+    if (full() != m_wasFull) {
+        m_wasFull = full();
         Q_EMIT fullChanged();
     }
     if (changed || topology) {
@@ -182,20 +195,16 @@ ListenPins::refresh(bool topology) {
     rememberGroups();
 }
 
-/* A card has one system pin: a system pin whose row's card already has an earlier system pin is removed from
-   the store, the first position kept. Groups that merge (one system's sites on two receivers, once two cards) leave
-   such a repeat, as can a restored store. Site pins, pins of rows in no group and pins whose target is missing stay. */
-void
-ListenPins::dropRepeatedSystems() {
-    if (m_prefs == nullptr || m_systems == nullptr) {
-        return;
-    }
-    const QVariantList pins = m_prefs->pinned();
+/* A card has one system pin: of several whose rows are on one card the first counts, where it is. Groups that merge
+   (one system's sites on two receivers, once two cards) leave such a repeat, as can a restored store. Site pins, pins
+   of rows in no group and pins whose target is missing stay. */
+QVariantList
+ListenPins::withoutRepeats(const QVariantList& pins) const {
     QVariantList kept;
     QSet<QString> cards;
     for (const QVariant& value : pins) {
         const QVariantMap stored = value.toMap();
-        const int row = stored.value(QStringLiteral("kind")).toString() == kSystem
+        const int row = m_systems != nullptr && stored.value(QStringLiteral("kind")).toString() == kSystem
                             ? m_systems->rowForUid(stored.value(QStringLiteral("uid")).toString())
                             : -1;
         const QString card = row >= 0 ? m_systems->groupKey(row) : QString();
@@ -207,6 +216,24 @@ ListenPins::dropRepeatedSystems() {
         }
         kept.append(value);
     }
+    return kept;
+}
+
+/* The pins that count. In the library a repeat stays stored, whatever the user pins: the groups on the screen can be
+   older than the pins, and another program may have made the repeat's card its own. */
+QVariantList
+ListenPins::counted() const {
+    return withoutRepeats(m_prefs->pinned());
+}
+
+/* A repeat goes from the store too, but not from the library's. */
+void
+ListenPins::dropRepeatedSystems() {
+    if (m_prefs == nullptr || m_systems == nullptr || m_prefs->sharesLists()) {
+        return;
+    }
+    const QVariantList pins = m_prefs->pinned();
+    const QVariantList kept = withoutRepeats(pins);
     if (kept.size() != pins.size()) {
         store(kept);
     }
@@ -238,6 +265,7 @@ ListenPins::followLeavers() {
         return;
     }
     QVariantList pins = m_prefs->pinned();
+    Moves moves;
     bool moved = false;
     for (QVariant& value : pins) {
         QVariantMap stored = value.toMap();
@@ -250,13 +278,14 @@ ListenPins::followLeavers() {
         }
         const QString lead = group_lead(*m_systems, was);
         if (!lead.isEmpty()) {
+            moves.insert(pin_key(kSystem, uid), lead);
             stored.insert(QStringLiteral("uid"), lead);
             value = stored;
             moved = true;
         }
     }
     if (moved) {
-        store(pins);
+        store(pins, moves);
     }
 }
 
@@ -365,14 +394,15 @@ ListenPins::groupUids(const QString& uid, bool* standalone) const {
     return uids;
 }
 
-/* The positions in @p pins that isPinned() matches for @p kind and @p uid. */
+/* The positions in @p pins that isPinned() matches for @p kind and @p uid, by what each is read as: a stored id can be
+   spelled otherwise. */
 QList<int>
 ListenPins::matching(const QVariantList& pins, const QString& kind, const QString& uid) const {
     bool standalone = false;
     const QStringList members = kind == kSystem ? groupUids(uid, &standalone) : QStringList();
     QList<int> hits;
     for (int i = 0; i < pins.size(); ++i) {
-        const QVariantMap stored = pins.at(i).toMap();
+        const QVariantMap stored = AppPrefs::pinAsRead(pins.at(i));
         const QString pinKind = stored.value(QStringLiteral("kind")).toString();
         const QString pinUid = stored.value(QStringLiteral("uid")).toString();
         const bool hit = kind == kSystem ? (pinKind == kSystem && members.contains(pinUid))
@@ -399,12 +429,30 @@ ListenPins::pin(const QString& kind, const QString& uid) {
         return text(Text::NotFoundRefusal);
     }
     // Pins whose targets are missing count: they are never dropped behind the user's back.
-    QVariantList pins = m_prefs->pinned();
-    if (pins.size() >= kCap) {
+    const QVariantList pins = counted();
+    if (!m_prefs->sharesLists() && pins.size() >= kCap) {
         return text(Text::FullRefusal);
     }
-    pins.append(stored_pin(kind, is_singleton(kind) ? QString() : uid));
-    store(pins);
+    const QVariantMap added = stored_pin(kind, is_singleton(kind) ? QString() : uid);
+    bool room = true;
+    if (!m_prefs->sharesLists()) {
+        store(pins + QVariantList{added});
+    } else if (!m_prefs->changePins([&](QVariantList* stored) {
+                   if (!matching(*stored, kind, uid).isEmpty()) {
+                       return; // an open save can have brought it, or the last one there was room for
+                   }
+                   room = stored->size() < kCap;
+                   if (room) {
+                       stored->append(added);
+                   }
+               })) {
+        return m_prefs->lastSave().value(QStringLiteral("text")).toString();
+    }
+    if (!room) {
+        const QString why = text(Text::FullRefusal);
+        Q_EMIT pinRefused(why);
+        return why;
+    }
     // A UID the stored form cannot hold (a scan list's past its bound) is left out by the preference.
     return isPinned(kind, uid) ? QString() : text(Text::NotFoundRefusal);
 }
@@ -414,11 +462,18 @@ ListenPins::unpin(const QString& kind, const QString& uid) {
     if (m_prefs == nullptr) {
         return;
     }
-    QVariantList pins = m_prefs->pinned();
-    const QList<int> hits = matching(pins, kind, uid);
-    for (auto it = hits.crbegin(); it != hits.crend(); ++it) {
-        pins.removeAt(*it);
+    const auto take_out = [&](QVariantList* pins) {
+        const QList<int> hits = matching(*pins, kind, uid);
+        for (auto it = hits.crbegin(); it != hits.crend(); ++it) {
+            pins->removeAt(*it);
+        }
+    };
+    if (m_prefs->sharesLists()) {
+        (void)m_prefs->changePins(take_out);
+        return;
     }
+    QVariantList pins = counted();
+    take_out(&pins);
     store(pins);
 }
 
@@ -427,8 +482,19 @@ ListenPins::unpinKey(const QString& key) {
     if (m_prefs == nullptr) {
         return;
     }
+    if (m_prefs->sharesLists()) {
+        // With those of its card that are not shown, or one of them would be there then.
+        for (const QVariant& value : std::as_const(m_entries)) {
+            const QVariantMap entry = value.toMap();
+            if (entry.value(QStringLiteral("key")).toString() == key) {
+                unpin(entry.value(QStringLiteral("kind")).toString(), entry.value(QStringLiteral("uid")).toString());
+                return;
+            }
+        }
+        return;
+    }
     QVariantList kept;
-    for (const QVariant& value : m_prefs->pinned()) {
+    for (const QVariant& value : counted()) {
         const QVariantMap stored = value.toMap();
         if (pin_key(stored.value(QStringLiteral("kind")).toString(), stored.value(QStringLiteral("uid")).toString())
             != key) {
@@ -454,7 +520,7 @@ ListenPins::action(const QString& kind, const QString& uid) const {
 /* The pins once rows @p first to @p last of the saved systems are gone. A site's pin goes with its row; a system's
    moves to a site of its group that stays, so the card stays pinned, else it goes. */
 QVariantList
-ListenPins::withoutSystems(int first, int last) const {
+ListenPins::withoutSystems(int first, int last, Moves* moves) const {
     if (m_prefs == nullptr || m_systems == nullptr) {
         return {};
     }
@@ -474,6 +540,7 @@ ListenPins::withoutSystems(int first, int last) const {
             continue;
         }
         const QString heir = kind == kSystem ? remaining_sibling(*m_systems, row, removed) : QString();
+        moves->insert(pin_key(kind, stored.value(QStringLiteral("uid")).toString()), heir);
         if (!heir.isEmpty()) {
             stored.insert(QStringLiteral("uid"), heir);
             kept.append(stored);
@@ -485,7 +552,7 @@ ListenPins::withoutSystems(int first, int last) const {
 
 /* The pins once rows @p first to @p last of the scan lists are gone. */
 QVariantList
-ListenPins::withoutLists(int first, int last) const {
+ListenPins::withoutLists(int first, int last, Moves* moves) const {
     if (m_prefs == nullptr || m_lists == nullptr) {
         return {};
     }
@@ -499,6 +566,8 @@ ListenPins::withoutLists(int first, int last) const {
         if (stored.value(QStringLiteral("kind")).toString() != kScan
             || !removed.contains(stored.value(QStringLiteral("uid")).toString())) {
             kept.append(stored);
+        } else {
+            moves->insert(pin_key(kScan, stored.value(QStringLiteral("uid")).toString()), QString());
         }
     }
     return kept;
@@ -514,15 +583,37 @@ void
 ListenPins::rowsRemoved() {
     if (m_prunePending) {
         m_prunePending = false;
-        store(m_pendingPins);
+        store(m_pendingPins, m_pendingMoves);
     }
     modelChanged();
 }
 
-/* Through the live preference, so its pinnedChanged reaches refresh() and every view; unchanged pins write nothing. */
+/* Through the live preference, so its pinnedChanged reaches refresh() and every view; unchanged pins write nothing. In the
+   library only those in @p moves are others then, by their keys: each names what its value is, or is taken out. All other
+   entries stay as they are stored. */
 void
-ListenPins::store(const QVariantList& pins) {
-    m_prefs->setPinned(pins);
+ListenPins::store(const QVariantList& pins, const Moves& moves) {
+    if (!m_prefs->sharesLists()) {
+        m_prefs->setPinned(pins);
+        return;
+    }
+    (void)m_prefs->changePins([&moves](QVariantList* stored) {
+        for (qsizetype i = stored->size() - 1; i >= 0; --i) {
+            QVariantMap one = stored->at(i).toMap();
+            const QVariantMap read = AppPrefs::pinAsRead(one);
+            const auto move = moves.constFind(
+                pin_key(read.value(QStringLiteral("kind")).toString(), read.value(QStringLiteral("uid")).toString()));
+            if (move == moves.cend()) {
+                continue;
+            }
+            if (move->isEmpty()) {
+                stored->removeAt(i);
+            } else {
+                one.insert(QStringLiteral("uid"), *move);
+                (*stored)[i] = one;
+            }
+        }
+    });
 }
 
 } // namespace dsd_qt

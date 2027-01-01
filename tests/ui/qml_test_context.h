@@ -4939,6 +4939,7 @@ class RadioReferenceRecorder : public QQmlPropertyMap {
     Q_INVOKABLE void
     setPassword(const QString& password) {
         (void)password;
+        passwordsSet++;
     }
 
     Q_INVOKABLE void
@@ -4948,6 +4949,7 @@ class RadioReferenceRecorder : public QQmlPropertyMap {
 
     int nearbyCalls = 0;
     int accountChecks = 0;
+    int passwordsSet = 0;
 
   private:
     dsd_qt::LocationRequests* m_requests = nullptr;
@@ -6899,6 +6901,11 @@ class Setup : public QObject {
         return m_radio_reference_recorder != nullptr ? m_radio_reference_recorder->accountChecks : 0;
     }
 
+    Q_INVOKABLE int
+    radioReferencePasswordsSet() const {
+        return m_radio_reference_recorder != nullptr ? m_radio_reference_recorder->passwordsSet : 0;
+    }
+
     /** Use an offline QML model for complete account/import navigation flows. */
     Q_INVOKABLE void
     useRadioReferenceModel(QObject* model) {
@@ -7285,6 +7292,18 @@ class Setup : public QObject {
             m_engine->rootContext()->setContextProperty(QStringLiteral("decoderHost"), m_host_readings);
             m_engine->rootContext()->setContextProperty(QStringLiteral("prefs"), m_prefs);
         }
+    }
+
+    /** @brief Until useLifecycleHost() the pages have the preferences as a window has them that starts now. The models
+     *  keep those they have. */
+    Q_INVOKABLE void
+    renewPrefs() {
+        auto* const fresh = new dsd_qt::AppPrefs(this);
+        m_engine->rootContext()->setContextProperty(QStringLiteral("prefs"), fresh);
+        if (m_fresh_prefs != nullptr) {
+            m_fresh_prefs->deleteLater();
+        }
+        m_fresh_prefs = fresh;
     }
 
     /** Publish the `signalSearch` model Main.qml reads, so a case can load Main over a search the decoder already
@@ -8784,6 +8803,8 @@ class Setup : public QObject {
         prefs[QStringLiteral("skipEncrypted")] = false;
         prefs[QStringLiteral("persistTgLockouts")] = true;
         prefs[QStringLiteral("relaxedCrc")] = false;
+        prefs[QStringLiteral("settingsProblem")] = QString();
+        prefs[QStringLiteral("sharesLists")] = false;
         /* The radio defaults the settings screen and the explore setup edit.
          * AppPrefs' own defaults, so a case that reads one sees what a fresh
          * install would. */
@@ -9663,6 +9684,7 @@ class Setup : public QObject {
     RecordingsFake* m_recordings = nullptr;
     QVariantMap m_metrics;
     QVariantMap m_prefs;
+    dsd_qt::AppPrefs* m_fresh_prefs = nullptr;
     QVariantMap m_host;
     QVariantMap m_radio_reference;
     RadioReferenceRecorder* m_radio_reference_recorder = nullptr;

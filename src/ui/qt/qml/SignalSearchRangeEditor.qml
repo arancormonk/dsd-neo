@@ -11,6 +11,8 @@ ModalSheet {
     property int row: -1
     property var draft: ({})
     property string errorText: ""
+    // What this opening of the form saves with (searchModel.openForm()).
+    property var form: undefined
     // The form as openFor() filled it: a dismissal asks only once it differs.
     property string openedForm: ""
     accessibleName: row < 0 ? qsTr("Add search range") : qsTr("Edit search range")
@@ -31,6 +33,7 @@ ModalSheet {
 
     function openFor(index, value) {
         row = index;
+        form = searchModel ? searchModel.openForm() : undefined;
         draft = Object.assign({}, value);
         nameField.text = draft.name;
         startField.text = draft.startMHz;
@@ -253,7 +256,8 @@ ModalSheet {
                     return;
                 }
                 var r = Object.assign({}, sheet.draft, sheet.formValue());
-                sheet.errorText = searchModel.saveRange(sheet.row, r);
+                r.form = sheet.form;
+                sheet.errorText = searchModel.saveRange(sheet.row, r, sheet.draft);
                 if (!sheet.errorText.length)
                     sheet.visible = false;
             }

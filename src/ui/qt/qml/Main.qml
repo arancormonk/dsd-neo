@@ -320,7 +320,7 @@ Window {
             // and frequency, still not where Explore resumes.
             openExploreSetupOn(input);
         } else if (attemptedSource.kind === "explore") {
-            openExploreSetup();
+            openExploreSetup(mainRoot.isAttempt(input) ? input : null);
         } else {
             // A companion list a start refused is edited itself.
             var uid = attemptedSource.repairUid || attemptedSource.uid;
@@ -868,7 +868,9 @@ Window {
             mainRoot.signalSearchOpen = false;
         }
         if (request.kind === "explore") {
-            if (request.system && request.system.signalSearch) {
+            if (request.system && request.system.signalSearch && mainRoot.isAttempt(request.system)) {
+                mainRoot.retrySearch(request.system);
+            } else if (request.system && request.system.signalSearch) {
                 // A search starts from its screen: its ranges are armed there.
                 // Issue #924: As saved, on the receiver it remembers, which a
                 // search started on an app receiver did not change.
@@ -884,6 +886,10 @@ Window {
                 // repeats, whatever receiver this start resolves it to.
                 mainRoot.startWithMap(mainRoot.onAttachedReceiver(request.system), -1, false, {
                     remember: false,
+                    input: request.system
+                });
+            } else if (mainRoot.isAttempt(request.system)) {
+                mainRoot.startWithMap(mainRoot.onAttachedReceiver(request.system), -1, false, {
                     input: request.system
                 });
             } else {
@@ -1339,6 +1345,65 @@ Window {
     property bool sessionScanList: false
     property bool scanListOpen: false
     property string scanWarnings: ""
+    // Why the settings of the session's start were not saved, said over it; an
+    // Explore session does not write where it got to then either.
+    property string saveNotice: ""
+    property bool exploreSaveRefused: false
+    // What the settings have of where Explore resumes, as this session knows
+    // it: another frequency by the stop is a later choice, which stays.
+    property string exploreSavedFreqMhz: ""
+    // Lists that the programs share: a start of Explore or Signal search is
+    // an attempt, made once as it is asked for: its own receiver, where it
+    // goes, a search's ranges, and the sentence when that was not saved
+    // (unsaved; "" when it was). The receiver that is set for all is not in
+    // it: each start lays that over it. Retry, Reconnect and a wait start the
+    // attempt as it was.
+    function sharesLists() {
+        return !!prefs.sharesLists && prefs.sharesLists();
+    }
+    function attemptMap(map, said) {
+        return mainRoot.sharesLists() ? Object.assign(map, {unsaved: said || ""}) : map;
+    }
+    /**
+     * @p map with the receiver of @p own, while the one that is set for all
+     * hides that: a USB dongle when none was ever chosen, as the forms begin.
+     */
+    function onOwnReceiver(map, own) {
+        if (!mainRoot.sharesLists() || !mainRoot.appReceiverSet)
+            return map;
+        return Object.assign(map, {sourceType: own.sourceType || "usb", host: own.host, port: own.port});
+    }
+    /** Starts @p attempt of Signal search once more, with the ranges that it had. */
+    function retrySearch(attempt) {
+        mainRoot.openSignalSearchOn(attempt);
+        signalSearchScreen.localFailure = signalSearchScreen.searchModel.arm(attempt.searchRanges);
+        if (signalSearchScreen.localFailure.length) {
+            mainRoot.abandonSignalSearchStart();
+            return;
+        }
+        mainRoot.startWithMap(mainRoot.onAttachedReceiver(attempt), -1, false, {
+            input: attempt
+        });
+        mainRoot.spectrumOpen = false;
+    }
+    function isAttempt(map) {
+        return !!map && map.unsaved !== undefined;
+    }
+    /**
+     * The map of a start after its settings were saved, which @p saved says.
+     * A clash starts nothing (null): @p refused is called with the sentence,
+     * for the form to show what is stored now.
+     */
+    function startMap(saved, map, refused) {
+        if (saved !== false)
+            return mainRoot.attemptMap(map);
+        var said = prefs.lastSave();
+        if (said.reason === "clash") {
+            refused(said.text);
+            return null;
+        }
+        return mainRoot.attemptMap(map, said.text);
+    }
     readonly property string usbAccessText: awaitingUsbAccess && decoderHost && !decoderHost.localDeviceReady ? decoderHost.localDeviceStatus : ""
     readonly property string failureText: startError.length > 0 ? startError : usbAccessText.length > 0 ? usbAccessText : receiverNoticeText.length > 0 ? receiverNoticeText : hostFailure
 
@@ -1894,13 +1959,11 @@ Window {
         // post-initialization edge, after file validation and tuner open.
         if (mainRoot.onAndroid && prefs.backgroundListening && !prefs.notificationExplained && decoderHost.notificationPermissionNeeded)
             notificationExplanation.visible = true;
-        prefs.lastStartedCompanions = mainRoot.sessionStartKind === "scan" ? mainRoot.sessionStartCompanions : [];
-        prefs.lastStartedKind = mainRoot.sessionStartKind;
-        prefs.lastStartedUid = mainRoot.sessionStartUid;
+        prefs.rememberStarted(mainRoot.sessionStartKind, mainRoot.sessionStartUid, mainRoot.sessionStartKind === "scan" ? mainRoot.sessionStartCompanions : []);
         if (mainRoot.sessionStartKind === "scan")
-            scanLists.touch(scanLists.rowForUid(prefs.lastStartedUid));
+            scanLists.touch(scanLists.rowForUid(mainRoot.sessionStartUid));
         else if (mainRoot.sessionStartKind === "saved")
-            savedSystems.touch(savedSystems.rowForUid(prefs.lastStartedUid));
+            savedSystems.touch(savedSystems.rowForUid(mainRoot.sessionStartUid));
     }
     Connections {
         target: decoderHost
@@ -2088,7 +2151,7 @@ Window {
             mainRoot.sessionSystem = mainRoot.pausedScanSystem;
             mainRoot.sessionRow = mainRoot.pausedSessionRow;
             mainRoot.exploring = mainRoot.sessionStartKind === "explore";
-            mainRoot.exploreRemembered = true;
+            mainRoot.exploreRemembered = !mainRoot.exploreSaveRefused;
             mainRoot.operatorHolds = false;
             mainRoot.pausedScanSystem = null;
             mainRoot.pausedSessionRow = -1;
@@ -2235,12 +2298,15 @@ Window {
         // Pushed session screens must close with the session rather than showing
         // stale content when the next one starts.
         if (!monitorMode) {
+            // It was about the session that has ended.
+            mainRoot.saveNotice = "";
             // Where the exploring got to, so the next one resumes there rather
             // than back at the start frequency.
             // An Explore-here session went where a detection was, which is not
             // where the user's own exploring got to.
-            if (mainRoot.exploring && mainRoot.exploreRemembered && mainRoot.lastExploreFreqMhz.length > 0)
-                prefs.exploreFreqMhz = mainRoot.lastExploreFreqMhz;
+            if (mainRoot.exploring && mainRoot.exploreRemembered && mainRoot.lastExploreFreqMhz.length > 0
+                    && prefs.moveExplore(mainRoot.exploreSavedFreqMhz, mainRoot.lastExploreFreqMhz))
+                mainRoot.exploreSavedFreqMhz = mainRoot.lastExploreFreqMhz;
             mainRoot.exploring = false;
             mainRoot.exploreRemembered = true;
             mainRoot.forgetOperatorHold();
@@ -2607,6 +2673,9 @@ Window {
         var was = mainRoot.sessionStarting;
         mainRoot.sessionStarting = true;
         try {
+            // Nothing starts on settings that nobody could read yet.
+            if (prefs.settingsProblem)
+                prefs.readSettings();
             startSession(sys, row, scan, options);
         } finally {
             mainRoot.sessionStarting = was;
@@ -2896,6 +2965,9 @@ Window {
         mainRoot.captureSessionTargets();
         prefs.acceptedStartTargets = mainRoot.sessionTargets;
         mainRoot.scanWarnings = scan ? built.warnings.join("\n") : "";
+        mainRoot.saveNotice = map.unsaved || "";
+        mainRoot.exploreSaveRefused = startExploring && mainRoot.saveNotice.length > 0;
+        mainRoot.exploreSavedFreqMhz = startExploring ? map.freqMhz : prefs.exploreFreqMhz;
         // #786: a new session, a roam's own or any other (which ends a roam under way).
         siteRoaming.noteSessionStart(mainRoot.sessionStartKind, mainRoot.sessionStartUid, roam ? roam.roamId : 0);
         mainRoot.awaitingSessionInitialized = true;
@@ -2907,7 +2979,7 @@ Window {
         // saved is a thing to listen to, and the spectrum watches it. Only a
         // session with no saved system behind it is free to wander.
         mainRoot.exploring = !scan && (row < 0) && !sys.signalSearch;
-        mainRoot.exploreRemembered = remember;
+        mainRoot.exploreRemembered = remember && !mainRoot.exploreSaveRefused;
         // Belongs to the session that just ended. Carried into this one it would be
         // written back to prefs on stop as if it were where this exploring got to —
         // a frequency from two sessions ago, on a session that may never have moved.
@@ -3100,10 +3172,23 @@ Window {
     // The Explore-here map an open Explore setup edits (Edit on its failure),
     // or null when the setup edits the remembered answer.
     property var exploreSetupBase: null
-    /** Open Explore setup on the remembered answer, with the attached receiver resolved before its baseline. */
-    function openExploreSetup() {
+    // What the setup was opened on: its receiver counts while the one that is
+    // set for all hides it in the form.
+    property var exploreSetupAnswer: null
+    /** How Explore is remembered. */
+    function exploreAnswer() {
+        return {sourceType: prefs.exploreSourceType, host: prefs.exploreHost, port: prefs.explorePort, freqMhz: prefs.exploreFreqMhz};
+    }
+    /**
+     * Open Explore setup on the remembered answer, or on @p answer, an
+     * attempt (attemptMap()), with the attached receiver resolved before its
+     * baseline.
+     */
+    function openExploreSetup(answer) {
         mainRoot.exploreSetupBase = null;
-        exploreSetup.reset(mainRoot.effectiveSource(prefs.exploreSourceType), prefs.exploreHost, prefs.explorePort, prefs.exploreFreqMhz);
+        var shown = answer || mainRoot.exploreAnswer();
+        mainRoot.exploreSetupAnswer = shown;
+        exploreSetup.reset(mainRoot.effectiveSource(shown.sourceType), shown.host, shown.port, shown.freqMhz);
         mainRoot.exploreSetupOpen = true;
     }
 
@@ -3128,7 +3213,8 @@ Window {
             mainRoot.openExploreSetup();
             return;
         }
-        mainRoot.startWithMap(mainRoot.exploreSystem(mainRoot.exploreKind, prefs.exploreHost, prefs.explorePort, prefs.exploreFreqMhz), -1, false);
+        var map = mainRoot.exploreSystem(mainRoot.exploreKind, prefs.exploreHost, prefs.explorePort, prefs.exploreFreqMhz);
+        mainRoot.startWithMap(mainRoot.attemptMap(mainRoot.onOwnReceiver(map, mainRoot.exploreAnswer())), -1, false);
     }
 
     /**
@@ -3137,9 +3223,17 @@ Window {
      * is attached. The endpoint comes with the answer it belongs to.
      */
     function seedSignalSearch() {
+        var answer = mainRoot.searchAnswer();
+        signalSearchScreen.seed(answer.sourceType, answer.host, answer.port);
+    }
+    function searchAnswer() {
         var fromSearch = prefs.searchSourceType.length > 0;
         var remembered = fromSearch ? prefs.searchSourceType : prefs.exploreSourceType;
-        signalSearchScreen.seed(mainRoot.effectiveSource(remembered) || "usb", (fromSearch ? prefs.searchHost : prefs.exploreHost) || "192.168.1.10", (fromSearch ? prefs.searchPort : prefs.explorePort) || 1234);
+        return {
+            sourceType: mainRoot.effectiveSource(remembered) || "usb",
+            host: (fromSearch ? prefs.searchHost : prefs.exploreHost) || "192.168.1.10",
+            port: (fromSearch ? prefs.searchPort : prefs.explorePort) || 1234
+        };
     }
     /** Open Signal search from Home: its button or a pin. The search starts from its own Start. */
     function openSignalSearch() {
@@ -3401,38 +3495,50 @@ Window {
             // Issue #924 (design 10): only the frequency while an app receiver
             // is set, which the start runs on: Explore's own radio is kept for
             // As saved.
-            if (!mainRoot.appReceiverSet) {
-                prefs.exploreSourceType = sourceType;
-                prefs.exploreHost = host;
-                prefs.explorePort = port;
-            }
-            prefs.exploreFreqMhz = freqMhz;
+            var saved = prefs.saveExplore(mainRoot.appReceiverSet ? {} : {sourceType: sourceType, host: host, port: port}, freqMhz);
+            var own = mainRoot.exploreSetupAnswer || mainRoot.exploreAnswer();
+            var map = mainRoot.startMap(saved, mainRoot.onOwnReceiver(mainRoot.exploreSystem(sourceType, host, port, freqMhz), own), function (text) {
+                mainRoot.openExploreSetup(null);
+                exploreSetup.say(text);
+            });
+            if (!map)
+                return;
             mainRoot.exploreSetupOpen = false;
-            mainRoot.startWithMap(mainRoot.exploreSystem(sourceType, host, port, freqMhz), -1, false);
+            mainRoot.startWithMap(map, -1, false);
         }
     }
 
     // Not over the scan-list editor a Target CSV opened during a session
     // (#831): it would cover Save. The warning comes back when it closes.
     UiPanel {
+        id: scanWarningsPanel
         objectName: "scanWarningsPanel"
         z: 21
-        visible: mainRoot.monitorMode && mainRoot.scanWarnings.length > 0 && !mainRoot.scanListOpen
+        visible: mainRoot.monitorMode && (mainRoot.scanWarnings.length > 0 || mainRoot.saveNotice.length > 0) && !mainRoot.scanListOpen
         anchors.left: safeArea.left
         anchors.right: safeArea.right
         anchors.bottom: safeArea.bottom
         height: scanWarningText.implicitHeight + 32
+        // Read out once it is there, which is after the start was accepted.
+        readonly property string shownNotice: visible ? mainRoot.saveNotice : ""
+        onShownNoticeChanged: Navigation.announce(scanWarningsPanel, null, shownNotice)
+        // The last one read out and how many have been, for tests.
+        property string announced: ""
+        property int announcements: 0
         ReadableText {
             id: scanWarningText
             anchors.fill: parent
             anchors.margins: 16
-            text: mainRoot.scanWarnings + qsTr("\nTap to dismiss")
+            text: mainRoot.scanWarnings + mainRoot.saveNotice + qsTr("\nTap to dismiss")
             wrapMode: Text.Wrap
             color: Theme.textPrimary
             font.family: Theme.sans
         }
         PointerBarrier {
-            onClicked: mainRoot.scanWarnings = ""
+            onClicked: {
+                mainRoot.scanWarnings = "";
+                mainRoot.saveNotice = "";
+            }
         }
     }
 
@@ -3570,7 +3676,7 @@ Window {
                 // meanwhile is not where an Explore session got to.
                 var scan = metrics.scanKind !== 0;
                 mainRoot.exploring = true;
-                mainRoot.exploreRemembered = !scan;
+                mainRoot.exploreRemembered = !scan && !mainRoot.exploreSaveRefused;
                 if (!scan && metrics.optionsKnown)
                     mainRoot.sessionScanList = false;
                 // Seeded here rather than waiting for the next tuner reading: the
@@ -3651,6 +3757,7 @@ Window {
             mainRoot.signalSearchOpen = false;
         }
         onStartRefused: mainRoot.abandonSignalSearchStart()
+        onSettingsRead: mainRoot.seedSignalSearch()
         onStop: {
             mainRoot.abandonSignalSearchStart();
             // Stopped from this screen, the search stays on it, ready to restart,
@@ -3665,11 +3772,6 @@ Window {
             // fails is still the radio the user chose. Its own keys, so a search
             // never moves where Explore resumes. Issue #924 (design 10): not
             // while an app receiver is set, which the search runs on instead.
-            if (!mainRoot.appReceiverSet) {
-                prefs.searchSourceType = sourceType;
-                prefs.searchHost = host;
-                prefs.searchPort = port;
-            }
             var sys = mainRoot.exploreSystem(sourceType, host, port, frequency);
             sys.signalSearch = true;
             sys.name = qsTr("Signal search");
@@ -3679,6 +3781,15 @@ Window {
             // Issue #924 (gate r5m): the ranges just armed, which the start's
             // checks judge even after a USB wait while the editor stays open.
             sys.searchRanges = searchModel.ranges.slice();
+            mainRoot.onOwnReceiver(sys, mainRoot.searchAnswer());
+            // After that: a save can have the ranges read again.
+            sys = mainRoot.startMap(mainRoot.appReceiverSet || prefs.saveSearch(sourceType, host, port), sys, function (text) {
+                mainRoot.abandonSignalSearchStart();
+                mainRoot.seedSignalSearch();
+                signalSearchScreen.localFailure = text;
+            });
+            if (!sys)
+                return;
             mainRoot.startWithMap(sys, -1, false);
             mainRoot.spectrumOpen = false;
         }

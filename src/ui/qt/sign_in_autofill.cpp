@@ -312,6 +312,33 @@ SignInAutofill::onVerified(const QString& username, const QString& password, boo
     m_host->signInAutofillCommit(m_token, username, password);
 }
 
+/* Stores a username that was filled in. In the lists that the programs share that can fail: the form keeps its own then. */
+void
+SignInAutofill::fillUsername(int token, const QString& username) {
+    m_prefs->setRrUsername(username);
+    /* What that change set off may have ended the session. */
+    if (isLive(token) && m_prefs->rrUsername() == username) {
+        m_username.value = username;
+        refresh(FieldUsername, true);
+    }
+}
+
+/* Whether a password that was filled in with @p username, empty for none, is for the account that is stored. In the lists
+ * that the programs share a username may not have been saved: then it is for another account, or for none. So is one
+ * beside another username than the form shows. */
+bool
+SignInAutofill::passwordIsFor(const QString& username) const {
+    const AppPrefs* const prefs = m_prefs.data();
+    if (prefs == nullptr) {
+        return true;
+    }
+    const QString stored = prefs->rrUsername();
+    if (!username.isEmpty() && stored != username) {
+        return false;
+    }
+    return !prefs->sharesLists() || (!stored.isEmpty() && stored == m_username.value);
+}
+
 void
 SignInAutofill::onFill(int token, bool hasUsername, const QString& username, bool hasPassword,
                        const QString& password) {
@@ -320,7 +347,7 @@ SignInAutofill::onFill(int token, bool hasUsername, const QString& username, boo
     }
     /* An empty value fills nothing: it would only clear what the person entered. */
     const bool applyUsername = hasUsername && !username.isEmpty() && m_prefs;
-    const bool applyPassword = hasPassword && !password.isEmpty() && m_model;
+    bool applyPassword = hasPassword && !password.isEmpty() && m_model;
     if (!applyUsername && !applyPassword) {
         return;
     }
@@ -329,14 +356,12 @@ SignInAutofill::onFill(int token, bool hasUsername, const QString& username, boo
         return;
     }
     if (applyUsername) {
-        m_prefs->setRrUsername(username);
-        /* What that change set off may have ended the session. */
+        fillUsername(token, username);
         if (!isLive(token)) {
             return;
         }
-        m_username.value = username;
-        refresh(FieldUsername, true);
     }
+    applyPassword = applyPassword && passwordIsFor(applyUsername ? username : QString());
     if (applyPassword) {
         m_model->setPassword(password);
         if (!isLive(token)) {

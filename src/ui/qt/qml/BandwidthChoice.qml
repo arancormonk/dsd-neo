@@ -92,6 +92,12 @@ Column {
             choice.picking = true;
             choice.chosen(khz);
             choice.picking = false;
+            // The list moved by itself: back to the value of a caller who
+            // could not take the pick.
+            if (currentIndex !== choice.indexFor(choice.value))
+                currentIndex = Qt.binding(function () {
+                    return model.length > 0 ? choice.indexFor(choice.value) : -1;
+                });
         }
     }
     ReadableText {

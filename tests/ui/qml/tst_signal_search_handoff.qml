@@ -33,6 +33,7 @@ Item {
         function arm() { arms++; return ""; }
         // As SignalSearchModel::searchBandwidthKhz() reads the ranges: 72 kHz while an enabled NFM range identifies
         // TETRA (digital 10), else 48 kHz (issue #748).
+        function openForm() { return undefined; }
         function searchBandwidthKhz() {
             return ranges.some(function (r) { return r.enabled && !r.am && r.digital === 10; }) ? 72 : 48;
         }

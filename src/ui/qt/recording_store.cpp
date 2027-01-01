@@ -586,9 +586,14 @@ recording_store_serve_host(RecordingStore* store, DecoderHost* host) {
 
 void
 recording_store_follow_limit(RecordingStore* store, const AppPrefs* prefs) {
-    store->setLimitMb(prefs->recordingLimitMb());
-    QObject::connect(prefs, &AppPrefs::recordingLimitMbChanged, store,
-                     [store, prefs]() { store->setLimitMb(prefs->recordingLimitMb()); });
+    const auto follow = [store, prefs]() {
+        if (prefs->settingsProblem().isEmpty()) { // a default is not the user's limit: until then none applies
+            store->setLimitMb(prefs->recordingLimitMb());
+        }
+    };
+    follow();
+    QObject::connect(prefs, &AppPrefs::recordingLimitMbChanged, store, follow);
+    QObject::connect(prefs, &AppPrefs::settingsProblemChanged, store, follow);
 }
 
 /* --- Worker. --- */

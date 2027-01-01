@@ -124,12 +124,14 @@ enum class SessionArgsError {
     IqCaptureRequest,
     /* Extra options of an entry of the shared library that take what the program it starts in decides, or read or list
        a config (StartPrefs::library_start). In a desktop window that is WindowOption. */
-    HostOption
+    HostOption,
+    /* The settings could not be read, so nobody knows what the start would have (StartPrefs::settings_unread). */
+    SettingsUnread
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here and needs its row in session_message.cpp,
  * whose table a static_assert holds to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::HostOption;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::SettingsUnread;
 
 /** @brief The field a refused argv's fault lies in (issue #1044): what the user typed, or the source's other settings. */
 enum class SessionArgsField {

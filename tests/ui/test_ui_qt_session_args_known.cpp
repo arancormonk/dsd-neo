@@ -2003,7 +2003,8 @@ test_other_sentences(void) {
         "call-recording-option window-option call-recording-static-wav call-recording-option tetra-rate "
         "fixed-stream-input extra-incomplete rtl-serial source endpoint airspy-serial airspy-settings receiver-damaged "
         "receiver-option receiver-option receiver-option receiver-args receiver-args receiver-args airspy-frequency "
-        "encryption extra-structure encryption iq-capture-option iq-capture-file iq-capture-request host-option");
+        "encryption extra-structure encryption iq-capture-option iq-capture-file iq-capture-request host-option "
+        "settings-unread");
 }
 
 /* ---- Many starts, by a checksum ---- */
@@ -2130,7 +2131,7 @@ test_many_refusals(void) {
         owners << line;
     }
     check_answers("many refusals: pairs", pairs, "486a1faf3f7afd36");
-    check_answers("many refusals: owners", owners, "7163c4f6a44e66d0");
+    check_answers("many refusals: owners", owners, "8f1d5f08794e1ef7");
 }
 
 QString
@@ -2580,7 +2581,7 @@ test_many_fields(void) {
         }
     }
     dsd_qt::use_computer_words(false);
-    check_answers("many sentences", sentences, "09de988b19741364");
+    check_answers("many sentences", sentences, "0bb66472a761d3bd");
 }
 
 /* What the builder makes of the app's settings: each away from its default, with and without an app receiver, and with

@@ -30,6 +30,7 @@ Item {
         property string storeMessage: ""
         function control(action, session, hit) {}
         function arm() { return ""; }
+        function openForm() { return undefined; }
         function searchBandwidthKhz() { return 48; }
         function cancelArm() {}
     }

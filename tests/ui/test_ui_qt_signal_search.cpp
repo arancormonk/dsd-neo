@@ -293,6 +293,23 @@ testRunningEdgeWithoutInitialization(dsd_qt::KnownFrequencyIndex* index) {
     dsd_app_frontend_runtime_stop();
 }
 
+/* A start that is tried again arms the ranges that it had, and not those of the model. */
+void
+testArmOfGivenRanges(dsd_qt::KnownFrequencyIndex* index) {
+    SessionHost desktop;
+    dsd_qt::SignalSearchModel search(&desktop, index);
+    QVariantList given = search.ranges();
+    assert(!given.isEmpty() && search.arm(given).isEmpty());
+    for (QVariant& one : given) {
+        QVariantMap range = one.toMap();
+        range.insert(QStringLiteral("enabled"), false);
+        one = range;
+    }
+    assert(!search.arm(given).isEmpty());
+    assert(search.arm().isEmpty());
+    search.cancelArm();
+}
+
 /* Such a host opening admission only after Running: the refused start is kept, and the status tick submits it, once. */
 void
 testTickRetryWithoutInitialization(dsd_qt::KnownFrequencyIndex* index) {
@@ -4200,6 +4217,7 @@ main(int argc, char** argv) {
     testArmEndsWithSession(&index, false);
     testArmEndsWithSession(&index, true);
     testRunningEdgeWithoutInitialization(&index);
+    testArmOfGivenRanges(&index);
     testTickRetryWithoutInitialization(&index);
     testResumeWhileWindingDown(&index);
     testRestartAfterPausedStop(&index);

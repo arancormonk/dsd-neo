@@ -221,7 +221,8 @@ Library::unpin(const std::string& from, const StoredPin& which) {
 }
 
 Saved
-Library::last_started(const std::string& from, const Text& kind, const Text& uid, const std::vector<Text>& companions) {
+Library::last_started(const std::string& from, const Text& kind, const Text& uid, const std::vector<Text>& companions,
+                      const Check& check) {
     return guarded([&]() {
         std::vector<Json> others;
         std::transform(companions.begin(), companions.end(), std::back_inserter(others),
@@ -232,6 +233,9 @@ Library::last_started(const std::string& from, const Text& kind, const Text& uid
             started[companions_key] = list_json(others);
         }
         return commit(m_loaded.get(), deadline_in(m_wait_ms), &from, [&](const Loaded& now) {
+            if (check && !check(*this)) {
+                return only(Status::Clash);
+            }
             return edit_settings(now, [&](Fields* fields) {
                 fields->erase(companions_key);
                 for (const auto& field : started) {

@@ -36,6 +36,20 @@ ModalSheet {
     readonly property bool sessionRunning: decoderHost.sessionState === 2
     property bool relaxedCrcPending: false
     property string relaxedCrcError: ""
+    // Lists that the programs share: why Relaxed CRC was not saved for later
+    // sessions. What the running one answers does not take it back: a save
+    // does, and closing the sheet.
+    property string relaxedCrcNotSaved: ""
+    // The last one read out and how many have been, for tests.
+    property string announced: ""
+    property int announcements: 0
+    Connections {
+        target: prefs instanceof QtObject ? prefs : null
+        function onSettingSaved(name) {
+            if (name === "decode/relaxedCrc")
+                sheet.relaxedCrcNotSaved = "";
+        }
+    }
     onRelaxedCrcConfiguredChanged: {
         if (relaxedCrcConfigured) {
             relaxedCrcPending = false;
@@ -50,7 +64,10 @@ ModalSheet {
             resetRelaxedCrc();
     }
     // A request belongs to the session and the sheet it was made in.
-    onVisibleChanged: resetRelaxedCrc()
+    onVisibleChanged: {
+        resetRelaxedCrc();
+        relaxedCrcNotSaved = "";
+    }
     onSessionRunningChanged: resetRelaxedCrc()
 
     function resetRelaxedCrc() {
@@ -68,6 +85,10 @@ ModalSheet {
             return;
         }
         prefs.relaxedCrc = true;
+        if (prefs.relaxedCrc !== true && prefs instanceof QtObject)
+            relaxedCrcNotSaved = prefs.lastSave().text || "";
+        if (relaxedCrcNotSaved.length)
+            Navigation.announce(sheet, relaxedCrcNotSavedText, relaxedCrcNotSaved);
         // The button disables while the session confirms, then goes: a keyboard
         // user's place moves to Close first.
         if (relaxedCrcButton.activeFocus)
@@ -431,6 +452,18 @@ ModalSheet {
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(13)
         color: Theme.textSecondary
+    }
+    ReadableText {
+        id: relaxedCrcNotSavedText
+        objectName: "siteRelaxedCrcNotSaved"
+        width: parent.width
+        visible: text.length > 0
+        text: sheet.relaxedCrcNotSaved
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(13)
+        color: Theme.alert
     }
     OutlineButton {
         objectName: "siteNetworkButton"

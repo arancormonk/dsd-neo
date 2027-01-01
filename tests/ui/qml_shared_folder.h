@@ -24,6 +24,8 @@
 #include <QTemporaryDir>
 #include <QtGlobal>
 #include <cerrno>
+#include <cstdint>
+#include <dsd-neo/app_control/library.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -123,6 +125,7 @@ class QmlSharedFolder : public QObject {
     Q_INVOKABLE void
     setBusy(bool on) {
         m_busy.reset(on ? new Turn() : nullptr);
+        patienceNs() = on ? kNoPatienceNs : kPatienceNs;
     }
 
     /** @brief From now on nobody can tell whether a save of the library is in place, which it is; or, with @p on false,
@@ -168,6 +171,24 @@ class QmlSharedFolder : public QObject {
         return done;
     }
 
+    /** @brief Whether the settings are away, a folder being in their place, so that nobody can read them. They are read
+     * once after it, as the window does when it looks. */
+    Q_INVOKABLE bool
+    setSettingsAway(bool on) const {
+        const QString file = path(QStringLiteral("library/settings.json"));
+        const QString away = path(QStringLiteral("settings.away"));
+        bool done = false;
+        {
+            const Turn turn;
+            done =
+                on ? QFile::rename(file, away) && QDir().mkdir(file) : QDir().rmdir(file) && QFile::rename(away, file);
+        }
+        if (on) {
+            lookAgain();
+        }
+        return done;
+    }
+
     /** @brief Whether the imports can be listed from now on: with @p on false a file is where the folder was. */
     Q_INVOKABLE bool
     setReadable(bool on) const {
@@ -178,7 +199,18 @@ class QmlSharedFolder : public QObject {
                   : QDir().rename(imports, away) && write(QStringLiteral("imports"), QString());
     }
 
+    /** How long a save may take beyond its usual time: reading the lists twice is slow on some machines. While another
+     * program has the lock nobody waits for it: the time is up at once. */
+    static std::int64_t&
+    patienceNs() {
+        static std::int64_t now = kPatienceNs;
+        return now;
+    }
+
   private:
+    static constexpr std::int64_t kPatienceNs = 20000000000;
+    static constexpr std::int64_t kNoPatienceNs = -std::int64_t{dsd_library::Library::kWaitMs} * 1000000;
+
     /* The lock between the programs, once for a function and those it calls: Windows writes no file that is read. */
     class Turn {
       public:

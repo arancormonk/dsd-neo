@@ -11,12 +11,17 @@
  * persist through QSettings so they survive process death on every platform. The
  * advanced tuner values here are the app-wide defaults; a saved system may carry
  * its own overrides (see saved_systems_model.h).
+ *
+ * When the window works on the library that the programs share, the settings that are the library's (KeySpec::shared,
+ * and what was last started) are read from there and saved there, each with one save (shared_settings.h); the file has
+ * the rest. A save can be refused then: the setting stays what it is, and settingRefused() says so.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_APP_PREFS_H_
 #define DSD_NEO_SRC_UI_QT_APP_PREFS_H_
 
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QSettings>
 #include <QString>
@@ -27,6 +32,10 @@
 #include <QVariantMap>
 #include <Qt>
 #include <QtGlobal>
+#include <functional>
+
+#include "shared_lists.h"
+#include "shared_settings.h"
 
 namespace dsd_qt {
 
@@ -134,6 +143,7 @@ class AppPrefs : public QObject {
      * also applies both switches to a running session. The limit is the recording store's, in decimal MB. */
     Q_PROPERTY(bool recordCalls READ recordCalls WRITE setRecordCalls NOTIFY recordCallsChanged)
     Q_PROPERTY(bool recordUnknownOnly READ recordUnknownOnly WRITE setRecordUnknownOnly NOTIFY recordUnknownOnlyChanged)
+    Q_PROPERTY(QString settingsProblem READ settingsProblem NOTIFY settingsProblemChanged)
     Q_PROPERTY(int recordingLimitMb READ recordingLimitMb WRITE setRecordingLimitMb NOTIFY recordingLimitMbChanged)
     Q_PROPERTY(QVariantList recordingLimitChoices READ recordingLimitChoices CONSTANT)
     /* Issue #1052: how much Signal search detection history is kept: the newest searchHistoryRows detections, none older
@@ -269,7 +279,56 @@ class AppPrefs : public QObject {
      *         included) reads as none. */
     QVariantList pinned() const;
     /** @brief Store @p value sanitized as compact JSON, or remove the key when that leaves none. */
-    void setPinned(const QVariantList& value);
+    bool setPinned(const QVariantList& value);
+    /** @brief On the library: @p change of the pins as they are stored, each a map, with those that are not shown. They are
+     *  read first, so @p change finds what is there now. @return False, with lastSave(), when it is not saved. */
+    bool changePins(const std::function<void(QVariantList* stored)>& change);
+    /** @brief What pinned() has for the one pin @p stored, or empty when it leaves it out. */
+    static QVariantMap pinAsRead(const QVariant& stored);
+    /** @brief On the library: how many pins are stored, with those that are not shown. */
+    int storedPins() const;
+
+    /**
+     * @brief Note what was started last: @p kind, @p uid and the scan's other lists, which Listen and auto-start take
+     * up.
+     *
+     * On the library with one save, so that nobody sees the lists of another scan with it.
+     */
+    Q_INVOKABLE void rememberStarted(const QString& kind, const QString& uid, const QStringList& companions);
+    /** @brief Note how Explore was started: its frequency, and its radio when @p radio has one ({sourceType, host,
+     *  port}). On the library with one save, as the three of saveSearch(). */
+    Q_INVOKABLE bool saveExplore(const QVariantMap& radio, const QString& freqMhz);
+    /** @brief Notes that an Explore session that started at @p from got to @p to. On the library only while @p from is what
+     *  is stored: another frequency there is a choice made since, which nothing writes over by itself.
+     *  @return Whether it is noted. */
+    Q_INVOKABLE bool moveExplore(const QString& from, const QString& to);
+    Q_INVOKABLE bool saveSearch(const QString& sourceType, const QString& host, int port);
+
+    /** Whether the settings that the programs share are the library's: the window writes there what the user changes,
+     *  and nothing to tidy up. */
+    Q_INVOKABLE bool
+    sharesLists() const {
+        return m_shared.used();
+    }
+
+    /** @brief Why the settings that the programs share are not known: they could not be read since the window started. They
+     *  read as their defaults then, which nobody chose, so nothing may be decided by them and no session starts. Empty
+     *  once they were read, and on the window's own lists. */
+    QString settingsProblem() const;
+
+    /** @brief Reads them if they are not known: before a start. */
+    Q_INVOKABLE void
+    readSettings() {
+        m_shared.readIfUnknown();
+    }
+
+    /** @brief What became of the last save of a shared setting: shared_answer(), with the sentence of settingRefused().
+     *  Empty on the window's own lists. */
+    Q_INVOKABLE QVariantMap
+    lastSave() const {
+        return m_lastSave;
+    }
+
     double lastLat() const;
     void setLastLat(double value);
     double lastLon() const;
@@ -540,6 +599,12 @@ class AppPrefs : public QObject {
     void onApplicationStateChanged(Qt::ApplicationState state);
 
   Q_SIGNALS:
+    void settingsProblemChanged();
+    /** @brief The shared setting @p name was not saved, or nobody can tell whether it was. It reads as it is stored.
+     *  @param text The sentence for the user, which names it. */
+    void settingRefused(const QString& name, const QString& text);
+    /** @brief The shared setting @p name is saved in the library. Never sent on the window's own lists. */
+    void settingSaved(const QString& name);
     void autoStartOnAttachChanged();
     void lastStartedKindChanged();
     void lastStartedUidChanged();
@@ -590,6 +655,20 @@ class AppPrefs : public QObject {
     void appReceiverChanged();
 
   private:
+    /** A shared setting as it is stored, by its name in the key table. */
+    QVariant kept(const QString& name, const QVariant& otherwise = QVariant()) const;
+    /** Store a shared setting; false when it was refused, or only put to those that are saved together. */
+    bool put(const QString& name, const QVariant& value);
+    /** Save @p values in the library with one save, asked for as the setting @p name. */
+    bool share(const QString& name, const QVariantMap& values, const OpenedRecord& form = nullptr,
+               bool insists = false);
+    /** Whether choosing a value that is shown is no change: not while nobody knows what became of the last save. */
+    bool isSame(bool same) const;
+    /** SharedSettings::settle(); while that cannot be told false, and the setting @p name is refused. */
+    bool settleShared(const QString& name);
+    bool isShared(const QString& name, const QVariantMap& answer, const QStringList& others);
+    bool shareReceiver(const QString& name, const QVariant& choice, const QVariant& tee);
+    static bool storeReceiver(const QVariantMap& choice, const QVariant& teeDraft);
     /** Drop a fix 24 h old (or from the future); true when one was stored. Tells no one: callers do. */
     bool expireLocation() const;
     /** A read's expireLocation(): a fix it drops queues one locationChanged (after the read, never inside it). */
@@ -608,6 +687,8 @@ class AppPrefs : public QObject {
 
     QTimer m_locationExpiry;
     mutable Settings m_settings;
+    SharedSettings m_shared;
+    QVariantMap m_lastSave;
     /* The map view not yet written (issue #800): its stored text ("" removes the key), while m_viewportHeld. */
     QString m_viewportText;
     bool m_viewportHeld = false;

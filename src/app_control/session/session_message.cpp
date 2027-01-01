@@ -344,6 +344,7 @@ constexpr ErrorRow kErrors[] = {
     {SessionArgsError::IqCaptureFile, MessageId::IqCaptureFile, "iq-capture-file"},
     {SessionArgsError::IqCaptureRequest, MessageId::IqCaptureRequest, "iq-capture-request"},
     {SessionArgsError::HostOption, MessageId::HostOption, "host-option"},
+    {SessionArgsError::SettingsUnread, MessageId::LibraryStartUnreadable, "settings-unread"},
 };
 
 constexpr std::size_t kMessageCount = sizeof(kMessages) / sizeof(kMessages[0]);

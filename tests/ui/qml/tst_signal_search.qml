@@ -41,7 +41,18 @@ Item {
         function removeSessionAvoid(frequency) { lifted = lifted.concat(["session:" + frequency]); return true; }
         function removeAvoid(frequency) { lifted = lifted.concat(["permanent:" + frequency]); }
         function arm() { arms++; return armError; }
-        function saveRange(row, range) { ranges = [range]; return ""; }
+        // Why the next ones are not saved; the form that each came from.
+        property string saveError: ""
+        property int forms: 0
+        property var saidForms: []
+        function saveRange(row, range) {
+            saidForms = saidForms.concat([range.form]);
+            if (saveError.length)
+                return saveError;
+            ranges = [range];
+            return "";
+        }
+        function openForm() { return ++forms; }
         function defaultRange() { return Object.assign({}, ranges[0]); }
         // Issue #826: what prepareExport() answers per kind, whether saveExport() takes the pick, and the export
         // calls the screen made, oldest first.
@@ -246,6 +257,25 @@ Item {
         function test_range_editor_asks_before_dropping_edits_data() {
             return [{tag: "back", method: "back"}, {tag: "escape", method: "escape"}, {tag: "cancel", method: "cancel"}];
         }
+        // Each opening of the form saves as one of its own, however often.
+        function test_a_range_that_is_saved_again() {
+            var editor = findChild(loader.item, "signalSearchRangeEditor");
+            var save = findChild(editor, "searchRangeSave");
+            var ranges = model.ranges;
+            editor.openFor(-1, model.defaultRange());
+            editor.visible = true;
+            model.saidForms = [];
+            model.saveError = "A mistake.";
+            save.clicked();
+            save.clicked();
+            editor.openFor(-1, model.defaultRange());
+            save.clicked();
+            compare(model.saidForms, [model.forms - 1, model.forms - 1, model.forms]);
+            model.saveError = "";
+            editor.visible = false;
+            model.ranges = ranges;
+        }
+
         // Issue #718: the range editor is a form. A tap on the side margin keeps
         // it open, adding or editing, changed or not, and asks nothing.
         function test_range_editor_keeps_on_a_side_tap_data() {

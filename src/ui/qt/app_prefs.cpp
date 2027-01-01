@@ -29,7 +29,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <dsd-neo/app_control/library.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/signal_search.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <iterator>
@@ -709,6 +711,53 @@ stored_choice_differs(const QVariant& stored, int next) {
     return !stored_whole(stored, &value) || value != next;
 }
 
+struct SettingSignal {
+    Key key;
+    void (AppPrefs::*changed)();
+};
+
+constexpr SettingSignal kSettingSignals[] = {
+    {kLastStartedKind, &AppPrefs::lastStartedKindChanged},
+    {kLastStartedUid, &AppPrefs::lastStartedUidChanged},
+    {kLastStartedCompanions, &AppPrefs::lastStartedCompanionsChanged},
+    {kSkipEncrypted, &AppPrefs::skipEncryptedChanged},
+    {kPersistTgLockouts, &AppPrefs::persistTgLockoutsChanged},
+    {kHangtimeSec, &AppPrefs::hangtimeSecChanged},
+    {kAutoPpm, &AppPrefs::autoPpmChanged},
+    {kRelaxedCrc, &AppPrefs::relaxedCrcChanged},
+    {kGainDb, &AppPrefs::gainDbChanged},
+    {kPpm, &AppPrefs::ppmChanged},
+    {kBandwidthKhz, &AppPrefs::bandwidthKhzChanged},
+    {kBiasTee, &AppPrefs::biasTeeChanged},
+    {kExtraArgs, &AppPrefs::extraArgsChanged},
+    {kRrUsername, &AppPrefs::rrUsernameChanged},
+    {kRrAppKey, &AppPrefs::rrAppKeyChanged},
+    {kExploreSourceType, &AppPrefs::exploreChanged},
+    {kExploreHost, &AppPrefs::exploreChanged},
+    {kExplorePort, &AppPrefs::exploreChanged},
+    {kExploreFreqMhz, &AppPrefs::exploreChanged},
+    {kSearchSourceType, &AppPrefs::searchChanged},
+    {kSearchHost, &AppPrefs::searchChanged},
+    {kSearchPort, &AppPrefs::searchChanged},
+    {kRecordCalls, &AppPrefs::recordCallsChanged},
+    {kRecordUnknownOnly, &AppPrefs::recordUnknownOnlyChanged},
+    {kRecordingLimitMb, &AppPrefs::recordingLimitMbChanged},
+    {kRecordingAnalogMaxGapMs, &AppPrefs::analogMaxGapMsChanged},
+    {kRecordingAnalogPrerollMs, &AppPrefs::analogPrerollMsChanged},
+    {kPinned, &AppPrefs::pinnedChanged},
+    {kRadioSquelch, &AppPrefs::squelchChanged},
+    {kReceiverChoice, &AppPrefs::appReceiverChanged},
+};
+
+/* Tells of the settings with the keys in @p names, each with its own signal. */
+void
+tell_changed(AppPrefs* prefs, const QStringList& names) {
+    for (const SettingSignal& one : kSettingSignals) {
+        if (names.contains(key_name(one.key))) {
+            Q_EMIT(prefs->*one.changed)();
+        }
+    }
+}
 } // namespace
 
 AppPrefs::AppPrefs(QObject* parent) : QObject(parent), m_settings() {
@@ -720,6 +769,15 @@ AppPrefs::AppPrefs(QObject* parent) : QObject(parent), m_settings() {
         Q_EMIT locationChanged();
     });
     armLocationExpiry();
+    if (m_shared.used()) {
+        m_shared.whenRead(this, [this, known = m_shared.isKnown()](const QStringList& changed) mutable {
+            tell_changed(this, changed);
+            if (known != m_shared.isKnown()) {
+                known = true;
+                Q_EMIT settingsProblemChanged();
+            }
+        });
+    }
     // Issue #800: a map view goes to the file a second after its last write, or at once when the app leaves the
     // foreground (Android may end a background app before the timer runs) or this object goes.
     m_viewportWrite.setSingleShot(true);
@@ -731,6 +789,205 @@ AppPrefs::AppPrefs(QObject* parent) : QObject(parent), m_settings() {
 }
 
 AppPrefs::~AppPrefs() { flushMapViewport(); }
+
+namespace {
+
+/* What the pages call a shared setting. */
+struct SettingName {
+    Key key;
+    const char* name;
+};
+
+constexpr SettingName kSettingNames[] = {
+    {kSkipEncrypted, QT_TRANSLATE_NOOP("AppPrefs", "Skip encrypted calls")},
+    {kPersistTgLockouts, QT_TRANSLATE_NOOP("AppPrefs", "Save avoided talkgroups")},
+    {kHangtimeSec, QT_TRANSLATE_NOOP("AppPrefs", "Voice hang time")},
+    {kAutoPpm, QT_TRANSLATE_NOOP("AppPrefs", "Auto tuner correction")},
+    {kRelaxedCrc, QT_TRANSLATE_NOOP("AppPrefs", "Relaxed CRC")},
+    {kGainDb, QT_TRANSLATE_NOOP("AppPrefs", "Tuner gain")},
+    {kPpm, QT_TRANSLATE_NOOP("AppPrefs", "PPM correction")},
+    {kBandwidthKhz, QT_TRANSLATE_NOOP("AppPrefs", "Bandwidth")},
+    {kBiasTee, QT_TRANSLATE_NOOP("AppPrefs", "Bias tee")},
+    {kExtraArgs, QT_TRANSLATE_NOOP("AppPrefs", "Extra decoder arguments")},
+    {kRrUsername, QT_TRANSLATE_NOOP("AppPrefs", "RadioReference username")},
+    {kRrAppKey, QT_TRANSLATE_NOOP("AppPrefs", "RadioReference application key")},
+    {kRecordCalls, QT_TRANSLATE_NOOP("AppPrefs", "Record calls")},
+    {kRecordUnknownOnly, QT_TRANSLATE_NOOP("AppPrefs", "Only unknown talkgroups")},
+    {kRecordingLimitMb, QT_TRANSLATE_NOOP("AppPrefs", "Storage limit")},
+    {kRecordingAnalogMaxGapMs, QT_TRANSLATE_NOOP("AppPrefs", "Analog pause hold")},
+    {kRecordingAnalogPrerollMs, QT_TRANSLATE_NOOP("AppPrefs", "NFM pre-roll")},
+    {kRadioSquelch, QT_TRANSLATE_NOOP("AppPrefs", "Squelch")},
+    {kReceiverChoice, QT_TRANSLATE_NOOP("AppPrefs", "Receiver")},
+    {kExploreFreqMhz, QT_TRANSLATE_NOOP("AppPrefs", "Explore")},
+    {kSearchSourceType, QT_TRANSLATE_NOOP("AppPrefs", "The receiver of Signal search")},
+};
+
+/* Empty for one that no page has under a name. */
+QString
+setting_name(const QString& key) {
+    const auto* const found =
+        std::find_if(std::begin(kSettingNames), std::end(kSettingNames),
+                     [&key](const SettingName& one) { return key == QLatin1String(kKeyTable[one.key].name); });
+    return found != std::end(kSettingNames) ? QCoreApplication::translate("AppPrefs", found->name) : QString();
+}
+
+/* The sentence for the setting @p key that was not saved, or that nobody can tell of, from SharedSettings::save(). */
+QString
+refusal_text(const QString& key, const QVariantMap& answer) {
+    const QString name = setting_name(key);
+    const QString text = answer.value(QStringLiteral("text")).toString();
+    if (name.isEmpty() || answer.value(QStringLiteral("uncertain")).toBool()) {
+        return name.isEmpty() ? text : QCoreApplication::translate("AppPrefs", "%1: %2").arg(name, text);
+    }
+    const QString other = answer.value(QStringLiteral("key")).toString();
+    if (other.isEmpty()) {
+        return QCoreApplication::translate("AppPrefs", "%1 was not saved. %2").arg(name, text);
+    }
+    if (other != key) {
+        return QCoreApplication::translate("AppPrefs", "%1 was not saved: another program changed what goes with it.")
+            .arg(name);
+    }
+    const QString now = answer.value(QStringLiteral("now")).toString();
+    // A switch says it by itself.
+    return now.isEmpty() || now == QLatin1String("true") || now == QLatin1String("false")
+               ? QCoreApplication::translate("AppPrefs", "%1 was not saved: another program changed it too.").arg(name)
+               : QCoreApplication::translate("AppPrefs", "%1 was not saved: another program changed it too (now %2).")
+                     .arg(name, now);
+}
+
+} // namespace
+
+QString
+AppPrefs::settingsProblem() const {
+    dsd_library::Saved unread;
+    unread.status = dsd_library::Status::CannotRead;
+    return !m_shared.used() || m_shared.isKnown() ? QString()
+                                                  : shared_answer(unread).value(QStringLiteral("text")).toString();
+}
+
+QVariant
+AppPrefs::kept(const QString& name, const QVariant& otherwise) const {
+    return m_shared.used() ? m_shared.value(name, otherwise) : m_settings.value(name, otherwise);
+}
+
+bool
+AppPrefs::isSame(bool same) const {
+    return same && !m_shared.isOpen();
+}
+
+bool
+AppPrefs::settleShared(const QString& name) {
+    const QVariantMap busy = m_shared.settle();
+    return busy.isEmpty() || isShared(name, busy, {});
+}
+
+bool
+AppPrefs::put(const QString& name, const QVariant& value) {
+    if (!m_shared.used()) {
+        m_settings.setValue(name, value);
+        return true;
+    }
+    return share(name, {{name, value}});
+}
+
+bool
+AppPrefs::share(const QString& name, const QVariantMap& values, const OpenedRecord& form, bool insists) {
+    QStringList others;
+    const QVariantMap answer = m_shared.save(values, &others, form, insists);
+    return isShared(name, answer, others);
+}
+
+bool
+AppPrefs::isShared(const QString& name, const QVariantMap& answer, const QStringList& others) {
+    m_lastSave = answer;
+    tell_changed(this, others);
+    if (answer.value(QStringLiteral("ok")).toBool()) {
+        Q_EMIT settingSaved(name);
+        return true;
+    }
+    LOG_WARN("The setting %s: %s\n", qUtf8Printable(name),
+             qUtf8Printable(answer.value(QStringLiteral("text")).toString()));
+    m_lastSave.insert(QStringLiteral("text"), refusal_text(name, answer));
+    Q_EMIT settingRefused(name, m_lastSave.value(QStringLiteral("text")).toString());
+    return false;
+}
+
+void
+AppPrefs::rememberStarted(const QString& kind, const QString& uid, const QStringList& companions) {
+    if (!m_shared.used()) {
+        setLastStartedCompanions(companions);
+        setLastStartedKind(kind);
+        setLastStartedUid(uid);
+        return;
+    }
+    QStringList others;
+    const QVariantMap answer = m_shared.rememberStarted(kind, uid, companions, &others);
+    (void)isShared(key_name(kLastStartedUid), answer, others);
+}
+
+bool
+AppPrefs::saveExplore(const QVariantMap& radio, const QString& freqMhz) {
+    if (!m_shared.used()) {
+        if (!radio.isEmpty()) {
+            setExploreSourceType(radio.value(QStringLiteral("sourceType")).toString());
+            setExploreHost(radio.value(QStringLiteral("host")).toString());
+            setExplorePort(radio.value(QStringLiteral("port")).toInt());
+        }
+        setExploreFreqMhz(freqMhz);
+        return true;
+    }
+    QVariantMap all{{key_name(kExploreFreqMhz), freqMhz}};
+    if (!radio.isEmpty()) {
+        all.insert(key_name(kExploreSourceType),
+                   sane_tuner_source_type(radio.value(QStringLiteral("sourceType")).toString()));
+        all.insert(key_name(kExploreHost), radio.value(QStringLiteral("host")).toString());
+        all.insert(key_name(kExplorePort), sane_tuner_port(radio.value(QStringLiteral("port")).toInt()));
+    }
+    if (!share(key_name(kExploreFreqMhz), all, nullptr, true)) {
+        return false;
+    }
+    Q_EMIT exploreChanged();
+    return true;
+}
+
+bool
+AppPrefs::moveExplore(const QString& from, const QString& to) {
+    if (!m_shared.used()) {
+        setExploreFreqMhz(to);
+        return true;
+    }
+    // Nobody asked for it, so nobody is told when it is not saved.
+    if (!m_shared.settle().isEmpty() || exploreFreqMhz() != from) {
+        return false;
+    }
+    QStringList others;
+    const QVariantMap answer = m_shared.save({{key_name(kExploreFreqMhz), to}}, &others);
+    tell_changed(this, others);
+    if (!answer.value(QStringLiteral("ok")).toBool()) {
+        return false;
+    }
+    Q_EMIT exploreChanged();
+    return true;
+}
+
+bool
+AppPrefs::saveSearch(const QString& sourceType, const QString& host, int port) {
+    if (!m_shared.used()) {
+        setSearchSourceType(sourceType);
+        setSearchHost(host);
+        setSearchPort(port);
+        return true;
+    }
+    if (!share(key_name(kSearchSourceType),
+               {{key_name(kSearchSourceType), sane_tuner_source_type(sourceType)},
+                {key_name(kSearchHost), host},
+                {key_name(kSearchPort), sane_tuner_port(port)}},
+               nullptr, true)) {
+        return false;
+    }
+    Q_EMIT searchChanged();
+    return true;
+}
 
 // Explicit scope and names: the organization name is empty on some platforms,
 // and QSettings' fallback location would then depend on how the process was
@@ -991,135 +1248,144 @@ AppPrefs::screenDelayChoices() const {
 
 bool
 AppPrefs::persistTgLockouts() const {
-    return stored_flag(m_settings.value(key_name(kPersistTgLockouts)), true);
+    return stored_flag(kept(key_name(kPersistTgLockouts)), true);
 }
 
 void
 AppPrefs::setPersistTgLockouts(bool on) {
-    if (on == persistTgLockouts()) {
+    if (isSame(on == persistTgLockouts())) {
         return;
     }
-    m_settings.setValue(key_name(kPersistTgLockouts), on);
-    Q_EMIT persistTgLockoutsChanged();
+    if (put(key_name(kPersistTgLockouts), on)) {
+        Q_EMIT persistTgLockoutsChanged();
+    }
 }
 
 bool
 AppPrefs::skipEncrypted() const {
-    return stored_flag(m_settings.value(key_name(kSkipEncrypted)), true);
+    return stored_flag(kept(key_name(kSkipEncrypted)), true);
 }
 
 void
 AppPrefs::setSkipEncrypted(bool on) {
-    if (on == skipEncrypted()) {
+    if (isSame(on == skipEncrypted())) {
         return;
     }
-    m_settings.setValue(key_name(kSkipEncrypted), on);
-    Q_EMIT skipEncryptedChanged();
+    if (put(key_name(kSkipEncrypted), on)) {
+        Q_EMIT skipEncryptedChanged();
+    }
 }
 
 double
 AppPrefs::hangtimeSec() const {
-    return stored_hangtime(m_settings.value(key_name(kHangtimeSec), kDefaultHangtimeSec));
+    return stored_hangtime(kept(key_name(kHangtimeSec), kDefaultHangtimeSec));
 }
 
 void
 AppPrefs::setHangtimeSec(double seconds) {
     const double value = sane_hangtime(seconds);
-    if (!stored_hangtime_differs(m_settings.value(key_name(kHangtimeSec), kDefaultHangtimeSec), value)) {
+    if (isSame(!stored_hangtime_differs(kept(key_name(kHangtimeSec), kDefaultHangtimeSec), value))) {
         return;
     }
-    m_settings.setValue(key_name(kHangtimeSec), value);
-    Q_EMIT hangtimeSecChanged();
+    if (put(key_name(kHangtimeSec), value)) {
+        Q_EMIT hangtimeSecChanged();
+    }
 }
 
 bool
 AppPrefs::autoPpm() const {
-    return stored_flag(m_settings.value(key_name(kAutoPpm)), false);
+    return stored_flag(kept(key_name(kAutoPpm)), false);
 }
 
 void
 AppPrefs::setAutoPpm(bool on) {
-    if (on == autoPpm()) {
+    if (isSame(on == autoPpm())) {
         return;
     }
-    m_settings.setValue(key_name(kAutoPpm), on);
-    Q_EMIT autoPpmChanged();
+    if (put(key_name(kAutoPpm), on)) {
+        Q_EMIT autoPpmChanged();
+    }
 }
 
 bool
 AppPrefs::relaxedCrc() const {
-    return stored_flag(m_settings.value(key_name(kRelaxedCrc)), false);
+    return stored_flag(kept(key_name(kRelaxedCrc)), false);
 }
 
 void
 AppPrefs::setRelaxedCrc(bool on) {
-    if (on == relaxedCrc()) {
+    if (isSame(on == relaxedCrc())) {
         return;
     }
-    m_settings.setValue(key_name(kRelaxedCrc), on);
-    Q_EMIT relaxedCrcChanged();
+    if (put(key_name(kRelaxedCrc), on)) {
+        Q_EMIT relaxedCrcChanged();
+    }
 }
 
 int
 AppPrefs::gainDb() const {
-    return sane_gain_db(stored_int_or(m_settings.value(key_name(kGainDb)), 30));
+    return sane_gain_db(stored_int_or(kept(key_name(kGainDb)), 30));
 }
 
 void
 AppPrefs::setGainDb(int db) {
     const int next = sane_gain_db(db);
-    if (!stored_int_differs(m_settings.value(key_name(kGainDb), 30), next)) {
+    if (isSame(!stored_int_differs(kept(key_name(kGainDb), 30), next))) {
         return;
     }
-    m_settings.setValue(key_name(kGainDb), next);
-    Q_EMIT gainDbChanged();
+    if (put(key_name(kGainDb), next)) {
+        Q_EMIT gainDbChanged();
+    }
 }
 
 int
 AppPrefs::ppm() const {
-    return stored_int_or(m_settings.value(key_name(kPpm)), 0);
+    return stored_int_or(kept(key_name(kPpm)), 0);
 }
 
 void
 AppPrefs::setPpm(int value) {
-    if (!stored_int_differs(m_settings.value(key_name(kPpm), 0), value)) {
+    if (isSame(!stored_int_differs(kept(key_name(kPpm), 0), value))) {
         return;
     }
-    m_settings.setValue(key_name(kPpm), value);
-    Q_EMIT ppmChanged();
+    if (put(key_name(kPpm), value)) {
+        Q_EMIT ppmChanged();
+    }
 }
 
 int
 AppPrefs::bandwidthKhz() const {
-    return stored_int_or(m_settings.value(key_name(kBandwidthKhz)), 48);
+    return stored_int_or(kept(key_name(kBandwidthKhz)), 48);
 }
 
 void
 AppPrefs::setBandwidthKhz(int khz) {
-    if (!stored_int_differs(m_settings.value(key_name(kBandwidthKhz), 48), khz)) {
+    if (isSame(!stored_int_differs(kept(key_name(kBandwidthKhz), 48), khz))) {
         return;
     }
-    m_settings.setValue(key_name(kBandwidthKhz), khz);
-    Q_EMIT bandwidthKhzChanged();
+    if (put(key_name(kBandwidthKhz), khz)) {
+        Q_EMIT bandwidthKhzChanged();
+    }
 }
 
 bool
 AppPrefs::biasTee() const {
-    return stored_flag(m_settings.value(key_name(kBiasTee)), false);
+    return stored_flag(kept(key_name(kBiasTee)), false);
 }
 
 void
 AppPrefs::setBiasTee(bool on) {
-    if (on == biasTee()) {
+    if (isSame(on == biasTee())) {
         return;
     }
-    m_settings.setValue(key_name(kBiasTee), on);
-    Q_EMIT biasTeeChanged();
+    if (m_shared.used() ? shareReceiver(key_name(kBiasTee), QVariant(), on) : put(key_name(kBiasTee), on)) {
+        Q_EMIT biasTeeChanged();
+    }
 }
 
 QString
 AppPrefs::squelch() const {
-    return sane_squelch(m_settings.value(key_name(kRadioSquelch)));
+    return sane_squelch(kept(key_name(kRadioSquelch)));
 }
 
 void
@@ -1129,98 +1395,105 @@ AppPrefs::setSquelch(const QString& setting) {
     }
     // Compared with the raw stored value (absent reads as the default), so a write over a value that only reads as
     // the same setting still lands and repairs it.
-    const QVariant stored = m_settings.value(key_name(kRadioSquelch), QString::fromLatin1(kAppSquelchDefault));
-    if (stored.metaType().id() == QMetaType::QString && stored.toString() == setting) {
+    const QVariant stored = kept(key_name(kRadioSquelch), QString::fromLatin1(kAppSquelchDefault));
+    if (isSame(stored.metaType().id() == QMetaType::QString && stored.toString() == setting)) {
         return;
     }
-    m_settings.setValue(key_name(kRadioSquelch), setting);
-    Q_EMIT squelchChanged();
+    if (put(key_name(kRadioSquelch), setting)) {
+        Q_EMIT squelchChanged();
+    }
 }
 
 QString
 AppPrefs::extraArgs() const {
-    return m_settings.value(key_name(kExtraArgs), QString()).toString();
+    return kept(key_name(kExtraArgs), QString()).toString();
 }
 
 void
 AppPrefs::setExtraArgs(const QString& args) {
-    if (args == extraArgs()) {
+    if (isSame(args == extraArgs())) {
         return;
     }
-    m_settings.setValue(key_name(kExtraArgs), args);
-    Q_EMIT extraArgsChanged();
+    if (put(key_name(kExtraArgs), args)) {
+        Q_EMIT extraArgsChanged();
+    }
 }
 
 QString
 AppPrefs::rrUsername() const {
-    return m_settings.value(key_name(kRrUsername), QString()).toString();
+    return kept(key_name(kRrUsername), QString()).toString();
 }
 
 void
 AppPrefs::setRrUsername(const QString& username) {
-    if (username == rrUsername()) {
+    if (isSame(username == rrUsername())) {
         return;
     }
-    m_settings.setValue(key_name(kRrUsername), username);
-    Q_EMIT rrUsernameChanged();
+    if (put(key_name(kRrUsername), username)) {
+        Q_EMIT rrUsernameChanged();
+    }
 }
 
 QString
 AppPrefs::rrAppKey() const {
-    return m_settings.value(key_name(kRrAppKey), QString()).toString();
+    return kept(key_name(kRrAppKey), QString()).toString();
 }
 
 void
 AppPrefs::setRrAppKey(const QString& key) {
-    if (key == rrAppKey()) {
+    if (isSame(key == rrAppKey())) {
         return;
     }
-    m_settings.setValue(key_name(kRrAppKey), key);
-    Q_EMIT rrAppKeyChanged();
+    if (put(key_name(kRrAppKey), key)) {
+        Q_EMIT rrAppKeyChanged();
+    }
 }
 
 QString
 AppPrefs::exploreSourceType() const {
-    return sane_tuner_source_type(m_settings.value(key_name(kExploreSourceType), QString()).toString());
+    return sane_tuner_source_type(kept(key_name(kExploreSourceType), QString()).toString());
 }
 
 void
 AppPrefs::setExploreSourceType(const QString& type) {
     const QString next = sane_tuner_source_type(type);
-    if (next == m_settings.value(key_name(kExploreSourceType), QString()).toString()) {
+    if (isSame(next == kept(key_name(kExploreSourceType), QString()).toString())) {
         return;
     }
-    m_settings.setValue(key_name(kExploreSourceType), next);
-    Q_EMIT exploreChanged();
+    if (put(key_name(kExploreSourceType), next)) {
+        Q_EMIT exploreChanged();
+    }
 }
 
 QString
 AppPrefs::exploreHost() const {
-    return m_settings.value(key_name(kExploreHost), QString()).toString();
+    return kept(key_name(kExploreHost), QString()).toString();
 }
 
 void
 AppPrefs::setExploreHost(const QString& host) {
-    if (host == exploreHost()) {
+    if (isSame(host == exploreHost())) {
         return;
     }
-    m_settings.setValue(key_name(kExploreHost), host);
-    Q_EMIT exploreChanged();
+    if (put(key_name(kExploreHost), host)) {
+        Q_EMIT exploreChanged();
+    }
 }
 
 int
 AppPrefs::explorePort() const {
-    return sane_tuner_port(stored_int_or(m_settings.value(key_name(kExplorePort)), 1234));
+    return sane_tuner_port(stored_int_or(kept(key_name(kExplorePort)), 1234));
 }
 
 void
 AppPrefs::setExplorePort(int port) {
     const int next = sane_tuner_port(port);
-    if (!stored_int_differs(m_settings.value(key_name(kExplorePort), 1234), next)) {
+    if (isSame(!stored_int_differs(kept(key_name(kExplorePort), 1234), next))) {
         return;
     }
-    m_settings.setValue(key_name(kExplorePort), next);
-    Q_EMIT exploreChanged();
+    if (put(key_name(kExplorePort), next)) {
+        Q_EMIT exploreChanged();
+    }
 }
 
 QString
@@ -1228,60 +1501,64 @@ AppPrefs::exploreFreqMhz() const {
     /* A string, like every other frequency in this app: the session-args builder and
      * the card meta both read freqMhz as text, and a number here loses the trailing
      * digits that tell a user which channel they were on. */
-    return m_settings.value(key_name(kExploreFreqMhz), QString()).toString();
+    return kept(key_name(kExploreFreqMhz), QString()).toString();
 }
 
 void
 AppPrefs::setExploreFreqMhz(const QString& mhz) {
-    if (mhz == exploreFreqMhz()) {
+    if (isSame(mhz == exploreFreqMhz())) {
         return;
     }
-    m_settings.setValue(key_name(kExploreFreqMhz), mhz);
-    Q_EMIT exploreChanged();
+    if (put(key_name(kExploreFreqMhz), mhz)) {
+        Q_EMIT exploreChanged();
+    }
 }
 
 QString
 AppPrefs::searchSourceType() const {
-    return sane_tuner_source_type(m_settings.value(key_name(kSearchSourceType), QString()).toString());
+    return sane_tuner_source_type(kept(key_name(kSearchSourceType), QString()).toString());
 }
 
 void
 AppPrefs::setSearchSourceType(const QString& type) {
     const QString next = sane_tuner_source_type(type);
-    if (next == m_settings.value(key_name(kSearchSourceType), QString()).toString()) {
+    if (isSame(next == kept(key_name(kSearchSourceType), QString()).toString())) {
         return;
     }
-    m_settings.setValue(key_name(kSearchSourceType), next);
-    Q_EMIT searchChanged();
+    if (put(key_name(kSearchSourceType), next)) {
+        Q_EMIT searchChanged();
+    }
 }
 
 QString
 AppPrefs::searchHost() const {
-    return m_settings.value(key_name(kSearchHost), QString()).toString();
+    return kept(key_name(kSearchHost), QString()).toString();
 }
 
 void
 AppPrefs::setSearchHost(const QString& host) {
-    if (host == searchHost()) {
+    if (isSame(host == searchHost())) {
         return;
     }
-    m_settings.setValue(key_name(kSearchHost), host);
-    Q_EMIT searchChanged();
+    if (put(key_name(kSearchHost), host)) {
+        Q_EMIT searchChanged();
+    }
 }
 
 int
 AppPrefs::searchPort() const {
-    return sane_tuner_port(stored_int_or(m_settings.value(key_name(kSearchPort)), 1234));
+    return sane_tuner_port(stored_int_or(kept(key_name(kSearchPort)), 1234));
 }
 
 void
 AppPrefs::setSearchPort(int port) {
     const int next = sane_tuner_port(port);
-    if (!stored_int_differs(m_settings.value(key_name(kSearchPort), 1234), next)) {
+    if (isSame(!stored_int_differs(kept(key_name(kSearchPort), 1234), next))) {
         return;
     }
-    m_settings.setValue(key_name(kSearchPort), next);
-    Q_EMIT searchChanged();
+    if (put(key_name(kSearchPort), next)) {
+        Q_EMIT searchChanged();
+    }
 }
 
 bool
@@ -1445,30 +1722,32 @@ AppPrefs::setAutoStartOnAttach(bool value) {
 
 QString
 AppPrefs::lastStartedKind() const {
-    return m_settings.value(key_name(kLastStartedKind), QString()).toString();
+    return kept(key_name(kLastStartedKind), QString()).toString();
 }
 
 void
 AppPrefs::setLastStartedKind(const QString& value) {
-    if (m_settings.value(key_name(kLastStartedKind), QString()).toString() == value) {
+    if (isSame(kept(key_name(kLastStartedKind), QString()).toString() == value)) {
         return;
     }
-    m_settings.setValue(key_name(kLastStartedKind), value);
-    Q_EMIT lastStartedKindChanged();
+    if (put(key_name(kLastStartedKind), value)) {
+        Q_EMIT lastStartedKindChanged();
+    }
 }
 
 QString
 AppPrefs::lastStartedUid() const {
-    return m_settings.value(key_name(kLastStartedUid), QString()).toString();
+    return kept(key_name(kLastStartedUid), QString()).toString();
 }
 
 void
 AppPrefs::setLastStartedUid(const QString& value) {
-    if (m_settings.value(key_name(kLastStartedUid), QString()).toString() == value) {
+    if (isSame(kept(key_name(kLastStartedUid), QString()).toString() == value)) {
         return;
     }
-    m_settings.setValue(key_name(kLastStartedUid), value);
-    Q_EMIT lastStartedUidChanged();
+    if (put(key_name(kLastStartedUid), value)) {
+        Q_EMIT lastStartedUidChanged();
+    }
 }
 
 QString
@@ -1544,18 +1823,21 @@ AppPrefs::readShared(QVariantMap* values) {
 
 QStringList
 AppPrefs::lastStartedCompanions() const {
-    return stored_uids(m_settings.value(key_name(kLastStartedCompanions)));
+    return stored_uids(kept(key_name(kLastStartedCompanions)));
 }
 
 void
 AppPrefs::setLastStartedCompanions(const QStringList& value) {
-    if (lastStartedCompanions() == value) {
+    if (isSame(lastStartedCompanions() == value)) {
         return;
+    }
+    if (m_shared.used()) {
+        return; // the next start notes its own; to leave one out that is gone is no reason to write
     }
     if (value.isEmpty()) {
         m_settings.remove(key_name(kLastStartedCompanions));
-    } else {
-        m_settings.setValue(key_name(kLastStartedCompanions), value);
+    } else if (!put(key_name(kLastStartedCompanions), value)) {
+        return;
     }
     Q_EMIT lastStartedCompanionsChanged();
 }
@@ -1640,7 +1922,7 @@ QVariantList
 AppPrefs::pinned() const {
     // Only text QSettings wrote reads back as one string: a hand-edited unquoted value arrives as a list, split at its
     // commas and stripped of its quotes, and reads as no pins, as text that is no JSON array does.
-    const QVariant stored = m_settings.value(key_name(kPinned));
+    const QVariant stored = kept(key_name(kPinned));
     if (stored.metaType().id() != QMetaType::QString) {
         return {};
     }
@@ -1648,19 +1930,22 @@ AppPrefs::pinned() const {
     return parsed.isArray() ? sane_pins(parsed.array()) : QVariantList();
 }
 
-void
+bool
 AppPrefs::setPinned(const QVariantList& value) {
     const QVariantList pins = sane_pins(QJsonArray::fromVariantList(value));
     const QString text =
         pins.isEmpty()
             ? QString()
             : QString::fromUtf8(QJsonDocument(QJsonArray::fromVariantList(pins)).toJson(QJsonDocument::Compact));
+    if (m_shared.used()) {
+        return changePins([&pins](QVariantList* stored) { *stored = pins; });
+    }
     // Compared with the raw stored value, so a value the getter reads as no pins is still replaced or removed.
-    const QVariant stored = m_settings.value(key_name(kPinned));
+    const QVariant stored = kept(key_name(kPinned));
     const bool same =
         text.isEmpty() ? !stored.isValid() : stored.metaType().id() == QMetaType::QString && stored.toString() == text;
     if (same) {
-        return;
+        return true;
     }
     if (text.isEmpty()) {
         m_settings.remove(key_name(kPinned));
@@ -1668,6 +1953,37 @@ AppPrefs::setPinned(const QVariantList& value) {
         m_settings.setValue(key_name(kPinned), text);
     }
     Q_EMIT pinnedChanged();
+    return true;
+}
+
+QVariantMap
+AppPrefs::pinAsRead(const QVariant& stored) {
+    return sane_pin(QJsonValue::fromVariant(stored));
+}
+
+int
+AppPrefs::storedPins() const {
+    return static_cast<int>(QJsonDocument::fromJson(kept(key_name(kPinned)).toString().toUtf8()).array().size());
+}
+
+bool
+AppPrefs::changePins(const std::function<void(QVariantList* stored)>& change) {
+    if (!settleShared(key_name(kPinned))) {
+        return false;
+    }
+    const QString before = kept(key_name(kPinned)).toString();
+    QVariantList pins = QJsonDocument::fromJson(before.toUtf8()).array().toVariantList();
+    change(&pins);
+    const QString text =
+        QString::fromUtf8(QJsonDocument(QJsonArray::fromVariantList(pins)).toJson(QJsonDocument::Compact));
+    if (text == before || (pins.isEmpty() && before.isEmpty())) {
+        return true;
+    }
+    if (!share(key_name(kPinned), {{key_name(kPinned), text}})) {
+        return false;
+    }
+    Q_EMIT pinnedChanged();
+    return true;
 }
 
 QVariantMap
@@ -1698,7 +2014,8 @@ AppPrefs::setAcceptedStartReceiver(const QVariantMap& value) {
 QVariantMap
 AppPrefs::appReceiver() const {
     const QString name = key_name(kReceiverChoice);
-    return app_receiver_from_stored(receiver_choice_text(m_settings.value(name)), m_settings.contains(name));
+    return app_receiver_from_stored(receiver_choice_text(kept(name)),
+                                    m_shared.used() ? m_shared.contains(name) : m_settings.contains(name));
 }
 
 bool
@@ -1736,13 +2053,32 @@ restore_key(QSettings& settings, const StoredKey& key) {
 
 } // namespace
 
+/* The receiver and the bias tee are one choice, as they are shown: neither goes without the other, and where another
+   program changed one of them both stay. @p name is the one that is chosen now, with @p choice or @p tee, invalid for the
+   other one. */
 bool
-AppPrefs::setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
-    if (!app_receiver_error(choice).isEmpty()) {
+AppPrefs::shareReceiver(const QString& name, const QVariant& choice, const QVariant& tee) {
+    const QString receiver = key_name(kReceiverChoice);
+    const OpenedRecord begun = m_shared.current();
+    // As the page has it now, before anything is read: it is said also where none is stored yet.
+    const QVariant shown = m_shared.contains(receiver) ? kept(receiver) : app_receiver_to_stored(appReceiver(), {});
+    if (!settleShared(name)) { // what it keeps of the other kinds is what is stored
         return false;
     }
-    const QVariantMap before = appReceiver();
-    const bool teeBefore = biasTee();
+    QVariantMap values;
+    if (choice.isValid()) {
+        values.insert(receiver, app_receiver_to_stored(choice.toMap(), receiver_choice_text(kept(receiver))));
+    } else {
+        values.insert(receiver, shown);
+    }
+    if (tee.isValid()) {
+        values.insert(key_name(kBiasTee), tee.toBool());
+    }
+    return share(name, values, begun, true);
+}
+
+bool
+AppPrefs::storeReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
     // Gate r5 L2: on the file now, or not stored at all. The write goes through its own settings object, whose status
     // is this write's alone (as replacePortable()'s); one that fails puts the old values back and says so, so the
     // sheet keeps its draft. Gate r5t: the RTL bias tee the sheet shows goes in the same write, so a choice is never
@@ -1759,6 +2095,23 @@ AppPrefs::setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
     if (settings.status() != QSettings::NoError) {
         restore_key(settings, receiverKey);
         restore_key(settings, teeKey);
+        return false;
+    }
+    return true;
+}
+
+bool
+AppPrefs::setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
+    m_lastSave.clear();
+    if (!app_receiver_error(choice).isEmpty()) {
+        return false;
+    }
+    const QVariantMap before = appReceiver();
+    const bool teeBefore = biasTee();
+    // What the bias tee is about: an RTL-SDR, which As saved can come to as well.
+    const bool powers = choice.value(QStringLiteral("kind")).toString() != QLatin1String("airspy");
+    const QVariant tee = m_shared.used() && !teeDraft.isValid() && powers ? QVariant(teeBefore) : teeDraft;
+    if (!(m_shared.used() ? shareReceiver(key_name(kReceiverChoice), choice, tee) : storeReceiver(choice, teeDraft))) {
         return false;
     }
     if (appReceiver() != before) {
@@ -1844,45 +2197,48 @@ AppPrefs::setLastFixAt(qint64 value) {
 
 bool
 AppPrefs::recordCalls() const {
-    return stored_flag(m_settings.value(key_name(kRecordCalls)), false);
+    return stored_flag(kept(key_name(kRecordCalls)), false);
 }
 
 void
 AppPrefs::setRecordCalls(bool on) {
-    if (on == recordCalls()) {
+    if (isSame(on == recordCalls())) {
         return;
     }
-    m_settings.setValue(key_name(kRecordCalls), on);
-    Q_EMIT recordCallsChanged();
+    if (put(key_name(kRecordCalls), on)) {
+        Q_EMIT recordCallsChanged();
+    }
 }
 
 bool
 AppPrefs::recordUnknownOnly() const {
-    return stored_flag(m_settings.value(key_name(kRecordUnknownOnly)), false);
+    return stored_flag(kept(key_name(kRecordUnknownOnly)), false);
 }
 
 void
 AppPrefs::setRecordUnknownOnly(bool on) {
-    if (on == recordUnknownOnly()) {
+    if (isSame(on == recordUnknownOnly())) {
         return;
     }
-    m_settings.setValue(key_name(kRecordUnknownOnly), on);
-    Q_EMIT recordUnknownOnlyChanged();
+    if (put(key_name(kRecordUnknownOnly), on)) {
+        Q_EMIT recordUnknownOnlyChanged();
+    }
 }
 
 int
 AppPrefs::recordingLimitMb() const {
-    return sane_recording_limit(m_settings.value(key_name(kRecordingLimitMb), kDefaultRecordingLimitMb));
+    return sane_recording_limit(kept(key_name(kRecordingLimitMb), kDefaultRecordingLimitMb));
 }
 
 void
 AppPrefs::setRecordingLimitMb(int mb) {
     const int next = sane_recording_limit(mb);
-    if (!stored_int_differs(m_settings.value(key_name(kRecordingLimitMb), kDefaultRecordingLimitMb), next)) {
+    if (isSame(!stored_int_differs(kept(key_name(kRecordingLimitMb), kDefaultRecordingLimitMb), next))) {
         return;
     }
-    m_settings.setValue(key_name(kRecordingLimitMb), next);
-    Q_EMIT recordingLimitMbChanged();
+    if (put(key_name(kRecordingLimitMb), next)) {
+        Q_EMIT recordingLimitMbChanged();
+    }
 }
 
 QVariantList
@@ -1962,17 +2318,18 @@ AppPrefs::iqCaptureLimitChoices() const {
 
 int
 AppPrefs::analogMaxGapMs() const {
-    return sane_analog_max_gap(m_settings.value(key_name(kRecordingAnalogMaxGapMs), kDefaultAnalogMaxGapMs));
+    return sane_analog_max_gap(kept(key_name(kRecordingAnalogMaxGapMs), kDefaultAnalogMaxGapMs));
 }
 
 void
 AppPrefs::setAnalogMaxGapMs(int ms) {
     const int next = sane_analog_max_gap(ms);
-    if (!stored_int_differs(m_settings.value(key_name(kRecordingAnalogMaxGapMs), kDefaultAnalogMaxGapMs), next)) {
+    if (isSame(!stored_int_differs(kept(key_name(kRecordingAnalogMaxGapMs), kDefaultAnalogMaxGapMs), next))) {
         return;
     }
-    m_settings.setValue(key_name(kRecordingAnalogMaxGapMs), next);
-    Q_EMIT analogMaxGapMsChanged();
+    if (put(key_name(kRecordingAnalogMaxGapMs), next)) {
+        Q_EMIT analogMaxGapMsChanged();
+    }
 }
 
 QVariantList
@@ -1986,17 +2343,18 @@ AppPrefs::analogMaxGapChoices() const {
 
 int
 AppPrefs::analogPrerollMs() const {
-    return sane_analog_preroll(m_settings.value(key_name(kRecordingAnalogPrerollMs), kDefaultAnalogPrerollMs));
+    return sane_analog_preroll(kept(key_name(kRecordingAnalogPrerollMs), kDefaultAnalogPrerollMs));
 }
 
 void
 AppPrefs::setAnalogPrerollMs(int ms) {
     const int next = sane_analog_preroll(ms);
-    if (!stored_int_differs(m_settings.value(key_name(kRecordingAnalogPrerollMs), kDefaultAnalogPrerollMs), next)) {
+    if (isSame(!stored_int_differs(kept(key_name(kRecordingAnalogPrerollMs), kDefaultAnalogPrerollMs), next))) {
         return;
     }
-    m_settings.setValue(key_name(kRecordingAnalogPrerollMs), next);
-    Q_EMIT analogPrerollMsChanged();
+    if (put(key_name(kRecordingAnalogPrerollMs), next)) {
+        Q_EMIT analogPrerollMsChanged();
+    }
 }
 
 QVariantList

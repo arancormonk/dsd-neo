@@ -146,6 +146,7 @@ start_config_path() {
 dsd_session::StartPrefs
 prefs_input(const SessionArgPrefs& prefs) {
     dsd_session::StartPrefs out;
+    out.settings_unread = prefs.settingsUnread;
     out.gain_db = prefs.gainDb;
     out.ppm = prefs.ppm;
     out.bandwidth_khz = prefs.bandwidthKhz;
@@ -176,6 +177,7 @@ prefs_input(const SessionArgPrefs& prefs) {
 dsd_session::StartPrefs
 option_prefs(const SessionArgPrefs& prefs) {
     dsd_session::StartPrefs out;
+    out.settings_unread = prefs.settingsUnread;
     out.extra_args = to_text(prefs.extraArgs);
     out.record_calls = prefs.recordCalls;
     out.recording_unavailable = prefs.recordingUnavailable;
