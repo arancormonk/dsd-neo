@@ -900,6 +900,46 @@ test_several_at_once() {
     (void)other.remove(uid);
 }
 
+/* The same site from the window and from the terminal: the list says which is which. */
+void
+test_labels_of_copies() {
+    OtherProgram other(Store::Systems);
+    QJsonObject theirs = site();
+    theirs.insert("addedBy", "terminal");
+    QJsonObject remote = site();
+    remote.insert("sourceType", "rtltcp");
+    remote.insert("host", "192.0.2.1");
+    remote.insert("port", 1234);
+    const QStringList uids{other.add(site()), other.add(theirs), other.add(site()), other.add(remote),
+                           other.add(theirs)};
+    const auto labels = [&uids] {
+        SharedLists::instance()->readAgain();
+        const SavedSystemsModel model;
+        QStringList out;
+        for (const QString& uid : uids) {
+            if (model.rowForUid(uid) >= 0) {
+                out.append(model.siteLabel(uid));
+            }
+        }
+        return out;
+    };
+    expect("two from the terminal are numbered like the others",
+           labels()
+               == QStringList({"North · USB (1)", "North · USB (2)", "North · USB (3)",
+                               "North · RTL-TCP 192.0.2.1:1234", "North · USB (4)"}));
+    (void)other.remove(uids.at(4));
+    expect("one says so", labels()
+                              == QStringList({"North · USB (1)", "North · USB, from the terminal", "North · USB (2)",
+                                              "North · RTL-TCP 192.0.2.1:1234"}));
+    (void)other.remove(uids.at(3));
+    expect("on one receiver", labels() == QStringList({"North (1)", "North · from the terminal", "North (2)"}));
+    (void)other.remove(uids.at(2));
+    expect("and the last other one needs nothing", labels() == QStringList({"North", "North · from the terminal"}));
+    (void)other.remove(uids.at(0));
+    expect("alone it is the site", labels() == QStringList({"North"}));
+    (void)other.remove(uids.at(1));
+}
+
 /* What replaces the store as a whole is not for the library. */
 void
 test_whole_lists_are_refused() {
@@ -1064,6 +1104,7 @@ check_shared_systems() {
     test_add_sites();
     test_attach_a_list();
     test_several_at_once();
+    test_labels_of_copies();
     test_edit_after_an_uncertain_one();
     test_two_requests_after_an_uncertain_one();
     test_edit_of_what_cannot_be_shown();

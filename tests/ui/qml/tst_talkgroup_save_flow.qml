@@ -51,6 +51,10 @@ Item {
         property int attempts: 0
         property string lastPath: ""
         property string lastMark: ""
+        property var said: ({})
+        function lastSave() {
+            return said;
+        }
         property bool failSave: false
         property bool hasList: false
         function groupListTuningFields() {
@@ -165,6 +169,19 @@ Item {
             compare(loader.item.message, data.ok ? "Talkgroup list saved" : "Talkgroup list exported, but adding it to Imports failed; system association was not changed");
             sharedLibrary.talkgroupListDescribed("/shared/list.csv", true);
             compare(systems.updates, data.ok ? 1 : 0);
+        }
+        // Shared files: the list stays in Imports, and the library says why the system does not have it.
+        function test_shared_attach_says_why_not_data() {
+            return [{tag: "changed there", said: {reason: "clash", text: "Changed."}, message: "Talkgroup list saved in Imports; system association was not changed: the system was removed, retuned or already has a talkgroup list"},
+                    {tag: "uncertain", said: {reason: "", text: "Nobody knows."}, message: "Talkgroup list saved in Imports. Nobody knows."}];
+        }
+        function test_shared_attach_says_why_not(data) {
+            loader.item.library = sharedLibrary;
+            systems.failSave = true;
+            systems.said = data.said;
+            loader.item.registered({uid: "original", path: "/shared/list.csv", tuning: running, startTuning: true}, true);
+            compare(systems.updates, 0);
+            compare(loader.item.message, data.message);
         }
         function test_waits_for_new_matching_result() {
             verify(loader.item.save("original", "9007199254740993", 8, running));

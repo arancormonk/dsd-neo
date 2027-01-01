@@ -2207,6 +2207,7 @@ SavedSystemsModel::siteLabelOf(const QString& uid) const {
         key.receiverText =
             site_receiver_text(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
                                at.rtlSerial, at.filePath);
+        key.terminal = added_by_terminal(at.stored);
         keys.append(key);
     }
     const QStringList suffixes = site_disambiguations(keys);

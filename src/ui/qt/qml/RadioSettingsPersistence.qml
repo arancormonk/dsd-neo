@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
+import "Util.js" as Util
 
 // Track explicit default-control requests outside the sheet's lifetime. A queue
 // acceptance is not a decoder acceptance: only a matching configured snapshot
@@ -118,7 +119,7 @@ Item {
             saved();
             return true;
         }
-        squelchStoreError = qsTr("Could not clear the saved squelch. Check available storage and try again.");
+        squelchStoreError = Util.saveText(savedSystems.lastSave(), qsTr("Could not clear the saved squelch. Check available storage and try again."));
         return false;
     }
 
@@ -175,9 +176,9 @@ Item {
             saved();
         } else {
             if (others)
-                error = qsTr("Could not save Radio settings. Check available storage and try the change again.");
+                error = Util.saveText(savedSystems.lastSave(), qsTr("Could not save Radio settings. Check available storage and try the change again."));
             if (changes.squelch !== undefined)
-                squelchStoreError = qsTr("Could not save the squelch. Check available storage and try again.");
+                squelchStoreError = Util.saveText(savedSystems.lastSave(), qsTr("Could not save the squelch. Check available storage and try again."));
         }
     }
 

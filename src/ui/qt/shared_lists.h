@@ -157,6 +157,9 @@ dsd_library::Status shared_changes(dsd_library::Store store, const dsd_library::
 /** @brief @p opened with the last edit of it in @p tried; @p opened itself when there is none. */
 SharedRow as_tried(const SharedRow& opened, const std::vector<TriedEdit>& tried);
 
+/** @brief Whether the terminal program made the saved system @p row; false for null. */
+bool added_by_terminal(const SharedRow& row);
+
 /** @brief The members of @p to that @p from does not have like that: what an edit changed. */
 QJsonObject changed_members(const QJsonObject& from, const QJsonObject& to);
 

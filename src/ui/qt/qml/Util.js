@@ -905,12 +905,13 @@ function decodeFlagIsAnalog(flags) {
 // not carry, and library files the restoring phone could not read), for the export
 // result, the restore confirmation and the Home card alike.
 function notIncludedText(items) {
-    var lines = items || []
-    var shown = lines.slice(0, 5)
-    var text = qsTr("Not included:") + "\n" + shown.join("\n")
-    if (lines.length > shown.length)
-        text += "\n" + qsTr("and %1 more").arg(lines.length - shown.length)
-    return text
+    return qsTr("Not included:") + "\n" + firstFew(items || [])
+}
+
+// @p lines each on its own, at most five of them and how many more there are.
+function firstFew(lines) {
+    var text = lines.slice(0, 5).join("\n")
+    return lines.length > 5 ? text + "\n" + qsTr("and %1 more").arg(lines.length - 5) : text
 }
 
 // Issue #828: the name the app gives each file a backup reads (the five stores,
@@ -1378,6 +1379,19 @@ function oneLine(text) {
 // both show it under App default.
 function gainDefaultNote(gainDb) {
     return qsTr("App default · %1").arg(gainDb === 0 ? qsTr("Automatic") : qsTr("%1 dB").arg(gainDb));
+}
+
+// What a form says of a save that did not go through: the sentence of @p said, the lastSave() of the model it asked, or
+// @p otherwise where the model knows no more, as on the window's own lists.
+function saveText(said, otherwise) {
+    return said && said.text ? said.text : otherwise;
+}
+
+// Why a system is not removed yet, for the question that is asked again: the library's sentence of @p said, lastSave(), and
+// below it the scan lists that it only counts.
+function neededText(said) {
+    var names = said.users.map(function (list) { return list.name; });
+    return names.length > 1 ? said.text + "\n" + firstFew(names) : said.text;
 }
 
 // What was picked in a form, for importedFiles.arePicked(): @p picked, {path, mark} by field, with @p file for @p

@@ -19,6 +19,25 @@ ModalSheet {
     signal cancelled
     accessibleName: title
 
+    // Why it is asked once more, above the question; empty the first time.
+    property string reason: ""
+    property string announced: ""
+    property int announcements: 0
+    // Ask once more, still open or open again, by the title as it is now. The user has read neither that nor why, so both
+    // are read out and in view, and the focus leaves the action.
+    function askAgain(why) {
+        error = "";
+        if (!visible)
+            open();
+        reason = why;
+        Navigation.announce(sheet, reasonText, why + "\n" + title);
+        showFromTop(cancelButton);
+    }
+    onVisibleChanged: {
+        if (!visible)
+            reason = "";
+    }
+
     function confirm() {
         if (!visible)
             return;
@@ -34,7 +53,20 @@ ModalSheet {
     }
     dismissHandler: cancel
 
+    ReadableText {
+        id: reasonText
+        objectName: "confirmReason"
+        width: parent.width
+        visible: text.length > 0
+        text: sheet.reason
+        wrapMode: Text.Wrap
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(13)
+        color: Theme.alert
+        Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
+    }
     Text {
+        objectName: "confirmTitle"
         width: parent.width
         text: sheet.title
         textFormat: Text.PlainText
@@ -55,7 +87,6 @@ ModalSheet {
         color: Theme.textSubdued
     }
     ReadableText {
-        id: confirmErrorText
         objectName: "confirmError"
         width: parent.width
         visible: text.length > 0
@@ -75,6 +106,7 @@ ModalSheet {
         onClicked: sheet.confirm()
     }
     OutlineButton {
+        id: cancelButton
         objectName: "confirmCancelButton"
         visible: sheet.showCancel
         width: parent.width

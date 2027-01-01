@@ -28279,6 +28279,8 @@ Qt Quick frontend (`src/ui/qt`):
   in the chooser or on a pin; renaming it tells them apart, and no further collision handling is added.
   `site_disambiguation(card, index)` and `site_disambiguated_name()`
   read one row of it, `site_label_join()` joins a name and its entry ("North · RTL-TCP 192.0.2.10:1234", "North (2)").
+  A copy on one receiver that is the only one from the terminal program (the library's `addedBy`) is named "from the
+  terminal", and the others are numbered without it.
   The model gives QML both by uid (`siteDisambiguation(uid)`, `siteLabel(uid)`) for the chooser, pins, removal, the
   editor's title, Add sites and Play, Stop and switch, from `siteLabelOf()`: the first ask works out every label of the
   uid's card from the rows' fields (no row maps) and keeps them in `m_siteLabels` until the rows change (any
@@ -28566,6 +28568,13 @@ Qt Quick frontend (`src/ui/qt`):
   - What does not go through Qt: a value that Qt cannot read, such as a number beyond a double, is not shown, and an edit
     that touches its field is refused as not readable (`shared_changes()`); all other fields can be saved. A record larger
     than a store can be is refused before the library is asked (`shared_fields()`).
+  - The forms: each hands back "opened" and the files picked in it, and says `Util.saveText()`: the library's sentence, or
+    the form's own where there is none. An id to say again is the form's until it is opened anew. A removal asks with the
+    name that is stored. That of a system that scan lists need asks a second time with the lists (`Util.neededText()`),
+    and once more when they are others by then, or when another program changed the record (`ConfirmDialog.askAgain()`:
+    the reason and then the question, read out and in view, the focus on Cancel). The lists that a scan was started with
+    are forgotten only when the scan lists were read whole (`ScanListsModel::isWhole()`, `Main.qml`
+    `pruneScanCompanions()`). Tests: `UI_QT_QML_SHARED_IMPORTS` (`tst_shared_forms.qml`).
   - Limits: a listening session's list is attached, and an answer of the decoder kept, only while nobody else changed
     the same fields. Sites that are added take the files of the first one and a list that the card has under the names
     they have, also when such an import was renewed since. What another program does to the rest of a card in the moment

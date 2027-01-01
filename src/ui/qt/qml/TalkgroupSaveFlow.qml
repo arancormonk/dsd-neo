@@ -177,6 +177,7 @@ Item {
         }
         attach(request, request.startTuning);
     }
+    readonly property string attachRefusal: qsTr("Talkgroup list saved in Imports; system association was not changed: the system was removed, retuned or already has a talkgroup list")
     // @p startTuning: the export ran on the tuning the session started with.
     function attach(request, startTuning) {
         if (!request.uid) {
@@ -185,12 +186,16 @@ Item {
         }
         // Resolved by the captured UUID now, never a row index: the row can have become another system.
         if (!startTuning || !systems.groupListAttachable(request.uid, request.tuning)) {
-            message = qsTr("Talkgroup list saved in Imports; system association was not changed: the system was removed, retuned or already has a talkgroup list");
+            message = attachRefusal;
             return;
         }
         var mark = library.shared === true ? library.markOf(request.path) : "";
         if (!systems.attachGroupList(request.uid, request.path, request.tuning, mark)) {
-            message = qsTr("Talkgroup list saved in Imports, but the system could not be saved");
+            // Empty on the window's own lists.
+            var said = library.shared === true ? systems.lastSave() : {};
+            message = said.reason === "clash" || said.reason === "deleted" ? attachRefusal
+                    : said.text ? qsTr("Talkgroup list saved in Imports.") + " " + said.text
+                    : qsTr("Talkgroup list saved in Imports, but the system could not be saved");
             return;
         }
         saved(request.uid, request.path);

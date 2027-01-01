@@ -69,7 +69,9 @@ ModalSheet {
     // change asked for, so its row says so. Kept here, not on the row: a
     // change can rebuild the rows.
     property string avoidFailedUid: ""
-    property bool avoidFailedWanted: false
+    property string avoidFailure: ""
+    // It has no row to say so: the systems could not be read after the save, or another program removed it.
+    readonly property bool avoidLost: avoidFailedUid.length > 0 && !rowModel.some(function (entry) { return entry.uid === avoidFailedUid; })
     readonly property int groupRow: {
         void revision;
         return savedSystems.rowForUid(groupUid);
@@ -406,11 +408,16 @@ ModalSheet {
     }
     function setAvoid(row, avoid) {
         userAction();
+        // Before the save: after one that nobody can tell the end of the lists are others.
+        var uid = savedSystems.get(row).uid || "";
         var saved = savedSystems.setAvoidSite(row, avoid);
-        avoidFailedUid = saved ? "" : savedSystems.get(row).uid || "";
-        avoidFailedWanted = avoid;
+        avoidFailedUid = saved ? "" : uid;
+        avoidFailure = saved ? "" : Util.saveText(savedSystems.lastSave(),
+            avoid ? qsTr("Could not avoid this site. Try again.") : qsTr("Could not stop avoiding this site. Try again."));
         // Rebuilt either way, so the toggle shows what is saved.
         refresh();
+        if (avoidLost)
+            reveal(avoidLostLine);
     }
     // Issue #801: does what the button read (@a offeredPinned: Unpin). pin()'s
     // refusal needs no line of its own: the sheet is modal, so nothing fills
@@ -604,6 +611,18 @@ ModalSheet {
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(14)
         color: Theme.textSecondary
+    }
+    ReadableText {
+        id: avoidLostLine
+        objectName: "siteAvoidLost"
+        width: parent.width
+        visible: sheet.avoidLost
+        text: sheet.avoidFailure
+        wrapMode: Text.Wrap
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(14)
+        color: Theme.alert
+        Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
     }
     ReadableText {
         objectName: "nearestSiteSummary"
@@ -961,7 +980,7 @@ ModalSheet {
                 objectName: "siteAvoidError" + siteRow.row
                 width: parent.width
                 visible: sheet.avoidFailedUid.length > 0 && sheet.avoidFailedUid === siteRow.site.uid
-                text: sheet.avoidFailedWanted ? qsTr("Could not avoid this site. Try again.") : qsTr("Could not stop avoiding this site. Try again.")
+                text: sheet.avoidFailure
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 font.family: Theme.sans
@@ -1044,23 +1063,32 @@ ModalSheet {
         property bool grouped: false
         property string label: ""
         property string groupTitle: ""
+        // The scan lists that the question named: it is asked again when the system goes from others.
+        property var agreedLists: []
+        // The system that the question is about, as the library had it; undefined on the window's own lists.
+        property var openedRecord: undefined
         function openFor(uid) {
+            ask(uid);
+            open();
+        }
+        function ask(uid) {
             var row = savedSystems.rowForUid(uid);
+            openedRecord = savedSystems.get(row).opened;
             siteUid = uid;
             grouped = savedSystems.siblingRows(row).length > 1;
             label = savedSystems.siteLabel(uid);
             groupTitle = savedSystems.siteGroupTitle(row);
             error = "";
+            agreedLists = [];
             title = grouped ? Util.fill(qsTr("Remove site %1 of %2?"), [label, groupTitle]) : qsTr("Remove %1?").arg(label);
             message = grouped
                 ? qsTr("This deletes the saved site and its settings. Other sites remain. Imported files stay in the library.")
                 : qsTr("This deletes the saved system and its settings. Imported files stay in the library.");
             confirmText = grouped ? qsTr("Remove site") : qsTr("Remove system");
-            open();
         }
         onConfirmed: {
             var row = savedSystems.rowForUid(siteUid);
-            if (row < 0) {
+            if (row < 0 && openedRecord === undefined) {
                 visible = false;
                 sheet.refresh();
                 return;
@@ -1070,9 +1098,20 @@ ModalSheet {
                 return;
             }
             var cardUids = sheet.rows.map(function (at) { return savedSystems.get(at).uid || ""; });
-            if (!savedSystems.remove(row)) {
-                error = grouped ? Util.fill(qsTr("Could not remove site %1 of %2. It is still saved. Try again."), [label, groupTitle])
-                    : qsTr("Could not remove %1. It is still saved. Try again.").arg(label);
+            if (!savedSystems.remove(row, agreedLists, openedRecord)) {
+                var said = savedSystems.lastSave();
+                if (said.users !== undefined && said.users.length > 0) {
+                    agreedLists = said.users.map(function (list) { return list.uid; });
+                    askAgain(Util.neededText(said));
+                    return;
+                }
+                if (said.reason === "clash" && savedSystems.rowForUid(siteUid) >= 0) {
+                    ask(siteUid);
+                    askAgain(said.text);
+                    return;
+                }
+                error = Util.saveText(said, grouped ? Util.fill(qsTr("Could not remove site %1 of %2. It is still saved. Try again."), [label, groupTitle])
+                    : qsTr("Could not remove %1. It is still saved. Try again.").arg(label));
                 return;
             }
             var removed = siteUid;

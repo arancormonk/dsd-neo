@@ -126,11 +126,23 @@ class QmlSharedFolder : public QObject {
     }
 
     /** @brief From now on nobody can tell whether a save of the library is in place, which it is; or, with @p on false,
-     * everybody can again. */
+     * everybody can again. With @p unread nothing can be read any more after such a save, until then. */
     Q_INVOKABLE void
-    setUncertain(bool on) const {
+    setUncertain(bool on, bool unread = false) const {
         looks() = false;
+        staysUnread() = unread;
         dsd_library::step_hook_for_test(on ? &QmlSharedFolder::beforeStep : nullptr);
+    }
+
+    /** @brief Have the window's lists read the library again while it cannot be read, which lasts for that once. */
+    Q_INVOKABLE void
+    loseLists() const {
+        dsd_library::step_hook_for_test([](dsd_library::FileStep step, const char* /*path*/) {
+            errno = EIO;
+            return step == dsd_library::FileStep::Read ? dsd_library::StepFate::Fail : dsd_library::StepFate::Go;
+        });
+        lookAgain();
+        dsd_library::step_hook_for_test(nullptr);
     }
 
     /** @brief Have the window's lists read the library again, as they do when they see that it changed. */
@@ -209,6 +221,12 @@ class QmlSharedFolder : public QObject {
         return next;
     }
 
+    static bool&
+    staysUnread() {
+        static bool unread = false;
+        return unread;
+    }
+
     static dsd_library::StepFate
     beforeStep(dsd_library::FileStep step, const char* /*path*/) {
         errno = EIO;
@@ -217,7 +235,7 @@ class QmlSharedFolder : public QObject {
             return dsd_library::StepFate::DoneButFails;
         }
         const bool fails = step == dsd_library::FileStep::Read && looks();
-        looks() = looks() && !fails;
+        looks() = looks() && (!fails || staysUnread());
         return fails ? dsd_library::StepFate::Fail : dsd_library::StepFate::Go;
     }
 

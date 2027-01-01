@@ -2316,19 +2316,33 @@ Item {
         id: removeScanList
         objectName: "removeScanListConfirm"
         property string listUid: ""
+        // The list that the question is about, as the library had it; undefined on the window's own lists.
+        property var openedRecord: undefined
         destructive: true
         confirmText: qsTr("Remove list")
         message: qsTr("This deletes the scan list and its settings. Imported files stay in the library.")
         function openFor(row) {
-            var list = scanLists.get(row);
-            listUid = list.uid;
-            title = qsTr("Remove %1?").arg(list.name);
+            ask(row);
             open();
         }
+        function ask(row) {
+            var list = scanLists.get(row);
+            listUid = list.uid;
+            openedRecord = list.opened;
+            title = qsTr("Remove %1?").arg(list.name);
+        }
         onConfirmed: {
-            var row = scanLists.rowForUid(listUid);
+            var uid = listUid;
+            var row = scanLists.rowForUid(uid);
             listUid = "";
-            if (row >= 0 && !scanLists.remove(row)) {
+            if ((row >= 0 || openedRecord !== undefined) && !scanLists.remove(row, openedRecord)) {
+                var said = scanLists.lastSave();
+                if (said.reason === "clash" && scanLists.rowForUid(uid) >= 0) {
+                    ask(scanLists.rowForUid(uid));
+                    askAgain(said.text);
+                    return;
+                }
+                scanListRemovalError.said = said;
                 scanListRemovalError.open();
             }
         }
@@ -2337,8 +2351,9 @@ Item {
     ConfirmDialog {
         id: scanListRemovalError
         objectName: "scanListRemovalError"
-        title: qsTr("Scan list removal failed")
-        message: qsTr("Could not remove the scan list.")
+        property var said: ({})
+        title: said.uncertain === true ? qsTr("Scan list may be removed") : qsTr("Scan list removal failed")
+        message: Util.saveText(said, qsTr("Could not remove the scan list."))
         confirmText: qsTr("OK")
         showCancel: false
     }
@@ -2348,13 +2363,23 @@ Item {
         objectName: "removeSystemConfirm"
 
         property string systemUid: ""
+        // The scan lists that the question named: it is asked again when the system goes from others.
+        property var agreedLists: []
+        // The system that the question is about, as the library had it; undefined on the window's own lists.
+        property var openedRecord: undefined
         destructive: true
 
         function openFor(row) {
             if (row < 0)
                 return;
+            ask(row);
+            open();
+        }
+        function ask(row) {
+            agreedLists = [];
             var system = savedSystems.get(row);
             systemUid = system.uid;
+            openedRecord = system.opened;
             var grouped = savedSystems.siblingRows(row).length > 1;
             title = grouped
                 ? Util.fill(qsTr("Remove site %1 of %2?"), [savedSystems.siteLabel(system.uid), savedSystems.siteGroupTitle(row)])
@@ -2363,10 +2388,10 @@ Item {
                 ? qsTr("This deletes the saved site and its settings. Other sites remain. Imported files stay in the library.")
                 : qsTr("This deletes the saved system and its settings. Imported files stay in the library.");
             confirmText = grouped ? qsTr("Remove site") : qsTr("Remove system");
-            open();
         }
         onConfirmed: {
-            var row = savedSystems.rowForUid(systemUid);
+            var uid = systemUid;
+            var row = savedSystems.rowForUid(uid);
             systemUid = "";
             // Named before the removal is tried: a removal that cannot be
             // saved keeps the system, and the notice says which one.
@@ -2374,8 +2399,21 @@ Item {
             var grouped = row >= 0 && savedSystems.siblingRows(row).length > 1;
             var label = grouped ? savedSystems.siteLabel(system.uid) : "";
             var groupTitle = grouped ? savedSystems.siteGroupTitle(row) : "";
-            if (row >= 0 && !savedSystems.remove(row))
-                systemRemovalError.openFor(system, grouped, label, groupTitle);
+            if ((row < 0 && openedRecord === undefined) || savedSystems.remove(row, agreedLists, openedRecord))
+                return;
+            var said = savedSystems.lastSave();
+            if (said.users !== undefined && said.users.length > 0) {
+                agreedLists = said.users.map(function (list) { return list.uid; });
+                systemUid = uid;
+                askAgain(Util.neededText(said));
+                return;
+            }
+            if (said.reason === "clash" && savedSystems.rowForUid(uid) >= 0) {
+                ask(savedSystems.rowForUid(uid));
+                askAgain(said.text);
+                return;
+            }
+            systemRemovalError.openFor(system, grouped, label, groupTitle, said);
         }
         onCancelled: systemUid = ""
     }
@@ -2384,11 +2422,12 @@ Item {
         objectName: "systemRemovalError"
         confirmText: qsTr("OK")
         showCancel: false
-        function openFor(system, grouped, label, groupTitle) {
-            title = grouped ? qsTr("Site removal failed") : qsTr("System removal failed");
-            message = grouped
+        function openFor(system, grouped, label, groupTitle, said) {
+            title = said.uncertain === true ? (grouped ? qsTr("Site may be removed") : qsTr("System may be removed"))
+                : grouped ? qsTr("Site removal failed") : qsTr("System removal failed");
+            message = Util.saveText(said, grouped
                 ? Util.fill(qsTr("Could not remove site %1 of %2. It is still saved. Try again."), [label, groupTitle])
-                : qsTr("Could not remove %1. It is still saved. Try again.").arg(system.name);
+                : qsTr("Could not remove %1. It is still saved. Try again.").arg(system.name));
             open();
         }
     }

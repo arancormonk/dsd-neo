@@ -342,6 +342,17 @@ shared_changes(Store store, const dsd_library::Row& opened, const QJsonObject& c
     return seen ? Status::Ok : Status::CannotRead;
 }
 
+bool
+added_by_terminal(const SharedRow& row) {
+    static const QByteArray kTerminal("\"terminal\"");
+    if (!row) {
+        return false;
+    }
+    const auto field = row->fields.find(u"addedBy");
+    return field != row->fields.end()
+           && QByteArray::fromRawData(field->second.data(), static_cast<qsizetype>(field->second.size())) == kTerminal;
+}
+
 QJsonObject
 changed_members(const QJsonObject& from, const QJsonObject& to) {
     QJsonObject out;

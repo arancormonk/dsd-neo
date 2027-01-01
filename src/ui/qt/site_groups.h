@@ -91,11 +91,12 @@ QString site_receiver_text(const QString& source, const QString& host, int port,
                            const QString& rtlSerial, const QString& filePath);
 
 /* What site_disambiguations() reads of a row: its name in a list of its card's sites (its siteName, else its name),
- * its receiver_identity() and its site_receiver_text(). */
+ * its receiver_identity(), its site_receiver_text(), and whether the terminal program made it. */
 struct SiteLabelKey {
     QString name;
     QString receiver;
     QString receiverText;
+    bool terminal = false;
 };
 
 SiteLabelKey site_label_key(const QVariantMap& row);
@@ -110,6 +111,9 @@ SiteLabelKey site_label_key(const QVariantMap& row);
  * ("North (1)") or a receiver that reads like it included, so "North", "North", "North (1)" read "North (2)",
  * "North (3)", "North (1)". Every label of the card's rows is so unique, and the same for the same rows in the same
  * order.
+ *
+ * Of several copies on one receiver the only one that the terminal program made says so ("from the terminal", "USB, from
+ * the terminal"), and the others are named as if it were not there.
  */
 QStringList site_disambiguations(const QList<SiteLabelKey>& card);
 // Row @p index of @p card's site_disambiguations() entry; empty for an index out of range.

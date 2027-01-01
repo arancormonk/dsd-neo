@@ -147,8 +147,19 @@ Rectangle {
     readonly property real availableHeight: Math.max(0, Math.min(height - bottomInset, keyboardTop))
     property real maximumHeight: Math.max(0, availableHeight - 2 * Theme.screenPadding)
 
+    // The control that the focus waits on while the panel is shown from its top: what is new there is to be read first.
+    // It is over when the focus moves on.
+    property Item waitsOn: null
+    function showFromTop(item) {
+        item.forceActiveFocus();
+        waitsOn = item;
+        Qt.callLater(revealFocus);
+    }
     function revealFocus() {
-        Theme.revealFocus(scroll, column, sheet.Window.window ? sheet.Window.window.activeFocusItem : null);
+        if (waitsOn !== null)
+            scroll.contentY = 0;
+        else
+            Theme.revealFocus(scroll, column, sheet.Window.window ? sheet.Window.window.activeFocusItem : null);
     }
     /** Scroll @p item, one of the panel's children, into view: an error that appeared below the fold. */
     function reveal(item) {
@@ -159,6 +170,10 @@ Rectangle {
     Connections {
         target: sheet.Window.window
         function onActiveFocusItemChanged() {
+            // None while another window has it: it comes back to where it was.
+            var item = sheet.Window.window.activeFocusItem;
+            if (item !== null && item !== sheet.waitsOn)
+                sheet.waitsOn = null;
             Qt.callLater(sheet.focusInside);
             Qt.callLater(sheet.revealFocus);
         }
