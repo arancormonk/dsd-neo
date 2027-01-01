@@ -59,6 +59,18 @@ struct TerminalSystems {
  */
 TerminalSystems terminal_systems(const dsd_app_import_list& imports);
 
+/** @brief The fields of the record @p fields that say on which radio its system or scan list is received, with the squelch
+ * of a system; empty when it is none. What system_of_import() takes. */
+Fields receiver_in(const Fields& fields);
+
+/**
+ * @brief The same for one import, or for a pair with @p second: its record in @p row. One without a path is of no file.
+ * @param receiver The fields of a record that say on which receiver; null for the one of config.ini.
+ * @return Whether there is one; else @p why not.
+ */
+bool system_of_import(const dsd_app_import_entry& first, const dsd_app_import_entry* second, const Fields* receiver,
+                      Row* row, StaysFile* why);
+
 } // namespace dsd_library
 
 #endif /* DSD_NEO_SRC_APP_CONTROL_LIBRARY_TERMINAL_SYSTEMS_H_ */

@@ -27,6 +27,7 @@ C = "0a0b0c0d-0000-4000-8000-00000000000c"
 SCAN = "0a0b0c0d-0000-4000-8000-00000000000d"
 QUIET = ("--frontend", "none", "-o", "null")
 LIMIT = 60
+LISTS_CHANGED = "Scan lists are changed in the desktop window (dsd-neo --frontend gui)."
 CHANGED = "in the desktop window (dsd-neo --frontend gui), or with \"Systems...\" in the menu of a running session."
 failures = []
 
@@ -173,7 +174,7 @@ def by_option(place, program):
                            (("--system", "Town"), ("cannot start here: no frequency", CHANGED)),
                            (("--system", "Far"), ("cannot start here: avoided in its site list", CHANGED)),
                            (("--system", "Odd"), ("The program sets the display", CHANGED)),
-                           (("--system", "night"), ("cannot start here: start it in the desktop window",)),
+                           (("--system", "night"), ("cannot start here: ", LISTS_CHANGED)),
                            (("--system", "County", "-fs"), ("Beside --system",)),
                            (("--system", "County", "-o", "nowhere"), ("-o",)),
                            (("--systems",), ("takes a terminal",))):
@@ -213,7 +214,7 @@ def by_option(place, program):
 def by_number(place, program):
     code, out, left = place.ask(program, [("> ", "zzz"), ("> ", "night"), ("> ", ""), ("> ", "1")], "--systems", *QUIET)
     check("asked", code == 0 and not left and "   1  County  " in out and "Nothing has \"zzz\" in its name." in out
-          and "With \"night\" in the name" in out and "cannot start here: start it in the desktop window." in out, out)
+          and "With \"night\" in the name" in out and "cannot start here: " in out, out)
     code, out, left = place.ask(program, [("> ", None)])
     check("asked: the end of the input", code == 0 and not left and "Starting interactive setup" not in out, out)
     _, out, left = place.ask(program, [("> ", "n"), ("Choose input source", None)], until="Starting interactive setup")
@@ -358,21 +359,25 @@ def of_a_config(place, program):
 
 
 class Listening:
-    """A session of the system A on a source of sound that goes on until the session ends."""
+    """A session of the system or the scan list A on a source of sound, or on a radio, that goes on until the session
+    ends."""
 
-    def __init__(self, place, program, settings=None, extra=None, **more):
+    def __init__(self, place, program, settings=None, extra=None, scan=False, **more):
         self.place = place
         self.source = socket.create_server(("127.0.0.1", 0))
         self.source.settimeout(LIMIT)
         place.run(program, "--list-systems")
-        place.save("saved_systems", [place.system(A, "County", sourceType="tcp", host="127.0.0.1",
-                                                  port=self.source.getsockname()[1], **more)])
+        store = "scan_lists" if scan else "saved_systems"
+        place.save(store, [place.system(A, "County", sourceType="rtltcp" if scan else "tcp", host="127.0.0.1",
+                                        port=self.source.getsockname()[1], **more)])
         place.save("settings", settings or {})
         self.process = subprocess.Popen([program, "--system", A] + list(QUIET), env=place.environment(extra),
                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.peer = self.source.accept()[0]
         self.peer.settimeout(0.02)
-        check("listening: noted", self.wait(lambda: place.saved("saved_systems")[0].get("lastHeard", 0) > 0))
+        if scan:
+            self.peer.sendall(b"RTL0" + bytes((0, 0, 0, 5, 0, 0, 0, 29)))
+        check("listening: noted", self.wait(lambda: place.saved(store)[0].get("lastHeard", 0) > 0))
 
     def wait(self, done):
         """Plays on until done() or the time is up."""
@@ -435,6 +440,24 @@ def ended_by_a_signal(place, program):
         code, err, _ = session.stop(number)
         check("signal: {}".format(number), code == 0, "{}\n{}".format(code, err))
         check_given_back("signal: {}".format(number), place)
+
+
+def of_a_scan_list(place, program):
+    target = {"uid": "a", "kind": "freq", "protocol": "dmr", "freqMhz": "450.5"}
+    session = Listening(place, program, scan=True, entries=[target])
+    made = os.path.join(place.config, "library.sessions", "01", "1")
+    check("scan: its targets were there", os.path.isdir(made) and os.listdir(made) == ["County.csv"])
+    code, err, _ = session.stop()
+    check("scan: it ends", code == 0, "{}\n{}".format(code, err))
+    settings = place.saved("settings")
+    check("scan: noted", settings["listen/lastStartedUid"] == A and settings["listen/lastStartedKind"] == "scan", str(settings))
+    names = [os.path.basename(path) for path in place.recordings()]
+    check("scan: one recording folder, and the limit was looked at", names.count("folder.json") == 1 and "tidy.lock" in names,
+          str(names))
+    check_given_back("scan", place)
+    place.save("scan_lists", [place.system(A, "County", sourceType="rtltcp", host="127.0.0.1", port=1, entries=[])])
+    code, _, err = place.run(program, "--system", A, *QUIET)
+    check("scan: nothing in it", code == 1 and "cannot start here: " in err and LISTS_CHANGED in err, err)
 
 
 def refused(place, program):
@@ -521,6 +544,7 @@ def main():
         "asked": lambda place: (by_option(place, on_a_library), by_number(place, on_a_library)),
         "setup": lambda place: of_the_setup(place, on_a_library, sys.argv[4] == "1"),
         "config": lambda place: of_a_config(place, on_a_library),
+        "scan": lambda place: of_a_scan_list(place, on_a_library),
         "signal": lambda place: ended_by_a_signal(place, on_a_library),
         "refused": lambda place: (refused(place, on_a_library), without_an_engine(place, on_a_library, sys.argv[4] == "1")),
         "last_pass": lambda place: the_last_pass(place, on_a_library),

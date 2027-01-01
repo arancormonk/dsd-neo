@@ -46,6 +46,7 @@ typedef struct RrSharedImport {
     dsd_app_import_hold_outcome held;   /**< of what was put in, before it was applied: only HELD is */
     char refusal[192];                  /**< of the hold, to follow "a file is" */
     int applied;                        /**< the session has the command */
+    char system_text[256];              /**< what became of it as a saved system; "" when there is nothing to say */
     int answered;                       /**< for @c done: what the decoder said since is on the status line */
 
     RrWizardCore* core; /**< for @c done alone */

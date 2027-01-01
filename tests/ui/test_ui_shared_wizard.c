@@ -21,6 +21,8 @@
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_pairs.h>
+#include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
@@ -453,6 +455,12 @@ import_first(const char* sid) {
 
 /* ---- An import ---- */
 
+static void
+may_make_library(void* user, dsd_app_lists_obstacle* obstacle) {
+    (void)user;
+    (void)obstacle;
+}
+
 static int
 case_import(void) {
     begin();
@@ -484,6 +492,85 @@ case_import(void) {
     expect_status("Imported Linn Co Simulcast.");
     assert(imports() == 4U && asked_for(NULL) == asked);
     leave_wizard();
+    end();
+    return 0;
+}
+
+/* With a library of saved systems the import is one of them, which the panel says beside the decoder's message. */
+static int
+case_import_becomes_system(void) {
+    begin();
+    const dsd_app_library_request request = {
+        .config_dir = g_dir, .program = "terminal program", .may_make = may_make_library};
+    assert(dsd_app_library_start(&request).lists == DSD_APP_LISTS_LIBRARY);
+    open_system("6673");
+    import_it(RR_STEP_SYSTEM);
+    expect_status("Imported Johnson Co Simulcast.");
+    expect_text(rr_wizard_core_plan(g_core)->blocked_reason,
+                "Saved as \"SARA Network \xE2\x80\x94 Johnson Co Simulcast\". "
+                "Select another site to import, or Esc to finish.");
+    dsd_runtime_pump_controls(g_opts, g_state);
+    leave_wizard();
+    end();
+    return 0;
+}
+
+/* So it is where the session did not take it, and that is said with the reason. */
+static int
+case_import_without_session_becomes_system(void) {
+    begin();
+    const dsd_app_library_request request = {
+        .config_dir = g_dir, .program = "terminal program", .may_make = may_make_library};
+    assert(dsd_app_library_start(&request).lists == DSD_APP_LISTS_LIBRARY);
+    open_system("6673");
+    dsd_app_frontend_runtime_stop();
+    import_it(RR_STEP_ERROR);
+    expect_error("The import was written but could not be applied to this session. "
+                 "Saved as \"SARA Network \xE2\x80\x94 Johnson Co Simulcast\".");
+    dsd_app_frontend_runtime_start(g_opts, g_state);
+    leave_wizard();
+    end();
+    return 0;
+}
+
+static char g_system_text[256];
+static const char* g_changes_as_taken; /* what somebody replaces when the session has the files */
+
+static int
+take_and_change(void* user, const dsd_app_rr_apply_payload* payload) {
+    (void)user;
+    (void)payload;
+    if (g_changes_as_taken != NULL) {
+        put_new(g_changes_as_taken, GROUPS);
+    }
+    return 1;
+}
+
+static void
+note_system(RrWizardCore* core, const RrSharedImport* job) {
+    (void)core;
+    DSD_SNPRINTF(g_system_text, sizeof g_system_text, "%s", job->system_text);
+}
+
+/* So is one that has no file, as of a system without talkgroups. */
+static int
+case_import_without_files(void) {
+    begin();
+    const dsd_app_library_request request = {
+        .config_dir = g_dir, .program = "terminal program", .may_make = may_make_library};
+    assert(dsd_app_library_start(&request).lists == DSD_APP_LISTS_LIBRARY);
+    RrSharedImport* job = rr_shared_import_new();
+    assert(job != NULL);
+    job->done = note_system;
+    dsd_rr_provenance* record = &job->group_record.rr;
+    record->sid = 8;
+    DSD_SNPRINTF(record->kind, sizeof record->kind, "%s", "group");
+    DSD_SNPRINTF(record->system_name, sizeof record->system_name, "%s", "County");
+    const dsd_rr_recipe recipe = {1, DSD_RR_PROTO_TETRA, 421000000LL, 1, 0, 0, 0};
+    record->recipe = recipe;
+    assert(rr_shared_import_start(job) == 0);
+    let_it_finish();
+    expect_text(g_system_text, "Saved as \"County\".");
     end();
     return 0;
 }
@@ -957,6 +1044,37 @@ case_import_late_change(void) {
     dsd_app_import_change_steps_for_test(NULL);
     free(list);
     free(longer);
+    end();
+    return 0;
+}
+
+/* A file that somebody changes before the system is saved: said once, by the session's answer or for the system. */
+static int
+case_import_changed_before_saved(void) {
+    begin();
+    const dsd_app_library_request request = {
+        .config_dir = g_dir, .program = "terminal program", .may_make = may_make_library};
+    assert(dsd_app_library_start(&request).lists == DSD_APP_LISTS_LIBRARY);
+    static const char text[] = "DEC,Mode,Name\n1,D,A\n";
+    for (int after = 0; after < 2; after++) {
+        RrSharedImport* job = rr_shared_import_new();
+        assert(job != NULL);
+        job->done = note_system;
+        job->hooks.apply = take_and_change;
+        DSD_SNPRINTF(job->stem, sizeof job->stem, "County %d", after);
+        job->group_text = copy_of(text);
+        job->group_len = sizeof text - 1U;
+        job->group_record.rr.sid = 8;
+        DSD_SNPRINTF(job->group_record.rr.kind, sizeof job->group_record.rr.kind, "%s", "group");
+        char name[32];
+        DSD_SNPRINTF(name, sizeof name, "County %d group.csv", after);
+        g_changes_before_lease = after ? NULL : import_path(name);
+        g_changes_as_taken = after ? import_path(name) : NULL;
+        assert(rr_shared_import_start(job) == 0);
+        let_it_finish();
+        expect_text(g_system_text, after ? "Not in your systems: its files changed meanwhile." : "");
+    }
+    g_changes_as_taken = NULL;
     end();
     return 0;
 }
@@ -1707,6 +1825,10 @@ test_cases(void) {
         {"import_keeps_large", case_import_keeps_large},
         {"import_answered", case_import_answered},
         {"import_refused", case_import_refused},
+        {"import_becomes_system", case_import_becomes_system},
+        {"import_without_files", case_import_without_files},
+        {"import_without_session_becomes_system", case_import_without_session_becomes_system},
+        {"import_changed_before_saved", case_import_changed_before_saved},
         {"no_locks", case_no_locks},
         {"refresh", case_refresh},
         {"refresh_reloads", case_refresh_reloads},

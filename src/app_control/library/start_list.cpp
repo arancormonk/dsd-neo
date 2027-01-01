@@ -57,16 +57,16 @@ name_in(const Named (&table)[Count], const Text& value, const char16_t* other) {
     return row == std::end(table) ? other : row->name;
 }
 
-/* What a start of @p row would say first, as the end of its line; empty for nothing. */
+/* @p refusal, what a start would say first, as the end of its line; empty for nothing. */
 Text
-obstacle_of(const Library& library, const Row& row, const StoredSystem& system) {
-    const dsd_session::Message refusal = start_refusal(library, row);
+obstacle_of(const dsd_session::Message& refusal, bool has_frequency) {
     switch (refusal.id) {
         case dsd_session::MessageId::None: return {};
         case dsd_session::MessageId::SiteAvoided: return u"avoided in its site list";
         case dsd_session::MessageId::LibraryStartUnreadable: return u"your lists cannot be read whole";
+        case dsd_session::MessageId::ScanDraft: return u"draft";
         case dsd_session::MessageId::Frequency:
-            if (dsd_session::trim(system.freq_mhz).empty()) {
+            if (!has_frequency) {
                 return u"no frequency";
             }
             break;
@@ -91,12 +91,12 @@ system_entry(const Library& library, const Row& row, const StoredSettings* setti
     entry.receiver = look.receiver;
     entry.hz = look.hz;
     entry.last_heard = system.last_heard;
-    entry.obstacle = obstacle_of(library, row, system);
+    entry.obstacle = obstacle_of(start_refusal(library, row), !dsd_session::trim(system.freq_mhz).empty());
     return entry;
 }
 
 StartEntry
-scan_entry(const Row& row) {
+scan_entry(const Library& library, const Row& row) {
     const StoredScanList list = read_scan_list(row.fields);
     StartEntry entry;
     entry.kind = StartKind::ScanList;
@@ -104,7 +104,7 @@ scan_entry(const Row& row) {
     entry.name = list.name;
     entry.mode = u"scan list";
     entry.last_heard = list.last_heard;
-    entry.obstacle = list.is_draft ? u"draft" : u"start it in the desktop window";
+    entry.obstacle = obstacle_of(scan_start_refusal(library, row), true);
     return entry;
 }
 
@@ -313,7 +313,8 @@ start_list(Library* library) {
             out.entries.push_back(system_entry(*library, row, has_settings ? &settings : nullptr));
         }
         const std::vector<Row>& lists = library->rows(Store::ScanLists);
-        std::transform(lists.begin(), lists.end(), std::back_inserter(out.entries), scan_entry);
+        std::transform(lists.begin(), lists.end(), std::back_inserter(out.entries),
+                       [library](const Row& row) { return scan_entry(*library, row); });
         const auto heard = [](const StartEntry& entry) { return std::max<std::int64_t>(entry.last_heard, 0); };
         std::stable_sort(out.entries.begin(), out.entries.end(),
                          [&heard](const StartEntry& a, const StartEntry& b) { return heard(a) > heard(b); });

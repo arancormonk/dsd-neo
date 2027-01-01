@@ -5476,6 +5476,7 @@ add_executable(
     ui/test_app_control_library_session.cpp
     ui/test_app_control_library_start.cpp
     ui/test_app_control_library_window.cpp
+    ui/test_app_control_pair_system.cpp
     ui/test_app_control_setup_system.cpp
     ui/test_app_control_start_list.cpp
     ui/library_folder.c
@@ -5664,6 +5665,7 @@ foreach(
         listed
         looks
         obstacles
+        scan_obstacles
         setup_kept
         setup_record
         setup_not_kept
@@ -5672,6 +5674,10 @@ foreach(
         setup_saved_as_compared
         setup_for_all_systems
         setup_paths
+        import_saved
+        import_saved_as_installed
+        import_saved_alone
+        import_saved_in_session
         asked_for
         replacing_all
         replacing_refused
@@ -13898,20 +13904,21 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             dsd-neo_feature_codec2
             ${LIBS}
     )
-    foreach(
-        _case
-        IN
-        ITEMS
-            listed
-            asked
-            setup
-            config
-            signal
-            refused
-            last_pass
-            switched
-            no_answer
+    set(_start_cases
+        listed
+        asked
+        setup
+        config
+        signal
+        refused
+        last_pass
+        switched
+        no_answer
     )
+    if(DSD_HAS_RADIO)
+        list(APPEND _start_cases scan)
+    endif()
+    foreach(_case IN LISTS _start_cases)
         string(TOUPPER ${_case} _case_upper)
         add_test(
             NAME CLI_START_SYSTEMS_${_case_upper}
@@ -37507,6 +37514,10 @@ if(DSD_ENABLE_TERMINAL_UI)
         import_not_told
         import_answered
         import_refused
+        import_becomes_system
+        import_without_files
+        import_without_session_becomes_system
+        import_changed_before_saved
         no_locks
         refresh
         refresh_reloads

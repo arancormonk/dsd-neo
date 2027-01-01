@@ -43,7 +43,8 @@ typedef struct {
 typedef struct {
     const char* stem; /**< what both names begin with */
     /** The stem is "<system> - <site>", the terminal's own form: an earlier pair of that name whose two records name
-     * the same sites is replaced. Else, and for any other pair, it is a new import with a number of its own. */
+     * the same sites is replaced, and so is an earlier file alone when this is one text with the same bytes. Else, and for
+     * any other pair, it is a new import with a number of its own. */
     int may_replace;
     /** A half without text that the earlier import has stays, if the session takes it: its record gets the new way to
      * start the system. Not for a list whose channel map is the list itself: that import is a new one then. */
@@ -106,6 +107,20 @@ void dsd_app_library_pair_install(const dsd_app_library_pair* pair, dsd_app_libr
  */
 void dsd_app_library_pair_renew(const dsd_app_library_renewal* files, size_t count,
                                 dsd_app_library_pair_result* result);
+
+/** @brief Save the system of @p installed, an import that is DONE, as a saved system of the library.
+ *
+ * On the radio of the record that this session was started from, as it was then, else on the one that config.ini names.
+ * Nothing is saved when a saved system names one of the two files already, as when the import went over an earlier one;
+ * of an import without files, when there is the same system. Nor when a file is another one by then than was put in, or
+ * without a library, or while its systems cannot be read whole.
+ *
+ * @param record That of either half, which says how to start the system, for an import without files.
+ * @param out Receives a sentence, "Saved as ..." or why it is not saved; "" when there is nothing to say.
+ * @return 1 when it says that a file is another one by then, which the caller can have said already; else 0.
+ */
+int dsd_app_library_pair_save_system(const dsd_app_library_pair_result* installed, const dsd_import_record* record,
+                                     char* out, size_t out_size);
 
 #ifdef __cplusplus
 }

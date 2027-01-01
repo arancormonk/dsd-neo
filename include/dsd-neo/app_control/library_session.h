@@ -72,6 +72,10 @@ struct SessionHost {
     std::string recording_root;
 };
 
+/** @brief On which radio the saved system or the scan list runs that this program's session was started from, and at which
+ * squelch a system does: those fields of its record as it was then. Empty for an input that is no radio, for a config and without a session. Any thread. */
+Fields running_receiver();
+
 class LibrarySession {
   public:
     /** @param wait_ms How long one look at the library may wait for other programs. */

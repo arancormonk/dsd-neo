@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_input.h>
@@ -25,6 +26,7 @@
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -267,16 +269,21 @@ site_of(const dsd_app_import_entry& entry) {
 }
 
 /* Puts the path of @p entry into @p fields, with '/' on every system as the window writes it, which compares paths by
-   their text; false when a text cannot hold it. */
+   their text; false when a text cannot hold it, or a start would open another one. */
 bool
 add_file(const dsd_app_import_entry& entry, Fields* fields) {
     std::string path = entry.path;
+    if (path.empty()) {
+        return true; /* an import that has none, as of a system without talkgroups */
+    }
 #ifdef _WIN32
     std::replace(path.begin(), path.end(), '\\', '/');
 #endif
     const Text text = from_c_text(path);
     (*fields)[std::string(entry.record.rr.kind) == "chan" ? u"chanCsvPath" : u"groupCsvPath"] = text_json(text);
-    return dsd_session::c_text(text) == path;
+    char opened[DSD_APP_IMPORT_PATH_MAX];
+    return dsd_session::c_text(text) == path && dsd_path_expand_user(path.c_str(), opened, sizeof opened) == 0
+           && path == opened;
 }
 
 /* The name as the window gives it, and the site, which only an import of exactly one has: with it a system stands on
@@ -360,6 +367,42 @@ make_system(const Import& import, const Receiver& receiver, Row* row, StaysFile*
 }
 
 } // namespace
+
+Fields
+receiver_in(const Fields& fields) {
+    static const char16_t* const kKeys[] = {u"sourceType", u"rtlSerial", u"host",         u"port",   u"airspy",
+                                            u"gainDb",     u"ppm",       u"bandwidthKhz", u"biasTee"};
+    Fields out;
+    const Text kind = read_system(fields).source;
+    if (kind != u"usb" && kind != u"rtltcp" && kind != u"airspy") {
+        return out;
+    }
+    for (const char16_t* const key : kKeys) {
+        const auto field = fields.find(key);
+        if (field != fields.end()) {
+            out[key] = field->second;
+        }
+    }
+    const auto radio = fields.find(u"radioSettings");
+    if (radio != fields.end()) {
+        const Fields settings = members_of(radio->second);
+        const auto squelch = settings.find(u"squelch");
+        if (squelch != settings.end()) { /* the rest of them is about the signal of that one system */
+            out[u"radioSettings"] = object_json({*squelch});
+        }
+    }
+    return out;
+}
+
+bool
+system_of_import(const dsd_app_import_entry& first, const dsd_app_import_entry* second, const Fields* receiver,
+                 Row* row, StaysFile* why) {
+    TerminalSystems rest;
+    Import import;
+    import.first = &first;
+    import.second = second;
+    return make_system(import, receiver != nullptr ? receiver_with(*receiver) : read_config(&rest), row, why);
+}
 
 TerminalSystems
 terminal_systems(const dsd_app_import_list& imports) {

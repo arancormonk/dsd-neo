@@ -40,7 +40,7 @@ enum class StaysFile {
     OtherKind,
     /** Its record does not say how to receive the system, or not in a way that can be used. */
     NoRecipe,
-    /** Its path is no UTF-8, so that a saved system would name another file. */
+    /** Its path is no UTF-8, or has a '$' or a '~' that a start expands, so that a saved system would name another file. */
     PathNoText,
     /** config.ini could not be read whole, or no start takes it. */
     ConfigNotRead,

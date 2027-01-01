@@ -137,12 +137,16 @@ say_what_is_missing(const StartList& list) {
     }
 }
 
-/* Where a saved system is mended: no sentence of a refusal says that, for the window says the same ones. */
+/* Where a saved system or a scan list is mended: no sentence of a refusal says that, for the window says the same ones. */
 void
-say_where_systems_are_changed() {
-    say("Saved systems are changed in the desktop window (dsd-neo --frontend gui), or with \"Systems...\" in the menu "
-        "of a "
-        "running session.\n");
+say_where_it_is_changed(StartKind kind) {
+    if (kind == StartKind::ScanList) {
+        say("Scan lists are changed in the desktop window (dsd-neo --frontend gui).\n");
+    } else if (kind == StartKind::System) {
+        say("Saved systems are changed in the desktop window (dsd-neo --frontend gui), or with \"Systems...\" in the "
+            "menu "
+            "of a running session.\n");
+    }
 }
 
 /* Whether @p refusal passes without a change to what was to start. */
@@ -224,9 +228,7 @@ find(const StartList& list, const char* name, dsd_start_session* chosen) {
     if (!chosen->entry.obstacle.empty()) {
         say((is_shown ? shown : "It") + " cannot start here: " + dsd_library::shown_text(chosen->entry.obstacle)
             + ".\n");
-        if (chosen->entry.kind == StartKind::System) {
-            say_where_systems_are_changed();
-        }
+        say_where_it_is_changed(chosen->entry.kind);
         return false;
     }
     return true;
@@ -456,7 +458,9 @@ prepare(dsd_start_session* chosen) {
     if (dsd_app_recording_root(root, sizeof root) == 0) {
         chosen->host.recording_root = root;
     }
-    return chosen->session.prepare(dsd_library::ChosenSystem{chosen->mark, entry.id}, chosen->host);
+    return entry.kind == StartKind::ScanList
+               ? chosen->session.prepare(dsd_library::ChosenScanList{chosen->mark, entry.id}, chosen->host)
+               : chosen->session.prepare(dsd_library::ChosenSystem{chosen->mark, entry.id}, chosen->host);
 }
 
 /* dsd_app_command_ran_fn: a command can switch the input. Nothing is asked here that waits. */
@@ -478,8 +482,7 @@ void
 started(const dsd_opts* opts, void* user) {
     auto* const chosen = static_cast<dsd_start_session*>(user);
     chosen->session.opened();
-    if (chosen->entry.kind == StartKind::System && !chosen->host.recording_root.empty()
-        && opts->wav_journal_file[0] != '\0' && chosen->limit == nullptr) {
+    if (!chosen->host.recording_root.empty() && opts->wav_journal_file[0] != '\0' && chosen->limit == nullptr) {
         /* The spec of a radio or an address is the path of no file. */
         const bool is_file = opts->audio_in_type == AUDIO_IN_WAV || dsd_path_exists_nofollow(opts->audio_in_dev) == 1;
         chosen->limit = dsd_storage_limit_begin(chosen->host.recording_root.c_str(), opts->wav_journal_file,
@@ -529,8 +532,8 @@ dsd_start_session_bootstrap(dsd_start_session* chosen, dsd_opts* opts, dsd_state
         }
         if (refusal.id != MessageId::None) {
             say(refusal);
-            if (chosen->entry.kind == StartKind::System && !passes(refusal)) {
-                say_where_systems_are_changed();
+            if (!passes(refusal)) {
+                say_where_it_is_changed(chosen->entry.kind);
             }
         }
     } catch (const std::exception& error) {

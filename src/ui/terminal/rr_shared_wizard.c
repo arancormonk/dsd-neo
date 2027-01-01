@@ -43,25 +43,10 @@ rr_shared_import_free(RrSharedImport* job) {
     }
 }
 
+/* Gives what was put in to the session. */
 static void
-import_run(void* user) {
-    RrSharedImport* job = (RrSharedImport*)user;
-    dsd_app_library_pair_result* result = &job->result;
-    if (job->group_text != NULL || job->chan_text != NULL) {
-        const dsd_app_library_pair pair = {.stem = job->stem,
-                                           .may_replace = job->may_replace,
-                                           .may_keep = job->may_keep,
-                                           .keep_refusal = job->keep_refusal[0] != '\0' ? job->keep_refusal : NULL,
-                                           .protocol = job->protocol,
-                                           .group = {job->group_text, job->group_len, &job->group_record},
-                                           .chan = {job->chan_text, job->chan_len, &job->chan_record}};
-        dsd_app_library_pair_install(&pair, result);
-    } else {
-        DSD_MEMSET(result, 0, sizeof *result); /* DONE: there is nothing to save */
-    }
-    if (result->outcome != DSD_APP_LIBRARY_PAIR_DONE) {
-        return;
-    }
+import_apply(RrSharedImport* job) {
+    const dsd_app_library_pair_result* result = &job->result;
     job->payload.has_group = result->group_path[0] != '\0' ? 1U : 0U;
     job->payload.has_chan = result->chan_path[0] != '\0' ? 1U : 0U;
     (void)DSD_SNPRINTF(job->payload.group_path, sizeof job->payload.group_path, "%s", result->group_path);
@@ -89,6 +74,32 @@ import_run(void* user) {
     ui_job_sends();
     job->applied = job->hooks.apply != NULL && job->hooks.apply(job->hook_user, &job->payload) > 0;
     dsd_app_import_hold_end(hold);
+}
+
+static void
+import_run(void* user) {
+    RrSharedImport* job = (RrSharedImport*)user;
+    dsd_app_library_pair_result* result = &job->result;
+    if (job->group_text != NULL || job->chan_text != NULL) {
+        const dsd_app_library_pair pair = {.stem = job->stem,
+                                           .may_replace = job->may_replace,
+                                           .may_keep = job->may_keep,
+                                           .keep_refusal = job->keep_refusal[0] != '\0' ? job->keep_refusal : NULL,
+                                           .protocol = job->protocol,
+                                           .group = {job->group_text, job->group_len, &job->group_record},
+                                           .chan = {job->chan_text, job->chan_len, &job->chan_record}};
+        dsd_app_library_pair_install(&pair, result);
+    } else {
+        DSD_MEMSET(result, 0, sizeof *result); /* DONE: there is nothing to save */
+    }
+    if (result->outcome == DSD_APP_LIBRARY_PAIR_DONE) {
+        import_apply(job);
+        const int changed =
+            dsd_app_library_pair_save_system(result, &job->group_record, job->system_text, sizeof job->system_text);
+        if (changed && job->held == DSD_APP_IMPORT_HOLD_CHANGED) {
+            job->system_text[0] = '\0'; /* the session's answer says it */
+        }
+    }
 }
 
 static void
