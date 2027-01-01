@@ -29,6 +29,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -61,8 +62,13 @@ struct Decided {
     Started what;
     /* What a program on old lists holds until it ends, when the system gives it back. */
     dsd_file_lock* held = nullptr;
+    /* It was to have that lock and did not get it, in the config folder @c dir. */
+    bool lacks_lock = false;
+    std::string dir;
 };
 
+/* For what was decided. The start is one thread's, and asks for it only once it is through. */
+std::mutex g_mutex;
 Decided g_decided;
 std::atomic<int> g_source{DSD_APP_LISTS_OLD};
 
@@ -123,7 +129,7 @@ class Start {
         bool decided = stays_out();
         if (!decided && !m_request.only_joins) {
             Trouble trouble = config_folder();
-            decided = trouble && without_lock(std::move(trouble));
+            decided = trouble && lacks_lock(std::move(trouble));
         }
         reached(StartStep::Folder);
         while (!decided) {
@@ -139,10 +145,23 @@ class Start {
         return std::move(m_out);
     }
 
+    /* It is on old lists for want of the lock. */
+    bool
+    lacks_lock() const {
+        return m_lacks_lock;
+    }
+
   private:
     std::string
     at(const char* name) const {
         return beside(m_request.config_dir, name);
+    }
+
+    bool
+    lacks_lock(Trouble why) {
+        (void)without_lock(std::move(why));
+        m_lacks_lock = m_out.source == DSD_APP_LISTS_OLD;
+        return true;
     }
 
     /* Where nothing may be made or shared: as if the program knew nothing of libraries. */
@@ -261,8 +280,8 @@ class Start {
             return without_lock(untold(error, at("library.takeover.lock")));
         }
         const std::string& dir = m_request.config_dir;
-        return without_lock(status == DSD_FILE_LOCK_UNSUPPORTED ? Trouble{obstacle_of(error, dir), false}
-                                                                : trouble_of(error, dir));
+        return status == DSD_FILE_LOCK_UNSUPPORTED ? without_lock({obstacle_of(error, dir), false})
+                                                   : lacks_lock(trouble_of(error, dir));
     }
 
     bool
@@ -523,6 +542,7 @@ class Start {
     bool m_asked = false;
     bool m_may = false;
     bool m_gave_up = false;
+    bool m_lacks_lock = false;
     /* The lock was taken once, so it can be. */
     bool m_had_lock = false;
     /* Why no library is made. */
@@ -549,12 +569,50 @@ decide(const StartRequest& request, Library* library) {
         return g_decided.what;
     }
     Lock lock = no_lock();
-    Started out = Start(request, library).run(&lock);
+    Start this_one(request, library);
+    Started out = this_one.run(&lock);
     Started keep = out;
+    std::string dir = request.config_dir;
+    const std::lock_guard<std::mutex> guard(g_mutex);
     g_decided.what = std::move(keep);
     g_decided.held = lock.release();
+    g_decided.lacks_lock = this_one.lacks_lock();
+    g_decided.dir = std::move(dir);
     g_source.store(out.source);
     return out;
+}
+
+/* Asks for the lock again that this run on old lists did not get, and keeps it. @return Why nothing may be changed. */
+dsd_app_lists_reason
+get_the_lock(Decided* decided) {
+    const std::string path = beside(decided->dir, "library.takeover.lock");
+    int error = make_folders(decided->dir);
+    Lock lock = no_lock();
+    dsd_file_lock_status status = DSD_FILE_LOCK_FAILED;
+    if (error == 0) {
+        dsd_file_lock* taken = nullptr;
+        status = dsd_file_lock_take(path.c_str(), 1, 0, &taken);
+        error = errno;
+        lock.reset(taken);
+    }
+    if (status == DSD_FILE_LOCK_BUSY) {
+        return DSD_APP_LISTS_OTHERS_RUN;
+    }
+    if (probe(decided->dir) != Present::Nothing) {
+        return DSD_APP_LISTS_THERE_NOW;
+    }
+    if (status == DSD_FILE_LOCK_OK) {
+        decided->held = lock.release();
+        decided->lacks_lock = false;
+        return DSD_APP_LISTS_NO_REASON;
+    }
+    if (status == DSD_FILE_LOCK_UNSUPPORTED) {
+        return DSD_APP_LISTS_NO_REASON;
+    }
+    const Trouble trouble = trouble_of(error, path);
+    return trouble.passes                                  ? DSD_APP_LISTS_THERE_NOW
+           : trouble.what.reason == DSD_APP_LISTS_NO_RIGHT ? DSD_APP_LISTS_NO_REASON
+                                                           : trouble.what.reason;
 }
 
 void
@@ -682,4 +740,23 @@ dsd_app_library_start(const dsd_app_library_request* request) {
 dsd_app_lists
 dsd_app_library_source(void) {
     return dsd_library::source();
+}
+
+int
+dsd_app_old_lists_may_change(dsd_app_lists_reason* why) {
+    dsd_app_lists_reason reason = DSD_APP_LISTS_THERE_NOW;
+    if (dsd_library::source() == DSD_APP_LISTS_OLD) {
+        (void)dsd_library::obstacle_from(
+            [&reason]() {
+                const std::lock_guard<std::mutex> guard(dsd_library::g_mutex);
+                reason = dsd_library::g_decided.lacks_lock ? dsd_library::get_the_lock(&dsd_library::g_decided)
+                                                           : DSD_APP_LISTS_NO_REASON;
+                return dsd_library::Obstacle();
+            },
+            std::string());
+    }
+    if (why != nullptr) {
+        *why = reason;
+    }
+    return reason == DSD_APP_LISTS_NO_REASON ? 1 : 0;
 }

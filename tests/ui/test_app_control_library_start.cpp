@@ -626,7 +626,7 @@ start_config_folder() {
 int
 start_reasons() {
     StartRequest asked = request();
-    for (int reason = DSD_APP_LISTS_WINDOW_STORES; reason <= DSD_APP_LISTS_GONE; reason++) {
+    for (int reason = DSD_APP_LISTS_WINDOW_STORES; reason <= DSD_APP_LISTS_THERE_NOW; reason++) {
         begin_anew();
         asked.may_make = [reason]() { return Obstacle{static_cast<dsd_app_lists_reason>(reason), "a name"}; };
         check_old(dsd_library::start(asked, nullptr), static_cast<dsd_app_lists_reason>(reason), "a name", true);
@@ -1149,6 +1149,92 @@ start_stays_out() {
     asked.config_dir = "config" SEPARATOR "dsd-neo";
     stays_out(asked, DSD_APP_LISTS_NO_RIGHT, asked.config_dir);
     CHECK(!is_there("config") && !is_there(at("library.takeover.lock")) && !is_there(data));
+    return 0;
+}
+
+/* On old lists without the lock: each change asks for it again. What may be saved, and what would stay behind. */
+int
+start_old_lists_changed() {
+    const auto may_change = [](dsd_app_lists_reason expected) {
+        dsd_app_lists_reason why = DSD_APP_LISTS_TOO_LARGE;
+        const int may = dsd_app_old_lists_may_change(&why);
+        CHECK(why == expected && may == (expected == DSD_APP_LISTS_NO_REASON ? 1 : 0));
+        CHECK(dsd_app_old_lists_may_change(nullptr) == may);
+    };
+    const auto start_without_lock = [](int how) {
+        begin_anew();
+        library_folder_fail_look("", 0);
+        library_folder_break_locks(how);
+        const Started started = start_now();
+        CHECK(started.source == DSD_APP_LISTS_OLD);
+    };
+    /* Before a start, and with the lock. */
+    begin_anew();
+    may_change(DSD_APP_LISTS_NO_REASON);
+    StartRequest asked = request();
+    asked.may_make = nullptr;
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(!takeover_is_free(false));
+    /* On purpose without it: nobody asks for it, whatever is there by then. */
+    begin_anew();
+    asked.only_joins = true;
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD);
+    put_library();
+    may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(takeover_is_free(false));
+    /* No locks there. */
+    start_without_lock(1);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    library_folder_break_locks(0);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(takeover_is_free(false));
+    /* A full disk: nothing, until there is room. Then the lock is had and kept. */
+    start_without_lock(4);
+    may_change(DSD_APP_LISTS_NO_ROOM);
+    library_folder_break_locks(0);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(!takeover_is_free(false) && takeover_is_free(true));
+    /* Room again, and somebody was there first: with a library, with one that is brought back, or that is gone. */
+    const auto by_then = [&](const std::function<void()>& put) {
+        for (const int how : {4, 3}) {
+            start_without_lock(how);
+            put();
+            may_change(DSD_APP_LISTS_THERE_NOW);
+            library_folder_break_locks(0);
+            may_change(DSD_APP_LISTS_THERE_NOW);
+            CHECK(takeover_is_free(false));
+        }
+    };
+    by_then(put_library);
+    by_then(put_before);
+    by_then([]() { put_text(at("library.made"), ""); });
+    by_then([]() { library_folder_fail_look("/library", 0); });
+    library_folder_fail_look("", 0);
+    /* Somebody is making one now. */
+    start_without_lock(4);
+    library_folder_break_locks(0);
+    dsd_file_lock* alone = nullptr;
+    CHECK(dsd_file_lock_take(at("library.takeover.lock").c_str(), 0, 0, &alone) == DSD_FILE_LOCK_OK);
+    may_change(DSD_APP_LISTS_OTHERS_RUN);
+    dsd_file_lock_release(alone);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    /* No right, and nothing there; a lock that fails for no reason that lasts. */
+    start_without_lock(3);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    library_folder_break_locks(2);
+    may_change(DSD_APP_LISTS_THERE_NOW);
+    library_folder_break_locks(0);
+    may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(!takeover_is_free(false));
+    /* On the library there are no old lists to change, and on none neither. */
+    begin_anew();
+    check_library(start_now(), DSD_APP_LISTS_MADE, {"one"});
+    may_change(DSD_APP_LISTS_THERE_NOW);
+    dsd_library::start_forget_for_test();
+    remove_tree(at("library"));
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_NONE);
+    may_change(DSD_APP_LISTS_THERE_NOW);
     return 0;
 }
 

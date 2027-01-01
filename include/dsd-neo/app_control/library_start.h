@@ -28,8 +28,8 @@
  * path; a config or data folder of another user, as with `sudo`; and a run that only joins (nobody is there to see what
  * it makes), when there is no library. Somebody else can make one meanwhile. Limits:
  * - Where the lock file cannot be made because there is no right, no such locks or no room, a program works on old
- *   lists without the lock. Nobody can make a library there; but when a full disk gets room again somebody can, and
- *   what such a program saves later stays in the old lists.
+ *   lists without the lock. Nobody can make a library there; but when a full disk gets room again somebody can, so such
+ *   a program asks before each change (dsd_app_old_lists_may_change()).
  * - The lock files belong to the programs. One that is removed or linked to the other by hand while programs run no
  *   longer keeps them apart (<dsd-neo/platform/file_lock.h>).
  * - When the config folder cannot be resolved at the very moment in which sharing begins, the library cannot be read in
@@ -67,6 +67,7 @@ typedef enum {
     DSD_APP_LISTS_TOO_LARGE,     /**< the store @c name would be too large */
     DSD_APP_LISTS_OTHER_OWNER,   /**< the folder @c name is another user's */
     DSD_APP_LISTS_GONE,          /**< without lists: the library that was here was removed, and this run only joins */
+    DSD_APP_LISTS_THERE_NOW,     /**< a library is or was there by now, or nobody can tell: for the next start */
 } dsd_app_lists_reason;
 
 /** Room for a name, terminator included; a longer one is cut between two letters. */
@@ -129,6 +130,20 @@ dsd_app_library_started dsd_app_library_start(const dsd_app_library_request* req
 
 /** @brief What the start decided, on any thread. */
 dsd_app_lists dsd_app_library_source(void);
+
+/**
+ * @brief Whether the old lists may be changed now. To be asked right before each change, on any thread. It does not
+ * wait.
+ *
+ * Yes before a start was decided, with the lock, without it where there can be none or none was asked for, and where
+ * there is no right to have it. A run that did not get the lock for another reason asks for it again here: once it has
+ * it and there still is no library, it keeps it and goes on. Else somebody can make a library of the old lists as they
+ * are, and a change would stay behind.
+ * @param why Receives why not: DSD_APP_LISTS_NO_ROOM ("free some space"), DSD_APP_LISTS_OTHERS_RUN for one who is
+ *            making a library right now, DSD_APP_LISTS_THERE_NOW ("start again"). May be NULL.
+ * @return 1 or 0. 0 on the library and on no lists, with DSD_APP_LISTS_THERE_NOW.
+ */
+int dsd_app_old_lists_may_change(dsd_app_lists_reason* why);
 
 #ifdef __cplusplus
 }

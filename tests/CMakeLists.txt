@@ -5767,6 +5767,7 @@ foreach(
         start_busy
         start_deleted
         start_stays_out
+        start_old_lists_changed
         start_only_joins
         start_probe
         start_pairs
