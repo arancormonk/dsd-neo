@@ -212,7 +212,7 @@ ModalSheet {
         // The receiver and, for an RTL kind, the shared bias tee it powers, in
         // one checked write: a refused one leaves both as they were.
         if (!prefs.setAppReceiver(choice(), rtlKind ? biasTeeDraft : undefined)) {
-            localMessage = qsTr("Could not save the receiver. Check the fields and try again.");
+            localMessage = prefs.lastSave().text || qsTr("Could not save the receiver. Check the fields and try again.");
             return;
         }
         closeEditor();

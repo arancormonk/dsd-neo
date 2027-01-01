@@ -146,6 +146,8 @@ class SignInAutofill : public QObject {
     void settled();
     void onAccountStateChanged();
     void onVerified(const QString& username, const QString& password, bool restored);
+    void fillUsername(int token, const QString& username);
+    bool passwordIsFor(const QString& username) const;
     void onFill(int token, bool hasUsername, const QString& username, bool hasPassword, const QString& password);
 
     QPointer<DecoderHost> m_host;

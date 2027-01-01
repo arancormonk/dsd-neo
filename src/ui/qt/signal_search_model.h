@@ -130,6 +130,8 @@ class SignalSearchModel : public QObject {
     Q_INVOKABLE void removeRange(int row);
     Q_INVOKABLE void moveRange(int row, int direction);
     Q_INVOKABLE QString arm();
+    /** @brief arm() for @p given, the ranges of a start that is tried again, and not for the ones of now. */
+    Q_INVOKABLE QString arm(const QVariantList& given);
 
     /** @brief Issue #924 (gate r1 F10): what a Resume of the paused search over the running session checks the ranges
      *  with (the running session's receiver; session_args_search_resume_error()): its refusal, or empty. A Start is

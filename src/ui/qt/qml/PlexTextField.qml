@@ -22,6 +22,7 @@ Rectangle {
     property string label: placeholderText
     property string hint: ""
     property string error: ""
+    readonly property string problem: error.length ? error : notSaved
     property string unit: ""
     property var nextField: null
     // Enter with no next field hides the keyboard; by default the field also
@@ -45,13 +46,46 @@ Rectangle {
     // to run per keystroke (persisted preferences, argv rebuilds).
     signal editingFinished
 
+    // Why what is typed here is not saved: it stays typed, where the field's
+    // binding shows what is stored, and so does this line, until it is saved
+    // or the field shows something else. The binding stays for the next change.
+    property string notSaved: ""
+    // Typed, or Enter pressed, since it was refused. Only then is it tried
+    // again, not when the keyboard passes through. Enter ends an edit twice,
+    // once before it is reported: it counts only for a refusal of before.
+    property bool triedAnew: false
+    property bool refusedNow: false
+    property bool saving: false
+    function markRefused(why) {
+        notSaved = why;
+        refusedNow = why.length > 0;
+        Qt.callLater(function () {
+            control.refusedNow = false;
+        });
+    }
+    /** Gives what is typed to @p save, which returns why it is not saved, or "". */
+    function saveTyped(save) {
+        if (notSaved.length && !triedAnew)
+            return;
+        triedAnew = false;
+        var typed = text;
+        saving = true;
+        var refusal = save(typed);
+        if (refusal.length && text !== typed) {
+            input.remove(0, input.length);
+            input.insert(0, typed);
+        }
+        saving = false;
+        markRefused(refusal);
+    }
+
     readonly property real labelHeight: label.length ? fieldLabel.implicitHeight + 8 : 0
     readonly property real helperHeight: helper.visible ? helper.implicitHeight + 8 : 0
     implicitHeight: Math.max(Theme.minimumTouchSize, input.implicitHeight + 24) + labelHeight + helperHeight
     radius: 10
     color: Theme.dark ? Theme.bg : Theme.panel
     border.width: 1
-    border.color: error.length ? Theme.alert : input.activeFocus ? Theme.cyan : Theme.controlBorder
+    border.color: problem.length ? Theme.alert : input.activeFocus ? Theme.cyan : Theme.controlBorder
 
     Text {
         id: fieldLabel
@@ -105,7 +139,7 @@ Rectangle {
         // only a worded example is read.
         readonly property bool secret: echoMode === TextInput.Password
         readonly property bool placeholderWorded: control.placeholderText !== control.label && !/^\s*[-+]?[0-9]+([.,][0-9]+)?\s*$/.test(control.placeholderText)
-        Accessible.description: !navigationAllowed || !visible ? "" : [secret ? control.label : "", control.unit, placeholderWorded ? control.placeholderText : "", control.hint, control.error].filter(function (s) {
+        Accessible.description: !navigationAllowed || !visible ? "" : [secret ? control.label : "", control.unit, placeholderWorded ? control.placeholderText : "", control.hint, control.problem].filter(function (s) {
             return s.length > 0;
         }).join(". ")
         Accessible.passwordEdit: echoMode === TextInput.Password
@@ -128,7 +162,16 @@ Rectangle {
             if (control.keepsFocusOnEnter && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
                 event.accepted = true;
         }
+        onTextChanged: {
+            if (control.saving)
+                return;
+            control.triedAnew = true;
+            if (!activeFocus)
+                control.notSaved = "";
+        }
         onAccepted: {
+            if (!control.refusedNow)
+                control.triedAnew = true;
             control.accepted();
             if (control.nextField)
                 control.nextField.input.forceActiveFocus();
@@ -151,10 +194,10 @@ Rectangle {
         anchors.bottomMargin: 8
         width: parent.width - 28
         visible: text.length > 0
-        text: control.error.length ? control.error : control.hint
+        text: control.problem.length ? control.problem : control.hint
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
-        color: control.error.length ? Theme.alert : Theme.textSecondary
+        color: control.problem.length ? Theme.alert : Theme.textSecondary
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(12)
     }

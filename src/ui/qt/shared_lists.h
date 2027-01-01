@@ -123,10 +123,11 @@ class SharedLists {
                            const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check);
 
     /** @brief Saves what differs in @p edited from @p was, which is the record of @p form with Qt's types
-     * (changed_members()). After Ok the form has that too. */
+     * (changed_members()). After Ok the form has that too.
+     * @param insists As for Library::save(). */
     dsd_library::Saved edit(dsd_library::Store store, const OpenedRecord& form, const QJsonObject& was,
                             const QJsonObject& edited, const std::vector<dsd_library::PickedFile>& files,
-                            const dsd_library::Library::Check& check);
+                            const dsd_library::Library::Check& check, bool insists = false);
 
     /** @brief Library::remove(). */
     dsd_library::Saved remove(dsd_library::Store store, const dsd_library::Row& opened,
@@ -189,12 +190,11 @@ class SharedLists {
     std::array<std::unique_ptr<Attempt>, 4> m_open; // by store
 };
 
-/** @brief The @p rows of @p store, which are records and not the settings, one object for each in their order, as Qt reads
- * what the window would write. A field that Qt cannot read is left out, and a save, which has only what an edit changed,
+/** @brief The @p rows of @p store, one object for each in their order, as Qt reads what the window would write. A field that Qt cannot read is left out, and a save, which has only what an edit changed,
  * leaves it as it is. */
 QJsonArray shared_objects(dsd_library::Store store, const std::vector<dsd_library::Row>& rows);
 
-/** @brief Puts the fields of @p record, no settings, into @p fields as the library keeps them.
+/** @brief Puts the fields of @p record into @p fields as the library keeps them.
  * @return False for a record that is larger than a store can be. Nothing of it is to be saved then. */
 bool shared_fields(dsd_library::Store store, const QJsonObject& record, dsd_library::Fields* fields);
 

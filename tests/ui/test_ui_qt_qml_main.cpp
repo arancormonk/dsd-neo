@@ -16,8 +16,11 @@
  */
 
 #include <QtQuickTest>
+#include <cstdint>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/runtime/decode_clock.h>
 
+#include "qml_shared_folder.h"
 #include "qml_test_context.h"
 
 /* Pulled in by the DMR library that backs the imports library's CSV validation.
@@ -30,6 +33,14 @@ LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state) { // NOLINT(misc-
     (void)BufferIn;
     (void)BufferOut;
     (void)state;
+}
+
+extern "C" std::uint64_t test_later_mono_ns(void);
+
+/* The clock that the library's deadlines are made by: library_change.cpp is compiled with it in this program. */
+std::uint64_t
+test_later_mono_ns(void) {
+    return dsd_realtime_mono_ns() + static_cast<std::uint64_t>(QmlSharedFolder::patienceNs());
 }
 
 QUICK_TEST_MAIN_WITH_SETUP(dsd_neo_qml, Setup)

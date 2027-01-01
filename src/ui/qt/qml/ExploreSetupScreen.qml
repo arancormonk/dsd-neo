@@ -70,7 +70,19 @@ Item {
         // unconfigured first run opens on something rather than on dead air.
         freqField.text = prefFreqMhz && prefFreqMhz.length > 0 ? prefFreqMhz : "855.0000";
         originalDraft = draftValue();
+        said = "";
     }
+    // Why nothing was started, until the form is changed.
+    property string said: ""
+    // The last one read out and how many have been, for tests.
+    property string announced: ""
+    property int announcements: 0
+    function say(text) {
+        said = text;
+        Navigation.announce(screen, null, text);
+    }
+    readonly property string draftNow: draftValue()
+    onDraftNowChanged: said = ""
 
     function ready() {
         if (!Desktop.hasReceiver)
@@ -124,13 +136,32 @@ Item {
         }
     }
 
+    ReadableText {
+        id: saidText
+        objectName: "exploreSetupSaid"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: startButton.top
+        anchors.leftMargin: Desktop.sideMargin(screen.width)
+        anchors.rightMargin: Desktop.sideMargin(screen.width)
+        anchors.bottomMargin: 14
+        visible: screen.said.length > 0
+        text: screen.said
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(14)
+        color: Theme.alert
+        Accessible.role: Accessible.AlertMessage
+    }
+
     PlexFlickable {
         id: sourceScroll
         onHeightChanged: Qt.callLater(screen.revealFocus)
         anchors.top: header.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: startButton.top
+        anchors.bottom: saidText.visible ? saidText.top : startButton.top
         anchors.topMargin: 14
         anchors.bottomMargin: 14
         contentHeight: content.height

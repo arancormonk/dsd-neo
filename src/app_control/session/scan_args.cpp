@@ -212,6 +212,9 @@ build_scan(const ScanListInput& list, const ScanTargets& targets, const StartPre
 
 SessionArgsError
 scan_receiver_error(TunerInput tuner, const StartPrefs& prefs) {
+    if (prefs.settings_unread) {
+        return SessionArgsError::SettingsUnread;
+    }
     const AppReceiver& receiver = prefs.app_receiver;
     (void)apply_app_receiver(&tuner, receiver);
     if (tuner.app_receiver) {

@@ -49,6 +49,7 @@
 #include <qtenvironmentvariables.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../test_support/qt_library_start.h"
 #include "../test_support/qt_test_paths.h"
 
 #include "app_prefs.h"
@@ -870,6 +871,32 @@ test_unsupported_host_runs_no_timers(void) {
     relay.end(token);
 }
 
+/* In the library that the programs share, a password that is filled in goes to the account that the form shows, once that
+ * one is stored, and to none before. */
+void
+test_fill_on_the_library(void) {
+    FakeHost host;
+    dsd_qt::AppPrefs prefs;
+    dsd_qt::ImportedFilesModel library{&host};
+    dsd_qt::RadioReferenceModel model{&prefs, &library, &host};
+    dsd_qt::SignInAutofill relay{&host, &model, &prefs};
+    expect("the settings are the library's", prefs.sharesLists() && prefs.rrUsername().isEmpty());
+    const int token = relay.begin();
+    relay.note(token, 1, QString());
+    FillStrings first{QString(), QStringLiteral("filled_pw")};
+    host.fill(token, false, first.username, true, first.password);
+    expect("a password without an account is not kept", !model.hasPassword());
+    FillStrings both{QStringLiteral("filled_user"), QStringLiteral("filled_pw")};
+    host.fill(token, true, both.username, true, both.password);
+    expect_str("with its account the username is stored", prefs.rrUsername(), QStringLiteral("filled_user"));
+    expect("and the password is kept", model.hasPassword());
+    model.clearPassword();
+    relay.note(token, 1, QStringLiteral("another_user"));
+    FillStrings other{QString(), QStringLiteral("filled_pw")};
+    host.fill(token, false, other.username, true, other.password);
+    expect("nor one beside a username that is not stored", !model.hasPassword());
+}
+
 } // namespace
 
 int
@@ -894,6 +921,15 @@ main(int argc, char** argv) {
     test_fill();
     test_no_sink();
     test_unsupported_host_runs_no_timers();
+
+    /* Last: from here on the program works on the library. */
+    const QString shared = settingsDir.filePath(QStringLiteral("shared"));
+    if (dsd_test_start_on_library(shared)) {
+        test_fill_on_the_library();
+        dsd_test_leave_library(shared);
+    } else {
+        (void)puts("not checked: a fill on the shared library, which this file system has no locks for");
+    }
 
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);

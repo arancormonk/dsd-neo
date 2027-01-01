@@ -110,6 +110,11 @@ Column {
         // The end of an edit already reported, until the text changes.
         property bool commitReported: false
         onTextChanged: commitReported = false
+        // Enter tries again what could not be saved.
+        onAccepted: {
+            if (notSaved.length && !refusedNow)
+                commitReported = false;
+        }
         onEditingFinished: {
             if (editor.syncing || commitReported)
                 return;

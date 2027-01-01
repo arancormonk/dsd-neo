@@ -97,6 +97,7 @@ session_args_prefs(const AppPrefs* prefs) {
     SessionArgPrefs out;
     out.desktopWindow = g_desktop_window;
     if (prefs != nullptr) {
+        out.settingsUnread = !prefs->settingsProblem().isEmpty();
         out.gainDb = prefs->gainDb();
         out.ppm = prefs->ppm();
         out.bandwidthKhz = prefs->bandwidthKhz();

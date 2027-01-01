@@ -49,6 +49,8 @@ struct SessionArgsFault;
 
 /** @brief The app-wide defaults a saved system's overrides fall back to. */
 struct SessionArgPrefs {
+    /* The settings are the library's and could not be read, so the rest is a guess (AppPrefs::settingsProblem()). */
+    bool settingsUnread = false;
     int gainDb = 30;
     int ppm = 0;
     int bandwidthKhz = 48;

@@ -389,9 +389,9 @@ Item {
         return Object.assign({key: "pin", objectName: objectName}, listenPins.action(kind, uid));
     }
     // Does what the row said when it was offered (@a offeredPinned: it read
-    // Unpin), never the opposite. pin()'s refusal needs no notice here: the
-    // menus are modal, so nothing fills the row while one is open, and a full
-    // row's Pin is disabled with the reason.
+    // Unpin), never the opposite. A full row needs no notice here: the menus
+    // are modal, so nothing fills it while one is open, and its Pin is disabled
+    // with the reason. What could not be saved is PinRefusal's to say.
     function togglePin(kind, uid, offeredPinned) {
         if (offeredPinned)
             listenPins.unpin(kind, uid);
@@ -514,7 +514,7 @@ Item {
             return;
         }
         if (!prefs.setAppReceiver(candidate))
-            receiverMessage = qsTr("Could not save the receiver. Check the fields and try again.");
+            receiverMessage = prefs.lastSave().text || qsTr("Could not save the receiver. Check the fields and try again.");
     }
 
     // Edit on a card: the site it describes for a card of several sites (the
@@ -1241,6 +1241,10 @@ Item {
                         onClicked: screen.roamNoticeListen()
                     }
                 }
+            }
+
+            PinRefusal {
+                width: parent.width
             }
 
             // The app receiver for the next start, on every tab, under any

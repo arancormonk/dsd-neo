@@ -45,6 +45,8 @@ constexpr int kDefaultPrerollMs = 200;
 
 /** The app's own settings, which fill what a system leaves open, and what one start adds to them. */
 struct StartPrefs {
+    /** They could not be read, and what follows is nobody's choice: every start is refused. */
+    bool settings_unread = false;
     int gain_db = 30;
     int ppm = 0;
     int bandwidth_khz = 48;

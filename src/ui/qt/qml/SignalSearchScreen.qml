@@ -105,6 +105,8 @@ Item {
     // A Start refused before it reached Main: any start asked for earlier and
     // still waiting (for USB access) is no longer what this screen wants.
     signal startRefused
+    // The settings were read at a start: the receiver is to be shown by them.
+    signal settingsRead
     signal stop
     signal saveDetection(var hit)
     // Leave the search for an Explore session on a detection, or for a saved
@@ -146,6 +148,10 @@ Item {
     function sourceValue() {
         var tcp = sourceType === "rtltcp";
         return JSON.stringify([sourceType, tcp ? host : "", tcp ? portField.text : ""]);
+    }
+    // What a start goes by, as the screen shows it.
+    function shownValue() {
+        return JSON.stringify([searchModel.ranges, appReceiverSet ? appReceiver : sourceValue()]);
     }
     onSessionActiveChanged: {
         if (!sessionActive)
@@ -189,6 +195,19 @@ Item {
             localFailure = endpoint;
             startRefused();
             return;
+        }
+        // Settings that nobody could read before: what is shown is a default,
+        // and a search starts only on what was shown.
+        if (prefs.settingsProblem) {
+            var shown = shownValue();
+            prefs.readSettings();
+            if (!prefs.settingsProblem)
+                settingsRead();
+            if (prefs.settingsProblem || shown !== shownValue()) {
+                localFailure = prefs.settingsProblem || qsTr("Your settings could only be read now. Check what is shown, then start again.");
+                startRefused();
+                return;
+            }
         }
         var error = searchModel.arm();
         if (error.length) {

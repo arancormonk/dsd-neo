@@ -117,6 +117,7 @@ target_sources(
         settings_recovery.cpp # Issue #828
         shared_imports.cpp
         shared_lists.cpp
+        shared_settings.cpp
         store_notices.cpp # Issue #828
         rr_saved_password.cpp
         sign_in_autofill.cpp
@@ -242,6 +243,7 @@ qt_add_resources(
         qml/OutlineButton.qml
         qml/PassbandSheet.qml
         qml/PinButton.qml
+        qml/PinRefusal.qml
         qml/PinnedSheet.qml
         qml/ScanAvoidSheet.qml
         qml/ScanListsSheet.qml

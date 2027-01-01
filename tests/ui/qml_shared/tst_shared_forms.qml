@@ -523,22 +523,26 @@ Item {
             verify(!line.visible, "it is said twice");
         }
 
-        // Nothing that the window remembers of its lists goes while they cannot be read, or not all of them: at the start,
-        // and when they are read again. One that is not in a whole list is gone.
+        // Nothing that is remembered of the lists goes while they cannot be read, or not all of them: at the start, and when
+        // they are read again. One that is not in a whole list is gone: the next start leaves it out, and nothing is
+        // written for that.
         function test_companions_outlast_an_unread_list() {
             testContext.useLifecycleHost(true);
             for (var name of ["Evening", "Night"])
                 verify(scanLists.add(Object.assign(scanLists.newDraft(), {name: name})));
             var both = [scanLists.get(0).uid, scanLists.get(1).uid];
             var whole = sharedFolder.read("library/scan_lists.json");
-            prefs.lastStartedCompanions = both;
+            prefs.rememberStarted("scan", both[0], both);
+            compare(prefs.lastSave().ok, true, prefs.lastSave().text);
             sharedFolder.loseLists();
             var main = createTemporaryQmlObject("import QtQuick; Loader {}", root);
             main.source = uiDir + "/Main.qml";
             verify(main.item !== null);
             compare(prefs.lastStartedCompanions.join(), both.join());
             sharedFolder.lookAgain();
+            compare(prefs.lastStartedCompanions.join(), both.join());
             sharedFolder.loseLists();
+            sharedFolder.lookAgain();
             compare(prefs.lastStartedCompanions.join(), both.join());
             verify(sharedFolder.write("library/scan_lists.json", JSON.stringify([JSON.parse(whole)[0], 5])));
             sharedFolder.lookAgain();
@@ -546,7 +550,8 @@ Item {
             compare(prefs.lastStartedCompanions.join(), both.join());
             verify(sharedFolder.write("library/scan_lists.json", JSON.stringify([JSON.parse(whole)[0]])));
             sharedFolder.lookAgain();
-            compare(prefs.lastStartedCompanions.join(), both[0]);
+            compare(prefs.lastStartedCompanions.join(), both.join());
+            compare(main.item.scanListsByUid(prefs.lastStartedCompanions).length, 1);
         }
 
         // Why an opened list is not there is the library's to say: removed, or not all of them could be read.

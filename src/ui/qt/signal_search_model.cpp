@@ -405,10 +405,15 @@ SignalSearchModel::resumeRefusal() const {
 
 QString
 SignalSearchModel::arm() {
+    return arm(m_ranges);
+}
+
+QString
+SignalSearchModel::arm(const QVariantList& given) {
     /* Each attempt replaces the last, and a refused one leaves nothing armed: m_pending is rebuilt as it is checked, so
        an earlier arm left standing would start a half-built configuration when the session comes up. */
     disarm();
-    if (m_ranges.isEmpty()) {
+    if (given.isEmpty()) {
         return tr("Add a range before searching.");
     }
     m_pending = {};
@@ -431,7 +436,7 @@ SignalSearchModel::arm() {
         }
     }
     int enabled = 0;
-    for (const auto& v : m_ranges) {
+    for (const auto& v : given) {
         if (m_pending.range_count >= DSD_SEARCH_MAX_RANGES) {
             return tr("Up to 16 ranges are supported.");
         }

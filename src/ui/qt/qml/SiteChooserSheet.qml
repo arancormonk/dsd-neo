@@ -419,9 +419,10 @@ ModalSheet {
         if (avoidLost)
             reveal(avoidLostLine);
     }
-    // Issue #801: does what the button read (@a offeredPinned: Unpin). pin()'s
-    // refusal needs no line of its own: the sheet is modal, so nothing fills
-    // the row behind it, and a full row's Pin is disabled with the reason.
+    // Issue #801: does what the button read (@a offeredPinned: Unpin). A full
+    // row needs no line of its own: the sheet is modal, so nothing fills it
+    // from behind, and its Pin is disabled with the reason. What could not be
+    // saved is PinRefusal's to say.
     function togglePin(uid, offeredPinned) {
         userAction();
         if (offeredPinned)
@@ -611,6 +612,9 @@ ModalSheet {
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(14)
         color: Theme.textSecondary
+    }
+    PinRefusal {
+        width: parent.width
     }
     ReadableText {
         id: avoidLostLine

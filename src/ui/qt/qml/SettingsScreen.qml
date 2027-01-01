@@ -31,6 +31,68 @@ Item {
     readonly property bool liveRelaxedCrc: metrics.relaxedCrcConfigured === true
     readonly property bool relaxedCrcEditable: !relaxedCrcPending && liveEditable
 
+    // Lists that the programs share: the setting chosen last that was not
+    // saved, why, and whether the running session was asked for it all the
+    // same. The choice shows what is stored again; the line goes when that
+    // setting is saved or the page is left. A text that was typed stays in its
+    // field, which says it itself. The last one read out and how many have
+    // been, for tests.
+    property string refusedSetting: ""
+    property string refusedText: ""
+    property string announced: ""
+    property int announcements: 0
+    // While a typed text is saved: why it was not.
+    property bool savesTyped: false
+    property string typedRefusal: ""
+    property bool refusedSent: false
+    /** The running session took the choice of the setting @p name, which was made just now. */
+    function noteSent(name) {
+        if (refusedText.length > 0 && refusedSetting === name)
+            refusedSent = true;
+    }
+    onVisibleChanged: refusedText = ""
+    Connections {
+        target: prefs instanceof QtObject ? prefs : null
+        function onSettingRefused(name, text) {
+            if (screen.savesTyped) {
+                screen.typedRefusal = text;
+                return;
+            }
+            if (!screen.visible)
+                return;
+            screen.refusedSetting = name;
+            screen.refusedText = text;
+            screen.refusedSent = false;
+            // Once the session was asked too.
+            Qt.callLater(function () {
+                if (screen.refusedText.length > 0)
+                    Navigation.announce(screen, refusedLine, refusedLine.text);
+            });
+        }
+        function onSettingSaved(name) {
+            if (name === screen.refusedSetting)
+                screen.refusedText = "";
+        }
+    }
+
+    /** Runs @p save, which sets one setting to a typed text. @return Why it was not saved, or "". */
+    function typedSave(save) {
+        typedRefusal = "";
+        savesTyped = true;
+        save();
+        savesTyped = false;
+        if (typedRefusal.length)
+            Navigation.announce(screen, null, typedRefusal);
+        return typedRefusal;
+    }
+    function saveTyped(field, save) {
+        field.saveTyped(function (typed) {
+            return screen.typedSave(function () {
+                save(typed);
+            });
+        });
+    }
+
     // Issue #574. In AppPrefs::ScreenMode code order, so a choice's index is its
     // code: 0 System default, 1 Always on, 2 Dim between calls, 3 Off between calls.
     readonly property var screenModeNames: [qsTr("System default"), qsTr("Always on"), qsTr("Dim between calls"), qsTr("Off between calls")]
@@ -124,6 +186,8 @@ Item {
             return;
         }
         prefs.persistTgLockouts = value;
+        if (sessionRunning)
+            noteSent("decode/persistTgLockouts");
         requestedLockoutPersistence = value;
         lockoutPending = sessionRunning && liveLockoutPersistence !== value;
         if (lockoutPending)
@@ -139,6 +203,8 @@ Item {
             return;
         }
         prefs.relaxedCrc = value;
+        if (sessionRunning)
+            noteSent("decode/relaxedCrc");
         requestedRelaxedCrc = value;
         relaxedCrcPending = sessionRunning && liveRelaxedCrc !== value;
         if (relaxedCrcPending)
@@ -151,10 +217,16 @@ Item {
     readonly property bool recordingLive: decoderHost.sessionActive === true
     // How the last live switch went: "" (sent), the bridge's refusal for that switch
     // ("storage-unavailable", "static-wav", "starting"), or "rejected" (the queue
-    // would not take it, or the bridge found no session while one reads as on). The
-    // preference is saved either way; the session kept its own setting.
+    // would not take it, or the bridge found no session while one reads as on).
+    // The session kept its own setting then.
     property string recordingAttempt: ""
-    onRecordingLiveChanged: recordingAttempt = ""
+    // Whether the preference of that switch was saved, so that the next start has
+    // it: always, but on lists that the programs share.
+    property bool recordingSaved: true
+    onRecordingLiveChanged: {
+        recordingAttempt = "";
+        recordingSaved = true;
+    }
     readonly property bool signalSearchOwned: typeof signalSearch !== "undefined" && !!signalSearch && !!signalSearch.status && signalSearch.status.owned === true
     // How the running session took a switch, under the switches.
     readonly property var recordingSessionNotices: {
@@ -163,20 +235,21 @@ Item {
             return notes;
         var commandState = recordingStatus.commandState;
         var refusal = recordingAttempt;
+        var next = recordingSaved ? " " + qsTr("Applies at the next start.") : "";
         if (refusal === "rejected")
-            notes.push({text: qsTr("Couldn't change the running session. Applies at the next start."), problem: true});
+            notes.push({text: qsTr("Couldn't change the running session.") + next, problem: true});
         else if (commandState === "pending")
             notes.push({text: qsTr("Applying…"), problem: false});
         else if (commandState === "refused")
-            notes.push({text: signalSearchOwned ? qsTr("Not applied while Signal search runs. Applies at the next start.") : qsTr("Not applied to this session. Applies at the next start."), problem: false});
+            notes.push({text: (signalSearchOwned ? qsTr("Not applied while Signal search runs.") : qsTr("Not applied to this session.")) + next, problem: false});
         else if (commandState === "failed" || commandState === "dropped")
-            notes.push({text: qsTr("Couldn't change the running session. Applies at the next start."), problem: true});
+            notes.push({text: qsTr("Couldn't change the running session.") + next, problem: true});
         if (refusal === "storage-unavailable")
-            notes.push({text: qsTr("This session has no storage for call recordings. Applies at the next start."), problem: false});
+            notes.push({text: qsTr("This session has no storage for call recordings.") + next, problem: false});
         else if (refusal === "static-wav")
-            notes.push({text: qsTr("This session records to one file (-w in Extra decoder arguments). Applies at the next start."), problem: false});
+            notes.push({text: qsTr("This session records to one file (-w in Extra decoder arguments).") + next, problem: false});
         else if (refusal === "starting")
-            notes.push({text: qsTr("The session is still starting. Applies at the next start."), problem: false});
+            notes.push({text: qsTr("The session is still starting.") + next, problem: false});
         var failures = recordingStatus.failures;
         if (failures > 0) {
             var kind = recordingStatus.lastError;
@@ -227,16 +300,27 @@ Item {
         var reason = recordingStatus.refusalCount !== before ? recordingStatus.refusal : "";
         recordingAttempt = sent ? "" : reason === "storage-unavailable" || reason === "static-wav" || reason === "starting" ? reason : "rejected";
     }
+    /** Sets the preference @p name to @p value, and keeps whether that was saved. */
+    function setRecordingPreference(name, value) {
+        prefs[name] = value;
+        recordingSaved = !(prefs instanceof QtObject) || prefs[name] === value;
+    }
+    /** Sends @p submit, the live switch of the preference @p name. */
+    function sendRecordingPreference(name, submit) {
+        sendRecordingSwitch(submit);
+        if (recordingAttempt === "")
+            noteSent("recording/" + name);
+    }
     function setRecordCalls(on) {
-        prefs.recordCalls = on;
+        setRecordingPreference("recordCalls", on);
         if (recordingLive)
-            sendRecordingSwitch(function () { return commands.setRecordCalls(on, prefs.recordUnknownOnly, analogMaxGapInExtras ? -1 : prefs.analogMaxGapMs, analogPrerollInExtras ? -1 : prefs.analogPrerollMs); });
+            sendRecordingPreference("recordCalls", function () { return commands.setRecordCalls(on, prefs.recordUnknownOnly, analogMaxGapInExtras ? -1 : prefs.analogMaxGapMs, analogPrerollInExtras ? -1 : prefs.analogPrerollMs); });
     }
     // Unknown-only travels with Record calls: it applies only while calls record.
     function setRecordUnknownOnly(on) {
-        prefs.recordUnknownOnly = on;
+        setRecordingPreference("recordUnknownOnly", on);
         if (recordingLive && prefs.recordCalls)
-            sendRecordingSwitch(function () { return commands.setRecordUnknownOnly(on); });
+            sendRecordingPreference("recordUnknownOnly", function () { return commands.setRecordUnknownOnly(on); });
     }
     // Issue #756: the analog pause hold travels with Record calls, as unknown-only
     // does, and the row shows the preference, as the switches do. A hold in Extra
@@ -246,16 +330,16 @@ Item {
     // another option's value, or comes after "--", is no hold.
     readonly property bool analogMaxGapInExtras: sessionArgs.extraArgsSetPauseHold
     function setAnalogMaxGap(ms) {
-        prefs.analogMaxGapMs = ms;
+        setRecordingPreference("analogMaxGapMs", ms);
         if (recordingLive && prefs.recordCalls)
-            sendRecordingSwitch(function () { return commands.setAnalogRecordMaxGap(ms); });
+            sendRecordingPreference("analogMaxGapMs", function () { return commands.setAnalogRecordMaxGap(ms); });
     }
     // Issue #668: the NFM pre-roll goes the same way as the pause hold.
     readonly property bool analogPrerollInExtras: sessionArgs.extraArgsSetPreroll
     function setAnalogPreroll(ms) {
-        prefs.analogPrerollMs = ms;
+        setRecordingPreference("analogPrerollMs", ms);
         if (recordingLive && prefs.recordCalls)
-            sendRecordingSwitch(function () { return commands.setAnalogRecordPreroll(ms); });
+            sendRecordingPreference("analogPrerollMs", function () { return commands.setAnalogRecordPreroll(ms); });
     }
 
     // Tuner gain: Automatic (0) or a set 1-49 dB. Only a valid gain is written,
@@ -298,13 +382,39 @@ Item {
         if (mode === 2)
             settingsGain.manualText = String(lastValidManual);
         prefs.gainDb = mode === 2 ? lastValidManual : 0;
+        if ((prefs.gainDb === 0) !== (mode !== 2)) // refused
+            syncGain();
     }
     function commitGain() {
         if (!gainEdited || settingsGain.mode !== 2 || !settingsGain.valid)
             return;
         gainEdited = false;
         lastValidManual = settingsGain.storedValue;
-        prefs.gainDb = lastValidManual;
+        var typed = lastValidManual;
+        var refusal = typedSave(function () {
+            prefs.gainDb = typed;
+        });
+        settingsGain.field.markRefused(refusal);
+        if (!refusal.length)
+            return;
+        syncGain();
+        // What was typed stays, to be tried again once more is typed or Enter
+        // is pressed: Enter ends this edit twice. Also when Automatic is what
+        // is stored by now.
+        Qt.callLater(function () {
+            settingsGain.syncing = true;
+            settingsGain.mode = 2;
+            settingsGain.syncing = false;
+            settingsGain.manualText = String(typed);
+            settingsGain.field.notSaved = refusal;
+        });
+    }
+    Connections {
+        target: settingsGain.field
+        function onAccepted() {
+            if (settingsGain.field.notSaved.length && !settingsGain.field.refusedNow)
+                screen.gainEdited = true;
+        }
     }
     // After the field lets go of the focus, so its own commit goes first.
     Timer {
@@ -405,7 +515,7 @@ Item {
             error: /^-?[0-9]+$/.test(text) && Number(text) >= valueRow.minimum && Number(text) <= valueRow.maximum ? "" : valueRow.rangeError
             onEditingFinished: {
                 if (!error.length)
-                    valueRow.edited(text);
+                    screen.saveTyped(valueInput, valueRow.edited);
             }
         }
     }
@@ -433,7 +543,7 @@ Item {
             error: /^\d{1,2}(\.\d)?$/.test(text) && Number(text) <= 30 ? "" : qsTr("Enter seconds from 0 to 30, e.g. 2.0.")
             onEditingFinished: {
                 if (!error.length)
-                    decimalRow.edited(text);
+                    screen.saveTyped(decimalInput, decimalRow.edited);
             }
         }
     }
@@ -477,10 +587,30 @@ Item {
         }
     }
 
+    // Above the page, which can be scrolled to the setting.
+    ReadableText {
+        id: refusedLine
+        objectName: "settingsRefused"
+        x: Theme.screenPadding
+        y: Theme.screenPadding
+        width: parent.width - 2 * Theme.screenPadding
+        // Settings that could not be read show as their defaults, which nobody chose.
+        readonly property string problem: prefs.settingsProblem || ""
+        visible: text.length > 0
+        text: screen.refusedText.length > 0 ? screen.refusedText + (screen.refusedSent ? " " + qsTr("The running session was asked for your choice.") : "") : problem
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(13)
+        color: Theme.alert
+        Accessible.role: Accessible.AlertMessage
+    }
+
     PlexFlickable {
         id: settingsScroll
         objectName: "settingsScroll"
         anchors.fill: parent
+        anchors.topMargin: refusedLine.visible ? refusedLine.y + refusedLine.height : 0
         contentHeight: content.height + 2 * Theme.screenPadding
         clip: true
 
@@ -1380,7 +1510,9 @@ Item {
                             label: qsTr("Extra decoder arguments")
                             placeholderText: qsTr("e.g. -C chan.csv -G group.csv")
                             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            onEditingFinished: prefs.extraArgs = text
+                            onEditingFinished: screen.saveTyped(settingsExtraArgs, function (typed) {
+                                prefs.extraArgs = typed;
+                            })
                         }
                     }
                 }

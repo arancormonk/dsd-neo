@@ -398,8 +398,9 @@ class Library {
     Saved pin(const std::string& from, const StoredPin& which);
     Saved unpin(const std::string& from, const StoredPin& which);
 
-    /** @brief Notes what was started last, all three together. */
-    Saved last_started(const std::string& from, const Text& kind, const Text& uid, const std::vector<Text>& companions);
+    /** @brief Notes what was started last, all three together. @param check As for save(). */
+    Saved last_started(const std::string& from, const Text& kind, const Text& uid, const std::vector<Text>& companions,
+                       const Check& check = nullptr);
 
     /**
      * @brief Names @p list, a talkgroup list that was exported from a session on the system @p started, in that system.

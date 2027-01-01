@@ -319,6 +319,9 @@ typed_input_files(const SystemInput& system, const StartPrefs& prefs) {
 
 Refusal
 build_refusal(const SystemInput& system, const StartPrefs& prefs) {
+    if (prefs.settings_unread) {
+        return {SessionArgsError::SettingsUnread, {}};
+    }
     Refusal refusal{app_receiver_error(system, prefs), {}};
     if (refusal.error == SessionArgsError::None) {
         refusal = extra_refusal(system, prefs);
@@ -345,6 +348,9 @@ refusal_message(const Refusal& refusal) {
 
 Refusal
 preflight(const SystemInput& system, const StartPrefs& prefs) {
+    if (prefs.settings_unread) {
+        return {SessionArgsError::SettingsUnread, {}};
+    }
     TypedStart start = typed_start(system, prefs);
     (void)apply_app_receiver(&start.system.tuner, prefs.app_receiver);
     Refusal refusal{app_receiver_error(start.system, start.prefs), {}};

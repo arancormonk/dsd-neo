@@ -43,17 +43,35 @@ Column {
     property bool checkCommitting: false
     // "Check account" found a field empty; cleared by the next check or edit.
     property string missingNotice: ""
+    // Lists that the programs share: a field says itself why what it shows is
+    // not stored (PlexTextField.notSaved). The sign-in goes by what is stored,
+    // so no password is handed over and no account checked until it is.
+    readonly property bool showsUnsaved: usernameField.notSaved.length > 0 || (appKeyField.visible && appKeyField.notSaved.length > 0)
+    // While a field is saved, or a password manager's username: why it was not.
+    property string refusal: ""
+    property string announced: ""
+    property int announcements: 0
     // What the password field shows has been handed to the model.
     property bool draftCommitted: false
-    // A draft belongs to the username it was typed beside, as the password the
-    // model holds does: another one takes it away. One typed before there was
-    // any username stays.
+    // A draft belongs to the username that the field showed as it was typed,
+    // stored or not: once the field shows another one it goes. One typed before
+    // there was any username is for the first.
     readonly property string storedUsername: prefs.rrUsername
-    property string draftUsername: ""
+    property string typedBeside: ""
+    property bool typedFirst: false
     onStoredUsernameChanged: {
-        if (editor.draftUsername.length > 0)
+        // While the field is saved, and while it shows one that was refused,
+        // what it shows is the user's own.
+        if (!usernameField.saving && !usernameField.notSaved.length)
+            editor.claimDraft(editor.storedUsername);
+    }
+    function claimDraft(username) {
+        if (editor.typedFirst && username.length > 0) {
+            editor.typedFirst = false;
+            editor.typedBeside = username;
+        }
+        if (!editor.typedFirst && passwordField.text.length > 0 && editor.typedBeside !== username)
             editor.resetDraft();
-        editor.draftUsername = editor.storedUsername;
     }
     // One the account check accepted needs no draft either: the placeholder
     // then says which password is held.
@@ -135,7 +153,6 @@ Column {
             editor.endSession();
     }
     Component.onCompleted: {
-        editor.draftUsername = prefs.rrUsername;
         if (editor.active)
             editor.startSession();
     }
@@ -170,21 +187,42 @@ Column {
 
     /** Username editingFinished: store what the field shows if it changed. */
     function commitUsername() {
-        if (usernameField.text !== prefs.rrUsername)
-            prefs.rrUsername = usernameField.text;
+        if (usernameField.text !== prefs.rrUsername || usernameField.notSaved.length)
+            editor.saveTyped(usernameField, function (typed) {
+                prefs.rrUsername = typed;
+            });
+        editor.claimDraft(usernameField.text);
         if (editor.autofillToken > 0)
             signInAutofill.note(editor.autofillToken, 1, usernameField.text);
     }
 
+    /**
+     * Lists that the programs share: whether the username beside the password
+     * is the stored one. Until it is, the password is in the field alone:
+     * the model would take it for the next username that is stored.
+     */
+    function ownerStored() {
+        return !prefs.sharesLists || !prefs.sharesLists() || (prefs.rrUsername.length > 0 && usernameField.text === prefs.rrUsername);
+    }
     /** Password editingFinished: an empty draft keeps the session password. */
     function commitPassword() {
-        if (passwordField.text.length === 0)
+        if (passwordField.text.length === 0 || editor.showsUnsaved || !editor.ownerStored())
             return;
         editor.draftCommitted = true;
         radioReference.setPassword(passwordField.text);
         // The very password already accepted, typed once more.
         if (editor.accountAccepted)
             editor.resetDraft();
+    }
+
+    function saveTyped(field, save) {
+        field.saveTyped(function (typed) {
+            editor.refusal = "";
+            save(typed);
+            if (editor.refusal.length)
+                Navigation.announce(editor, null, editor.refusal);
+            return editor.refusal;
+        });
     }
 
     /**
@@ -199,8 +237,11 @@ Column {
             return;
         // A saved password makes the sign-in complete before anything was
         // typed: a field only passed through asks nothing.
-        if (!changed)
+        if (!changed || editor.showsUnsaved)
             return;
+        // One that waited for the account it belongs to.
+        if (!editor.draftCommitted)
+            editor.commitPassword();
         if (radioReference.credentialsReady && radioReference.accountState === editor.accountNone)
             radioReference.checkAccount();
     }
@@ -216,12 +257,16 @@ Column {
         editor.forceActiveFocus();
         InputMethod.hide();
         editor.checkCommitting = false;
+        // One that waited for what was just saved.
+        if (!editor.draftCommitted)
+            editor.commitPassword();
         if (!radioReference.credentialsReady) {
             editor.missingNotice = qsTr("Fill in every field above first.");
             return;
         }
         editor.missingNotice = "";
-        radioReference.checkAccount();
+        if (!editor.showsUnsaved)
+            radioReference.checkAccount();
     }
 
     /**
@@ -285,11 +330,19 @@ Column {
         else
             editor.commitPassword();
         editor.fillApplying = false;
-        editor.missingNotice = "";
-        if (radioReference.credentialsReady)
+        // The username that was filled in could not be saved.
+        editor.missingNotice = hasUsername ? editor.refusal : "";
+        if (radioReference.credentialsReady && !editor.showsUnsaved && !editor.missingNotice.length)
             radioReference.checkAccount();
     }
 
+    Connections {
+        target: prefs instanceof QtObject ? prefs : null
+        function onSettingRefused(name, text) {
+            if (name === "rr/username" || name === "rr/appKey")
+                editor.refusal = text;
+        }
+    }
     Connections {
         target: signInAutofill
         function onFilling(token, hasUsername, hasPassword) {
@@ -298,6 +351,7 @@ Column {
             // First any word still composing, in either field: a password's
             // is part of the draft a new username takes away.
             Navigation.commitComposing(false);
+            editor.refusal = "";
             if (hasUsername)
                 return;
             editor.fillApplying = true;
@@ -323,6 +377,12 @@ Column {
         }
         function onTextEdited() {
             editor.draftCommitted = false;
+        }
+        function onTextChanged() {
+            if (!passwordField.text.length)
+                return;
+            editor.typedBeside = usernameField.text;
+            editor.typedFirst = !usernameField.text.length && !editor.storedUsername.length;
         }
     }
     Connections {
@@ -455,7 +515,9 @@ Column {
         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
         onEditingFinished: {
             var changed = text !== prefs.rrAppKey;
-            prefs.rrAppKey = text;
+            editor.saveTyped(appKeyField, function (typed) {
+                prefs.rrAppKey = typed;
+            });
             editor.fieldCommitted(changed);
         }
     }

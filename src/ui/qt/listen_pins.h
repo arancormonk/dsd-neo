@@ -96,7 +96,8 @@ class ListenPins : public QObject {
      */
     Q_INVOKABLE bool isPinned(const QString& kind, const QString& uid) const;
     /** @brief Pin it last: "" when done or already pinned (isPinned()), else why not (Text::FullRefusal,
-     *         Text::NotFoundRefusal). Never changes what Listen last started. */
+     *         Text::NotFoundRefusal), or why it
+     *         could not be saved. Never changes what Listen last started. */
     Q_INVOKABLE QString pin(const QString& kind, const QString& uid);
     /** @brief Remove every pin isPinned() matched for @p kind and @p uid. */
     Q_INVOKABLE void unpin(const QString& kind, const QString& uid);
@@ -116,9 +117,13 @@ class ListenPins : public QObject {
     void countChanged();
     void fullChanged();
     void revisionChanged();
+    /** @brief Why a pin was not made for which there is no room; only in the library. */
+    void pinRefused(const QString& text);
 
   private:
     void refresh(bool topology);
+    QVariantList withoutRepeats(const QVariantList& pins) const;
+    QVariantList counted() const;
     void dropRepeatedSystems();
     QVariantMap resolve(const QVariantMap& stored);
     QVariantMap resolveTarget(const QString& kind, const QString& uid) const;
@@ -131,11 +136,14 @@ class ListenPins : public QObject {
     void rememberGroups();
     void modelChanged();
     void followLeavers();
-    QVariantList withoutSystems(int first, int last) const;
-    QVariantList withoutLists(int first, int last) const;
+    QVariantList withoutSystems(int first, int last, QHash<QString, QString>* moves) const;
+    QVariantList withoutLists(int first, int last, QHash<QString, QString>* moves) const;
     void holdPrune(const QVariantList& kept);
     void rowsRemoved();
-    void store(const QVariantList& pins);
+    /** Pins by their keys: the UID that each names instead, or empty for one that goes. */
+    using Moves = QHash<QString, QString>;
+    void store(const QVariantList& pins, const Moves& moves = {});
+    int storedCount() const;
 
     AppPrefs* m_prefs;
     SavedSystemsModel* m_systems;
@@ -148,6 +156,8 @@ class ListenPins : public QObject {
     QHash<QString, QString> m_groupOf;
     // The pins a removal leaves, worked out before the rows go and stored once they have.
     QVariantList m_pendingPins;
+    QHash<QString, QString> m_pendingMoves;
+    bool m_wasFull = false;
     bool m_prunePending = false;
     int m_revision = 0;
 };

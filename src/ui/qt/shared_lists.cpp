@@ -339,22 +339,27 @@ SharedLists::add(Store store, const OpenedRecord& form, std::vector<dsd_library:
 
 dsd_library::Saved
 SharedLists::edit(Store store, const OpenedRecord& form, const QJsonObject& was, const QJsonObject& edited,
-                  const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check) {
+                  const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
+                  bool insists) {
     const SharedRow opened = form->rows.front();
     dsd_library::Fields draft;
     const Status status = shared_changes(store, *opened, changed_members(was, edited), &draft);
     if (status != Status::Ok) {
         return only(status);
     }
-    return carryOut(store, {form, {}, {{opened->mark, opened->uid, draft}}, {}, false},
-                    [&](dsd_library::Library& library) { return library.save(store, *opened, draft, files, check); });
+    return carryOut(
+        store, {form, {}, {{opened->mark, opened->uid, draft}}, {}, false},
+        [&](dsd_library::Library& library) { return library.save(store, *opened, draft, files, check, insists); });
 }
 
 namespace {
 
+/* The records in @p text; the settings are one object, and not in a list. */
 QJsonArray
 array_of(const dsd_library::Json& text) {
-    return QJsonDocument::fromJson(QByteArray::fromRawData(text.data(), static_cast<qsizetype>(text.size()))).array();
+    const QJsonDocument document =
+        QJsonDocument::fromJson(QByteArray::fromRawData(text.data(), static_cast<qsizetype>(text.size())));
+    return document.isObject() ? QJsonArray{document.object()} : document.array();
 }
 
 /* An object with @p field of a record alone; empty when Qt cannot read its value. */
@@ -388,7 +393,9 @@ shared_objects(Store store, const std::vector<dsd_library::Row>& rows) {
 
 bool
 shared_fields(Store store, const QJsonObject& record, dsd_library::Fields* fields) {
-    QByteArray text = QJsonDocument(QJsonArray{record}).toJson(QJsonDocument::Compact);
+    const bool alone = store == Store::Settings;
+    QByteArray text =
+        (alone ? QJsonDocument(record) : QJsonDocument(QJsonArray{record})).toJson(QJsonDocument::Compact);
     std::vector<dsd_library::Row> rows =
         dsd_library::split_rows(store, text.constData(), static_cast<std::size_t>(text.size()), {}).rows;
     DSD_SECURE_ZERO(text.data(), static_cast<std::size_t>(text.size()));

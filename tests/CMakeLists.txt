@@ -7375,6 +7375,7 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_lists.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_settings.cpp
     )
     # The window's lists ask the library that the programs share, when it is there.
     target_link_libraries(
@@ -8015,8 +8016,9 @@ if(DSD_ENABLE_QT_UI)
     add_test(NAME UI_QT_SHARED_LISTS COMMAND dsd-neo_test_ui_qt_shared_lists)
     set_tests_properties(UI_QT_SHARED_LISTS PROPERTIES SKIP_RETURN_CODE 77)
 
-    # A test program that has this property has time: what the window saves waits for 20 seconds there, and not for a
-    # fraction of one, which a slow disk can need to read the lists twice (shared_models_checks.cpp).
+    # The two programs below and that of the QML tests have time: what the window saves waits for 20 seconds there, and not
+    # for a fraction of one, which a slow disk or a busy machine can need to read the lists twice
+    # (shared_models_checks.cpp, qml_shared_folder.h).
     set_source_files_properties(
         ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
         PROPERTIES
@@ -8071,6 +8073,44 @@ if(DSD_ENABLE_QT_UI)
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_shared_models)
     add_test(NAME UI_QT_SHARED_MODELS COMMAND dsd-neo_test_ui_qt_shared_models)
     set_tests_properties(UI_QT_SHARED_MODELS PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The settings, search ranges and decryption profiles of the window there, in a program of their own.
+    add_executable(
+        dsd-neo_test_ui_qt_shared_profiles
+        ui/shared_models_checks.cpp
+        ui/test_ui_qt_shared_profiles.cpp
+        ui/test_ui_qt_shared_settings.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_shared_profiles
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_shared_profiles
+        PRIVATE
+            dsd-neo_test_unsynced_library
+            dsd-neo_ui_qt
+            Qt6::Test
+            dsd-neo_crypto
+            dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_shared_profiles
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_shared_profiles
+        PROPERTIES SAVES_HAVE_TIME ON
+    )
+    add_test(
+        NAME UI_QT_SHARED_PROFILES
+        COMMAND dsd-neo_test_ui_qt_shared_profiles
+    )
+    set_tests_properties(UI_QT_SHARED_PROFILES PROPERTIES SKIP_RETURN_CODE 77)
 
     # The library's readers of stored records against the window's own models: the same JSON text through both.
     add_executable(
@@ -9258,6 +9298,7 @@ if(DSD_ENABLE_QT_UI)
             ui/qml_test_context.h
             ui/qml_backup_recorder.h
             ui/qml_shared_folder.h
+            ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
             # WP-F2: real network fixture, using only the snapshot-copy facade.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/p25_network_model.cpp
             ${PROJECT_SOURCE_DIR}/src/app_control/p25_network.c
@@ -9404,7 +9445,10 @@ if(DSD_ENABLE_QT_UI)
         elseif(MSVC)
             target_compile_options(dsd-neo_test_ui_qt_qml PRIVATE /fp:precise)
         endif()
-        set_target_properties(dsd-neo_test_ui_qt_qml PROPERTIES AUTOMOC ON)
+        set_target_properties(
+            dsd-neo_test_ui_qt_qml
+            PROPERTIES AUTOMOC ON SAVES_HAVE_TIME ON
+        )
         # Every run of the QML executable: headless, and (issue #902) in America/Los_Angeles, a zone west of UTC with
         # daylight saving, so the date cases can assert literal local dates. TZ is set here, before the process starts,
         # never by the running suite (docs/testing.md, "Environment variables in tests"). Not on Windows, whose C
@@ -15606,6 +15650,7 @@ foreach(
     dsd-neo_test_app_control_scan_start
     dsd-neo_test_ui_qt_imported_files_model
     dsd-neo_test_ui_qt_shared_imports
+    dsd-neo_test_ui_qt_shared_profiles
     dsd-neo_test_ui_qt_radio_reference_model
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards
