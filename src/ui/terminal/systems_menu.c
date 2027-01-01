@@ -106,10 +106,8 @@ static char g_start_uid[UID_MAX];
 
 /* ---- The rows ---- */
 
-/* Put @p text into @p out, cut to @p width cells and, with @p fill, in exactly so many. It is cut in the middle: names
-   that begin alike differ at their end. */
-static void
-put_cells(const char* text, int width, int fill, char* out, size_t out_sz) {
+void
+systems_put_cells(const char* text, int width, int fill, char* out, size_t out_sz) {
     const int unicode = ui_text_unicode_output();
     char shown[RR_SHARED_NAME_MAX];
     const size_t len = ui_text_sanitize(unicode, text, strlen(text), shown, sizeof shown);
@@ -214,12 +212,12 @@ row_text(const SystemsMenu* m, size_t i, const SystemsLayout* layout, char* out)
     char text[RR_SHARED_NAME_MAX];
     char cells[RR_SHARED_NAME_MAX];
     numbered_name(m, i, text, sizeof text);
-    put_cells(text, layout->name, 1, out, RR_SHARED_NAME_MAX);
+    systems_put_cells(text, layout->name, 1, out, RR_SHARED_NAME_MAX);
     for (int column = 0; column < COL_COUNT; column++) {
         if (layout->columns[column] > 0) {
             const size_t len = strlen(out);
             column_text(dsd_app_systems_row(m->systems, i), column, layout->now, text, sizeof text);
-            put_cells(text, layout->columns[column], 1, cells, sizeof cells);
+            systems_put_cells(text, layout->columns[column], 1, cells, sizeof cells);
             (void)DSD_SNPRINTF(out + len, RR_SHARED_NAME_MAX - len, "  %s", cells);
         }
     }
@@ -230,7 +228,7 @@ static void
 row_name(const SystemsMenu* m, size_t i, char* out) {
     char whole[RR_SHARED_NAME_MAX];
     numbered_name(m, i, whole, sizeof whole);
-    put_cells(whole, NAME_CELLS, 0, out, RR_SHARED_NAME_MAX);
+    systems_put_cells(whole, NAME_CELLS, 0, out, RR_SHARED_NAME_MAX);
 }
 
 /* The texts of all rows. No two are the same, nor are two names (row_name()). */
@@ -280,6 +278,11 @@ show_start(SystemsMenu* m) {
     ui_chooser_wrap_title(TITLE_ROWS);
 }
 
+void
+systems_forget_line(void) {
+    ui_say_at_end("");
+}
+
 /* ---- Removing one ---- */
 
 static void removal_done(void* job);
@@ -323,7 +326,7 @@ removal_done(void* job) {
     if (m->outcome == DSD_APP_SYSTEMS_REMOVED) {
         ui_statusf("Removed %s.", m->name);
         if (strcmp(g_start_uid, m->uid) == 0) {
-            ui_say_at_end("");
+            systems_forget_line();
         }
     } else {
         ui_statusf("%s", said[0] != '\0' ? said : k_failed);
@@ -340,7 +343,7 @@ ask_run(void* job) {
 
 /* ---- The list and what to do with a system ---- */
 
-enum { ACT_START, ACT_REMOVE };
+enum { ACT_EDIT, ACT_START, ACT_REMOVE };
 
 static void
 action_done(void* user, int sel) {
@@ -353,7 +356,10 @@ action_done(void* user, int sel) {
     if (m == NULL) {
         return;
     }
-    if (sel == ACT_START) {
+    if (sel == ACT_EDIT) {
+        systems_edit(m->systems, m->row, m->name);
+        menu_free(m);
+    } else if (sel == ACT_START) {
         show_start(m);
     } else {
         menu_start(&ask, m, "Looking up what needs the system...");
@@ -362,7 +368,7 @@ action_done(void* user, int sel) {
 
 static void
 system_done(void* user, int sel) {
-    static const char* const items[] = {"Start...", "Remove..."};
+    static const char* const items[] = {"Edit...", "Start...", "Remove..."};
     const SystemsMenu* listed = menu_of(user);
     if (listed == NULL || sel < 0 || (size_t)sel >= dsd_app_systems_count(listed->systems)) {
         return; /* the chooser disposes of the context */
@@ -374,7 +380,7 @@ system_done(void* user, int sel) {
     m->row = (size_t)sel;
     (void)DSD_SNPRINTF(m->uid, sizeof m->uid, "%s", dsd_app_systems_row(m->systems, m->row)->uid);
     row_name(m, m->row, m->name);
-    ui_chooser_start_owned(m->name, items, 2, 0, action_done, m, menu_free);
+    ui_chooser_start_owned(m->name, items, 3, 0, action_done, m, menu_free);
 }
 
 static void
@@ -394,11 +400,25 @@ row_to_open(const SystemsMenu* m, size_t count) {
     return m->row < count ? m->row : count - 1U;
 }
 
+/* The line for the end is that of the system as it is listed now, by another name too. One that is gone has none. */
 static void
-list_done(void* job) {
-    SystemsMenu* m = (SystemsMenu*)job;
+renew_start_line(const SystemsMenu* m, size_t count) {
+    if (g_start_uid[0] == '\0') {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(dsd_app_systems_row(m->systems, i)->uid, g_start_uid) == 0) {
+            ui_say_at_end(dsd_app_systems_start_line(m->systems, i));
+            return;
+        }
+    }
+    ui_say_at_end("");
+}
+
+/* What the status line says of the list. */
+static void
+say_listed(const SystemsMenu* m, size_t count) {
     const char* said = dsd_app_systems_said(m->systems);
-    const size_t count = m->listed ? dsd_app_systems_count(m->systems) : 0U;
     if (m->reason == LIST_ANSWERED) {
         /* What that came to is not to be read as if nothing had been changed. */
     } else if (!m->listed) {
@@ -408,6 +428,17 @@ list_done(void* job) {
     } else if (m->reason == LIST_OPENED) {
         ui_statusf("%s", count == 0U ? "No saved systems yet. Add them in the desktop window." : "");
     }
+}
+
+static void
+list_done(void* job) {
+    SystemsMenu* m = (SystemsMenu*)job;
+    const char* said = dsd_app_systems_said(m->systems);
+    const size_t count = m->listed ? dsd_app_systems_count(m->systems) : 0U;
+    if (m->listed && said[0] == '\0') { /* whole */
+        renew_start_line(m, count);
+    }
+    say_listed(m, count);
     if (count == 0U) {
         menu_free(m);
         return;
@@ -422,8 +453,7 @@ list_done(void* job) {
         for (size_t i = 0; i < count; i++) {
             items[i] = texts[i];
         }
-        const size_t row = row_to_open(m, count);
-        ui_chooser_start_owned("Systems", items, (int)count, (int)row, system_done, m, menu_free);
+        ui_chooser_start_owned("Systems", items, (int)count, (int)row_to_open(m, count), system_done, m, menu_free);
     }
     free(texts);
     free((void*)items);
@@ -449,6 +479,11 @@ menu_list(const char* uid, size_t row, ListReason reason) {
     (void)DSD_SNPRINTF(m->uid, sizeof m->uid, "%s", uid);
     m->reason = reason;
     menu_start(&kind, m, reason == LIST_OPENED ? "Reading the saved systems..." : NULL);
+}
+
+void
+systems_reopen(const char* uid, size_t row, int answered) {
+    menu_list(uid, row, answered ? LIST_ANSWERED : LIST_BACK);
 }
 
 bool

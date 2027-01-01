@@ -24,6 +24,7 @@
 #include "library_checks.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "library_systems_list.h"
 #include "stored_json.h"
 #include "stored_record_checks.h"
 #include "text_rules.h"
@@ -375,6 +376,20 @@ check_files_of_the_others(Library* library) {
     CHECK(dsd_remove_file(made.c_str()) == 0);
 }
 
+/* An import that is picked again is the same file, however the system spells its path: the site of the system stays. */
+void
+check_picked_again() {
+    const Text picked = dsd_library::shared_path(u"C:\\Users\\me\\imports\\a.csv", u'\\');
+    CHECK(picked == u"C:/Users/me/imports/a.csv" && dsd_library::shared_path(u"/a\\b", u'/') == u"/a\\b");
+    const Fields opened = fields(R"({"chanCsvPath":"C:/Users/me/imports/a.csv","rrSid":7,"rrSiteId":1})");
+    const auto ends = [&opened](const Text& path) {
+        Fields draft;
+        draft[u"chanCsvPath"] = dsd_library::text_json(path);
+        return dsd_library::tuning_change_ends_site(opened, draft);
+    };
+    CHECK(!ends(picked) && ends(u"C:/Users/me/imports/b.csv"));
+}
+
 } // namespace
 
 int
@@ -383,6 +398,7 @@ profiles() {
     const Peer peer;
     share();
     Library library(kPatientMs);
+    check_picked_again();
     check_system_and_profile(&library);
     check_entry_and_profile(&library);
     check_profile_races(peer, &library);

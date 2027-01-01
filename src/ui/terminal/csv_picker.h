@@ -19,6 +19,7 @@
 #ifndef DSD_NEO_SRC_UI_TERMINAL_CSV_PICKER_H_
 #define DSD_NEO_SRC_UI_TERMINAL_CSV_PICKER_H_
 
+#include <dsd-neo/app_control/import_list.h>
 #include <stddef.h>
 #include "menu_prompts.h"
 
@@ -64,6 +65,10 @@ int ui_csv_picker_collect(const char* dir, const char* kind, char paths[][CSV_PI
 void ui_csv_import_picker_open(const char* kind, const char* prompt_title, const char* prefill, size_t cap,
                                ui_prompt_string_done_fn on_done, void* user_ctx);
 
+/** Receives the import that was picked, as it was listed, which is good for this call alone: @p picked is 0 when the user
+ * left, else @p entry is NULL for "None". */
+typedef void (*ui_csv_picker_entry_fn)(void* user, int picked, const dsd_app_import_entry* entry);
+
 /** What ui_csv_import_picker_open() was asked for. The texts are copied. */
 typedef struct {
     const char* kind;
@@ -72,6 +77,11 @@ typedef struct {
     size_t cap;
     ui_prompt_string_done_fn on_done;
     void* user_ctx;
+    /** For a record that is to name the import, in the place of @c on_done: the last row is "None" then and not "Enter a
+     * path...", and nothing is held for the session. */
+    ui_csv_picker_entry_fn on_entry;
+    /** With @c on_entry: gets @c user_ctx when the terminal closes before there is an answer. */
+    void (*drop)(void* user);
 } UiCsvPickerRequest;
 
 /**

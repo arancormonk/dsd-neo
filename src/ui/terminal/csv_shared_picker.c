@@ -32,7 +32,10 @@ typedef struct {
     char prefill[CSV_PICKER_PATH_MAX];
     size_t cap;
     ui_prompt_string_done_fn on_done;
+    ui_csv_picker_entry_fn on_entry;
+    void (*drop)(void* user);
     void* user_ctx;
+    int answered;
 
     dsd_app_import_list list;
     dsd_app_imports_answer answer;
@@ -47,6 +50,7 @@ typedef struct {
 } SharedPicker;
 
 static const char k_enter_path[] = "Enter a path...";
+static const char k_none[] = "None";
 
 #ifdef DSD_NEO_TEST_HOOKS
 static int g_live_contexts;
@@ -84,6 +88,9 @@ picker_free(void* user) {
     if (p == NULL) {
         return;
     }
+    if (!p->answered && p->drop != NULL) {
+        p->drop(p->user_ctx); /* the terminal closes */
+    }
     dsd_app_import_hold_end(p->hold); /* mostly done by now, by release_run() */
     dsd_app_import_list_free(&p->list);
     free(p->numbers);
@@ -94,14 +101,13 @@ picker_free(void* user) {
     free(p);
 }
 
-static const SharedPicker*
-picker_of(void* user) {
-    return (SharedPicker*)user;
-}
-
+/* The one answer: @p path, NULL for none. @p p is still its owner's. */
 static void
-picker_answer(const SharedPicker* p, const char* path) {
-    if (p->on_done != NULL) {
+picker_answer(SharedPicker* p, const char* path) {
+    p->answered = 1;
+    if (p->on_entry != NULL) {
+        p->on_entry(p->user_ctx, 0, NULL);
+    } else if (p->on_done != NULL) {
         p->on_done(p->user_ctx, path);
     }
 }
@@ -161,7 +167,7 @@ picker_hold(SharedPicker* p) {
 
 static void
 prompt_done(void* user, const char* text) {
-    const SharedPicker* asked = picker_of(user);
+    SharedPicker* asked = (SharedPicker*)user;
     if (asked == NULL) {
         return;
     }
@@ -184,7 +190,7 @@ picker_prompt(SharedPicker* p) {
 
 static void
 chooser_done(void* user, int sel) {
-    const SharedPicker* shown = picker_of(user);
+    SharedPicker* shown = (SharedPicker*)user;
     if (shown == NULL) {
         return;
     }
@@ -199,6 +205,11 @@ chooser_done(void* user, int sel) {
                    rr_shared_short(dsd_app_import_shown_name(shown->rows[sel]), NAME_BYTES, name, sizeof name),
                    dsd_rr_available() ? " Look at it in Imported Systems." : "");
         picker_answer(shown, NULL);
+        return;
+    }
+    if (shown->on_entry != NULL) { /* nothing is held: a save looks at the file again */
+        shown->answered = 1;
+        shown->on_entry(shown->user_ctx, 1, (size_t)sel < shown->count ? shown->rows[sel] : NULL);
         return;
     }
     SharedPicker* p = (SharedPicker*)ui_chooser_take_context();
@@ -291,7 +302,7 @@ list_done(void* job) {
     const size_t count = p->count;
     const char* error = rr_shared_no_list_text(p->answer);
     ui_statusf("%s", "");
-    if (error[0] == '\0' && count == 0U) {
+    if (error[0] == '\0' && count == 0U && p->on_entry == NULL) {
         picker_prompt(p); /* there is nothing of the kind: the picker adds nothing */
         return;
     }
@@ -305,7 +316,7 @@ list_done(void* job) {
         for (size_t i = 0; i < count; i++) {
             items[i] = labels[i];
         }
-        items[count] = k_enter_path;
+        items[count] = p->on_entry != NULL ? k_none : k_enter_path;
         ui_chooser_start_owned(error[0] != '\0' ? error : p->title, items, (int)count + 1, 0, chooser_done, p,
                                picker_free);
         ui_chooser_wrap_title(TITLE_ROWS);
@@ -321,7 +332,9 @@ ui_csv_shared_picker_open(const UiCsvPickerRequest* request) {
     if (p == NULL) {
         /* Without a context nothing can be held for the caller, and an empty list would be another answer. */
         ui_statusf("Out of memory: the imports cannot be listed.");
-        if (request->on_done != NULL) {
+        if (request->on_entry != NULL) {
+            request->on_entry(request->user_ctx, 0, NULL);
+        } else if (request->on_done != NULL) {
             request->on_done(request->user_ctx, NULL);
         }
         return;
@@ -335,6 +348,8 @@ ui_csv_shared_picker_open(const UiCsvPickerRequest* request) {
     }
     p->cap = request->cap;
     p->on_done = request->on_done;
+    p->on_entry = request->on_entry;
+    p->drop = request->drop;
     p->user_ctx = request->user_ctx;
     ui_statusf("Reading the imports folder...");
     if (ui_job_start(&kind, p) != 0) {

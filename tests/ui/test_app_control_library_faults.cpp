@@ -12,11 +12,14 @@
 #include <cstdlib>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_editor.h>
+#include <dsd-neo/app_control/library_systems.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <functional>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -247,6 +250,29 @@ check_unknown_rename() {
     CHECK(library.load() == Status::Ok && edit(&library).status == Status::Ok);
 }
 
+/* The terminal's form says so of its own, and goes on from there. */
+void
+check_uncertain_form() {
+    start_with(kOld);
+    const std::unique_ptr<dsd_app_systems, void (*)(dsd_app_systems*)> systems(dsd_app_systems_new(),
+                                                                               dsd_app_systems_free);
+    CHECK(systems != nullptr && dsd_app_systems_read(systems.get()) == 1);
+    const std::unique_ptr<dsd_app_editor, void (*)(dsd_app_editor*)> form(dsd_app_editor_new(systems.get(), 0),
+                                                                          dsd_app_editor_free);
+    CHECK(form != nullptr && dsd_app_editor_look(form.get()) == 1 && dsd_app_editor_set(form.get(), 0, "new") == 1);
+    bool renaming = false;
+    {
+        const Steps steps([&renaming](FileStep step, int /*number*/) {
+            renaming = renaming || step == FileStep::Replace;
+            errno = EIO;
+            return renaming ? StepFate::Fail : StepFate::Go;
+        });
+        CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_UNCERTAIN);
+        CHECK(dsd_app_editor_said(form.get())[0] != '\0' && dsd_app_editor_changed(form.get()) == 1);
+    }
+    CHECK(dsd_app_editor_save(form.get(), DSD_APP_EDITOR_ASK) == DSD_APP_EDITOR_SAVED);
+}
+
 /* One that fails where nothing was before, and still nothing is: that is not saved, and what was to be is thrown away. */
 void
 check_rename_to_nothing() {
@@ -469,6 +495,7 @@ failures() {
     check_unknown_rename();
     check_rename_to_nothing();
     check_name_given_up();
+    check_uncertain_form();
     return rc;
 }
 
