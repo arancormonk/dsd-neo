@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1406,6 +1407,15 @@ class DecoderHost : public QObject {
 
     /** @brief Request a graceful stop. Returns immediately; watch @c running. */
     virtual void stop() = 0;
+
+    /** @brief start() for the config file @p path with its @p profile, empty for none (config_entries.h). The file says all
+     * but the front end, and nothing is saved into it. Only a desktop's decoder has such files. */
+    virtual bool
+    startConfig(const std::string& path, const std::string& profile) {
+        (void)path;
+        (void)profile;
+        return false;
+    }
 
     /*
      * GPS site roaming (#786). A roam ends the session it leaves with stopForSwitch() and starts the destination with

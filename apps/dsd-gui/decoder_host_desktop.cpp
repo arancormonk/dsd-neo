@@ -13,7 +13,9 @@
 #include <QThread>
 #include <Qt>
 #include <QtGlobal>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/bootstrap.h>
 #include <stddef.h>
 #include <string>
 #include <utility>
@@ -29,8 +31,8 @@ namespace dsd_gui {
 /* One session and the thread it runs on. */
 class SessionThread : public QThread {
   public:
-    SessionThread(std::vector<std::string> args, dsd_qt::RecordingHold hold)
-        : m_args(std::move(args)), m_hold(std::move(hold)) {
+    SessionThread(std::vector<std::string> args, RunSource source, dsd_qt::RecordingHold hold)
+        : m_args(std::move(args)), m_source(std::move(source)), m_hold(std::move(hold)) {
         setObjectName(QStringLiteral("dsd-neo-engine"));
         // As much as the command line's decoder has on its main thread; macOS gives a thread half a megabyte.
         setStackSize(8U * 1024U * 1024U);
@@ -49,12 +51,13 @@ class SessionThread : public QThread {
   protected:
     void
     run() override {
-        m_session.execute(std::move(m_args));
+        m_session.execute(std::move(m_args), m_source);
     }
 
   private:
     EngineRun m_session;
     std::vector<std::string> m_args;
+    const RunSource m_source;
     const dsd_qt::RecordingHold m_hold; // its recording folder, until the last upload is through and this object goes
 };
 
@@ -218,20 +221,36 @@ DecoderHostDesktop::terminalReason() const {
 
 bool
 DecoderHostDesktop::start(const QStringList& argv) {
-    dsd_qt::RecordingHold hold = takeSessionHold(); // first: what hears of an end may start a session of its own
-    const QPointer<DecoderHostDesktop> self(this);
-    refresh(); // a session that has just ended makes room
-    if (self == nullptr) {
-        return false; // deleted by what heard of that end
-    }
-    if (m_closing || m_session) {
-        return false;
-    }
     std::vector<std::string> args(static_cast<size_t>(argv.size()));
     for (size_t i = 0; i < args.size(); i++) {
         put_utf8(argv.at(static_cast<qsizetype>(i)), args[i]);
     }
-    m_session = std::make_unique<SessionThread>(std::move(args), std::move(hold));
+    // On the library that the programs share no config file has a part in a start but one that is started itself.
+    RunSource source;
+    source.kind = dsd_library::source() == DSD_APP_LISTS_LIBRARY ? DSD_START_LIBRARY : DSD_START_TYPED;
+    return begin(std::move(args), source);
+}
+
+bool
+DecoderHostDesktop::startConfig(const std::string& path, const std::string& profile) {
+    // The front end alone is the window's: the sound goes where the file says.
+    return begin({"--frontend", "none"}, {DSD_START_LISTED_CONFIG, path, profile});
+}
+
+bool
+DecoderHostDesktop::begin(std::vector<std::string> args, const RunSource& source) {
+    dsd_qt::RecordingHold hold = takeSessionHold(); // first: what hears of an end may start a session of its own
+    const QPointer<DecoderHostDesktop> self(this);
+    refresh(); // a session that has just ended makes room
+    if (self == nullptr) {
+        wipe_args(args);
+        return false; // deleted by what heard of that end
+    }
+    if (m_closing || m_session) {
+        wipe_args(args);
+        return false;
+    }
+    m_session = std::make_unique<SessionThread>(std::move(args), source, std::move(hold));
     m_sessionNumber++;
     // Queued: it is handled here, on the UI's thread, once the session's own thread is done.
     connect(m_session.get(), &QThread::finished, this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);

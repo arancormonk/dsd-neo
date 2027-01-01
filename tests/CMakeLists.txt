@@ -38263,7 +38263,11 @@ if(NOT ANDROID)
     set_tests_properties(GUI_ENGINE_RUN PROPERTIES TIMEOUT 120)
 endif()
 if(DSD_ENABLE_QT_UI AND NOT ANDROID)
-    add_executable(dsd-neo_test_gui_decoder_host gui/test_gui_decoder_host.cpp)
+    add_executable(
+        dsd-neo_test_gui_decoder_host
+        gui/test_gui_decoder_host.cpp
+        ui/shared_imports_probe.c
+    )
     target_include_directories(
         dsd-neo_test_gui_decoder_host
         PRIVATE ${PROJECT_SOURCE_DIR}/include
@@ -38273,6 +38277,14 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_test(
+        NAME GUI_DECODER_HOST_LIBRARY
+        COMMAND dsd-neo_test_gui_decoder_host --library
+    )
+    set_tests_properties(
+        GUI_DECODER_HOST_LIBRARY
+        PROPERTIES SKIP_RETURN_CODE 77
+    )
     add_executable(
         dsd-neo_test_gui_show_in_folder
         gui/test_gui_show_in_folder.cpp
@@ -38418,6 +38430,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
     set_tests_properties(
         GUI_CONSOLE_CAPTURE
         GUI_DECODER_HOST
+        GUI_DECODER_HOST_LIBRARY
         GUI_QUIT
         GUI_SELF_TEST
         GUI_SINGLE_INSTANCE

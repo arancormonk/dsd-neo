@@ -9,6 +9,7 @@
  */
 
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -16,6 +17,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIODevice>
+#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QObject>
@@ -29,7 +31,13 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/snapshot.h>
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/input_failure.h>
@@ -43,6 +51,7 @@
 #include <unistd.h>
 #endif
 
+#include "../test_support/qt_library_start.h"
 #include "../test_support/qt_test_paths.h"
 #include "decoder_host.h"
 #include "decoder_host_desktop.h"
@@ -598,6 +607,106 @@ test_the_host_goes_first() {
     }
 }
 
+/* The user's config file, whose session writes a file of its own: who has read it is known by that. */
+struct ConfigFile {
+    explicit ConfigFile(const QTemporaryDir& dir)
+        : path(dir.filePath("config.ini")), marker(dir.filePath("mine.wav")),
+          text("# mine\n[input]\nsource = \"udp\"\nudp_addr = \"127.0.0.1\"\nudp_port = "
+               + QByteArray::number(udp_port()) + "\n[mode]\ndecode = \"analog\"\n[recording]\nstatic_wav = \""
+               + marker.toUtf8() + "\"\n[output]\nbackend = \"null\"\n[profile.car]\nmode.decode = \"dmr\"\n") {
+        QFile file(path);
+        check("config: set up", file.open(QIODevice::WriteOnly) && file.write(text) == text.size());
+        file.close();
+        check("config: a look", dsd_path_file_mark(path.toUtf8().constData(), &before) == 0);
+    }
+
+    static int
+    udp_port() {
+        return QString::fromStdString(dsd_test_endless_udp_input()).section(QLatin1Char(':'), -1).toInt();
+    }
+
+    bool
+    is_as_it_was() const {
+        dsd_file_mark_t now = {};
+        QFile file(path);
+        return dsd_path_file_mark(path.toUtf8().constData(), &now) == 0 && dsd_file_mark_same(&before, &now) == 1
+               && file.open(QIODevice::ReadOnly) && file.readAll() == text;
+    }
+
+    /* Whether a session read it, since the last call. */
+    bool
+    was_read() const {
+        return QFile::remove(marker);
+    }
+
+    const QString path;
+    const QString marker;
+    const QByteArray text;
+    dsd_file_mark_t before = {};
+};
+
+/* Changes what a save of the config would write, and sees that the session has it. Its sound goes where the file says. */
+void
+change_a_setting() {
+    const auto warns_at = [](double db) {
+        const dsd_opts* const opts = dsd_app_get_latest_opts_snapshot();
+        return opts != nullptr && std::fabs(opts->input_warn_db - db) < 0.001;
+    };
+    check("config: a setting as it was", wait_until([&] { return warns_at(-40.0); }));
+    check("config: its output", std::strcmp(dsd_app_get_latest_opts_snapshot()->audio_out_dev, "null") == 0);
+    check("config: a setting is changed", dsd_app_command_set_double(DSD_APP_CMD_INPUT_WARN_DB_SET, -52.0) >= 0);
+    check("config: the session has it", wait_until([&] { return warns_at(-52.0); }));
+}
+
+void
+run_and_stop(DecoderHostDesktop& host, const std::function<void()>& meanwhile = {}) {
+    check("config: runs", wait_until([&host] {
+                              host.refresh();
+                              return host.sessionState() == Host::Running || host.sessionState() == Host::Failed;
+                          }) && host.sessionState() == Host::Running);
+    if (meanwhile) {
+        meanwhile();
+    }
+    host.stop();
+    check("config: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+}
+
+/* On the window's own lists a start is what it was: DSD_NEO_CONFIG's file is read. On the library it has no part in one. */
+void
+test_a_start_beside_a_config(const QTemporaryDir& dir, bool on_library) {
+    const ConfigFile config(dir);
+    check("config: named", dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", config.path.toUtf8().constData()) == 0);
+    DecoderHostDesktop host;
+    check("config: another start", host.start(endless()));
+    run_and_stop(host);
+    check("config: only a typed start reads it", config.was_read() == !on_library);
+    check("config: nothing is saved into it", !on_library || config.is_as_it_was());
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
+}
+
+/* The file starts as it is and stays so, and the start after it has nothing of it. */
+void
+test_a_start_of_a_config(const QTemporaryDir& dir) {
+    const ConfigFile config(dir);
+    check("config: named", dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", config.path.toUtf8().constData()) == 0);
+    DecoderHostDesktop host;
+    for (const char* const profile : {"", "car"}) {
+        check("config: starts", host.startConfig(config.path.toStdString(), profile));
+        check("config: one at a time", !host.startConfig(config.path.toStdString(), profile));
+        run_and_stop(host, change_a_setting);
+        check("config: it was read and not written", config.was_read() && config.is_as_it_was());
+        check("config: another start after it", host.start(endless()));
+        run_and_stop(host);
+        check("config: nothing of it is in that", !config.was_read() && config.is_as_it_was());
+    }
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
+
+    check("config: gone", QFile::remove(config.path) && host.startConfig(config.path.toStdString(), ""));
+    check("config: refused", wait_until([&host] { return host.sessionState() == Host::Failed; }));
+    check("config: with the reason", host.failureText().contains(QLatin1String("the file is not there")));
+    check("config: none is made", !QFileInfo::exists(config.path));
+}
+
 } // namespace
 
 int
@@ -612,6 +721,18 @@ main(int argc, char** argv) {
     if (!dir.isValid()) {
         return 1;
     }
+    if (argc == 2) {
+        const QString shared = dir.filePath("config");
+        const int end = dsd_test_library_or_end(dir.path(), shared);
+        if (end >= 0) {
+            return end;
+        }
+        test_a_start_beside_a_config(dir, true);
+        test_a_start_of_a_config(dir);
+        dsd_test_leave_library(shared);
+        return g_failures == 0 ? 0 : 1;
+    }
+    test_a_start_beside_a_config(dir, false);
     test_a_session_the_user_stops();
     test_a_stop_right_after_the_start();
     test_a_failure(dir);

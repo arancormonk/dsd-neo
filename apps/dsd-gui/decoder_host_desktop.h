@@ -19,6 +19,7 @@
 #include <atomic>
 #include <dsd-neo/platform/file_compat.h>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -59,6 +60,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
 
     /** Refused while a session has not ended yet, and once the app is closing. */
     bool start(const QStringList& argv) override;
+    bool startConfig(const std::string& path, const std::string& profile) override;
     void stop() override;
     /** @brief stop(), but not at the user's word: calls still queued for upload are sent first. */
     void stopAfterUploads();
@@ -124,6 +126,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
 #endif
 
   private:
+    /* start() and startConfig(): a session from @p source with @p args, which are wiped. */
+    bool begin(std::vector<std::string> args, const RunSource& source);
+
     /* A change the UI is still to hear of. */
     struct Change {
         SessionState state = Idle;
