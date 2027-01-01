@@ -5547,12 +5547,18 @@ suite runs under this compiler.
     file is `opts->group_in_file`, which names the effective list's file (a row's own `-G` path while its list is in
     effect, `scan_option_apply_group()`), so the effective list owns it: an append that creates the file starts the
     effective list's baseline, and a list held aside for another file is left alone. Only when the held list's
-    baseline already names the file (a row naming the global file) does it own it too. An append that recreates a
-    file deleted outside dsd-neo starts every folded list's baseline from the appended row, the file's only row, so
-    the next rewrite writes the list back as it would over a missing file; an emptied file is an outside edit and
-    keeps its refusal. An append is
-    refused (1) when a list that stands for the file was loaded incomplete; an incomplete list for another file does
-    not block it. An edit made outside dsd-neo before an append still differs at the next rewrite, because the hash
+    baseline already names the file (a row naming the global file) does it own it too. A file that a list was read from
+    or written to and that is gone (`baseline.there`) is not made by an append, which would leave a list of the learned
+    name alone: `DSD_TG_POLICY_WRITE_CHANGED`, until a rewrite writes the whole list. The refused name stays in the list
+    that learned it alone, so no held list has a row that its file has not. That a file was there stays known of its
+    path, in every list that stands for it, and it is opened by `dsd_fopen_append_existing()`, or for a managed one
+    `dsd_fopen_append_existing_regular()`, which make none. `opts->group_in_file` keeps the name as it was typed, which a
+    config save writes. A load expands its `~` and `$NAME`, and the baseline has both, the name and the file, so an
+    append and a rewrite go to the file that was read (`tg_policy_group_file_path()`, `test_group_list_goes_by_one_path`,
+    `ENGINE_MANAGED_TALKGROUPS_NAMED_BY_HOME`). An export goes to the very path it is given, and so does what follows it.
+    An emptied file is an outside edit and keeps its refusal. An append is refused (1) when a list that stands for the
+    file was loaded incomplete; an incomplete list for another file does not block it. An edit made outside dsd-neo
+    before an append still differs at the next rewrite, because the hash
     covers the whole row sequence.
   - `dsd_tg_policy_group_text_grew()`: whether a group file's text is an earlier one with nothing but learned aliases
     appended. It writes each row once more as the append does, so a change of the append's form changes both. Without a
@@ -5651,7 +5657,7 @@ suite runs under this compiler.
   - Tests: `CORE_TALKGROUP_POLICY` (`test_group_load_report`, `test_group_startup_incomplete_not_written`,
     `test_group_rows_hash_canonical`, `test_group_rewrite_guard`, `test_group_append_tracks_baseline`,
     `test_group_check_is_quiet`, `test_group_startup_and_export_baseline`, `test_group_empty_export_guards_its_file`,
-    `test_group_append_recreating_deleted_file`), `CORE_SCAN_PROFILE` (`test_held_list_short_of_an_appended_row_is_not_saved`), `APP_COMMAND_QUEUE`,
+    `test_group_append_leaves_a_deleted_file`, `test_group_append_makes_only_a_new_file`), `CORE_SCAN_PROFILE` (`test_held_list_short_of_an_appended_row_is_not_saved`), `APP_COMMAND_QUEUE`,
     `APP_CONTROL_IMPORT_FILES` and `UI_QT_IMPORTED_FILES` (the lock's interleavings), `P25_MOTOROLA_ALIAS`,
     `ENGINE_RUN_SETUP`.
 - Invariant (alias rows are radios, `talkgroup_policy.c` `tg_policy_entry_is_learned_alias()`): a row with source

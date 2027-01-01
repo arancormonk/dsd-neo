@@ -51,8 +51,8 @@ static size_t g_fault_offset;
 
 // GNU ld --wrap requires these exact external symbol names.
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
-FILE* __real_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
-FILE* __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
+FILE* __real_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+FILE* __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
 
 static ssize_t
 fault_read(void* cookie, char* buf, size_t size) {
@@ -72,12 +72,12 @@ fault_read(void* cookie, char* buf, size_t size) {
 }
 
 FILE*
-__wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size) {
+__wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
     if (!g_fault_reads) {
-        return __real_dsd_path_fopen_user_read_file(requested, out, out_size);
+        return __real_dsd_path_fopen_resolved_read_file(resolved, out, out_size);
     }
     if (out && out_size > 0) {
-        DSD_SNPRINTF(out, out_size, "%s", requested ? requested : "");
+        DSD_SNPRINTF(out, out_size, "%s", resolved ? resolved : "");
     }
     g_fault_offset = 0;
     cookie_io_functions_t io = {0};

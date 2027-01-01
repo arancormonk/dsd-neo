@@ -231,6 +231,28 @@ case_saved(void) {
     return 0;
 }
 
+/* The list is named by "~", as a quoted -G has it: what is read, appended to and written is one file, and the name stays
+   as it was typed. */
+static int
+case_named_by_home(void) {
+#if DSD_PLATFORM_WIN_NATIVE
+    static const char k_home[] = "USERPROFILE";
+#else
+    static const char k_home[] = "HOME";
+#endif
+    static const char k_named[] = "~/imports/group.csv";
+    put(in_dir(LIST), BEFORE);
+    assert(dsd_test_setenv(k_home, g_dir, 1) == 0);
+    begin_on(k_named, DSD_MANAGED_SHARED);
+    assert(learn(9001, "Unit 1") == DSD_TG_POLICY_LEARN_ADDED);
+    assert(holds(in_dir(LIST), BEFORE "9001,D,Unit 1\n") && g_state->ui_msg[0] == '\0');
+    switch_off(101);
+    assert(holds(in_dir(LIST), EDITED "9001,D,Unit 1\n") && g_state->ui_msg[0] == '\0');
+    assert(strcmp(g_opts->group_in_file, k_named) == 0);
+    end();
+    return 0;
+}
+
 /* Another program holds the lock: the save is owed, made up once when it can be, and never again. */
 static int
 case_owed(void) {
@@ -489,6 +511,15 @@ case_other_file(void) {
     switch_off(1);
     assert(told("reload the talkgroup list, or export it") && dsd_path_exists_nofollow(in_dir(LIST)) == 0);
     end();
+    /* The start looks for a list without rows once more, and it is gone by then. */
+    put(in_dir(LIST), "id,mode,name\n");
+    begin_on(in_dir(LIST), DSD_MANAGED_SHARED);
+    assert(dsd_remove_file(in_dir(LIST)) == 0);
+    assert(csvGroupImportPathReported(g_opts->group_in_file, g_state, 1, NULL) == -1);
+    g_state->ui_msg[0] = '\0';
+    assert(learn(9001, "Unit 1") == DSD_TG_POLICY_LEARN_ADDED && dsd_path_exists_nofollow(in_dir(LIST)) == 0);
+    assert(told("Learned names kept for this session only; group list changed on disk, reload it"));
+    end();
     /* A list whose file is not there yet. */
     for (int round = 0; round < 3; round++) {
         (void)dsd_remove_file(in_dir(LIST));
@@ -719,6 +750,7 @@ case_export(void) {
     assert(told("the file there is not the one you chose") && holds(odd, "changed where it is\n"));
     export_now(odd);
     assert(holds(odd, EDITED2) && strstr(lease_of(1), "imports/$DSD_TEST_PLACE.csv|") != NULL);
+    assert(learn(9001, "Unit 1") == DSD_TG_POLICY_LEARN_ADDED && holds(odd, EDITED2 "9001,D,Unit 1\n"));
     /* And the one whose rows are looked at before it is written over. */
     put(odd, "id,mode,name\n1,A,Edited where it is\n");
     switch_off(103);
@@ -912,14 +944,14 @@ case_unshared(void) {
     switch_off(101);
     assert(holds(in_dir(LIST), EDITED) && g_state->ui_msg[0] == '\0');
     assert(learn(9001, "Unit 1") == DSD_TG_POLICY_LEARN_ADDED && holds(in_dir(LIST), EDITED "9001,D,Unit 1\n"));
-    /* Another file with the same rows is the same list, and one that is gone is begun again. */
+    /* Another file with the same rows is the same list, and one that is gone is not begun again with a name alone. */
     put(in_dir("imports" SEP "new"), EDITED "9001,D,Unit 1\n");
     assert(dsd_replace_file_with_temp(in_dir("imports" SEP "new"), in_dir(LIST)) == 0);
     switch_off(102);
     assert(holds(in_dir(LIST), EDITED2 "9001,D,Unit 1\n"));
     assert(dsd_remove_file(in_dir(LIST)) == 0);
     assert(learn(9002, "Unit 2") == DSD_TG_POLICY_LEARN_ADDED);
-    assert(holds(in_dir(LIST), "id,mode,name\n9002,D,Unit 2\n"));
+    assert(told("group list changed on disk, reload it") && dsd_path_exists_nofollow(in_dir(LIST)) == 0);
     /* A refusal is asked again with every change, as it is told. */
     put(in_dir(LIST), BEFORE);
     switch_off(103);
@@ -948,6 +980,7 @@ static const named_case*
 test_cases(void) {
     static const named_case k_cases[] = {
         {"saved", case_saved},
+        {"named_by_home", case_named_by_home},
         {"owed", case_owed},
         {"owed_then_refused", case_owed_then_refused},
         {"in_use", case_in_use},

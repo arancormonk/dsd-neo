@@ -666,6 +666,25 @@ dsd_fopen_private(const char* path, const char* mode) {
     return dsd_fopen_private_ex(path, mode, NULL);
 }
 
+FILE*
+dsd_fopen_append_existing(const char* path) {
+    if (!path) {
+        errno = EINVAL;
+        return NULL;
+    }
+    const int fd = dsd_private_open_path(path, dsd_private_open_flags("a") & ~_O_CREAT);
+    if (fd < 0) {
+        return NULL;
+    }
+    FILE* fp = _fdopen(fd, "a");
+    if (!fp) {
+        const int saved_errno = errno ? errno : EINVAL;
+        _close(fd);
+        errno = saved_errno;
+    }
+    return fp;
+}
+
 static int
 dsd_existing_regular_mode_flags(const char* mode, int* out_flags) {
     if (!mode || mode[0] != 'r' || strchr(mode, '+') != NULL || !out_flags) {

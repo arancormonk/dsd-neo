@@ -195,6 +195,17 @@ int dsd_fchmod(int fd, int mode);
 FILE* dsd_fopen_private(const char* path, const char* mode);
 
 /**
+ * @brief Open the file @p path for appending text, as dsd_fopen_private() does with "a", but never make it.
+ *
+ * A missing file fails with ENOENT: one its writer adds to is not begun again with the addition alone. Lines end as the
+ * platform's do, unlike those through dsd_fopen_append_existing_regular(), which is binary.
+ *
+ * @param path  File path.
+ * @return Append stream, or NULL with errno set.
+ */
+FILE* dsd_fopen_append_existing(const char* path);
+
+/**
  * @brief dsd_fopen_private(), also reporting whether it opened @p path.
  *
  * A write mode creates or empties the file once its descriptor opens, before the stream over that descriptor is made,

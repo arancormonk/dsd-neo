@@ -387,6 +387,9 @@ dsd_tg_policy_learn_result dsd_tg_policy_learn_exact(dsd_state* state, const dsd
 /**
  * @brief Append one exact row to opts->group_in_file in the file's own schema, creating the file when missing.
  *
+ * The file is the one that the list of that name was loaded from, whose "~" and "$NAME" were expanded then, or was
+ * exported to, and so it is for a rewrite.
+ *
  * A last line without a newline is ended first. @p metadata (free text, may be NULL) never lands in a column the
  * header models as tags: it goes one column further, past an empty tags field. A learned row with a valid scope gets
  * one more cell after the metadata, its `scope=` token (an empty metadata cell before it when @p metadata is empty),
@@ -394,18 +397,22 @@ dsd_tg_policy_learn_result dsd_tg_policy_learn_exact(dsd_state* state, const dsd
  * (`id,mode,name,metadata,scope`).
  *
  * The append runs under the managed-file lock (<dsd-neo/core/managed_file.h>) and does not check the rows: it destroys
- * nothing. A list read from a managed file shared with other programs (<dsd-neo/core/managed_share.h>) is appended to
- * only while that very file is at the path: one that was put there since is another list, and one that is gone is not
- * begun again. Once that was refused, the list is not rewritten by itself either, as after a refused
+ * nothing. It makes a file that was never there, but not one that @p state's list was read from or written to and that
+ * is gone: that would hold the learned names alone, and pass for the whole list at the next start. A name that is
+ * refused so stays in the list that learned it and goes into no other: one learned on a scan row with a list of its own
+ * is known there alone, until the program ends. A list read from a managed file shared with other programs
+ * (<dsd-neo/core/managed_share.h>) is appended to only while that very file is at the path: one that was put there
+ * since is another list. Once that was refused, the list is not rewritten by itself either, as after a refused
  * dsd_tg_policy_write_group_file(). When @p state's list has a baseline for the file
  * (dsd_tg_policy_write_group_file()), the row is folded into it in file order, so an edit made outside dsd-neo before
  * the append still shows at the next rewrite. A row appended to a file it creates starts a baseline. Nothing is read
  * beyond the header and the last byte.
  *
  * @return 0 written or nothing to write (NULL opts/entry, empty path), 1 not an exact row, @p state's list loaded
- *         incomplete (dsd_tg_policy_incomplete()) or a managed file that is not appended to; the first time that is
- *         DSD_TG_POLICY_WRITE_CHANGED (another file is there) or DSD_TG_POLICY_WRITE_HELD (it cannot be opened, or the
- *         library is read-only), for the caller to say. -1 on I/O failure (including a failed final close).
+ *         incomplete (dsd_tg_policy_incomplete()) or a file that is not appended to; the first time that is
+ *         DSD_TG_POLICY_WRITE_CHANGED (the file is gone, or a managed one is another by now) or
+ *         DSD_TG_POLICY_WRITE_HELD (it cannot be opened, or the library is read-only), for the caller to say. -1 on I/O
+ *         failure (including a failed final close).
  */
 int dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, const dsd_tg_policy_entry* entry,
                                         const char* metadata);

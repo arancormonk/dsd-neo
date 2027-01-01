@@ -11685,7 +11685,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     if(DSD_HAVE_FOPENCOOKIE)
         target_link_options(
             dsd-neo_test_core_csv_validate
-            PRIVATE "LINKER:--wrap=dsd_path_fopen_user_read_file"
+            PRIVATE "LINKER:--wrap=dsd_path_fopen_resolved_read_file"
         )
         target_compile_definitions(
             dsd-neo_test_core_csv_validate
@@ -11898,7 +11898,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_core_talkgroup_policy
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/core/file
 )
 target_link_libraries(dsd-neo_test_core_talkgroup_policy PRIVATE dsd-neo_core)
 add_test(NAME CORE_TALKGROUP_POLICY COMMAND dsd-neo_test_core_talkgroup_policy)
@@ -37504,6 +37504,7 @@ set(_managed_session_cases
 )
 set(_managed_talkgroups_cases
     saved
+    named_by_home
     owed
     owed_then_refused
     in_use

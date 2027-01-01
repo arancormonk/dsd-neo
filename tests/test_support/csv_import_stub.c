@@ -61,14 +61,6 @@ dsd_tg_policy_rows_hash_line(uint64_t* hash, const dsd_tg_policy_group_header* h
 }
 
 int
-dsd_tg_policy_rows_hash_written(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report) {
-    (void)path;
-    (void)hash;
-    *report = (dsd_tg_policy_load_report){0};
-    return -1;
-}
-
-int
 dsd_tg_policy_rows_hash_file(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report) {
     (void)path;
     (void)hash;

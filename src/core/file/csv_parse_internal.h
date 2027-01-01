@@ -77,6 +77,7 @@ csv_read_line(FILE* fp, char* buffer, size_t size, int* overlong) {
 
 /* Every CSV a session loads is opened here, apart from the trunk-scan target list (trunk_scan.c), and so is on this
  * program's lease before it is read (<dsd-neo/core/managed_share.h>); one that cannot be is refused as unreadable, EBUSY.
+ * @p resolved receives the path that is opened, also when nothing is there; "" when none was tried.
  * @p quiet logs nothing on failure: a caller whose missing file is expected (a re-read that finds the file deleted)
  * reports what it needs from errno itself. */
 static inline FILE*
@@ -89,8 +90,11 @@ csv_open_user_read_file_logged(const char* label, const char* requested, char* r
         return NULL;
     }
 
-    FILE* fp =
-        dsd_managed_use(requested) < 0 ? NULL : dsd_path_fopen_user_read_file(requested, resolved, resolved_size);
+    resolved[0] = '\0';
+    FILE* fp = NULL;
+    if (dsd_managed_use(requested) >= 0 && dsd_path_expand_user(requested, resolved, resolved_size) == 0) {
+        fp = dsd_path_fopen_resolved_read_file(resolved, NULL, 0);
+    }
     if (fp == NULL) {
         // Callers tell a missing file from an unreadable one by errno; the log must not change it.
         const int open_errno = errno;

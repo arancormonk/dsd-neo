@@ -509,6 +509,42 @@ expect_existing_regular_file_guards(void) {
     return rc;
 }
 
+/* The appending open for text writes lines as "a" does, and never makes the file. */
+static int
+expect_append_existing(void) {
+    const char* name = "dsd_neo_append_existing_test.tmp";
+    const char* same = "dsd_neo_append_existing_same.tmp";
+    (void)remove(name);
+    (void)remove(same);
+    int rc = 0;
+    errno = 0;
+    rc |= dsd_fopen_append_existing(NULL) == NULL && errno == EINVAL ? 0 : 1;
+    errno = 0;
+    rc |= dsd_fopen_append_existing(name) == NULL && errno == ENOENT ? 0 : 1;
+    rc |= dsd_path_exists_nofollow(name) == 0 ? 0 : 1;
+    char got[2][16] = {{0}};
+    for (int i = 0; i < 2; ++i) {
+        const char* const path = i == 0 ? name : same;
+        for (int line = 0; line < 2; ++line) {
+            FILE* out = line == 0 ? dsd_fopen_private(path, "w")
+                        : i == 0  ? dsd_fopen_append_existing(path)
+                                  : dsd_fopen_private(path, "a");
+            if (!out) {
+                rc = 1;
+                continue;
+            }
+            rc |= fputs(line == 0 ? "one\n" : "two\n", out) >= 0 ? 0 : 1;
+            rc |= fclose(out) == 0 ? 0 : 1;
+        }
+        FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+        rc |= in && fread(got[i], 1, sizeof got[i] - 1, in) >= 8 ? 0 : 1;
+        rc |= in && fclose(in) == 0 ? 0 : 1;
+        (void)remove(path);
+    }
+    rc |= strcmp(got[0], got[1]) == 0 ? 0 : 1; /* to the byte, with the line ends of the platform */
+    return rc;
+}
+
 /* The appending open adds to a regular file and never makes one; a folder at the name is refused. */
 static int
 expect_append_regular(void) {
@@ -3075,6 +3111,7 @@ main(void) {
     rc |= expect_private_open_modes_and_read_fallback();
     rc |= expect_private_open_reports_the_open();
     rc |= expect_existing_regular_file_guards();
+    rc |= expect_append_existing();
     rc |= expect_append_regular();
     rc |= expect_resolves_existing_file();
     rc |= expect_opens_existing_file();
