@@ -255,6 +255,16 @@ constexpr MessageRow kMessages[] = {
     {MessageId::LibraryStartChanged, "It was changed meanwhile. Start it again."},
     /* %1: dsd_managed_refusal(), after dsd_managed_session_begin(). */
     {MessageId::LibraryStartUnprotected, "It cannot start now: your files are %1."},
+    /* Why a start cannot use the decryption profile of its system (ProfileRefusal). */
+    {MessageId::ProfileMissing, "The decryption profile is missing. Select another profile."},
+    {MessageId::ProfileSaveAgain, "Open this decryption profile and save it again."},
+    {MessageId::ProfileKeyFile,
+     "A profile file is missing or cannot be read. Edit the profile and reselect its key source."},
+    /* %1: the saved system. */
+    {MessageId::SiteAvoided, "\xE2\x80\x9C%1\xE2\x80\x9D is avoided. Remove the avoid in its site list to start it."},
+    {MessageId::LibraryStartBusy, "It cannot start: another program is using your lists right now. Try again."},
+    {MessageId::LibraryStartUnreadable, "It cannot start: your lists cannot be read now. The log says why."},
+    {MessageId::LibraryStartFailed, "It cannot start now. The log says why."},
 };
 
 struct ErrorRow {

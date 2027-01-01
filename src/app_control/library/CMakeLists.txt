@@ -23,6 +23,7 @@ target_sources(
         library_references.cpp
         library_removal.cpp
         library_said.cpp
+        library_session.cpp
         library_replacing.cpp
         library_start.cpp
         library_systems.cpp

@@ -265,7 +265,7 @@ Item {
             verify(testContext.blockPath(keys, true));
             app.startSystem(0);
             verify(testContext.blockPath(keys, false));
-            compare(app.startError, "“First” cannot start: A profile file is missing. Edit the profile and reselect its key source.");
+            compare(app.startError, "“First” cannot start: A profile file is missing or cannot be read. Edit the profile and reselect its key source.");
             compare(decoderHost.running, false);
             savedSystems.update(0, {
                 decryptionProfileUid: "",

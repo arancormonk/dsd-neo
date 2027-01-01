@@ -2006,6 +2006,13 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library_backup.h
   CXX
 )
+# A session on one of its systems. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_session_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SESSION_CXX
+  dsd-neo/app_control/library_session.h
+  CXX
+)
 # The first one, as the window makes it. C++ only.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_window_cxx
@@ -5432,6 +5439,7 @@ add_executable(
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
     ui/test_app_control_library_screens.cpp
+    ui/test_app_control_library_session.cpp
     ui/test_app_control_library_start.cpp
     ui/test_app_control_library_window.cpp
     ui/library_folder.c
@@ -5599,6 +5607,17 @@ foreach(
         start_holding
         protected_recordings
         sentences
+        session_started
+        session_settings
+        session_refused
+        session_changed
+        session_profile
+        session_without_folders
+        session_path_expands
+        session_path_bytes
+        session_bootstrap_fails
+        session_config
+        session_memory
         replacing_all
         replacing_refused
         replacing_no_slot

@@ -76,6 +76,9 @@ struct StartPrefs {
     bool desktop_window = false;
     /** An entry of the shared library is started, whose fields may not name those options in any program. */
     bool library_start = false;
+    /** The program writes the options of the front end and of the sound output itself, before these arguments. Else they
+        say that the decoder has no front end, and PulseAudio's name for the output. */
+    bool host_options_apart = false;
     /** DSD_NEO_CONFIG as the decoder will read it, for a typed --profile; empty for none. */
     std::string config_path;
 };

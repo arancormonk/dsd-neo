@@ -1303,7 +1303,7 @@ DecryptionProfilesModel::configuration(const QString& uid, QString* error, dsd_l
         case ProfileRefusal::Missing: reason = tr("The decryption profile is missing. Select another profile."); break;
         case ProfileRefusal::SaveAgain: reason = tr(kDecryptionProfileResaveText); break;
         case ProfileRefusal::KeyFile:
-            reason = tr("A profile file is missing. Edit the profile and reselect its key source.");
+            reason = tr("A profile file is missing or cannot be read. Edit the profile and reselect its key source.");
             break;
     }
     if (error) {

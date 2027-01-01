@@ -373,7 +373,7 @@ const char* const kRefused[] = {
     "item: Vendor: Vendor keystream profiles require a standalone session; scan restoration is unavailable.",
     "item: The decryption profile is missing. Select another profile.",
     kSessionKeys,
-    "item: A profile file is missing. Edit the profile and reselect its key source.",
+    "item: A profile file is missing or cannot be read. Edit the profile and reselect its key source.",
     "item: Simulcast: The decryption profile protocol does not match this scan entry.",
     "item: Simulcast: The decryption profile protocol does not match this scan entry.",
     "item: The decryption profile is missing. Select another profile.",
@@ -460,7 +460,7 @@ test_every_choice(const Window& window) {
             answers << start_answer(window, list_of({frequency_of("f", protocol, "155.5", choice.toMap())}));
         }
     }
-    expect_answers("every choice of keys", answers, "4f16a70f3640736f");
+    expect_answers("every choice of keys", answers, "0786ddebfb044927");
 }
 
 /* ---- The table of protocols ---- */

@@ -82,19 +82,23 @@ namespace {
 using namespace stored_record_test;
 using dsd_library::ProfileRefusal;
 using dsd_qt::DecryptionProfilesModel;
+using dsd_session::MessageId;
 using dsd_session::SystemInput;
 
 constexpr const char* kFile = "decryption_profiles.json";
 
-/* The window's sentence for a refusal. */
+QString
+words_of(MessageId id) {
+    return QString::fromUtf8(dsd_session::message_source(id));
+}
+
+/* The window's sentence for a refusal, which is the one that every program says. */
 QString
 sentence(ProfileRefusal refusal) {
     switch (refusal) {
-        case ProfileRefusal::Missing:
-            return QStringLiteral("The decryption profile is missing. Select another profile.");
-        case ProfileRefusal::SaveAgain: return QStringLiteral("Open this decryption profile and save it again.");
-        case ProfileRefusal::KeyFile:
-            return QStringLiteral("A profile file is missing. Edit the profile and reselect its key source.");
+        case ProfileRefusal::Missing: return words_of(MessageId::ProfileMissing);
+        case ProfileRefusal::SaveAgain: return words_of(MessageId::ProfileSaveAgain);
+        case ProfileRefusal::KeyFile: return words_of(MessageId::ProfileKeyFile);
         case ProfileRefusal::None:
         default: return QString();
     }
@@ -927,13 +931,13 @@ main(int argc, char** argv) {
            "the key files");
     check_compiled_profiles(files);
     check_refusals(files);
-    expect_known("refused profiles", "92f4b5df153efe62");
+    expect_known("refused profiles", "68f99c05a65b4a3e");
     check_key_files(files);
     g_answers.clear(); // which files can be read is the platform's to say, and is expected there
     check_key_format();
     expect_known("the format of a key file", "cadafa502d2bbac7");
     check_generated(files);
-    expect_known("generated profiles", "59ebc2c016353589");
+    expect_known("generated profiles", "3fe2dd3e7d7332d4");
     check_odd_records();
     EXPECT(QDir::setCurrent(started_in), "the working folder again"); // or the other one cannot be removed on Windows
     return failures() + known_answers::failures() == 0 ? 0 : 1;

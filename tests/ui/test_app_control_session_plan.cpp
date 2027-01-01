@@ -8,6 +8,7 @@
  * @brief The session plan's field rules, option gates, sentences, starts and scans, by fixed examples and without Qt.
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_app_control_session_plan_rules.h"
@@ -218,6 +220,23 @@ typed_system(const Text& decode_flag, const Text& extra_args) {
     system.decode_flag = given(decode_flag);
     system.extra_args = extra_args;
     return system;
+}
+
+/* A program that writes the options of its own itself gets the same arguments without them. */
+void
+test_host_options_apart() {
+    dsd_session::SystemInput system = typed_system(u"-fs", u"");
+    system.tuner.freq_mhz = u"451.0125";
+    dsd_session::StartPrefs prefs;
+    std::vector<Text> whole = dsd_session::build_start(system, prefs).args;
+    prefs.host_options_apart = true;
+    const std::vector<Text> apart = dsd_session::build_start(system, prefs).args;
+    for (const auto& option : {std::pair<Text, Text>(u"--frontend", u"none"), std::pair<Text, Text>(u"-o", u"pulse")}) {
+        const auto at = std::find(whole.begin(), whole.end(), option.first);
+        check(at != whole.end() && *(at + 1) == option.second);
+        whole.erase(at, at + 2);
+    }
+    check(!apart.empty() && apart == whole);
 }
 
 /* What the program decides, in the fields of an entry of the shared library: refused in every program, each with its own
@@ -812,6 +831,7 @@ main() {
     test_radio_settings();
     test_option_gates();
     test_host_options();
+    test_host_options_apart();
     test_receiver_options();
     test_capture_route();
     test_decode_flag_bandwidth();
