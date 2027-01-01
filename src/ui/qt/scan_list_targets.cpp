@@ -41,6 +41,7 @@ scan_list_targets(const QVariantMap& list, const QVariantList& systems) {
     std::transform(built.paths.begin(), built.paths.end(), std::back_inserter(out.paths), to_qstring);
     out.firstFreqMhz = to_qstring(built.first_freq_mhz);
     out.targetHz = QList<quint32>(built.target_hz.begin(), built.target_hz.end());
+    out.analog = built.analog;
     return out;
 }
 

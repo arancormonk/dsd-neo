@@ -105,6 +105,23 @@ Text scan_protocol_type(const ScanProtocol& protocol, bool trunk);
 /** @brief Whether the decryption an entry chooses for itself applies to @p protocol. Yes for null, which no list takes. */
 bool scan_protocol_takes_keys(const ScanProtocol* protocol);
 
+/** What an entry of a scan list decrypts with. */
+enum class EntryDecryption {
+    /** As its saved system does, with the profile of that. */
+    AsSaved,
+    /** Its protocol decrypts nothing: no profile is asked for. */
+    Nothing,
+    /** The profile that it names. */
+    OwnProfile,
+    NoKeys,
+    /** It has a mode that is none: ScanEntryDecryption. */
+    Unknown,
+};
+
+/** @brief What an entry with the decryption @p mode ("inherit", "profile", "none") and a target of @p protocol, null
+ * for none that a list takes, decrypts with. The mode counts only for a protocol with keys of its own. */
+EntryDecryption entry_decryption(const Text& mode, const ScanProtocol* protocol);
+
 } // namespace dsd_session
 
 #endif /* DSD_NEO_APP_CONTROL_SESSION_SCAN_PROTOCOLS_H */

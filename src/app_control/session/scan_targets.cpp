@@ -555,6 +555,11 @@ write_target(const Target& target, Args* options, Writer* writer) {
     }
     out.target_hz.push_back(target.hz);
     out.tetra = out.tetra || target.protocol == scan_protocol_by_id(u"tetra_dmo");
+    if (target.protocol->analog_kind >= 0) {
+        const SystemInput& system = target.system;
+        out.analog.push_back({system.name.empty() ? system.tuner.freq_mhz + u" MHz" : system.name,
+                              target.protocol->analog_kind, target.width_hz});
+    }
 }
 
 /* Writes the target of @p entry, or says why it cannot be one. */

@@ -10,8 +10,10 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <cstdint>
 #include <functional>
 #include <utility>
+#include <vector>
 Q_MOC_INCLUDE("decoder_host.h")
 
 namespace dsd_qt {
@@ -45,9 +47,6 @@ void scan_list_set_copy_written_hook_for_test(std::function<void(const QString&)
 int scan_list_tetra_csv_reads_for_test();
 /** @brief How many times the starter has read an imported target CSV for its Airspy target frequencies. */
 int scan_list_airspy_csv_reads_for_test();
-/** @brief How many times the starter has inspected the CSV at @p path (dsd_app_scan_csv_inspect(), every call; gate
- *  r5m): one per preparation for the Airspy range and the DSP-rate warning both. */
-int scan_list_csv_inspections_for_test(const QString& path);
 #endif
 
 class ScanListStarter : public QObject {
@@ -217,7 +216,7 @@ class ScanListStarter : public QObject {
        library no longer has or that is no regular file. prepareCsv() and preflightBundle() both ask (PR follow-up). */
     QString csvSelectionError(const QVariantMap& prepared) const;
     /* Each enabled manual entry's frequency in Hz: its own, or its saved system's. */
-    QList<quint32> manualTargetHz(const QVariantMap& list) const;
+    std::vector<std::uint32_t> manualTargetHz(const QVariantMap& list) const;
     /* {message, category, uid} of the first refusal, or {}. */
     QVariantMap checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
                            QStringList* warnings) const;

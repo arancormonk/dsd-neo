@@ -32,6 +32,7 @@ target_sources(
         record_compare.cpp
         recording_folder.cpp
         recording_tidy.cpp
+        scan_start.cpp
         stored_json.cpp
         stored_profile.cpp
         stored_scan_list.cpp

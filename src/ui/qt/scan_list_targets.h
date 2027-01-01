@@ -9,6 +9,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <dsd-neo/app_control/session_scan_targets.h>
+#include <vector>
 
 namespace dsd_session {
 struct ScanProtocol;
@@ -31,6 +33,8 @@ struct ScanListTargets {
     QString firstFreqMhz;
     /* Issue #924: each target's frequency in Hz, in row order, so a start can check it against the receiver. */
     QList<quint32> targetHz;
+    /* The analog ones among them, for the warning on a rate that cannot filter their width. */
+    std::vector<dsd_session::AnalogScanTarget> analog;
 
     ~ScanListTargets() {
         volatile char* p = csv.data();
