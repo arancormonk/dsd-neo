@@ -5391,6 +5391,7 @@ add_executable(
     ui/test_app_control_library_faults.cpp
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
+    ui/test_app_control_library_screens.cpp
     ui/test_app_control_library_start.cpp
     ui/test_app_control_library_window.cpp
     ui/library_folder.c
@@ -5549,6 +5550,15 @@ foreach(
         adding_told_failed
         adding_refused
         adding_memory
+        saved_all
+        edited_again
+        picked_for_field
+        picked_untold
+        added_again
+        needed_systems
+        start_holding
+        protected_recordings
+        sentences
         replacing_all
         replacing_refused
         replacing_no_slot
@@ -5865,6 +5875,8 @@ foreach(
         links
         root_gone
         names
+        relative
+        shared_limit
         arguments
         many
 )
@@ -7279,6 +7291,7 @@ if(DSD_ENABLE_QT_UI)
             dsd-neo_test_qt_session_rules
             Qt6::Gui
             Qt6::Qml
+            dsd-neo_library
             dsd-neo_core
             dsd-neo_proto_dmr
             dsd-neo_runtime
@@ -24884,6 +24897,7 @@ foreach(
         link_to_file
         in_use
         anybody_uses
+        begin_told
         starting
         generated
         many

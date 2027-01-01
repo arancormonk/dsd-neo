@@ -645,6 +645,32 @@ case_not_narrowed(void) {
     return 0;
 }
 
+/* A session knows from its beginning whether every file counts as used, and if not why. */
+static int
+case_begin_told(void) {
+    char moved[DSD_TEST_PATH_MAX];
+    const char* slot = in_dir("library.sessions" SEP "01");
+    DSD_SNPRINTF(moved, sizeof moved, "%s.moved", slot);
+    assert(dsd_managed_session_begin() == 0); /* nothing is shared */
+    assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_SHARED);
+    dsd_test_process* holder = start_holder();
+    assert(dsd_managed_session_begin() == -1);
+    assert(strcmp(dsd_managed_refusal(), "locked by another program; try again") == 0);
+    let_go(holder);
+    assert(dsd_managed_session_begin() == -1); /* it goes on as it is */
+    assert(strcmp(dsd_managed_refusal(), "not protected as a whole") == 0 && lease_is(1, ""));
+    dsd_managed_session_end();
+    assert(rename(slot, moved) == 0); /* nothing can be put in it now */
+    assert(dsd_managed_session_begin() == -1);
+    assert(strstr(dsd_managed_refusal(), "not protected: what is used cannot be written (") == dsd_managed_refusal());
+    dsd_managed_session_end();
+    assert(rename(moved, slot) == 0);
+    assert(dsd_managed_session_begin() == 0 && lease_is(1, "*|"));
+    assert(dsd_managed_session_begin() == 0 && dsd_managed_refusal()[0] == '\0');
+    assert(dsd_managed_session_narrow() == 0 && dsd_managed_session_begin() == -1);
+    return 0;
+}
+
 /* The session ended while the lock was busy: the slot is let go, so nobody is kept out, though the lease still names
    its files; and the next session takes a slot again. */
 static int
@@ -1156,6 +1182,7 @@ static const named_case k_cases[] = {
     {"many", case_many},
     {"decoding", case_decoding},
     {"not_narrowed", case_not_narrowed},
+    {"begin_told", case_begin_told},
     {"idle", case_idle},
     {"not_written", case_not_written},
     {"reserve", case_reserve},

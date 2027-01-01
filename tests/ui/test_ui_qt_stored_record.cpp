@@ -292,7 +292,16 @@ check_reading(const QVariantMap& window, const Fields& fields, const QByteArray&
    what the draft has of its own. */
 QVariantMap
 editor_fields(const SavedSystemsModel& model, const QVariantMap& previous, const QVariantMap& draft) {
-    if (!SavedSystemsModel::tuningChangeEndsSite(previous, draft)) {
+    const bool ends = SavedSystemsModel::tuningChangeEndsSite(previous, draft);
+    /* To the window the old form of a mode, which no form of its writes, is another one. */
+    QVariantMap now = draft;
+    if (now.value(QStringLiteral("decodeFlag")) == QLatin1String("-f1 -mq")) {
+        now.insert(QStringLiteral("decodeFlag"), QStringLiteral("-mq"));
+    }
+    EXPECT(dsd_library::tuning_change_ends_site(fields_of(previous), fields_of(draft))
+               == SavedSystemsModel::tuningChangeEndsSite(previous, now),
+           "whether an edit ends the site");
+    if (!ends) {
         return draft;
     }
     QVariantMap out = dsd_qt::rr_provenance_cleared(draft);

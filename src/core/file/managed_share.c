@@ -1515,35 +1515,55 @@ managed_session_adopt(void) {
     t_session = s_session;
 }
 
-void
+/* Publishes that every file is used, with the lock held. 0, or -1 with the refusal. */
+static int
+managed_every_file_publish(void) {
+    if (managed_slot_take() != 0) {
+        (void)dsd_managed_has_slot(); /* says why not */
+        return -1;
+    }
+    dsd_mutex_lock(&s_mu);
+    s_every_file = 1;
+    dsd_mutex_unlock(&s_mu);
+    if (managed_lease_publish() == 0) {
+        return 0;
+    }
+    DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not protected: what is used cannot be written (%s)", strerror(errno));
+    dsd_mutex_lock(&s_mu);
+    s_every_file = 0;
+    dsd_mutex_unlock(&s_mu);
+    return -1;
+}
+
+int
 dsd_managed_session_begin(void) {
+    managed_refusal_forget();
     if (s_mode != DSD_MANAGED_SHARED && s_mode != DSD_MANAGED_BROKEN) {
-        return;
+        return 0;
     }
     dsd_mutex_lock(&s_mu);
     const int begun = s_session != 0U;
-    const int has_slot = s_slot != NULL;
     if (!begun) {
         s_turn++;
         managed_session_clear();
     }
     managed_session_adopt();
+    const int wide = s_every_file;
     dsd_mutex_unlock(&s_mu);
+    if (s_mode == DSD_MANAGED_BROKEN || wide) {
+        return 0;
+    }
+    if (begun) {
+        DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not protected as a whole");
+        return -1;
+    }
     dsd_file_lock* lock = NULL;
-    if (begun || s_mode == DSD_MANAGED_BROKEN || managed_lock(&lock) != DSD_MANAGED_OK) {
-        return; /* each file asks for the lock itself then */
+    if (managed_lock(&lock) != DSD_MANAGED_OK) {
+        return -1; /* each file asks for the lock itself then */
     }
-    if (has_slot || managed_slot_take() == 0) {
-        dsd_mutex_lock(&s_mu);
-        s_every_file = 1;
-        dsd_mutex_unlock(&s_mu);
-        if (managed_lease_publish() != 0) {
-            dsd_mutex_lock(&s_mu);
-            s_every_file = 0;
-            dsd_mutex_unlock(&s_mu);
-        }
-    }
+    const int rc = managed_every_file_publish();
     dsd_file_lock_release(lock);
+    return rc;
 }
 
 int

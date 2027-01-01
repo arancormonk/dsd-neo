@@ -24,10 +24,11 @@
  * never on the thread that decodes; one with a whole backup tries for about five seconds. The lock is held while the
  * stores are read again and what is new is renamed into place, not while that is written.
  *
- * Nothing here throws but the constructor and pick_file(). With too little memory a change of records is Failed with
- * nothing written, and a store CannotRead: never empty. What is there after Library::remove_files(), Library::add_all()
- * and Library::replace_all(), their answers say, as far as anybody can tell. Records hold keys and passwords
- * (stored_record.h); no message or log line made here has a value in it, but for the name of an imported file.
+ * Nothing here throws but the constructor, pick_file() and library_said(), for too little memory. With too little
+ * memory a change of records is Failed with nothing written, and a store CannotRead: never empty. What is there after
+ * Library::remove_files(), Library::add_all() and Library::replace_all(), their answers say, as far as anybody can
+ * tell. Records hold keys and passwords (stored_record.h); no message or log line made here has a value in it, but for
+ * the name of an imported file.
  *
  * C++ only.
  */
@@ -42,6 +43,7 @@
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <functional>
 #include <memory>
 #include <string>
@@ -60,8 +62,11 @@ enum class Status {
     /** The record comes from a library that has since been replaced by another one. */
     OtherLibrary,
     /** A session, of this program or another one, or a record uses what is to go, or it cannot be told whether one does.
-        dsd_managed_refusal() says which program, or is empty when it is a record. */
+        dsd_managed_refusal() says which program, or is empty when it is a record. Of a save Saved::used_by and
+        Saved::users say it. */
     InUse,
+    /** Two decryption profiles have the id of the one that is to go, and nobody can tell which one is meant. */
+    SameId,
     /** A file is gone, or is not the one that was picked: that of the fields in Saved::clashes, or one to remove. */
     FileChanged,
     /** It names a decryption profile that is not there. */
@@ -96,6 +101,14 @@ struct Clash {
     Text value;
 };
 
+/** A scan list with an entry, switched on, for a saved system. Without the system it cannot start until that entry is
+ * taken out or switched off. */
+struct ListUser {
+    Text uid;
+    /** What the user calls it; it can be empty. */
+    Text name;
+};
+
 /** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed. What the settings
  * remember of a scan's other lists may be gone all the same, when the scan lists had ids that were missing or came
  * twice. */
@@ -104,9 +117,51 @@ struct Saved {
     /** The record that was added or changed. */
     Text uid;
     std::vector<Clash> clashes;
+    /** A closer reason than the status, which library_said() then says. */
     dsd_session::Message message;
+    /** Clash: the record as it is stored now. To say the edit again on it, once the user wants that: the program works
+     * out anew what follows from the edit, and saves with this row as the one that was opened. Without fields for a
+     * Clash of a Check. */
+    Row present;
+    /** InUse by a session: who, "in use by the terminal program" (dsd_managed_refusal()). */
+    std::string used_by;
+    /** InUse of a saved system: all scan lists that need it now, for the question to the user. */
+    std::vector<ListUser> users;
     /** The name in the library folder under which the damaged file that this replaced is kept; mostly empty. */
     std::string kept_as;
+};
+
+/** One of the changes of Library::save_all(): the saved system as it was opened, and the fields that become others. */
+struct RecordEdit {
+    Row opened;
+    Fields draft;
+};
+
+/** What became of Library::save_all(). */
+struct SavedAll {
+    /** Ok: all that could go in is in. MaybeSaved: nobody can tell whether that is so. Else none of them is in. */
+    Status status = Status::Failed;
+    /** Of Ok and MaybeSaved, for each edit in its order: Ok, or why it was left out, as save() would say it. */
+    std::vector<Saved> each;
+    /** Saved::kept_as */
+    std::string kept_as;
+};
+
+/** A record that a start was made from, as it was read. */
+struct UsedRecord {
+    Store store = Store::Systems;
+    Row row;
+};
+
+/** What the library says of the call recordings, for a pass that keeps their storage limit. */
+struct RecordingProtection {
+    /** The files that saved systems play, and those that an option typed for a system or for all opens as the input
+     * (-i), as they are spelled there. They stay, whatever the limit is. A path that is not absolute once it is
+     * expanded is one from the folder that a program is started in, which says nothing in another program: every
+     * recording with its file name stays then, whatever the case of its letters. */
+    std::vector<std::string> played;
+    /** In bytes; 0 is none. */
+    std::int64_t limit = 0;
 };
 
 /** A file that a record is to name, as it was when it was picked. */
@@ -114,10 +169,18 @@ struct PickedFile {
     Text path;
     /** Zero-filled when nothing was there, or no regular file. */
     dsd_file_mark_t mark = {};
+    /** That of its import record, `<path>.rr`; zero-filled when there was none. When nobody can tell, @c mark is
+     * zero-filled too, and no save takes the file. */
+    dsd_file_mark_t record = {};
+    /** The field that it was picked for, "compiled" for one that a profile's compiled form names. Then it is looked at
+     * also when the record names that path already, and no pick of the path without a field counts for that one. Empty:
+     * for any other field, but only when the record does not name the path. Two picks for one field and path that are
+     * not the same refuse it. A system's replay file (`filePath`) is no import, and is not looked at. */
+    Text key;
 };
 
 /** @brief What is at @p path now, which is taken as a function that opens a file for the user takes it. */
-PickedFile pick_file(const Text& path);
+PickedFile pick_file(const Text& path, const Text& key = Text());
 
 /**
  * Somebody who names an import, or a file of the bundle that goes with it, and what they lose when it goes. The
@@ -222,8 +285,11 @@ class Library {
     /**
      * @brief Adds @p draft, made for the library of its mark, as the last record of @p store.
      *
-     * It keeps its id if it has one: an add that is tried again then finds the first one and is a Clash of "uid". Without
-     * one it gets a new one (Saved::uid). Not for the settings.
+     * It keeps its id if it has one: an add that nobody can tell the end of is said again with the same draft then, and
+     * is Ok when the first one is in. Another record with that id is a Clash of "uid". Without one it gets a new one
+     * (Saved::uid), and so does an entry of a scan list, which is another one each time then: to say that again is a
+     * Clash, as it is of two lists that had an entry id in common. Two of one id in @p drafts are a Clash too, without
+     * Saved::present. Not for the settings.
      *
      * The record has to go together with its decryption profile, and a profile with the records and scan entries that name
      * it. @p files has each file in `imports` or `library` that the record names, as it was picked: another one there by
@@ -255,14 +321,67 @@ class Library {
      * name before.
      *
      * Who gives a profile a new `runtimeRef` adds the old one to its `pastRuntimeRefs`: sessions are known by it (remove()).
+     *
+     * @param check What else has to be so in the library that the change goes into, as that a profile is there; null
+     *              for nothing.
      */
-    Saved save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files = {});
+    Saved save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files = {},
+               const Check& check = nullptr);
 
-    /** @brief Removes the record @p opened. One that another program changed since is a Clash, but for when it was last
-     * heard; one that is gone is Ok. Not for the settings, nor for a profile without an id. A
-     * decryption profile only while no saved system, no scan entry that takes keys and no session uses it; the files made
-     * for it (`library/decryption/<uid>`) are the caller's to remove then. */
-    Saved remove(Store store, const Row& opened);
+    /**
+     * @brief save() of all @p edits with one save. For saved systems alone: for any other @p store it is Failed.
+     *
+     * One that save() would refuse is left out and told (SavedAll::each), and the others go in. For what is asked for
+     * again the next time, as names from RadioReference are. A record is in @p edits once. An edit cannot name a file
+     * in `imports` or `library` that its record did not name before: that is FileChanged. One that lies elsewhere is
+     * the user's own.
+     */
+    SavedAll save_all(Store store, const std::vector<RecordEdit>& edits, const Check& check = nullptr);
+
+    /**
+     * @brief Removes the record @p opened. One that another program changed since is a Clash, but for when it was last
+     * heard; one that is gone is Ok. Not for the settings, nor for a profile without an id.
+     *
+     * A saved system that scan lists need is InUse, with those lists (Saved::users), unless each of them is in @p
+     * agreed: the ids of the lists that the user was told. Their entries stay. What could not be read of a damaged
+     * store is not told; while the scan lists cannot be read at all it is CannotRead.
+     *
+     * A decryption profile goes only while no saved system, no scan entry that takes keys and no session uses it, and
+     * not when another one has its id (SameId). Of the files that its `compiled` names, those in
+     * `library/decryption/<uid>` are the caller's to remove then, each by its own name; any other is the user's.
+     */
+    Saved remove(Store store, const Row& opened, const std::vector<Text>& agreed = {});
+
+    /**
+     * @brief Whether a start may go on: each of @p used is in the library as it was used, and it is the same library.
+     *
+     * To be asked once dsd_managed_session_begin() said that every file counts as used by the session, right before the
+     * decoder takes over. It reads the library again; a store that is not whole is CannotRead. When a record was last
+     * heard is not compared, nor what the settings say of the start screen and of RadioReference. Any other change is a
+     * Clash, one that is gone Deleted.
+     */
+    Saved start_holds(const std::vector<UsedRecord>& used);
+
+    /**
+     * @brief What a pass that keeps the storage limit of the call recordings has to know, as it is now.
+     *
+     * To be asked when the pass begins, and again when protection_holds() says no.
+     * @return False when the saved systems or the settings cannot be told whole, or the lock between the programs is
+     *         broken: then nothing may be removed.
+     */
+    bool recording_protection(RecordingProtection* out);
+
+    /**
+     * @brief Whether what recording_protection() told last is still so, and stays so until @p lock is given back: no
+     * program saves meanwhile. For the removal of one recording.
+     *
+     * It does not wait: no also when another program has the lock right now. Between the two nothing else may be asked
+     * of this Library, for what it was told then is what this looks at.
+     *
+     * @param lock Receives what the caller gives to dsd_file_lock_release() right after it, NULL where there are no
+     *             locks and for the answer no.
+     */
+    bool protection_holds(dsd_file_lock** lock) const;
 
     /* What goes over more than one record, or says something new whatever is stored. Each is for the library that the
        record came @p from, told by its mark. */
@@ -371,6 +490,15 @@ class Library {
     std::unique_ptr<Loaded> m_loaded;
     unsigned m_wait_ms;
 };
+
+/**
+ * @brief The sentence for the user about what became of a change; none for Ok.
+ *
+ * It is true whichever program changed something, and holds no value of a record but the names of a saved system and of
+ * a scan list. A Clash is said without its fields, for which a frontend has its own words (Saved::clashes).
+ * @param name What the user calls the saved system that was to be removed (Saved::users).
+ */
+dsd_session::Message library_said(const Saved& saved, const Text& name = Text());
 
 } // namespace dsd_library
 

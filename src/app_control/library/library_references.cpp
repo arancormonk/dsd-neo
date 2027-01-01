@@ -333,31 +333,60 @@ opened_path(const Text& path) {
     return resolved;
 }
 
-/* Whether @p path leads out of the managed folders, or to the file that was picked there. */
+/* Whether one of @p picked was picked for the very field of @p file. */
 bool
-is_as_picked(const Text& path, Picks* picks) {
-    const auto known = picks->looked.find(path);
-    if (known != picks->looked.end()) {
-        return known->second;
+has_pick(const NamedFile& file, const std::vector<PickedFile>& picked) {
+    return std::any_of(picked.begin(), picked.end(),
+                       [&file](const PickedFile& pick) { return pick.path == file.path && pick.key == file.key; });
+}
+
+/* Whether @p now is the file @p path with the record that was picked for the field @p key, by all who picked it. */
+bool
+is_picked(const Text& path, const PickedFile& now, const std::vector<PickedFile>& picked, const Text& key) {
+    bool found = false;
+    for (const PickedFile& pick : picked) {
+        if (pick.path != path || pick.key != key) {
+            continue;
+        }
+        const bool no_record = pick.record.object.kind == 0 && now.record.object.kind == 0;
+        if (dsd_file_mark_same(&pick.mark, &now.mark) != 1
+            || (!no_record && dsd_file_mark_same(&pick.record, &now.record) != 1)) {
+            return false;
+        }
+        found = true;
     }
-    bool as_picked = dsd_managed_place_of(dsd_session::c_text(path).c_str(), 1) == DSD_MANAGED_ELSEWHERE;
-    if (!as_picked) {
-        const dsd_file_mark_t now = pick_file(path).mark;
-        as_picked = std::any_of(picks->picked.begin(), picks->picked.end(), [&path, &now](const PickedFile& pick) {
-            return pick.path == path && dsd_file_mark_same(&pick.mark, &now) == 1;
-        });
+    return found;
+}
+
+/* Whether @p file leads out of the managed folders, or to the file with the record that was picked there for it. */
+bool
+is_as_picked(const NamedFile& file, Picks* picks) {
+    auto known = picks->looked.find(file.path);
+    if (known == picks->looked.end()) {
+        Picks::Look look;
+        look.elsewhere = dsd_managed_place_of(dsd_session::c_text(file.path).c_str(), 1) == DSD_MANAGED_ELSEWHERE;
+        if (!look.elsewhere) {
+            look.now = pick_file(file.path);
+        }
+        known = picks->looked.emplace(file.path, std::move(look)).first;
     }
-    picks->looked.emplace(path, as_picked);
-    return as_picked;
+    return known->second.elsewhere || is_picked(file.path, known->second.now, picks->picked, file.key)
+           || (!has_pick(file, picks->picked) && is_picked(file.path, known->second.now, picks->picked, Text()));
 }
 
 } // namespace
 
 PickedFile
-pick_file(const Text& path) {
+pick_file(const Text& path, const Text& key) {
     PickedFile out;
     out.path = path;
-    out.mark = look_at(opened_path(path)).mark;
+    out.key = key;
+    const std::string opened = opened_path(path);
+    const FileLook record = opened.empty() ? FileLook() : look_at(opened + ".rr");
+    if (record.there != FileLook::There::Unknown) { /* else it could be another import by now */
+        out.mark = look_at(opened).mark;
+        out.record = record.mark;
+    }
     return out;
 }
 
@@ -387,6 +416,20 @@ judge_removal(const Loaded& now, const Text& uid) {
         return Status::InUse;
     }
     return whole(now, Store::Systems) && whole(now, Store::ScanLists) ? Status::Ok : Status::CannotRead;
+}
+
+std::vector<ListUser>
+lists_with(const Loaded& now, const Text& uid) {
+    std::vector<ListUser> out;
+    for (const Row& row : rows_of(now, Store::ScanLists)) {
+        const StoredScanList list = read_scan_list(row.fields);
+        if (std::any_of(list.entries.begin(), list.entries.end(), [&uid](const StoredScanEntry& entry) {
+                return entry.enabled && entry.kind == u"system" && entry.system_uid == uid;
+            })) {
+            out.push_back({row.uid, list.name});
+        }
+    }
+    return out;
 }
 
 std::vector<NamedFile>
@@ -487,8 +530,9 @@ std::function<bool(Saved*)>
 files_as_picked(Store store, const Fields& before, const Fields& next, const std::shared_ptr<Picks>& picks) {
     const std::vector<NamedFile> old = files_of(store, before);
     std::vector<NamedFile> named = files_of(store, next);
-    const auto is_old = [&old](const NamedFile& file) {
-        return std::any_of(old.begin(), old.end(), [&file](const NamedFile& o) { return o.path == file.path; });
+    const auto is_old = [&old, &picks](const NamedFile& file) {
+        return std::any_of(old.begin(), old.end(), [&file](const NamedFile& o) { return o.path == file.path; })
+               && !has_pick(file, picks->picked);
     };
     named.erase(std::remove_if(named.begin(), named.end(), is_old), named.end());
     if (named.empty()) {
@@ -497,7 +541,7 @@ files_as_picked(Store store, const Fields& before, const Fields& next, const std
     return [store, named, picks](Saved* saved) {
         std::vector<Text> changed;
         for (const NamedFile& file : named) {
-            if (!is_as_picked(file.path, picks.get())
+            if (!is_as_picked(file, picks.get())
                 && std::find(changed.begin(), changed.end(), file.key) == changed.end()) {
                 changed.push_back(file.key);
             }

@@ -1513,7 +1513,9 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
         bootstrap_reset_output_requests(opts);
         bootstrap_reset_front_end(opts);
     }
-    dsd_managed_session_begin(); /* a start that began one for what it prepared goes on with it, on this thread */
+    /* A start that began one for what it prepared goes on with it, on this thread. Without one nothing was read from
+       the shared lists, and each file is protected as it is opened. */
+    (void)dsd_managed_session_begin();
     const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
     if (rc != DSD_BOOTSTRAP_CONTINUE) {
         dsd_managed_session_end();

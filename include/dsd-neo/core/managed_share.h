@@ -197,10 +197,13 @@ int dsd_managed_replace_chosen(const char* tmp, const char* path);
 /**
  * @brief A session begins on the calling thread: until dsd_managed_session_narrow() every managed file counts as used.
  *
- * Before anything is read for it. When that cannot be published, each file asks for its own place on the lease from the
- * start. Called again before the session ends, it only makes the calling thread the session's.
+ * Before anything is read, copied or made for it. When that cannot be published, each file asks for its own place on
+ * the lease from the start. Called again before the session ends, it only makes the calling thread the session's.
+ * @return 0 when every file counts as used now, or there is nothing that could say so: the programs do not share, or
+ *         have no locks that work. Else -1, with dsd_managed_refusal() saying why: a start that was worked out from the
+ *         shared lists must be refused, for a file can become another one until it is opened.
  */
-void dsd_managed_session_begin(void);
+int dsd_managed_session_begin(void);
 
 /** @brief From here on only the files used so far, and those used later, are on the lease. Before any question to the
  * user and any wait for a network peer. @return 0, or -1: the start must be refused, or every file would count as used

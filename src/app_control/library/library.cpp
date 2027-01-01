@@ -6,11 +6,14 @@
 #include <dsd-neo/app_control/library.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
 #include <functional>
@@ -21,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "../session/start_parts.h"
 #include "../session/text_rules.h"
 #include "library_change.h"
 #include "library_commit.h"
@@ -49,11 +53,33 @@ checked(const Loaded& now, Store store, const Text& uid, const Fields& before, c
     return change;
 }
 
+/* @p present is not what an edit began with. */
+Change
+clash_with(const Row& present, std::vector<Clash> clashes) {
+    Change out = only_clashes(std::move(clashes), present.uid);
+    out.saved.present = present;
+    return out;
+}
+
 /* A record on its way, with the id it is to have. */
 struct Draft {
     Text uid;
     Fields fields;
 };
+
+/* Whether all of @p drafts are there already, as they would be saved: an add that is said again. */
+bool
+all_there(const Loaded& now, Store store, const std::vector<Draft>& drafts) {
+    for (const Draft& draft : drafts) {
+        const Row* const present = find_row(now.at(store).stored.rows, store, draft.uid);
+        Fields fields = draft.fields;
+        settle(store, Fields(), draft.fields, &fields);
+        if (present == nullptr || !differing_fields(store, fields, present->fields).empty()) {
+            return false;
+        }
+    }
+    return true;
+}
 
 Change
 added(const Loaded& now, Store store, const std::vector<Draft>& drafts, const std::vector<PickedFile>& files) {
@@ -64,8 +90,9 @@ added(const Loaded& now, Store store, const std::vector<Draft>& drafts, const st
     std::vector<Row> rows = now.at(store).stored.rows;
     std::vector<std::pair<Text, std::function<bool(Saved*)>>> conditions;
     for (const Draft& draft : drafts) {
-        if (find_row(rows, store, draft.uid) != nullptr) {
-            return only_clashes(clashes_of(store, {u"uid"}, Fields()), draft.uid);
+        const Row* const present = find_row(now.at(store).stored.rows, store, draft.uid);
+        if (present != nullptr) {
+            return clash_with(*present, clashes_of(store, {u"uid"}, Fields()));
         }
         Row row;
         row.mark = now.mark;
@@ -96,28 +123,115 @@ added(const Loaded& now, Store store, const std::vector<Draft>& drafts, const st
     return out;
 }
 
-Change
+/* What an edit makes of the record that is stored now. */
+struct Edited {
+    /* Not Ok, or without a record: there is nothing to write. */
+    Saved saved;
+    const Row* present = nullptr;
+    Fields fields;
+    std::function<bool(Saved*)> condition;
+};
+
+Edited
 edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files) {
+    const auto answer = [&opened](Change change) {
+        Edited out;
+        out.saved = std::move(change.saved);
+        out.saved.uid = opened.uid;
+        return out;
+    };
     if (unreadable(now, store)) {
-        return only(Status::CannotRead);
+        return answer(only(Status::CannotRead));
     }
     const Row* const present = find_row(now.at(store).stored.rows, store, opened.uid);
     if (present == nullptr) {
-        return not_there(now, store, Status::Deleted);
+        return answer(not_there(now, store, Status::Deleted));
     }
     Merged merged = merge(store, opened.fields, draft, present->fields);
     if (!merged.clashes.empty()) {
-        return only_clashes(std::move(merged.clashes), opened.uid);
+        return answer(clash_with(*present, std::move(merged.clashes)));
     }
+    const std::shared_ptr<Picks> picks = std::make_shared<Picks>(files);
     if (merged.changes.empty()) {
-        return only(Status::Ok, opened.uid);
+        Edited out = answer(only(Status::Ok));
+        const auto condition = files_as_picked(store, present->fields, present->fields, picks);
+        if (condition) { /* nothing is written, so nothing needs the lock */
+            (void)condition(&out.saved);
+        }
+        return out;
     }
-    return checked(now, store, opened.uid, present->fields, merged.fields, std::make_shared<Picks>(files),
-                   write_record(now, store, *present, merged.fields));
+    Change change = checked(now, store, opened.uid, present->fields, merged.fields, picks, only(Status::Ok));
+    Edited out = answer(change);
+    if (out.saved.status == Status::Ok) {
+        out.present = present;
+        out.fields = std::move(merged.fields);
+        out.condition = std::move(change.condition);
+    }
+    return out;
+}
+
+/* All of @p edits of saved systems, each that can be; what became of it in @p each. */
+Change
+all_edited(const Loaded& now, const std::vector<RecordEdit>& edits, std::vector<Saved>* each) {
+    const Store store = Store::Systems;
+    each->clear();
+    if (unreadable(now, store)) {
+        return only(Status::CannotRead);
+    }
+    Loaded next = now;
+    std::vector<Row>& rows = next.at(store).stored.rows;
+    bool changed = false;
+    for (const RecordEdit& edit : edits) {
+        Edited one = edited(next, store, edit.opened, edit.draft, {});
+        /* No file was picked, so what it asks for is that each new one is the user's own: nothing that waits for the
+           lock. */
+        if (one.present != nullptr && (!one.condition || one.condition(&one.saved))) {
+            rows[static_cast<std::size_t>(one.present - rows.data())].fields = std::move(one.fields);
+            changed = true;
+        }
+        each->push_back(std::move(one.saved));
+    }
+    return changed ? write_rows(store, std::move(rows), Text()) : only(Status::Ok);
+}
+
+/* Why the saved system @p uid cannot go yet: scan lists need it that are not among @p agreed. */
+Saved
+needed(const Loaded& now, const Text& uid, const std::vector<Text>& agreed) {
+    Saved out;
+    out.status = unreadable(now, Store::ScanLists) ? Status::CannotRead : Status::Ok;
+    out.uid = uid;
+    std::vector<ListUser> users = lists_with(now, uid);
+    if (std::any_of(users.begin(), users.end(), [&agreed](const ListUser& user) {
+            return std::find(agreed.begin(), agreed.end(), user.uid) == agreed.end();
+        })) {
+        out.status = Status::InUse;
+        out.users = std::move(users);
+    }
+    return out;
+}
+
+/* Adds the files that an -i among the typed options of a start of @p system opens. */
+void
+add_typed_inputs(const dsd_session::SystemInput& system, const dsd_session::StartPrefs& prefs,
+                 std::vector<std::string>* played) {
+    const std::vector<Text> files = dsd_session::typed_input_files(system, prefs);
+    std::transform(files.begin(), files.end(), std::back_inserter(*played), dsd_session::c_text);
+}
+
+/* The fields of a record that say how a start of it goes. */
+Fields
+start_fields(const UsedRecord& used) {
+    Fields out = used.row.fields;
+    out.erase(u"lastHeard");
+    for (auto field = out.begin(); used.store == Store::Settings && field != out.end();) {
+        const bool is_other = field->first.compare(0, 7, u"listen/") == 0 || field->first.compare(0, 3, u"rr/") == 0;
+        field = is_other ? out.erase(field) : std::next(field);
+    }
+    return out;
 }
 
 Change
-removed(const Loaded& now, Store store, const Row& opened) {
+removed(const Loaded& now, Store store, const Row& opened, const std::vector<Text>& agreed) {
     if (unreadable(now, store)) {
         return only(Status::CannotRead);
     }
@@ -125,15 +239,25 @@ removed(const Loaded& now, Store store, const Row& opened) {
     if (present == nullptr) {
         return not_there(now, store, Status::Ok);
     }
+    std::vector<Row> rows = now.at(store).stored.rows;
+    const auto end =
+        std::remove_if(rows.begin(), rows.end(), [&opened](const Row& row) { return row.uid == opened.uid; });
+    if (rows.end() - end > 1) { /* only profiles: the others get ids of their own when they are read */
+        return only(Status::SameId, opened.uid);
+    }
+    rows.erase(end, rows.end());
     std::vector<Text> theirs = differing_fields(store, opened.fields, present->fields);
     theirs.erase(std::remove(theirs.begin(), theirs.end(), u"lastHeard"), theirs.end());
     if (!theirs.empty()) {
-        return only_clashes(clashes_of(store, theirs, present->fields), opened.uid);
+        return clash_with(*present, clashes_of(store, theirs, present->fields));
     }
-    /* Every one with this id: of two profiles that have one the second was never seen. */
-    std::vector<Row> rows = now.at(store).stored.rows;
-    rows.erase(std::remove_if(rows.begin(), rows.end(), [&opened](const Row& row) { return row.uid == opened.uid; }),
-               rows.end());
+    if (store == Store::Systems) {
+        Change stays = only(Status::Ok);
+        stays.saved = needed(now, opened.uid, agreed);
+        if (stays.saved.status != Status::Ok) {
+            return stays;
+        }
+    }
     Change out = write_rows(store, std::move(rows), Text());
     if (store == Store::Profiles) {
         const Status status = judge_removal(now, opened.uid);
@@ -162,7 +286,10 @@ removed(const Loaded& now, Store store, const Row& opened) {
             std::vector<const char*> paths;
             std::transform(used.begin(), used.end(), std::back_inserter(paths),
                            [](const std::string& path) { return path.c_str(); });
-            saved->status = dsd_managed_in_use(paths.data(), paths.size()) != 0 ? Status::InUse : Status::Ok;
+            if (dsd_managed_in_use(paths.data(), paths.size()) != 0) {
+                saved->status = Status::InUse;
+                saved->used_by = dsd_managed_refusal();
+            }
             return saved->status == Status::Ok;
         };
     }
@@ -274,35 +401,153 @@ Library::add(Store store, const std::vector<Row>& drafts, const std::vector<Pick
             out.status = Status::OtherLibrary;
             return out;
         }
+        std::vector<Text> ids;
+        std::transform(next.begin(), next.end(), std::back_inserter(ids), [](const Draft& d) { return d.uid; });
+        std::sort(ids.begin(), ids.end());
+        const auto twice = std::adjacent_find(ids.begin(), ids.end());
+        if (twice != ids.end()) {
+            LOG_ERROR("Library: nothing is added: two new records have one id\n");
+            return only_clashes(clashes_of(store, {u"uid"}, Fields()), *twice).saved;
+        }
         return commit(m_loaded.get(), deadline_in(m_wait_ms), &from, [&](const Loaded& now) {
+            if (all_there(now, store, next)) {
+                return only(Status::Ok, next.size() == 1 ? next.front().uid : Text());
+            }
             return !check || check(*this) ? added(now, store, next, files) : only(Status::Clash);
         });
     });
 }
 
 Saved
-Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files) {
+Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files,
+              const Check& check) {
     return guarded([&]() {
         const Row row = copy_of(opened);
         Fields edit = draft;
         if (store != Store::Settings) {
             edit.erase(u"uid");
         }
-        return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark,
-                      [&](const Loaded& now) { return edited(now, store, row, edit, files); });
+        return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark, [&](const Loaded& now) {
+            if (check && !check(*this)) {
+                return only(Status::Clash, row.uid);
+            }
+            Edited next = edited(now, store, row, edit, files);
+            Change out = next.present != nullptr ? write_record(now, store, *next.present, std::move(next.fields))
+                                                 : only(Status::Ok);
+            out.saved = std::move(next.saved);
+            out.condition = std::move(next.condition);
+            return out;
+        });
     });
 }
 
+SavedAll
+Library::save_all(Store store, const std::vector<RecordEdit>& edits, const Check& check) {
+    SavedAll out;
+    if (store != Store::Systems) {
+        return out;
+    }
+    Saved saved = guarded([&]() {
+        std::vector<RecordEdit> all = edits;
+        std::for_each(all.begin(), all.end(), [](RecordEdit& edit) { edit.draft.erase(u"uid"); });
+        const std::string from = all.empty() ? std::string() : all.front().opened.mark;
+        Saved done;
+        if (all.empty()
+            || std::any_of(all.begin(), all.end(), [&from](const RecordEdit& e) { return e.opened.mark != from; })) {
+            done.status = all.empty() ? Status::Ok : Status::OtherLibrary;
+            return done;
+        }
+        return commit(m_loaded.get(), deadline_in(m_wait_ms), &from, [&](const Loaded& now) {
+            return !check || check(*this) ? all_edited(now, all, &out.each) : only(Status::Clash);
+        });
+    });
+    out.status = saved.status;
+    out.kept_as = std::move(saved.kept_as); /* nothing asks for memory once it is saved */
+    if (out.status != Status::Ok && out.status != Status::MaybeSaved) {
+        out.each.clear();
+    }
+    return out;
+}
+
 Saved
-Library::remove(Store store, const Row& opened) {
+Library::remove(Store store, const Row& opened, const std::vector<Text>& agreed) {
     if (store == Store::Settings || opened.uid.empty()) {
         return Saved();
     }
     return guarded([&]() {
         const Row row = copy_of(opened);
         return commit(m_loaded.get(), deadline_in(m_wait_ms), &row.mark,
-                      [&](const Loaded& now) { return removed(now, store, row); });
+                      [&](const Loaded& now) { return removed(now, store, row, agreed); });
     });
+}
+
+Saved
+Library::start_holds(const std::vector<UsedRecord>& used) {
+    return guarded([&]() {
+        Saved out;
+        out.status = refresh(m_loaded.get(), deadline_in(m_wait_ms));
+        for (auto record = used.begin(); out.status == Status::Ok && record != used.end(); ++record) {
+            const Row* const now = find(record->store, record->row.uid);
+            out.uid = record->row.uid;
+            if (record->row.mark != mark()) {
+                out.status = Status::OtherLibrary;
+            } else if (state(record->store) != StoredRows::State::Whole) {
+                out.status = Status::CannotRead;
+            } else if (now == nullptr) {
+                out.status = Status::Deleted;
+            } else if (start_fields({record->store, *now}) != start_fields(*record)) {
+                out.status = Status::Clash;
+            }
+        }
+        if (out.status == Status::Clash || out.status == Status::Deleted) {
+            out.message.id = dsd_session::MessageId::LibraryStartChanged;
+        }
+        return out;
+    });
+}
+
+bool
+Library::recording_protection(RecordingProtection* out) {
+    try {
+        RecordingProtection next;
+        /* With a lock that is broken for this program others can save all the same. */
+        if (dsd_managed_current_mode() == DSD_MANAGED_BROKEN
+            || refresh(m_loaded.get(), deadline_in(m_wait_ms)) != Status::Ok
+            || state(Store::Systems) != StoredRows::State::Whole
+            || state(Store::Settings) != StoredRows::State::Whole) {
+            return false;
+        }
+        const StoredSettings settings = read_settings(rows(Store::Settings).front().fields);
+        dsd_session::StartPrefs prefs;
+        prefs.extra_args = settings.extra_args;
+        add_typed_inputs(dsd_session::SystemInput(), prefs, &next.played); /* a start of no saved system */
+        for (const Row& row : rows(Store::Systems)) {
+            const StoredSystem system = read_system(row.fields);
+            /* One that was switched to a receiver keeps the path, and does not play it. */
+            if (system.source == u"file" && !system.file_path.empty()) {
+                next.played.push_back(dsd_session::c_text(system.file_path));
+            }
+            add_typed_inputs(system_input(system), prefs, &next.played);
+        }
+        next.limit = std::int64_t{std::max(settings.recording_limit_mb, 0)} * 1024 * 1024;
+        *out = std::move(next);
+        return true;
+    } catch (const std::exception& error) {
+        LOG_ERROR("Library: what the storage limit has to know cannot be told now: %s\n", error.what());
+    }
+    return false;
+}
+
+bool
+Library::protection_holds(dsd_file_lock** lock) const {
+    *lock = nullptr;
+    if (dsd_managed_current_mode() != DSD_MANAGED_BROKEN && dsd_managed_lock(1, 0, lock) == DSD_MANAGED_OK
+        && !changed(false)) {
+        return true;
+    }
+    dsd_file_lock_release(*lock);
+    *lock = nullptr;
+    return false;
 }
 
 } // namespace dsd_library

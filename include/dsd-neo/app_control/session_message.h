@@ -264,11 +264,33 @@ enum class MessageId {
     TargetSquelchRounded,
     TargetAliasesReplaced,
     ScanListSource,
-    ScanListEmpty
+    ScanListEmpty,
+    LibraryBusy,
+    LibraryClash,
+    LibraryMoved,
+    LibraryThere,
+    LibraryDeleted,
+    LibraryReplaced,
+    LibraryInUse,
+    LibraryNeeded,
+    LibraryNeededByList,
+    LibraryNeededByLists,
+    LibrarySameId,
+    LibraryFileChanged,
+    LibraryProfileMissing,
+    LibraryProfileUnusable,
+    LibraryFull,
+    LibraryNotShared,
+    LibraryReadOnly,
+    LibraryCannotRead,
+    LibraryMaybeSaved,
+    LibraryFailed,
+    LibraryStartChanged,
+    LibraryStartUnprotected
 };
 
 /* The last MessageId value, which holds the table of sentences to the enum as SessionArgsErrorLast does its own. */
-constexpr MessageId MessageIdLast = MessageId::ScanListEmpty;
+constexpr MessageId MessageIdLast = MessageId::LibraryStartUnprotected;
 
 /** A sentence and what its %1, %2 and so on stand for. */
 struct Message {

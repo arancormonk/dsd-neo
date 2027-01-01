@@ -46,6 +46,9 @@ Verdict judge(const Loaded& now, Store store, const Text& uid, const Fields& bef
 /** @brief Whether the profile @p uid may go: InUse while a system names it, or a scan entry that takes keys. */
 Status judge_removal(const Loaded& now, const Text& uid);
 
+/** @brief The scan lists that need the saved system @p uid (ListUser), as far as they could be read. */
+std::vector<ListUser> lists_with(const Loaded& now, const Text& uid);
+
 /** A field that names a file. */
 struct NamedFile {
     /** The field, or for one inside a profile's compiled form that. */
@@ -61,8 +64,14 @@ struct Picks {
     explicit Picks(const std::vector<PickedFile>& files) : picked(files) {}
 
     std::vector<PickedFile> picked;
-    /** Whether a path leads to the file that was picked there, or out of the managed folders. */
-    std::map<Text, bool> looked;
+
+    struct Look {
+        /** The path leads out of the managed folders. */
+        bool elsewhere = false;
+        PickedFile now;
+    };
+
+    std::map<Text, Look> looked;
 };
 
 /** @brief Gives each file that files_of() finds in the record @p fields the path that @p renamed has for it. All else is as
@@ -77,8 +86,9 @@ void end_site(Fields* system);
  * its site too. A scan list without its targets is a draft. Without keys the record stays as it is. */
 void clear_files(Store store, const std::vector<Text>& keys, bool ends_site, Fields* fields);
 
-/** @brief The condition (Change::condition) that each file in `imports` or `library` that @p next names and @p before does
- * not is there as @p picks says; none when it names no other file. The @p picks are of one try. */
+/** @brief The condition (Change::condition) that each file in `imports` or `library` that @p next names and @p before
+ * does not is there as @p picks says, and each that was picked for the field of @p next that names it
+ * (PickedFile::key); none when there is no such file. The @p picks are of one try. */
 std::function<bool(Saved*)> files_as_picked(Store store, const Fields& before, const Fields& next,
                                             const std::shared_ptr<Picks>& picks);
 

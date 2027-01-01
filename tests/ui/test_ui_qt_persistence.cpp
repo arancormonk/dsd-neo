@@ -51,6 +51,7 @@
 #include <memory>
 #include <qflags.h>
 #include <stdio.h>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -61,6 +62,7 @@
 #include <unistd.h>
 #endif
 
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/runtime/log.h>
 #include "app_prefs.h"
@@ -3947,6 +3949,24 @@ test_site_freqs_round_trip() {
     empty_systems(cleanup);
 }
 
+/* A map as a record of the shared library. */
+dsd_library::Fields
+record_fields(const QVariantMap& map) {
+    const QByteArray text = QJsonDocument(QJsonArray{QJsonObject::fromVariantMap(map)}).toJson();
+    return dsd_library::split_rows(dsd_library::Store::Systems, text.constData(), static_cast<size_t>(text.size()), "")
+        .rows.at(0)
+        .fields;
+}
+
+/* What the window's rule says, and that of the library, which is the same. */
+bool
+ends_site(const QVariantMap& previous, const QVariantMap& draft) {
+    const bool ends = SavedSystemsModel::tuningChangeEndsSite(previous, draft);
+    expect("rule: the library says the same",
+           dsd_library::tuning_change_ends_site(record_fields(previous), record_fields(draft)) == ends);
+    return ends;
+}
+
 /* The one rule for whether an edit ends the imported site (tuningChangeEndsSite()): an omitted field is unchanged,
  * the frequency compares as the Hz it tunes, another frequency of the site keeps it while nothing else changed. */
 void
@@ -3956,7 +3976,7 @@ test_tuning_change_ends_site() {
                                {"decodeFlag", "-ft"},
                                {"chanCsvPath", "/data/imports/chan.csv"},
                                {"rrSiteFreqsHz", site_freqs({851012500, 852012500})}};
-    const auto ends = [&](const QVariantMap& draft) { return model.tuningChangeEndsSite(previous, draft); };
+    const auto ends = [&](const QVariantMap& draft) { return ends_site(previous, draft); };
     expect("rule: nothing carried is no change", !ends({}) && !ends({{"name", "Renamed"}}));
     expect("rule: the same text is no change", !ends({{"freqMhz", "851.0125"}, {"decodeFlag", "-ft"}}));
     expect("rule: another spelling of the same Hz is no change (B2)",
@@ -3971,17 +3991,15 @@ test_tuning_change_ends_site() {
     expect("rule: any other watched field ends it",
            ends({{"decodeFlag", "-fs"}}) && ends({{"keyCsvHex", true}}) && ends({{"groupCsvPath", "/g.csv"}}));
     expect("rule: two empty frequency fields are no change",
-           !model.tuningChangeEndsSite({{"freqMhz", ""}}, {{"freqMhz", ""}})
-               && !model.tuningChangeEndsSite({}, {{"freqMhz", ""}}));
+           !ends_site({{"freqMhz", ""}}, {{"freqMhz", ""}}) && !ends_site({}, {{"freqMhz", ""}}));
     QVariantMap unparsed = previous;
     unparsed.insert("freqMhz", "851.0125 MHz");
     expect("rule: a stored text that tunes nothing cannot match a listed frequency",
-           model.tuningChangeEndsSite(unparsed, {{"freqMhz", "851.0125"}}));
+           ends_site(unparsed, {{"freqMhz", "851.0125"}}));
     QVariantMap unlisted = previous;
     unlisted.remove("rrSiteFreqsHz");
     expect("rule: a site without its frequencies keeps today's rule",
-           model.tuningChangeEndsSite(unlisted, {{"freqMhz", "852.0125"}})
-               && !model.tuningChangeEndsSite(unlisted, {{"freqMhz", "851.01250"}}));
+           ends_site(unlisted, {{"freqMhz", "852.0125"}}) && !ends_site(unlisted, {{"freqMhz", "851.01250"}}));
     expect("rule: the import fields name every provenance field",
            model.importProvenanceFields()
                == QStringList{"rrSid", "rrSiteId", "siteName", "siteLat", "siteLon", "hasSitePos", "place",
