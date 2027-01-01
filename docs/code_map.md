@@ -11352,6 +11352,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
       `protection_holds()` gives the shared lock with its yes, so that no program saves until the recording is removed.
       It does not wait, and with a lock that is broken for this program both say no.
+    - `include/dsd-neo/app_control/library_session.h` (`library_session.cpp`): a start of a saved system without Qt, and of
+      a config of `config_entries()`, on the thread that decodes later. `prepare()` protects every file, reads the
+      library anew, and works out the arguments (`build_start()`, with `StartPrefs::host_options_apart`: the program's
+      own front end and output come first), the file of the DMR channels and the recording folder. `bootstrap()` asks
+      `start_holds()` and goes on into `dsd_runtime_bootstrap_as()`, once for each `prepare()`. `opened()` notes the
+      start. Whatever refuses, and `end()`, gives all of it back. The window has a way of its own (`session_args.cpp`),
+      with the same rules and sentences. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_SESSION_*`,
+      `HEADERS_PUBLIC_APP_CONTROL_LIBRARY_SESSION_CXX`.
     - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in
       `session_message.cpp`. A new `Status` needs its line there (`APP_CONTROL_LIBRARY_SENTENCES`).
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their

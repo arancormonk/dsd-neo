@@ -116,13 +116,15 @@ receiver_args(const SystemInput& system, const StartPrefs& prefs, const Text& ud
 }
 
 /* The first arguments, and with them everything the program around the decoder decides: that the decoder has no front end
-   of its own, where the sound goes and on which address UDP audio is received. An app receiver's options are handed
+   of its own, where the sound goes, unless it says both itself, and on which address UDP audio is received. An app receiver's options are handed
    back instead, for the end. */
 Args
 append_host_args(Args* args, const SystemInput& system, const StartPrefs& prefs) {
     const Text udp_address = u"0.0.0.0";
     Args receiver = receiver_args(system, prefs, udp_address);
-    append(args, {u"--frontend", u"none"});
+    if (!prefs.host_options_apart) {
+        append(args, {u"--frontend", u"none"});
+    }
     if (!system.tuner.app_receiver) {
         append(args, receiver);
         receiver.clear();
@@ -132,7 +134,9 @@ append_host_args(Args* args, const SystemInput& system, const StartPrefs& prefs)
         append(args, {u"--squelch-analog-default",
                       squelch_default_valid(prefs.squelch_default) ? prefs.squelch_default : kDefaultSquelch});
     }
-    append(args, {u"-o", u"pulse"});
+    if (!prefs.host_options_apart) {
+        append(args, {u"-o", u"pulse"});
+    }
     return receiver;
 }
 

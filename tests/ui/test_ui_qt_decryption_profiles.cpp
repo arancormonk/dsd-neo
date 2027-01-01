@@ -1480,7 +1480,8 @@ test_profile_refusal_reaches_start(dsd_qt::DecryptionProfilesModel& profiles, ds
     QString error;
     const QString keys = profiles.configuration("file-gone", &error).value("keysHexCsvPath").toString();
     check(error.isEmpty() && !keys.isEmpty() && QFile::remove(keys));
-    const QString fileGone = QStringLiteral("A profile file is missing. Edit the profile and reselect its key source.");
+    const QString fileGone =
+        QStringLiteral("A profile file is missing or cannot be read. Edit the profile and reselect its key source.");
     const QVariantMap system{{"uid", "00000000-0000-4000-8000-00000000f11e"},
                              {"name", "Profiled"},
                              {"sourceType", "rtltcp"},

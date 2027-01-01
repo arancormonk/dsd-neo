@@ -2273,7 +2273,8 @@ test_unusable_profile_queues_nothing() {
     const QVariantMap refused = bridge.applyDecryptionProfile("live-file-gone", DSD_APP_KEY_SCOPE_DEFAULTS, context);
     check(refused.value("requestId").toString().isEmpty());
     check(refused.value("error").toString()
-          == QStringLiteral("A profile file is missing. Edit the profile and reselect its key source."));
+          == QStringLiteral(
+              "A profile file is missing or cannot be read. Edit the profile and reselect its key source."));
     check(dsd_app_drain_cmds(&opts, &state) == 0);
     const QVariantMap missing = bridge.applyDecryptionProfile("no-such-profile", DSD_APP_KEY_SCOPE_DEFAULTS, context);
     check(missing.value("requestId").toString().isEmpty()

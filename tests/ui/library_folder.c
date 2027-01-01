@@ -403,6 +403,11 @@ library_folder_in(const char* temporary) {
 }
 
 void
+library_folder_leave(void) {
+    managed_folder_leave();
+}
+
+void
 library_folder_wipe(void) {
     managed_folder_wipe();
 }

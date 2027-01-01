@@ -28,6 +28,8 @@ int test_move_to_free(const char* from, const char* to, dsd_path_type type);
 /** Makes a temporary folder with a config folder in it, or, given one, goes on in that. */
 void library_folder_make(const char* prefix);
 void library_folder_in(const char* temporary);
+/** Lets go of the slot of a program that shares there, before its folder is removed: on Windows its file is open. */
+void library_folder_leave(void);
 /** Removes all of it. */
 void library_folder_wipe(void);
 /** Removes @p path, a folder with files in it, a link or nothing. */

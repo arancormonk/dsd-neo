@@ -572,7 +572,7 @@ Item {
                 } finally {
                     verify(testContext.blockPath(keys, false));
                 }
-                compare(notice.text, "A profile file is missing. Edit the profile and reselect its key source.");
+                compare(notice.text, "A profile file is missing or cannot be read. Edit the profile and reselect its key source.");
                 compare(flow.pending, false);
                 compare(commands.lastDecryptionRequest(), before, "nothing was sent to the decoder");
                 verify(apply.enabled, "Apply is not held for a request that was never made");
