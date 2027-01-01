@@ -28304,6 +28304,8 @@ Qt Quick frontend (`src/ui/qt`):
     Every outcome of `recover_ini_settings()` replaces what an earlier check noted for the file. A pending
     restore is Deferred while AppPrefs' file (`settings_recovery_prefs_file_name()`) is on scratch (`backup_apply.cpp`),
     so a scratch sync never counts as a restore; call history's settings alone do not hold a restore back.
+    `recover_settings_files()` returns whether AppPrefs' file was mended at this start, so that settings can be missing
+    (`test_tells_what_was_mended`).
   - Each kept or scratch file posts a `JsonStoreNotice` through `json_store_post_notice()`: `fileName` is the settings
     file's own name (`dsd-neo-app.ini`; call history's `<application>.conf`, `DSD-neo.conf` in the app), `reason` is
     for the log (in memory, it ends "; no scratch copy could be written", so the notice changes and the card shows

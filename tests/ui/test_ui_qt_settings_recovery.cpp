@@ -241,6 +241,33 @@ test_unread_section_kept() {
     expect("unread section: the next start keeps nothing more", !QFileInfo::exists(kept(g_paths.prefs, 2)));
 }
 
+/* The caller learns that settings can be missing: only when AppPrefs' file was damaged at this start and is a clean one
+   now. */
+void
+test_tells_what_was_mended() {
+    reset();
+    expect("mended: no file is no damage", !dsd_qt::recover_settings_files());
+    expect("mended: written", write_file(g_paths.prefs, kUnreadSection));
+    relaunch();
+    expect("mended: a damaged file", dsd_qt::recover_settings_files());
+    relaunch();
+    expect("mended: not at the next start", !dsd_qt::recover_settings_files());
+
+    reset();
+    expect("mended, scratch: written", write_file(g_paths.prefs, kUnreadSection));
+    take_every_kept_name("mended, scratch", g_paths.prefs);
+    relaunch();
+    expect("mended: not on a scratch copy", !dsd_qt::recover_settings_files() && dsd_qt::settings_recovery_scratch());
+
+#ifdef HISTORY_SETTINGS_ARE_INI
+    reset();
+    expect("mended, history: written", write_file(g_paths.history, "[zz]\nno equals here\n"));
+    relaunch();
+    expect("mended: call history's settings do not count",
+           !dsd_qt::recover_settings_files() && QFileInfo::exists(kept(g_paths.history, 1)));
+#endif
+}
+
 /* Every write QSettings of AppPrefs' format makes this run, none of which may reach @p original at the real path. */
 void
 write_through_appprefs(const QString& what, const QByteArray& original) {
@@ -1335,6 +1362,7 @@ main(int argc, char** argv) {
     test_clean_start_forgets_cache_scratch();
     test_scratch_links_never_followed();
     test_unread_section_kept();
+    test_tells_what_was_mended();
     test_valid_prefix_read_error();
     test_fallback_ignored();
     test_preservation_failure();

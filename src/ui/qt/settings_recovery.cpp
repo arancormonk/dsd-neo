@@ -1025,7 +1025,7 @@ recover_ini_settings(QSettings::Format format, const QString& organization, cons
     return outcome;
 }
 
-void
+bool
 recover_settings_files(const SettingsRecoveryEnv& env) {
     {
         const std::lock_guard<std::mutex> locker(g_lock);
@@ -1033,9 +1033,10 @@ recover_settings_files(const SettingsRecoveryEnv& env) {
     }
     g_scratchFormats.clear();
     sweep_work_folders();
-    (void)recover_ini_settings(QSettings::IniFormat, AppPrefs::settingsOrganization(), AppPrefs::settingsApplication(),
-                               env);
+    const SettingsRecovery prefs = recover_ini_settings(QSettings::IniFormat, AppPrefs::settingsOrganization(),
+                                                        AppPrefs::settingsApplication(), env);
     recover_call_history_settings(env);
+    return prefs == SettingsRecovery::Kept;
 }
 
 bool

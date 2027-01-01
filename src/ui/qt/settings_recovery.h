@@ -88,8 +88,11 @@ SettingsRecovery recover_ini_settings(QSettings::Format format, const QString& o
  *
  * The first thing ui_load() does, before a restore applies or any model opens its settings. Forgets what an earlier
  * call found (tests call it once per simulated start, after pointing the formats' user paths back themselves).
+ * @return Whether AppPrefs' settings were mended: their file was damaged, was kept, and a clean one with what could be
+ *         read of it is in its place, so some of them can be missing. False on a scratch copy, where the file is as it
+ *         was, and for call history's settings.
  */
-void recover_settings_files(const SettingsRecoveryEnv& env = {});
+bool recover_settings_files(const SettingsRecoveryEnv& env = {});
 
 /**
  * @brief Whether any settings file runs on its scratch copy this run: what is changed there now is lost at the next
