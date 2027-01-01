@@ -521,12 +521,10 @@ check_replacing_beside_another() {
     dsd_managed_session_end();
 }
 
-/* What the next step brings is refused, never done on the index. */
+/* What the index has functions for is refused, never done on it. */
 void
-check_refused() {
+check_index_functions() {
     clean();
-    expect("a bundle", QDir().mkpath(import_path("bundles/b1")));
-    put_import("bundles/b1/map.csv", kMap, "kind = chan\nsid = 0\nbundle = b1\n");
     put_import("site.csv", kList, kSiteRecord);
     const QMap<QString, QByteArray> before = all_imports();
     const QStringList data = data_files();
@@ -535,20 +533,6 @@ check_refused() {
     ImportedFilesModel model(&host, service.get());
     settle(model);
     const QString keys = source_file("keys.csv", "id,value\n01,0A0A0B0B0C\n");
-    expect(
-        "a map that names a file",
-        is_refused(import_file(model, source_file("with.csv", "channel,frequency,keys_hex_csv\n1,450000000,keys.csv\n"),
-                               "chan"),
-                   "shared",
-                   "with.csv needs other files with it. Importing such files does not work with shared files yet."));
-    expect("one whose file is not there",
-           import_file(model, source_file("with.csv", "channel,frequency,keys_hex_csv\n1,450000000,none.csv\n"), "chan")
-                   .value("error")
-               == "shared");
-    expect("an import with a bundle",
-           is_refused(import_file(model, source_file("map.csv", kMap), "chan", row_of(model, "bundles/b1/map.csv")),
-                      "shared",
-                      "map.csv has other files with it. Updating such files does not work with shared files yet."));
     const QVariantMap generated{
         {"sourcePath", keys}, {"fileName", "keys.csv"}, {"type", "keysHex"}, {"origin", QVariantMap()}};
     const int site = model.rowForPath(import_path("site.csv"));
@@ -870,7 +854,7 @@ check_changes() {
     check_left_record();
     check_replacing();
     check_replacing_beside_another();
-    check_refused();
+    check_index_functions();
     check_cancelling();
     check_late_cancel();
     check_not_put_back();

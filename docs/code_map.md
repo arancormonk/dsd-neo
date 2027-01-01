@@ -28464,7 +28464,7 @@ Qt Quick frontend (`src/ui/qt`):
     a check of the version before said (`validationOfTargets`). The bandwidth advice is of the rows that are shown, and
     a check reads them again first. Before the first listing nothing is said of the file, and no number when it cannot
     be read (`targetsRead`).
-  - One file put in or replaced: the import worker copies and checks it (`stageAlone()`), `SharedImports::put()` makes
+  - One file put in or replaced: the import worker copies and checks it (`stageShared()`), `SharedImports::put()` makes
     one change of it. Names are `import_naming.h`'s, with the names that the library's records have; a store that cannot
     be read refuses the import, a damaged one gives what could be read. A number that the file got is shown too. The
     record of a user's own file has `encryption_policy` 3 (as `partial_enc_as_de = 1`), which is what the index takes a
@@ -28537,10 +28537,24 @@ Qt Quick frontend (`src/ui/qt`):
     none.
   - Saved systems are the window's own until its models are moved to the library: the library is asked who names a file,
     and `SavedSystemsModel` is not.
-  - Not yet, and refused with a sentence (`error` "shared"): a CSV that needs companion files, and an update of an import
-    that has some.
+  - A channel map or target list with the files it names: the import worker builds the bundle
+    in its own folder as it does for the index, with the paths of its final place in it, and hands on the bytes. The
+    commit has them in a new revision, `imports/bundles/<id>/<rev>` (`write_companions()`,
+    `dsd_app_import_bundle_dir()`),
+    which goes in with one rename and with the file that names it. A new import lies in its bundle as `map.csv` or
+    `targets.csv`, and its record has the document's name; one that stood alone stays where it is. A record keeps the
+    bundle it has, also when the new file names nothing. A
+    companion that was chosen among the imports carries the mark it was offered with (`companionMarks`). Another file by
+    then ends the import, whatever became of the copy; only the choices that the bundle uses count (`chosen`). What a
+    chosen map asks for (`neededBy`) is asked no more when another map takes its place (`CsvImportFlow.stillAsked()`).
+  - An update brings a new revision, and the old one stays in the bundle's folder until the import is removed, which
+    takes the folder. Nothing tidies the shared folder: a saved system, another import or a session of any program can
+    need a file in there. `reclaimRevisions()` cleans up the window's own folder only: it is reached from the index
+    alone, which is not used while sharing.
   - Tests: `UI_QT_SHARED_IMPORTS` (a second real process is the terminal program: `shared_imports_checks.h`),
-    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`),
+    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_SHARED_TOGETHER` (the
+    terminal's
+    real wizard and browser beside the window's models, two programs at once that take turns: `both_programs_check.py`),
     `tst_talkgroup_save_flow.qml`.
 - Removing a library file (issue #801) runs in this order: `ImportsScreen.qml`'s Remove file clears the path from saved
   systems (`SavedSystemsModel::clearCsvPath`, told the file's origin by `ImportedFilesModel::fromRadioReference()`;

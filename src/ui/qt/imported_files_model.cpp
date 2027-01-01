@@ -287,7 +287,8 @@ bundle_map(const CsvBundleImport& bundle, const QString& mirrorRoot) {
                        {QStringLiteral("name"), bundle.name},
                        {QStringLiteral("required"), bundle.required},
                        {QStringLiteral("requiredLabels"), bundle.requiredLabels},
-                       {QStringLiteral("requiredDetails"), bundle.requiredDetails}};
+                       {QStringLiteral("requiredDetails"), bundle.requiredDetails},
+                       {QStringLiteral("chosen"), bundle.chosen}};
     if (bundle.error == QLatin1String("too_large")) {
         result.insert(QStringLiteral("limitBytes"), bundle.limitBytes);
     } else if (bundle.error == QLatin1String("local")) {
@@ -310,8 +311,10 @@ stage_bundle(const ImportJob& job, const QVariantMap& request) {
     const QString type = request.value(QStringLiteral("type")).toString();
     const BundleTarget target{QDir(job.stagingDir).filePath(QStringLiteral("lib")),
                               request.value(QStringLiteral("primaryRelative")).toString(),
-                              request.value(QStringLiteral("existingRootRelative")).toString(), kMaxBundleImportBytes,
-                              request.value(QStringLiteral("confineCompanions")).toBool()};
+                              request.value(QStringLiteral("existingRootRelative")).toString(),
+                              kMaxBundleImportBytes,
+                              request.value(QStringLiteral("confineCompanions")).toBool(),
+                              request.value(QStringLiteral("newPrimary")).toString()};
     const ImportFetch fetch = make_fetch(job);
     const QString reference = request.value(QStringLiteral("reference")).toString();
     const QString fileName = request.value(QStringLiteral("fileName")).toString();
@@ -524,36 +527,102 @@ ImportedFilesModel::~ImportedFilesModel() {
     }
 }
 
+namespace {
+
+bool
+read_staged(const QString& path, QByteArray* bytes) {
+    QFile file(path);
+    const bool opened = file.open(QIODevice::ReadOnly);
+    *bytes = file.readAll();
+    return opened && file.error() == QFileDevice::NoError;
+}
+
+/* The files of @p layout's revision, each with its name in that and its bytes. */
+bool
+read_companions(const QVariantMap& layout, QVariantList* companions) {
+    const QString mirror = layout.value(QStringLiteral("mirrorRoot")).toString() + QLatin1Char('/');
+    const QString revision = layout.value(QStringLiteral("revision")).toString() + QLatin1Char('/');
+    for (const QString& file : layout.value(QStringLiteral("files")).toStringList()) {
+        QByteArray bytes;
+        if (revision.size() == 1 || !file.startsWith(revision)) {
+            continue;
+        }
+        if (!read_staged(mirror + file, &bytes)) {
+            return false;
+        }
+        companions->append(
+            QVariantMap{{QStringLiteral("name"), file.mid(revision.size())}, {QStringLiteral("bytes"), bytes}});
+    }
+    return true;
+}
+
+/* @p request with the entries of the library by the paths as the file system has them, which is asked here, on the
+   import worker: nobody waits for a folder that does not answer. */
 QVariantMap
-ImportedFilesModel::stageAlone(const ImportJob& job, const QVariantMap& request) {
+with_resolved_entries(QVariantMap request) {
+    QVariantMap resolved;
+    const QVariantMap entries = request.value(QStringLiteral("libraryEntries")).toMap();
+    for (auto entry = entries.cbegin(); entry != entries.cend(); ++entry) {
+        const QString path = QFileInfo(entry.key()).canonicalFilePath();
+        if (!path.isEmpty()) {
+            resolved.insert(path, entry.value());
+        }
+    }
+    request.insert(QStringLiteral("libraryEntries"), resolved);
+    return request;
+}
+
+} // namespace
+
+QVariantMap
+ImportedFilesModel::stageShared(const ImportJob& job, const QVariantMap& request) {
     const QString type = request.value(QStringLiteral("type")).toString();
     const bool bundle = type == QLatin1String("chan") || type == QLatin1String("trunkTargets");
     QVariantMap result = bundle
-                             ? stage_bundle(job, request)
+                             ? stage_bundle(job, with_resolved_entries(request))
                              : stage_single_file(job, request.value(QStringLiteral("reference")).toString(), QString(),
                                                  request.value(QStringLiteral("fileName")).toString(), type);
     const QString name = result.value(QStringLiteral("name")).toString();
-    const QStringList files =
-        result.take(QStringLiteral("bundle")).toMap().value(QStringLiteral("files")).toStringList();
-    if (result.value(QStringLiteral("error")).toString() == QLatin1String("companions") || files.size() > 1) {
-        result = failure(QStringLiteral("shared"));
-        result.insert(QStringLiteral("detail"),
-                      tr("%1 needs other files with it. Importing such files does not work with shared files yet.")
-                          .arg(name.isEmpty() ? tr("This CSV") : name));
-        result.insert(QStringLiteral("name"), name);
+    const QVariantMap layout = result.take(QStringLiteral("bundle")).toMap();
+    // First: a file that is another one by now can be why the copy failed.
+    if (result.value(QStringLiteral("error")).toString() != QLatin1String("cancelled")
+        && !companionsStay(request, result.take(QStringLiteral("chosen")).toStringList())) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("changed")},
+                {QStringLiteral("detail"), changedText()},
+                {QStringLiteral("name"), name}};
+    }
+    if (!result.value(QStringLiteral("ok")).toBool()) {
         return result;
     }
-    if (result.value(QStringLiteral("ok")).toBool()) {
-        QFile staged(result.take(QStringLiteral("staged")).toString());
-        const bool opened = staged.open(QIODevice::ReadOnly);
-        const QByteArray text = staged.readAll();
-        if (!opened || staged.error() != QFileDevice::NoError) {
-            result = failure(QStringLiteral("local"));
-        }
-        result.insert(QStringLiteral("text"), text);
-        result.insert(QStringLiteral("name"), name);
+    QByteArray text;
+    QVariantList companions;
+    const QString primary = result.take(QStringLiteral("staged")).toString();
+    if (!read_staged(primary, &text) || !read_companions(layout, &companions)) {
+        // Without what was read by then: it can be keys, and the answer goes to everybody who listens.
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("local")},
+                {QStringLiteral("name"), name}};
+    }
+    result.insert(QStringLiteral("text"), text);
+    if (!companions.isEmpty()) {
+        const QString revision = layout.value(QStringLiteral("revision")).toString();
+        result.insert(QStringLiteral("companions"), companions);
+        result.insert(QStringLiteral("bundle"), revision.section(QLatin1Char('/'), 1, 1));
+        result.insert(QStringLiteral("revision"), revision.section(QLatin1Char('/'), 2, 2));
+        result.insert(QStringLiteral("file"), QFileInfo(primary).fileName());
     }
     return result;
+}
+
+bool
+ImportedFilesModel::companionsStay(const QVariantMap& request, const QStringList& chosen) {
+    const QVariantMap paths = request.value(QStringLiteral("companions")).toMap();
+    const QVariantMap marks = request.value(QStringLiteral("companionMarks")).toMap();
+    return std::all_of(chosen.begin(), chosen.end(), [&](const QString& key) {
+        const QString mark = marks.value(key).toString();
+        return mark.isEmpty() || shared_import_mark_at(paths.value(key).toString()) == mark;
+    });
 }
 
 int
@@ -822,12 +891,15 @@ ImportedFilesModel::companionChoices(const QVariantMap& requirement) const {
     // systems. Library kind filters candidates; the user confirms their identity.
     for (const auto& row : m_rows) {
         const bool sameName = QFileInfo(row.name).fileName().compare(name, Qt::CaseInsensitive) == 0;
-        if (row.type == type && QFileInfo(row.path).isFile()) {
+        if (row.type == type && (m_shared || QFileInfo(row.path).isFile())) {
             QVariantMap candidate{{"name", row.name},
                                   {"path", row.path},
                                   {"type", row.type},
                                   {"kind", csv_companion_type_name(row.type)},
                                   {"accepted", row.accepted}};
+            if (row.seen) {
+                candidate.insert("mark", row.seen->mark);
+            }
             (sameName ? matching : others).append(candidate);
         } else if (sameName) {
             const QString warning = csv_companion_type_error(row.name, row.type, type);
@@ -862,7 +934,7 @@ ImportedFilesModel::bundleRequest(const QString& reference, const QString& fileN
                                   const QVariantMap& companions, const ImportTarget& target) const {
     QVariantMap libraryEntries;
     for (const auto& row : m_rows) {
-        const QString path = QFileInfo(row.path).canonicalFilePath();
+        const QString path = m_shared ? row.path : QFileInfo(row.path).canonicalFilePath();
         if (!path.isEmpty()) {
             libraryEntries.insert(path, QVariantMap{{"type", row.type}, {"name", row.name}});
         }
@@ -975,12 +1047,14 @@ ImportedFilesModel::answerQueued(int id, const QVariantMap& result) {
 
 int
 ImportedFilesModel::beginImport(const QString& reference, const QString& fileName, const QString& type,
-                                const QVariantMap& companions, const QString& replacePath, const QString& replaceMark) {
+                                const QVariantMap& companions, const QString& replacePath, const QString& replaceMark,
+                                const QVariantMap& companionMarks) {
     if (m_shared) {
         return beginShared({{QStringLiteral("reference"), reference},
                             {QStringLiteral("fileName"), fileName},
                             {QStringLiteral("type"), type},
-                            {QStringLiteral("confineCompanions"), m_host && m_host->fileBrowserSupported()}},
+                            {QStringLiteral("companions"), companions},
+                            {QStringLiteral("companionMarks"), companionMarks}},
                            replacePath, replaceMark);
     }
     ImportTarget target;
@@ -1137,6 +1211,7 @@ ImportedFilesModel::commitStaged(const QVariantMap& staged, bool cancelled, cons
     QVariantMap result = cancelled ? failure(QStringLiteral("cancelled")) : staged;
     result.remove(QStringLiteral("staged"));
     result.remove(QStringLiteral("bundle"));
+    result.remove(QStringLiteral("chosen"));
     if (result.contains(QStringLiteral("requiredDetails"))) {
         // The library's choices for each companion the bundle still needs.
         result.insert(QStringLiteral("requiredDetails"),

@@ -163,6 +163,76 @@ Item {
             compare(sharedFolder.read("imports/b.csv"), replacement);
         }
 
+        // The keys that a map names are chosen among the imports, and go in as they were offered or not at all.
+        function test_companions_are_those_that_were_offered_data() {
+            return [
+                {tag: "as offered", changed: false, rows: "rows = 1 0\n", offer: "Use imported keys.csv (hex keys, 1 row)"},
+                {tag: "replaced meanwhile", changed: true, rows: "rows = 1 0\n", offer: "Use imported keys.csv (hex keys, 1 row)"},
+                {tag: "rows not counted", changed: false, rows: "", offer: "Use imported keys.csv (hex keys)"}
+            ];
+        }
+        function test_companions_are_those_that_were_offered(data) {
+            var keys = "id,value\n01,0A0A0B0B0C\n";
+            verify(sharedFolder.put("keys.csv", keys, "kind = keysHex\nsid = 0\n" + data.rows));
+            if (data.rows.length === 0 && !sharedFolder.setFileReadable("keys.csv", false))
+                skip("this user can read every file");
+            awaitNames(["keys.csv"]);
+            tc.screen.pendingRow = -1;
+            tc.screen.pendingType = "chan";
+            tc.screen.importPickedFile();
+            var picked = testContext.writeFixtureCsv("with.csv", "channel,frequency,keys_hex_csv\n1,450000000,not-here.csv\n");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(picked), "with.csv", false);
+            var sheet = findChild(tc.screen, "csvCompanionSheet");
+            tryVerify(function () { return findChild(sheet, "csvLibraryChoice_0_0") !== null; }, 20000, "the keys are not offered");
+            var choice = findChild(sheet, "csvLibraryChoice_0_0");
+            compare(choice.accessibleName, data.offer);
+            verify(!sharedFolder.exists("imports/bundles"));
+            choice.clicked();
+            if (data.rows.length === 0) {
+                verify(sharedFolder.setFileReadable("keys.csv", true));
+                findChild(tc.screen, "importsCsvImport").cancel();
+                return;
+            }
+            if (data.changed)
+                verify(sharedFolder.put("keys.csv", keys + "02,0C0C0D0D0E\n", "kind = keysHex\nsid = 0\nrows = 2 0\n"));
+            part(sheet, "csvCompleteBundle").clicked();
+            tryCompare(tc.screen, "notice", data.changed ? tc.changed : "Imported · 1 channel", 20000);
+            compare(sharedFolder.exists("imports/bundles"), !data.changed);
+        }
+
+        // A map asked for keys that nobody has, and another map without any is chosen in its place.
+        function test_another_map_takes_the_questions_along() {
+            var record = "kind = chan\nsid = 0\nrows = 1 0\n";
+            verify(sharedFolder.put("a.csv", "channel,frequency,keys_hex_csv\n1,450000000,absent.csv\n", record));
+            verify(sharedFolder.put("b.csv", "channel,frequency\n1,450000000\n", record));
+            awaitNames(["a.csv", "b.csv"]);
+            tc.screen.pendingRow = -1;
+            tc.screen.pendingType = "trunkTargets";
+            tc.screen.importPickedFile();
+            var picked = testContext.writeFixtureCsv("tour.csv", "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\none,p25-trunk,851012500,not-here.csv,600,1200,x\n");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(picked), "tour.csv", false);
+            var sheet = findChild(tc.screen, "csvCompanionSheet");
+            var complete = part(sheet, "csvCompleteBundle");
+            tryVerify(function () { return findChild(sheet, "csvLibraryChoice_0_1") !== null; }, 20000, "the maps are not offered");
+            findChild(sheet, "csvLibraryChoice_0_0").clicked();
+            complete.clicked();
+            tryVerify(function () { return findChild(sheet, "csvCompanionLabel_1") !== null; }, 20000, "the keys are not asked for");
+            verify(findChild(sheet, "csvCompanionLabel_1").visible && !complete.enabled);
+            var other = findChild(sheet, "csvLibraryChoice_0_1");
+            other.forceActiveFocus();
+            other.clicked();
+            verify(!findChild(sheet, "csvCompanionLabel_1").visible, "the keys of the other map are asked for");
+            verify(other.activeFocus, "the keyboard is nowhere");
+            compare(findChild(sheet, "csvCompanionIntro").text, "tour.csv needs 1 more file. Choose it below; DSD-neo keeps its own copy.");
+            // Back to the first one, and its question is there again.
+            findChild(sheet, "csvLibraryChoice_0_0").clicked();
+            verify(findChild(sheet, "csvCompanionLabel_1").visible && !complete.enabled);
+            other.clicked();
+            verify(complete.enabled);
+            complete.clicked();
+            tryCompare(tc.screen, "notice", "Imported · 1 target", 20000);
+        }
+
         // The press began on one file, and another one was in its place when the button came up.
         function test_a_press_is_about_the_file_it_began_on() {
             putBoth();

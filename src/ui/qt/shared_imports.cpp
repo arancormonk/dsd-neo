@@ -46,6 +46,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
@@ -361,6 +362,11 @@ record_of(const SharedPut& what, const QString& name) {
     record.counted = 1;
     record.usable = what.accepted;
     record.malformed = what.skipped;
+    if (!what.companions.files.isEmpty()) {
+        DSD_SNPRINTF(record.bundle, sizeof record.bundle, "%s", what.companions.bundle.toUtf8().constData());
+    } else if (what.there) { // or nobody would find that folder again
+        DSD_SNPRINTF(record.bundle, sizeof record.bundle, "%s", what.there->entry.record.bundle);
+    }
     return record;
 }
 
@@ -424,6 +430,35 @@ left_record(const QByteArray& path, dsd_app_import_entry* entry) {
     return dsd_app_import_read(path.constData(), entry) == DSD_APP_IMPORT_FILE_GONE ? entry : nullptr;
 }
 
+/* Whether the folder of the bundle that @p there has is there, so that a new revision goes into it. */
+bool
+has_bundle(const dsd_app_import_entry* there) {
+    return there != nullptr && there->record.bundle[0] != '\0' && there->seen.bundle.kind != 0;
+}
+
+/* Writes @p companions for the last import that was put into @p change: into the bundle that @p stays, or into a new
+ * one. */
+bool
+write_companions(const dsd_app_import_change* change, const SharedCompanions& companions, bool stays) {
+    char staged[DSD_APP_IMPORT_PATH_MAX];
+    if (dsd_app_import_bundle_dir(change, staged, sizeof staged) != 0) {
+        return false;
+    }
+    QByteArray folder(staged);
+    if (!stays) { // the folder is the whole bundle
+        folder += '/' + companions.revision.toUtf8();
+        if (dsd_mkdir(folder.constData(), 0700) != 0) {
+            return false;
+        }
+    }
+    return std::all_of(companions.files.begin(), companions.files.end(), [&](const QPair<QString, QByteArray>& one) {
+        FILE* const file = dsd_fopen_private((folder + '/' + one.first.toUtf8()).constData(), "wb");
+        const auto size = static_cast<size_t>(one.second.size());
+        const bool written = file != nullptr && fwrite(one.second.constData(), 1U, size, file) == size;
+        return file != nullptr && fclose(file) == 0 && written; // the commit syncs it
+    });
+}
+
 /* One change that puts @p what in at @p path. */
 QVariantMap
 put_at(const SharedPut& what, const QByteArray& path) {
@@ -432,8 +467,11 @@ put_at(const SharedPut& what, const QByteArray& path) {
     const QString leaf = QFileInfo(QDir::fromNativeSeparators(QString::fromUtf8(path))).fileName();
     const QString name = what.there ? what.there->name : shown_name(what.name, leaf);
     const dsd_import_record record = record_of(what, name);
+    const bool more = !what.companions.files.isEmpty();
+    const bool stays = has_bundle(there);
+    const QByteArray revision = what.companions.revision.toUtf8();
     const dsd_app_import_wanted wanted = {what.text.constData(), static_cast<size_t>(what.text.size()), &record,
-                                          nullptr};
+                                          more && stays ? revision.constData() : nullptr};
     if (dsd_managed_take_slot(dsd_realtime_mono_ns() + kSlotWaitNs) == 0) {
         return not_now();
     }
@@ -444,6 +482,9 @@ put_at(const SharedPut& what, const QByteArray& path) {
     dsd_app_import_left left = {};
     dsd_app_import_outcome outcome = dsd_app_import_put_record(change.get(), path.constData(), there, &wanted);
     if (outcome == DSD_APP_IMPORT_CHANGE_DONE) {
+        if (more && !write_companions(change.get(), what.companions, stays)) {
+            return refused(QStringLiteral("local"));
+        }
         if (!what.turn->begin()) {
             return refused(QStringLiteral("cancelled"));
         }
@@ -558,6 +599,14 @@ end_site(Library* library, const Row& system) {
     return saved == Status::Ok || saved == Status::Deleted;
 }
 
+/* Where a new import goes that brings files: into its own bundle, whose name nobody has. */
+QByteArray
+path_in_bundle(const SharedPut& what) {
+    return QDir::toNativeSeparators(ImportedFilesModel::libraryRoot() + QStringLiteral("/bundles/")
+                                    + what.companions.bundle + QLatin1Char('/') + what.file)
+        .toUtf8();
+}
+
 /* What every answer about @p what has. */
 QVariantMap
 told_of(const SharedPut& what, QVariantMap result) {
@@ -579,7 +628,9 @@ put_import(Library* library, const SharedPut& what) {
     }
     const EndingSites sites =
         what.there && what.there->entry.record.rr.sid > 0 ? sites_of(library, what.there->entry) : EndingSites();
-    QVariantMap result = what.there ? put_at(what, QByteArray(what.there->entry.path)) : put_new(library, what);
+    QVariantMap result = what.there                        ? put_at(what, QByteArray(what.there->entry.path))
+                         : what.companions.files.isEmpty() ? put_new(library, what)
+                                                           : put_at(what, path_in_bundle(what));
     bool ended = true;
     if (result.value(QStringLiteral("mayBeNew")).toBool()) {
         ended = sites.all;

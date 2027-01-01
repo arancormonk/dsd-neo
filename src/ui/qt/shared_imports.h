@@ -148,6 +148,19 @@ struct SharedAnswer {
     bool changed = false;
 };
 
+/** The files that a channel map or a target list names, for a new revision of its bundle, the folder
+ * `imports/bundles/<bundle>/<revision>`. A revision goes in with the file that names it, and nothing in it is changed
+ * afterwards: an update brings another one. The old one stays in the bundle's folder until the import is removed, which
+ * takes that folder: nobody has to know who may still need a file in it. */
+struct SharedCompanions {
+    /** The bundle's folder: the one that the import has, or a new one. */
+    QString bundle;
+    /** The revision's in it, as the import names it. */
+    QString revision;
+    /** By their names in the revision. None: the import stands alone, or keeps the bundle it has. */
+    QList<QPair<QString, QByteArray>> files;
+};
+
 /** One file to put in. */
 struct SharedPut {
     QString type;
@@ -161,6 +174,9 @@ struct SharedPut {
     /** Paths nobody has yet that a new import must not take. */
     QStringList reserved;
     std::shared_ptr<ImportTurn> turn;
+    /** The files that it names. With some of them a new import lies in its bundle, as @c file. */
+    SharedCompanions companions;
+    QString file;
     /** A refresh from RadioReference: the record that @c there is to have, whose rows are counted anew. Null for a file
      * of the user's own. */
     std::shared_ptr<const dsd_import_record> renewed;

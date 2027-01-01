@@ -58,6 +58,8 @@ struct BundleTarget {
      * CSV names is found, as on the desktop.
      */
     bool confineLocalCompanions = false;
+    /** The name a new channel map gets in its bundle; empty for the document's own. */
+    QString newPrimary = {};
 };
 
 struct CsvBundleImport {
@@ -68,7 +70,9 @@ struct CsvBundleImport {
     QString detail;
     QStringList required;
     QVariantMap requiredLabels;
-    QVariantMap requiredDetails; // opaque identity -> {name, type, selectionError?}; model adds library choices
+    /** opaque identity -> {name, type, neededBy, selectionError?}; the model adds library choices. neededBy is the
+     * source of the channel map that names it, empty for the primary. */
+    QVariantMap requiredDetails;
     /** The primary's final path relative to imports/; the staged primary is mirrorRoot/primaryRelative. A new import
      * without companions is a plain file: it has no root, and the commit chooses its stored name. */
     QString primaryRelative;
@@ -80,6 +84,9 @@ struct CsvBundleImport {
     QStringList stagedRelative;
     /** The name the user knows each of them by (the picked document's), keyed by its stagedRelative entry. */
     QMap<QString, QString> stagedNames;
+    /** The companions whose explicit choice was asked for, by the keys they were made with: those of a file that is not
+     * used any more are not among them. */
+    QStringList chosen;
     /** Whether rootRelative is a new root (an existing root only gains a revision). */
     bool newRoot = false;
     qint64 copiedBytes = 0;

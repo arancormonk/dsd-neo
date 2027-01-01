@@ -131,16 +131,24 @@ void settle(dsd_qt::ImportedFilesModel& model);
 /** @brief ImportedFilesModel::beginImport() with its answer. @p there is the row to replace as it was seen (get()). */
 QVariantMap import_file(dsd_qt::ImportedFilesModel& model, const QString& source, const QString& type,
                         const QVariantMap& there = QVariantMap());
+/** @brief Asks for the removal of an import that nobody names (get()), agrees, and gives the last answer. */
+QVariantMap remove_import(dsd_qt::ImportedFilesModel& model, const QVariantMap& row);
 /** @brief A file outside the shared folder, with @p bytes. */
 QString source_file(const QString& name, const QByteArray& bytes);
 QStringList shown_names(const dsd_qt::ImportedFilesModel& model);
 QVariantMap row_of(const dsd_qt::ImportedFilesModel& model, const QString& name);
 
+/** @brief The folder that both programs know, with the config folder in it. */
+QString temp_folder();
+
 /* The cases, in the order they run. */
 void check_list();
 void check_changes();
 void check_actions();
+void check_bundles();
 void check_radioreference();
+/** @brief The window beside the terminal's real wizard (UI_SHARED_TOGETHER), in a run of its own. */
+void check_together();
 
 } // namespace shared_imports_checks
 

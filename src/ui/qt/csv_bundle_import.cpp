@@ -41,6 +41,7 @@
 #include "csv_bundle_import.h"
 #include "decoder_host.h"
 #include "document_import_transport.h"
+#include "imported_files_model.h"
 #include "json_store.h"
 #include "platform_path.h"
 
@@ -472,7 +473,7 @@ writePrivate(const QString& path, const QByteArray& data) {
 
 bool
 ownedRoot(const QString& root) {
-    const QString parent = QDir::cleanPath(json_store_path("imports/bundles"));
+    const QString parent = QDir::cleanPath(ImportedFilesModel::libraryRoot() + QStringLiteral("/bundles"));
     return !QFileInfo(root).isSymLink() && !QFileInfo(root).isJunction() && QFileInfo(root).absolutePath() == parent
            && QRegularExpression("^[A-Za-z0-9_-]{1,63}$").match(QFileInfo(root).fileName()).hasMatch();
 }
@@ -513,7 +514,7 @@ insideRelative(const QString& relative) {
 
 QString
 inLibrary(const QString& relative) {
-    return QDir::cleanPath(json_store_path(QStringLiteral("imports")) + '/' + relative);
+    return QDir::cleanPath(ImportedFilesModel::libraryRoot() + '/' + relative);
 }
 
 /* What a bundle may still copy: each copy at most 32 MiB and at most what is left of the bundle's budget. */
@@ -878,7 +879,11 @@ resolveSources(const QString& reference, const QStringList& references, const QV
         const QString path = detail.value("reference").toString();
         const size_t capacity = mapCompanionCapacity(detail.value("type").toString());
         // Retain the original channel import API's explicit path-keyed choices.
-        QString source = companions.value(key, companions.value(path)).toString();
+        const QString by = companions.contains(key) ? key : path;
+        QString source = companions.value(by).toString();
+        if (!source.isEmpty()) {
+            result.chosen.append(by);
+        }
         CompanionLookup found{Lookup::Absent, {}};
         if (source.isEmpty() && localPrimary) {
             found = lookupCompanion(platform_path(local), path, capacity, confine, {primaryAnchor}, &probed);
@@ -1027,7 +1032,8 @@ stage_csv_bundle(const ImportFetch& fetch, const BundleTarget& target, const QSt
         target.existingRootRelative.isEmpty() ? QString() : inLibrary(target.existingRootRelative);
     const auto sources =
         resolveSources(reference, references, companions, existingRoot, target.confineLocalCompanions, result);
-    if (!channelSourcesReady(sources, libraryEntries, result) || !layoutBundle(target, result.name, result)) {
+    if (!channelSourcesReady(sources, libraryEntries, result)
+        || !layoutBundle(target, target.newPrimary.isEmpty() ? result.name : target.newPrimary, result)) {
         return result;
     }
     const auto replacements = copyCompanions(fetch, budget, target, references, sources, result);
@@ -1287,6 +1293,9 @@ class TrunkBundleStager {
     QString
     selectedSource(const TargetReference& ref, const QString& key, const QByteArray& base) {
         QString selected = companions.value(key).toString();
+        if (!selected.isEmpty()) {
+            result.chosen.append(key);
+        }
         const bool confine = target.confineLocalCompanions;
         CompanionLookup found{Lookup::Absent, {}};
         if (selected.isEmpty() && !base.isEmpty()) {
@@ -1339,8 +1348,9 @@ class TrunkBundleStager {
             QJsonDocument(QJsonArray{input.primary ? QString() : input.source, ref.path, targetReferenceType(ref.kind)})
                 .toJson(QJsonDocument::Compact));
         const QString label = input.primary ? ref.path : input.label + QStringLiteral(" → ") + ref.path;
-        result.requiredDetails.insert(
-            key, QVariantMap{{"name", QFileInfo(ref.path).fileName()}, {"type", targetReferenceType(ref.kind)}});
+        result.requiredDetails.insert(key, QVariantMap{{"name", QFileInfo(ref.path).fileName()},
+                                                       {"type", targetReferenceType(ref.kind)},
+                                                       {"neededBy", input.primary ? QString() : input.source}});
         result.requiredLabels.insert(key, label);
         const QString selected = selectedSource(ref, key, base);
         if (selected.isEmpty()) {

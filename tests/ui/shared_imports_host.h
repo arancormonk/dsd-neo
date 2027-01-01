@@ -534,14 +534,20 @@ terminal_begin(void) {
     dsd_app_library_wait_for_test(DSD_TEST_TURN_LIMIT_MS);
 }
 
+/* Its end. The folder is left as it is, for another program. */
 static inline void
-terminal_end(void) {
+terminal_leave(void) {
     rr_panel_shutdown();
     ui_overlays_shutdown();
     expect_nothing_open();
     dsd_app_frontend_runtime_stop();
     dsd_managed_session_end();
     session_close();
+}
+
+static inline void
+terminal_end(void) {
+    terminal_leave();
     managed_folder_empty(in_dir("imports" SEP ".staging"));
     (void)dsd_remove_tree(import_path("bundles"));
 }

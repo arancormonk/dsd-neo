@@ -9,6 +9,8 @@
  * which files it replaces, that the session gets the files that were put in place, what a refresh changes and what it
  * leaves alone, and the three answers about encrypted talkgroups, while another real program changes or uses the files.
  * One case per run, named by the first argument.
+ *
+ * Two of its parts are the terminal beside the real window (UI_SHARED_TOGETHER, both_programs_check.py).
  */
 
 #include <assert.h>
@@ -46,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "csv_picker.h"
 #include "managed_folder.h"
 #include "managed_host.h"
 #include "menu_prompts.h"
@@ -1565,6 +1568,126 @@ case_sentences(void) {
     return 0;
 }
 
+/* ---- Beside the window ---- */
+
+#define WINDOW_GROUP "SARA \xE2\x80\x94 Johnson group.csv"
+#define WINDOW_CHAN  "SARA \xE2\x80\x94 Johnson chan.csv"
+
+/* Wait until the window is through with what comes before part @p number, or tell it that this is. */
+static void
+await_part(const char* number) {
+    char mark[32];
+    DSD_SNPRINTF(mark, sizeof mark, "terminal-%s", number);
+    assert(dsd_test_mark_await(g_marks, mark) == 0);
+}
+
+static void
+end_part(const char* number) {
+    char mark[32];
+    DSD_SNPRINTF(mark, sizeof mark, "window-%s", number);
+    assert(dsd_test_mark_set(g_marks, mark) == 0);
+}
+
+/* The browser with the window's system in it and nothing else. */
+static void
+open_window_system(void) {
+    rr_panel_open_library(g_opts, g_state);
+    let_it_finish();
+    assert(ui_chooser_active() && ui_chooser_test_snapshot().count == 1);
+    assert(strstr(ui_chooser_test_item(0), "SARA Network") != NULL);
+    assert(strstr(ui_chooser_test_item(0), "Johnson Co Simulcast") != NULL);
+    pick(0);
+}
+
+static void
+take_picked(void* user, const char* text) {
+    DSD_SNPRINTF((char*)user, DSD_TEST_PATH_MAX, "%s", text != NULL ? text : "(none)");
+}
+
+/* Go to the folder that both_programs_check.py made, which g_word has in hexadecimal. */
+static void
+enter_folder(void) {
+    char path[DSD_TEST_PATH_MAX];
+    const size_t n = strlen(g_word) / 2U;
+    assert(n > 0U && n < sizeof path);
+    for (size_t i = 0; i < n; i++) {
+        const char byte[] = {g_word[2U * i], g_word[2U * i + 1U], '\0'};
+        path[i] = (char)strtoul(byte, NULL, 16);
+    }
+    path[n] = '\0';
+    managed_folder_in(path);
+}
+
+/* It uses, refreshes and takes what the window imported, and imports the same site for itself. */
+static int
+second_together(void) {
+    enter_folder();
+    await_part("1");
+    terminal_begin();
+    sign_in();
+    open_window_system();
+    expect_text(ui_chooser_test_item(0), "Use this system");
+    pick(0);
+    let_it_finish();
+    dsd_runtime_pump_controls(g_opts, g_state);
+    expect_file(g_opts->group_in_file, import_path(WINDOW_GROUP));
+    expect_file(g_opts->chan_in_file, import_path(WINDOW_CHAN));
+    assert(g_opts->trunk_enable == 1);
+
+    /* The map that the window imported with its keys. */
+    char picked[DSD_TEST_PATH_MAX] = "";
+    ui_csv_import_picker_open("chan", "A map", "", 1024, take_picked, picked);
+    let_it_finish();
+    int row = 0;
+    while (ui_chooser_test_item(row) != NULL && strcmp(ui_chooser_test_item(row), "with.csv") != 0) {
+        row++;
+    }
+    pick(row);
+    let_it_finish();
+    assert(strstr(picked, "bundles") != NULL && is_there(picked));
+    end_part("1");
+
+    await_part("2");
+    char* renamed = recorded("trs_talkgroups_p25.xml");
+    char* name = strstr(renamed, "52 FIRE DISPATCH");
+    assert(name != NULL);
+    DSD_MEMCPY(name, "52 FIRE RENAMED ", strlen("52 FIRE RENAMED "));
+    g_talkgroups = renamed;
+    start_refresh(0);
+    until(RR_STEP_IDLE);
+    expect_status("Refreshed SARA Network - Johnson Co...; the session reloads it if in use.");
+    open_system("6673");
+    import_it(RR_STEP_SYSTEM);
+    leave_wizard();
+    assert(import_is_there("SARA Network - Johnson Co Simulcast group.csv") == 1);
+    assert(import_is_there(WINDOW_GROUP) == 1 && import_is_there(WINDOW_CHAN) == 1);
+    terminal_leave();
+    list_all_again();
+    free(renamed);
+    end_part("2");
+    return 0;
+}
+
+/* A new start of it, whose session uses nothing: it deletes what the window imported. */
+static int
+second_together_again(void) {
+    enter_folder();
+    await_part("3");
+    terminal_begin();
+    open_window_system();
+    expect_text(ui_chooser_test_item(2), "Delete imported files");
+    pick(2);
+    let_it_finish();
+    expect_text(ui_chooser_test_title(), "Delete SARA Network - Johnson Co Simulcast from disk?");
+    pick(1);
+    let_it_finish();
+    assert(strstr(g_status, "Deleted SARA Network") != NULL && strstr(g_status, "(2 files).") != NULL);
+    assert(import_is_there(WINDOW_GROUP) == 0 && import_is_there(WINDOW_CHAN) == 0);
+    terminal_leave();
+    end_part("3");
+    return 0;
+}
+
 static const named_case*
 test_cases(void) {
     static const named_case k_cases[] = {
@@ -1600,7 +1723,11 @@ test_cases(void) {
 
 static const named_case*
 test_parts(void) {
-    static const named_case k_parts[] = {
-        {"hold-when-told", second_holds_when_told}, {"save", second_saves}, {"stop", second_stops}, {NULL, NULL}};
+    static const named_case k_parts[] = {{"hold-when-told", second_holds_when_told},
+                                         {"save", second_saves},
+                                         {"stop", second_stops},
+                                         {"together", second_together},
+                                         {"together-again", second_together_again},
+                                         {NULL, NULL}};
     return k_parts;
 }
