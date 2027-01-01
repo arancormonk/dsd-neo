@@ -5573,7 +5573,7 @@ set_source_files_properties(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_whole.cpp
     PROPERTIES
         COMPILE_DEFINITIONS
-            "dsd_path_exists_nofollow=test_path_exists;dsd_path_type_nofollow=test_path_type;dsd_move_to_free=test_move_to_free"
+            "dsd_path_exists_nofollow=test_path_exists;dsd_path_type_nofollow=test_path_type;dsd_move_to_free=test_move_to_free;dsd_path_is_own=test_path_is_own"
 )
 target_include_directories(
     dsd-neo_test_app_control_library
@@ -5766,6 +5766,11 @@ foreach(
         start_moves
         start_busy
         start_deleted
+        start_stays_out
+        start_only_joins
+        start_probe
+        start_pairs
+        start_beside_a_service
         start_brought_back
         start_replaced_removed
         start_read_only
@@ -25476,6 +25481,7 @@ if(WIN32)
         open_folder
         other_lists
         there
+        own
         contents_untouched
         link
         other_computer
@@ -25490,6 +25496,7 @@ else()
         new_folder
         wide_folder
         there
+        own
         contents_untouched
         other_owner
         not_a_folder

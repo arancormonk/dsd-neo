@@ -102,6 +102,19 @@ check pass android/decoder_host_android.cpp '     * the teardown went on waiting
 # Vendored sources are not the project's.
 check pass android/third_party/libusb/core.c '    exit(1);'
 
+# Only the two programs decide on which lists they work.
+for call in 'dsd_app_library_start(&request);' 'x = dsd_app_library_start_terminal (1, 1);' 'dsd_library::start(request, nullptr);'; do
+  check pass apps/dsd-cli/main.c "    $call"
+  check pass apps/dsd-gui/main.cpp "    $call"
+  check pass src/ui/qt/first_library.cpp "    $call"
+  check pass src/app_control/library/library_start.cpp "    $call"
+  check refuse src/ui/qt/ui_controller.cpp "    $call"
+  check refuse src/ui/terminal/systems_menu.c "    $call"
+  check refuse android/main.cpp "    $call"
+done
+check pass src/ui/terminal/systems_menu.c '#include <dsd-neo/app_control/library_start.h>'
+check pass src/ui/terminal/systems_menu.c ' * dsd_app_library_start() has been called by then'
+
 # The boundaries of src/ hold as before.
 check refuse src/ui/qt/ui_controller.cpp '#include <dsd-neo/engine/engine.h>'
 check refuse src/ui/terminal/menus.c '    rtl_stream_tune(ctx, freq);'

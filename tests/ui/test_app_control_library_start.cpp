@@ -45,6 +45,7 @@
 #include "library_folder.h"
 #include "library_made.h"
 #include "library_merge.h"
+#include "library_pairing.h"
 #include "library_start_steps.h"
 #include "library_terminal.h"
 #include "library_whole.h"
@@ -337,6 +338,15 @@ check_old(const Started& started, dsd_app_lists_reason why, const std::string& n
     }
 }
 
+/* On no lists because of @p why, where a library is or was: nothing was made, and the next start can do all. */
+void
+check_none(const Started& started, dsd_app_lists_reason why, const std::string& name) {
+    CHECK(started.source == DSD_APP_LISTS_NONE && dsd_library::source() == DSD_APP_LISTS_NONE);
+    CHECK(started.obstacle.reason == why && started.obstacle.name == name);
+    CHECK(started.made == DSD_APP_LISTS_NOT_MADE && started.loaded == Status::NotShared);
+    CHECK(!is_there(at("library")) && !is_there(at(kNew)) && takeover_is_free(false));
+}
+
 void
 check_library(const Started& started, dsd_app_lists_made made, const Names& names) {
     CHECK(started.source == DSD_APP_LISTS_LIBRARY && dsd_library::source() == DSD_APP_LISTS_LIBRARY);
@@ -440,12 +450,14 @@ start_and_run(const std::string& word) {
     asked.program = "desktop window";
     bool saves = false;
     bool gun = false;
+    bool looks_again = false;
     g_name = word.substr(0, word.find(','));
     for (std::size_t i = word.find(','); i != std::string::npos; i = word.find(',', i + 1)) {
         const char what = word[i + 1];
         const int number = what == 'w' || what == 'x' ? std::stoi(word.substr(i + 2)) : 0;
         saves = saves || what == 's';
         gun = gun || what == 'g';
+        looks_again = looks_again || what == 'l';
         g_wait_at = what == 'w' ? number : g_wait_at;
         g_steps_left = what == 'x' ? number : g_steps_left;
         if (what == 'q') { /* who holds a lock now does not give it back */
@@ -453,6 +465,8 @@ start_and_run(const std::string& word) {
         } else if (what == 'd') {
             asked.config_dir = deeper_folder();
             asked.make = nullptr;
+        } else if (what == 'j') {
+            asked.only_joins = true;
         } else if (what == 't') {
             asked = terminal_request(&brought);
         } else if (what == 'n' || what == 'o') {
@@ -485,6 +499,12 @@ start_and_run(const std::string& word) {
     }
     put_text(in_temporary(g_name + "-lists"), std::to_string(static_cast<int>(started.source)));
     CHECK(dsd_test_mark_set(marks.c_str(), (g_name + "-runs").c_str()) == 0);
+    if (looks_again) { /* another library is there by now, and empty */
+        const std::string mark = library.mark();
+        CHECK(dsd_test_mark_await(marks.c_str(), (g_name + "-goes-on").c_str()) == 0);
+        CHECK(library.load() == Status::Ok && library.mark() != mark && library.rows(Store::Systems).empty());
+        CHECK(dsd_test_mark_set(marks.c_str(), (g_name + "-waits").c_str()) == 0);
+    }
     CHECK(dsd_test_mark_await(marks.c_str(), (g_name + "-ends").c_str()) == 0);
     return 0;
 }
@@ -606,7 +626,7 @@ start_config_folder() {
 int
 start_reasons() {
     StartRequest asked = request();
-    for (int reason = DSD_APP_LISTS_WINDOW_STORES; reason <= DSD_APP_LISTS_TOO_LARGE; reason++) {
+    for (int reason = DSD_APP_LISTS_WINDOW_STORES; reason <= DSD_APP_LISTS_GONE; reason++) {
         begin_anew();
         asked.may_make = [reason]() { return Obstacle{static_cast<dsd_app_lists_reason>(reason), "a name"}; };
         check_old(dsd_library::start(asked, nullptr), static_cast<dsd_app_lists_reason>(reason), "a name", true);
@@ -681,7 +701,8 @@ start_no_locks() {
         put_before();
         library_folder_break_locks(how);
         const dsd_app_lists_reason why = how == 4 ? DSD_APP_LISTS_NO_ROOM : DSD_APP_LISTS_NO_RIGHT;
-        check_old(start_now(), why, how == 4 ? "" : config, false);
+        const Started with_before = start_now(); /* who was on a library gets no old lists again */
+        CHECK(with_before.source == DSD_APP_LISTS_NONE && with_before.obstacle.reason == why);
         CHECK(is_there(at(kBefore) + SEPARATOR "mark"));
         remove_tree(at(kBefore));
         dsd_library::start_forget_for_test();
@@ -894,7 +915,7 @@ start_not_ours() {
     g_makers = 0;
     CHECK(dsd_mkdir(at(kBefore).c_str(), 0700) == 0);
     put_text(at(kBefore) + SEPARATOR "letter.txt", "mine");
-    check_old(start_now(), DSD_APP_LISTS_UNREADABLE, config + "/library.sessions/before", true);
+    check_none(start_now(), DSD_APP_LISTS_UNREADABLE, config + "/library.sessions/before");
     CHECK(text_at(at(kBefore) + SEPARATOR "letter.txt") == "mine");
     /* Something else that has the name of the note. */
     begin_anew();
@@ -1008,7 +1029,7 @@ start_moves() {
     check_old(start_now(), DSD_APP_LISTS_NO_RIGHT, config + "/library.sessions/new", true);
     begin_anew();
     put_before();
-    check_old(start_now(), DSD_APP_LISTS_NO_RIGHT, config + "/library.sessions/before", true);
+    check_none(start_now(), DSD_APP_LISTS_NO_RIGHT, config + "/library.sessions/before");
     CHECK(is_there(at(kBefore)));
     library_folder_lie_about_moves(0);
     dsd_library::start_forget_for_test();
@@ -1086,20 +1107,175 @@ start_deleted() {
     return 0;
 }
 
+/* Where nothing may be made or shared: with another user's folders, and without a config folder. The lock is not even
+   asked for, so the one who has the right can make a library meanwhile. */
+int
+start_stays_out() {
+    const std::string config = library_folder_config();
+    const std::string data = in_temporary("data");
+    const auto stays_out = [](const StartRequest& asked, dsd_app_lists_reason why, const std::string& name) {
+        dsd_library::start_forget_for_test();
+        const int waits = library_folder_waits();
+        const Started started = dsd_library::start(asked, nullptr);
+        CHECK(started.source == DSD_APP_LISTS_OLD && started.obstacle.reason == why && started.obstacle.name == name);
+        CHECK(library_folder_waits() == waits && dsd_managed_is_shared() == 0 && g_asked == 0 && g_makers == 0);
+    };
+    StartRequest asked = request();
+    asked.data_dir = data;
+    begin_anew();
+    remove_file(at("library.takeover.lock"));
+    library_folder_give_away(config.c_str());
+    stays_out(asked, DSD_APP_LISTS_OTHER_OWNER, config);
+    /* As with sudo beside a library, and where the folder is not there yet: it goes by the one above it. */
+    put_library();
+    stays_out(asked, DSD_APP_LISTS_OTHER_OWNER, config);
+    remove_tree(at("library"));
+    asked.config_dir = at("not there") + SEPARATOR "deeper";
+    stays_out(asked, DSD_APP_LISTS_OTHER_OWNER, asked.config_dir);
+    CHECK(dsd_library::is_other_users(config) && dsd_library::is_other_users(asked.config_dir));
+    CHECK(!is_there(at("not there")));
+    asked.config_dir = config;
+    library_folder_give_away(data.c_str());
+    CHECK(dsd_mkdir(data.c_str(), 0700) == 0);
+    stays_out(asked, DSD_APP_LISTS_OTHER_OWNER, data);
+    library_folder_give_away("");
+    CHECK(!dsd_library::is_other_users(data) && !dsd_library::is_other_users(asked.config_dir));
+    CHECK(!dsd_library::is_other_users(at("not there") + SEPARATOR "deeper") && !is_there(at("not there")));
+    CHECK(dsd_library::is_other_users("") && dsd_library::is_other_users("not there"));
+    CHECK(dsd_rmdir(data.c_str()) == 0);
+    /* No HOME, or one that is no absolute path. */
+    asked.config_dir = "";
+    stays_out(asked, DSD_APP_LISTS_NO_RIGHT, "");
+    asked.config_dir = "config" SEPARATOR "dsd-neo";
+    stays_out(asked, DSD_APP_LISTS_NO_RIGHT, asked.config_dir);
+    CHECK(!is_there("config") && !is_there(at("library.takeover.lock")) && !is_there(data));
+    return 0;
+}
+
+/* A run without a screen: it uses what is there, and makes nothing, whatever is missing. */
+int
+start_only_joins() {
+    StartRequest asked = request();
+    asked.only_joins = true;
+    begin_anew();
+    remove_file(at("library.takeover.lock"));
+    check_old(dsd_library::start(asked, nullptr), DSD_APP_LISTS_NO_REASON, "", false);
+    CHECK(!is_there(at("library.takeover.lock")) && takeover_is_free(false));
+    asked.config_dir = at("not there");
+    dsd_library::start_forget_for_test();
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD && !is_there(asked.config_dir));
+    asked.config_dir = library_folder_config();
+    /* A library that is there, and one that is brought back. */
+    begin_anew();
+    put_before();
+    check_library(dsd_library::start(asked, nullptr), DSD_APP_LISTS_NOT_MADE, {"before"});
+    dsd_library::start_forget_for_test();
+    check_library(dsd_library::start(asked, nullptr), DSD_APP_LISTS_NOT_MADE, {"before"});
+    /* One that was removed by hand: the next one with a screen begins it anew. */
+    dsd_library::start_forget_for_test();
+    remove_tree(at("library"));
+    check_none(dsd_library::start(asked, nullptr), DSD_APP_LISTS_GONE,
+               library_folder_config() + std::string("/library"));
+    check_library(start_now(), DSD_APP_LISTS_EMPTIED, {});
+    CHECK(g_asked == 0 && g_makers == 0);
+    return 0;
+}
+
+/* What a program does before it starts: it looks, and nothing is another one after that. */
+int
+start_probe() {
+    using dsd_library::Present;
+    const std::string config = library_folder_config();
+    const auto probe = [&config]() { return dsd_library::probe(config); };
+    begin_anew();
+    remove_tree(at("library.sessions"));
+    CHECK(probe() == Present::Nothing && dsd_library::probe(at("not there")) == Present::Nothing);
+    CHECK(!is_there(at("library.sessions")) && !is_there(at("not there")) && !is_there(at("library.takeover.lock")));
+    put_text(at("library.made"), "");
+    CHECK(probe() == Present::Made);
+    put_before();
+    CHECK(probe() == Present::Before);
+#if !DSD_PLATFORM_WIN_NATIVE
+    struct stat st = {};
+    CHECK(::chmod(at("library.sessions").c_str(), 0755) == 0 && probe() == Present::Before);
+    CHECK(::stat(at("library.sessions").c_str(), &st) == 0);
+    CHECK(library_folder_keeps_modes() == 0 || (st.st_mode & 0777) == 0755);
+    CHECK(::chmod(at("library.sessions").c_str(), 0700) == 0);
+#endif
+    put_library();
+    CHECK(probe() == Present::Library);
+    remove_tree(at("library"));
+    for (const char* const name : {"/library", "/library.sessions", "/library.sessions/before"}) {
+        library_folder_fail_look(name, 0);
+        CHECK(probe() == Present::Untold);
+        library_folder_fail_look("", 0);
+    }
+    remove_tree(at(kBefore));
+    library_folder_fail_look("/library.made", 0);
+    CHECK(probe() == Present::Untold);
+    library_folder_fail_look("", 0);
+    return 0;
+}
+
+/* Every start on a library notes whose the data folder is, whatever else this program does with it. */
+int
+start_pairs() {
+    const std::string data = in_temporary("data");
+    StartRequest asked = request();
+    asked.data_dir = data;
+    begin_anew();
+    asked.may_make = nullptr;
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD && !is_there(data));
+    for (const bool joins : {false, true}) {
+        begin_anew();
+        put_library();
+        remove_tree(data);
+        dsd_library::pair_forget_for_test();
+        asked.only_joins = joins;
+        CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_LIBRARY);
+        CHECK(is_there(data + "/shared-with"));
+    }
+    CHECK(dsd_library::pair_folder(data, library_folder_config()).is == dsd_library::Pairing::Is::Ours);
+    return 0;
+}
+
+/* A service without a screen runs on the library while that is removed by hand, and the window starts: one library, with
+   the note, and the service goes on. So does one that started in between, on no lists. */
+int
+start_beside_a_service() {
+    begin_anew();
+    put_library();
+    const Program service("a,j,s,l");
+    CHECK(service.lists() == DSD_APP_LISTS_LIBRARY);
+    CHECK(names_in(at("library")) == Names({"a"}));
+    remove_tree(at("library"));
+    const Program late("b,j,s");
+    CHECK(late.lists() == DSD_APP_LISTS_NONE && !is_there(at("library")));
+    Library library(kPatientMs);
+    const Started started = dsd_library::start(request(), &library);
+    check_library(started, DSD_APP_LISTS_EMPTIED, {});
+    CHECK(library.damage().all.size() == 4 && library.damage().all[0].why == dsd_library::Damage::Why::BeganEmpty);
+    CHECK(text_at(old_list()) == kOldList && g_makers == 0);
+    service.go_on();
+    service.await("-waits");
+    service.end();
+    late.end();
+    return 0;
+}
+
 int
 start_brought_back() {
     const Peer peer;
     begin_anew();
     put_before();
-    /* It cannot be renamed: old lists, and it stays for the next start. */
+    /* It cannot be renamed: no lists, and it stays for the next start. */
     {
         const Steps steps([](FileStep step, int /*number*/) {
             errno = EIO;
             return step == FileStep::Replace ? StepFate::Fail : StepFate::Go;
         });
         const Started started = start_now();
-        check_old(started, DSD_APP_LISTS_NO_RIGHT, library_folder_config() + std::string("/library.sessions/before"),
-                  true);
+        check_none(started, DSD_APP_LISTS_NO_RIGHT, library_folder_config() + std::string("/library.sessions/before"));
     }
     CHECK(g_makers == 0 && g_asked == 0 && dsd_managed_is_shared() == 0);
     /* A save of the other program is under way and does not end: neither the library nor anything else. */
@@ -1305,8 +1481,9 @@ start_others_run() {
     dsd_library::start_forget_for_test();
     put_before();
     library_folder_limit_waits(200);
-    check_old(start_now(), DSD_APP_LISTS_OTHERS_RUN, "", true);
+    const Started started = start_now();
     library_folder_limit_waits(0);
+    CHECK(started.source == DSD_APP_LISTS_NONE && started.obstacle.reason == DSD_APP_LISTS_OTHERS_RUN);
     remove_tree(at(kBefore));
     other.end();
     dsd_library::start_forget_for_test();

@@ -22,6 +22,7 @@ int test_path_object(const char* path, dsd_file_object_t* out);
 /* What library_start.cpp and library_whole.cpp call for dsd_path_exists_nofollow(), dsd_path_type_nofollow() and
    dsd_move_to_free(). */
 int test_path_exists(const char* path);
+int test_path_is_own(const char* path);
 int test_path_type(const char* path, dsd_path_type* out_type);
 int test_move_to_free(const char* from, const char* to, dsd_path_type type);
 
@@ -51,6 +52,9 @@ int library_folder_link(const char* target, const char* name);
 void library_folder_await_slots(void);
 /** Says what is left out. @return CTest's code for that. */
 int library_folder_not_checked(const char* what);
+
+/** Has the folder @p path, and what is in it, be another user's; "" ends that. */
+void library_folder_give_away(const char* path);
 
 /** Has every lock between programs fail as on a file system without locks (1), where this user may not write (3), on a
     full disk (4) or otherwise (2); 0 ends that. */

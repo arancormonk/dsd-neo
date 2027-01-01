@@ -383,11 +383,22 @@ case_there(void) {
     return 0;
 }
 
+/* Nobody works as another user in the same console here: all that is there is this user's. */
+static int
+case_own(void) {
+    assert(dsd_path_is_own(g_home) == -1 && errno == ENOENT);
+    assert(dsd_path_is_own("") == -1 && errno == EINVAL && dsd_path_is_own(NULL) == -1 && errno == EINVAL);
+    assert(CreateDirectoryA(g_home, NULL));
+    assert(dsd_path_is_own(g_home) == 1 && dsd_path_is_own("C:\\") == 1);
+    return 0;
+}
+
 static const dir_case k_cases[] = {
     {"new_folder", 1, case_new_folder},
     {"open_folder", 1, case_open_folder},
     {"other_lists", 1, case_other_lists},
     {"there", 1, case_there},
+    {"own", 0, case_own},
     {"contents_untouched", 1, case_contents_untouched},
     {"link", 1, case_link},
     {"other_computer", 0, case_other_computer},

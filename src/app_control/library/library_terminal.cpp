@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "library_commit.h"
+#include "library_files.h"
 #include "library_made.h"
 #include "library_merge.h"
 #include "library_whole.h"
@@ -34,13 +35,6 @@ constexpr std::uint64_t kLockWaitNs = 5000000000;
 
 /* A restore that is prepared or under way (src/ui/qt/backup_apply.h). */
 constexpr const char* kWindowRestore = "restore-pending";
-
-/* What stands between two folders of a path. */
-#ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
 
 struct Imports {
     dsd_app_import_list list = {};

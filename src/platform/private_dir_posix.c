@@ -198,4 +198,14 @@ dsd_private_dir_there(const char* path) {
     return dsd_private_dir_answer(path, 0);
 }
 
+int
+dsd_path_is_own(const char* path) {
+    struct stat st;
+    if (!path || path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    return stat(path, &st) != 0 ? -1 : st.st_uid == geteuid();
+}
+
 #endif /* !DSD_PLATFORM_WIN_NATIVE */

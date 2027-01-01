@@ -29,6 +29,13 @@ std::string without_end(const char* path);
 /** @brief @p path with its links resolved; empty when nothing is there. */
 std::string canonical(const std::string& path);
 
+/** What stands between two folders of a path. */
+#ifdef _WIN32
+constexpr const char* kSeparators = "/\\";
+#else
+constexpr const char* kSeparators = "/";
+#endif
+
 /** @brief Makes the folder @p path, for this user alone, and those above it that are missing.
  * @return 0, or the errno of what failed. */
 int make_folders(const std::string& path);

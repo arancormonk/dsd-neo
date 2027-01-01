@@ -105,6 +105,21 @@ case_there(void) {
     return 0;
 }
 
+/* Whose something is, by its owner alone. */
+static int
+case_own(void) {
+    char link_name[DSD_TEST_PATH_MAX];
+    join(link_name, sizeof link_name, g_dir, "link");
+    assert(dsd_path_is_own(g_home) == -1 && errno == ENOENT);
+    assert(dsd_path_is_own("") == -1 && errno == EINVAL && dsd_path_is_own(NULL) == -1 && errno == EINVAL);
+    make_folder(g_home, 0500);
+    assert(dsd_path_is_own(g_home) == 1 && mode_of(g_home) == 0500);
+    assert(symlink(g_home, link_name) == 0 && dsd_path_is_own(link_name) == 1 && unlink(link_name) == 0);
+    struct stat root;
+    assert(stat("/", &root) == 0 && dsd_path_is_own("/") == (root.st_uid == geteuid()));
+    return 0;
+}
+
 static int
 case_contents_untouched(void) {
     char file[DSD_TEST_PATH_MAX];
@@ -293,6 +308,7 @@ static const dir_case k_cases[] = {
     {"new_folder", case_new_folder},
     {"wide_folder", case_wide_folder},
     {"there", case_there},
+    {"own", case_own},
     {"contents_untouched", case_contents_untouched},
     {"other_owner", case_other_owner},
     {"not_a_folder", case_not_a_folder},

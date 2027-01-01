@@ -39,13 +39,6 @@ namespace {
 constexpr std::uint64_t kSecondNs = 1000000000;
 constexpr std::uint64_t kPauseNs = 10000000;
 
-/* What stands between two folders of a path. */
-#ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
-
 constexpr const char* kNew = "library.sessions/new";
 constexpr const char* kBefore = "library.sessions/before";
 

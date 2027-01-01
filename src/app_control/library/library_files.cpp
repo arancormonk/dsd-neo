@@ -27,12 +27,6 @@ namespace dsd_library {
 
 namespace {
 
-#ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
-
 bool
 is_absence(int error) {
     return error == ENOENT || error == ENOTDIR;

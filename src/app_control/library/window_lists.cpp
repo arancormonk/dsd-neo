@@ -44,12 +44,6 @@ namespace {
 /* One change of the imports takes no more (<dsd-neo/app_control/import_change.h>). */
 constexpr std::size_t kMostImports = 4096;
 
-#ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
-
 /* The path @p stored of a record as this program opens it, with '/' alone and without "." in it, by its text; "" for one
    that is left as it is: `~`, `$` or a damaged letter makes it another one or none, and "..", behind a link, too. */
 std::string

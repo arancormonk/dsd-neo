@@ -245,6 +245,38 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
     endforeach()
 
+    # A program decides once which lists it works on, in its main(): who else asks for a start of the library would
+    # share, or make one, behind its back.
+    if(
+        _ARCH_RULES_REL MATCHES "^(src|android)/"
+        AND NOT _ARCH_RULES_REL
+            MATCHES
+            "^src/(app_control/library/|ui/qt/first_library\\.cpp$)"
+    )
+        file(
+            STRINGS "${_ARCH_RULES_ABS}"
+            _ARCH_RULES_START_LINES
+            REGEX
+                "(^|[^A-Za-z0-9_])(dsd_app_library_start(_terminal)?|dsd_library::start)[ \t]*\\("
+        )
+
+        foreach(_ARCH_RULES_START_LINE IN LISTS _ARCH_RULES_START_LINES)
+            if(_ARCH_RULES_START_LINE MATCHES "^[ \t]*(//|/\\*|\\*[ \t])")
+                continue()
+            endif()
+
+            string(
+                STRIP "${_ARCH_RULES_START_LINE}"
+                _ARCH_RULES_START_LINE_STRIPPED
+            )
+            message(
+                SEND_ERROR
+                "ARCH_RULES: ${_ARCH_RULES_REL}: only the programs start the library '${_ARCH_RULES_START_LINE_STRIPPED}'"
+            )
+            math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
+        endforeach()
+    endif()
+
     if(_ARCH_RULES_FRONTEND_KIND_BACKEND_AREA)
         file(
             STRINGS "${_ARCH_RULES_ABS}"

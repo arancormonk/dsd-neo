@@ -15,14 +15,17 @@
 #include <cstdio>
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/utf16.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/platform/private_dir.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -117,14 +120,18 @@ class Start {
     Started
     run(Lock* kept) {
         m_until = dsd_realtime_mono_ns() + kWaitNs;
-        Trouble trouble = config_folder();
+        bool decided = stays_out();
+        if (!decided && !m_request.only_joins) {
+            Trouble trouble = config_folder();
+            decided = trouble && without_lock(std::move(trouble));
+        }
         reached(StartStep::Folder);
-        bool decided = trouble && without_lock(std::move(trouble));
         while (!decided) {
             const Found found = look();
             reached(StartStep::Looked);
             decided = (found == Found::Library  ? use(no_lock())
                        : found == Found::Before ? recover()
+                       : m_request.only_joins   ? join_nothing(found)
                                                 : without())
                       || time_is_up();
         }
@@ -136,6 +143,28 @@ class Start {
     std::string
     at(const char* name) const {
         return beside(m_request.config_dir, name);
+    }
+
+    /* Where nothing may be made or shared: as if the program knew nothing of libraries. */
+    bool
+    stays_out() {
+        const std::string& dir = m_request.config_dir;
+        if (dir.empty() || dsd_path_is_absolute(dir.c_str()) == 0) {
+            return on_old_lists(obstacle_of(ENOENT, dir));
+        }
+        if (is_other_users(dir)) {
+            return on_old_lists({DSD_APP_LISTS_OTHER_OWNER, dir});
+        }
+        return !m_request.data_dir.empty() && is_other_users(m_request.data_dir)
+               && on_old_lists({DSD_APP_LISTS_OTHER_OWNER, m_request.data_dir});
+    }
+
+    /* A run that only joins found no library, and nothing that becomes one again. */
+    bool
+    join_nothing(Found found) {
+        return found == Found::Removed   ? without_lock({{DSD_APP_LISTS_GONE, at("library")}, true})
+               : found == Found::Nothing ? without_lock(Trouble())
+                                         : without_lock(m_trouble);
     }
 
     /* Makes the config folder if it is missing. In the way for certain: it is missing and cannot be made. */
@@ -236,25 +265,39 @@ class Start {
                                                                 : trouble_of(error, dir));
     }
 
-    /* Old lists, or none when it may be another answer the next time. */
     bool
-    without_lock(Trouble why) {
-        if (why.passes) {
-            LOG_ERROR("Library: this run works on no lists: whether there is a library in %s cannot be told now\n",
-                      m_request.config_dir.c_str());
-        }
-        m_out.source = why.passes ? DSD_APP_LISTS_NONE : DSD_APP_LISTS_OLD;
-        m_out.obstacle = std::move(why.what);
+    ends(Source with, Obstacle why) {
+        m_out.source = with;
+        m_out.obstacle = std::move(why);
         m_out.made = DSD_APP_LISTS_NOT_MADE;
         m_out.loaded = Status::NotShared;
         return true;
     }
 
-    /* @p lock is held shared until the program ends. */
+    bool
+    on_old_lists(Obstacle why) {
+        return ends(DSD_APP_LISTS_OLD, std::move(why));
+    }
+
+    /* Old lists, or none when it may be another answer the next time, and where a library is or was. */
+    bool
+    without_lock(Trouble why) {
+        if (!why.passes && probe(m_request.config_dir) == Present::Nothing) {
+            return on_old_lists(std::move(why.what));
+        }
+        LOG_ERROR("Library: this run works on no lists: there is or was a library in %s, or that cannot be told now\n",
+                  m_request.config_dir.c_str());
+        return ends(DSD_APP_LISTS_NONE, std::move(why.what));
+    }
+
+    /* @p lock is held shared until the program ends, if that is on old lists. */
     bool
     old_lists(Obstacle why, Lock lock) {
-        m_kept = std::move(lock);
-        return without_lock({std::move(why), false});
+        (void)without_lock({std::move(why), false});
+        if (m_out.source == DSD_APP_LISTS_OLD) {
+            m_kept = std::move(lock);
+        }
+        return true;
     }
 
     /* Another program that is alone is waited for, and that time is none in which this one tried to be. */
@@ -447,6 +490,10 @@ class Start {
         if (lock || take(false, 0, &lock) == DSD_FILE_LOCK_OK) {
             remove_replaced(dir);
         }
+        lock.reset();
+        if (!m_request.data_dir.empty()) {
+            (void)pair_folder(m_request.data_dir, dir);
+        }
         m_out.source = DSD_APP_LISTS_LIBRARY;
         return true;
     }
@@ -569,6 +616,40 @@ source() {
     return static_cast<Source>(g_source.load());
 }
 
+bool
+is_other_users(std::string folder) {
+    for (;;) {
+        const int own = dsd_path_is_own(folder.c_str());
+        if (own >= 0) {
+            return own == 0;
+        }
+        const std::string above = without_end(folder.substr(0, folder.find_last_of(kSeparators) + 1).c_str());
+        if ((errno != ENOENT && errno != ENOTDIR) || above.empty() || above == folder) {
+            return true;
+        }
+        folder = above;
+    }
+}
+
+Present
+probe(const std::string& config_dir) {
+    /* As look() has it: what is somebody else's under these names says nothing of a library. */
+    const int library = dsd_path_exists_nofollow(beside(config_dir, "library").c_str());
+    if (library != 0) {
+        return library > 0 ? Present::Library : Present::Untold;
+    }
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    const int sessions = dsd_path_type_nofollow(beside(config_dir, "library.sessions").c_str(), &type);
+    const int before = sessions > 0 && type == DSD_PATH_TYPE_DIR
+                           ? dsd_path_exists_nofollow(beside(config_dir, "library.sessions/before").c_str())
+                           : sessions;
+    if (before < 0 || (before > 0 && type == DSD_PATH_TYPE_DIR)) {
+        return before > 0 ? Present::Before : Present::Untold;
+    }
+    const int made = dsd_path_type_nofollow(beside(config_dir, "library.made").c_str(), &type);
+    return made < 0 ? Present::Untold : made > 0 && type == DSD_PATH_TYPE_FILE ? Present::Made : Present::Nothing;
+}
+
 } // namespace dsd_library
 
 dsd_app_library_started
@@ -578,7 +659,9 @@ dsd_app_library_start(const dsd_app_library_request* request) {
         [&]() {
             dsd_library::StartRequest asked;
             asked.config_dir = request->config_dir != nullptr ? request->config_dir : "";
+            asked.data_dir = request->data_dir != nullptr ? request->data_dir : "";
             asked.program = request->program != nullptr ? request->program : "";
+            asked.only_joins = request->only_joins != 0;
             asked.may_make = dsd_library::step_of(request->may_make, request->user);
             asked.make = dsd_library::step_of(request->make, request->user);
             const dsd_library::Started started = dsd_library::start(asked, nullptr);

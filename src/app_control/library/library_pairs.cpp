@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "library_change.h"
+#include "library_files.h"
 #include "library_wait.h"
 
 using dsd_library::Library;
@@ -128,16 +129,9 @@ answer(Result* result, dsd_app_import_outcome outcome) {
 
 /* ---- The earlier import ---- */
 
-/* Where a backslash can be in a name it separates nothing. */
-#ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
-
 std::string
 leaf_of(const std::string& path) {
-    return path.substr(path.find_last_of(kSeparators) + 1);
+    return path.substr(path.find_last_of(dsd_library::kSeparators) + 1);
 }
 
 /* The number of @p name as an import of @p stem writes it before the ending: 1 for none, 0 when it is another name. */
