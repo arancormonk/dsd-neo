@@ -186,6 +186,22 @@ Item {
             awaitCount(3);
             compare(picker.currentText, "n.csv");
             compare(screen.draft[data.field], sharedFolder.path("imports/n.csv"));
+            // The list can have the path in another form than the folder gives it.
+            screen.setDraft(data.field, sharedFolder.path("imports/../imports/m.csv"));
+            compare(picker.currentText, "m.csv");
+            // On macOS a letter with its mark is one sign or two, and the file is the same.
+            if (Qt.platform.os !== "osx")
+                return;
+            for (var name of ["Caf\u00e9.csv", "Cafe\u0301.csv"]) {
+                verify(sharedFolder.put(name, tc.group, record));
+                awaitCount(4);
+                for (var form of ["Caf\u00e9.csv", "Cafe\u0301.csv"]) {
+                    screen.setDraft(data.field, sharedFolder.path("imports/" + form));
+                    compare(picker.currentText.normalize("NFC"), "Caf\u00e9.csv");
+                }
+                verify(sharedFolder.remove(name));
+                awaitCount(3);
+            }
         }
 
         // Said where the user looks: in the sheet that is open, also over files that were listed before.

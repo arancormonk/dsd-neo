@@ -528,6 +528,18 @@ Rectangle {
         });
     }
 
+    // The place in a picker's @p model of the file that the list names, which can be written otherwise than the library
+    // has it; -1 for none.
+    function pickedIndex(model, path) {
+        var row = path ? importedFiles.rowForPath(path) : -1;
+        var listed = row >= 0 ? importedFiles.get(row).path : path || "";
+        for (var i = 0; i < model.length; ++i) {
+            if (model[i].path === listed)
+                return i;
+        }
+        return -1;
+    }
+
     function persist() {
         if (!draft.name || !draft.name.trim().length) {
             showValidation(qsTr("Name this scan list."), nameField);
@@ -985,12 +997,7 @@ Rectangle {
                     accessibleName: qsTr("Target CSV")
                     model: [{"name": qsTr("Select target CSV"), "path": ""}].concat(files)
                     textRole: "name"
-                    currentIndex: {
-                        for (var i = 0; i < model.length; ++i)
-                            if (model[i].path === (screen.draft.targetsCsvPath || ""))
-                                return i;
-                        return 0;
-                    }
+                    currentIndex: Math.max(0, screen.pickedIndex(model, screen.draft.targetsCsvPath))
                     onActivated: {
                         var file = model[currentIndex];
                         if (screen.takePicked("targetsCsvPath", file))
@@ -1545,12 +1552,7 @@ Rectangle {
                                 accessibleName: modelData.label
                                 model: [{"name": qsTr("None"), "path": ""}].concat(files)
                                 textRole: "name"
-                                currentIndex: {
-                                    for (var i = 0; i < model.length; ++i)
-                                        if (model[i].path === (screen.draft[modelData.key] || ""))
-                                            return i;
-                                    return -1;
-                                }
+                                currentIndex: screen.pickedIndex(model, screen.draft[modelData.key])
                                 onActivated: {
                                     var file = model[currentIndex];
                                     if (screen.takePicked(modelData.key, file))
