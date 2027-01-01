@@ -218,7 +218,7 @@ ModalSheet {
             notice = (materialProfile.uid || "") === profileUid ? Util.fill(qsTr("“%1” will start with “%2”."), [name, label]) : Util.fill(qsTr("“%1” will start with “%2”. Apply it to use it in this session too."), [name, label]);
             systemProfileSaved(systemUid);
         } else {
-            notice = qsTr("“%1” could not be saved. Its profile is unchanged.").arg(savedSystemName);
+            notice = Util.saveText(savedSystems.lastSave(), qsTr("“%1” could not be saved. Its profile is unchanged.").arg(savedSystemName));
         }
         systemRevision++;
     }

@@ -2513,14 +2513,16 @@ Item {
             screen.saveDraft();
             screen.openFor(0);
             closedSpy.clear();
+            edit("scanListName", "Only typed");
             control("scanRemoveList").Accessible.pressAction();
             var dialog = findChild(screen, "scanListRemoveDialog");
             verify(dialog.visible);
-            visualChild(dialog, "scanRemoveCancel").Accessible.pressAction();
+            compare(dialog.title, "Remove Remove me?");
+            visualChild(dialog, "confirmCancelButton").Accessible.pressAction();
             compare(scanLists.count, 1);
             compare(closedSpy.count, 0);
             control("scanRemoveList").Accessible.pressAction();
-            visualChild(dialog, "scanRemoveConfirm").Accessible.pressAction();
+            visualChild(dialog, "confirmActionButton").Accessible.pressAction();
             compare(scanLists.count, 0);
             compare(closedSpy.count, 1);
         }

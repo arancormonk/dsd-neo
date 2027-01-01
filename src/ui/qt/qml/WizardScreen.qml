@@ -864,7 +864,7 @@ Item {
         var first = keyGone ? -1 : savedSystems.addAll(sites, keySource);
         if (first < 0) {
             keepAgain();
-            showSaveProblem(keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : qsTr("Could not save this imported system."));
+            showSaveProblem(keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : Util.saveText(savedSystems.lastSave(), qsTr("Could not save this imported system.")));
             return;
         }
         wizard.saved(first);
@@ -946,14 +946,14 @@ Item {
             if (openedRecord !== undefined)
                 sys.opened = openedRecord;
             if (!savedSystems.update(editRow, sys)) {
-                showSaveProblem(qsTr("Could not save the system."));
+                showSaveProblem(Util.saveText(savedSystems.lastSave(), qsTr("Could not save the system.")));
                 return;
             }
             wizard.saved(editRow);
         } else {
             if (!savedSystems.add(withAgain(sys, 0))) {
                 keepAgain();
-                showSaveProblem(qsTr("Could not save the system."));
+                showSaveProblem(Util.saveText(savedSystems.lastSave(), qsTr("Could not save the system.")));
                 return;
             }
             wizard.saved(againUids.length > 0 ? savedSystems.rowForUid(againUids[0]) : savedSystems.count - 1);

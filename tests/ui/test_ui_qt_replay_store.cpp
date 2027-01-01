@@ -727,9 +727,9 @@ test_release_asks_the_library() {
         dsd_library::Library other;
         CHECK(other.load() == dsd_library::Status::Ok, "the other program reads the library");
         const QJsonObject theirs = QJsonObject::fromVariantMap(replay_system(QStringLiteral("Theirs"), g));
-        const dsd_library::Saved added =
-            other.add(dsd_library::Store::Systems,
-                      {other.mark(), {}, dsd_qt::shared_fields(dsd_library::Store::Systems, theirs)});
+        dsd_library::Row draft{other.mark(), {}, {}};
+        CHECK(dsd_qt::shared_fields(dsd_library::Store::Systems, theirs, &draft.fields), "its fields");
+        const dsd_library::Saved added = other.add(dsd_library::Store::Systems, draft);
         CHECK(added.status == dsd_library::Status::Ok && systems.count() == 1, "the other program names it too");
         CHECK(edit ? systems.update(0, {{QStringLiteral("filePath"), QString()}}) : systems.remove(0), "it is let go");
         CHECK(manifest().value(g) == QStringLiteral("kept"), "the copy that the other system plays is kept");

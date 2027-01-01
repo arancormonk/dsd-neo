@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QLatin1String>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -15,14 +16,21 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/runtime/log.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <iterator>
+#include <memory>
+#include <string>
 #include <utility>
 #include "app_prefs.h"
 #include "json_store.h"
 #include "realtime_clock.h"
 #include "scan_lists_model.h"
+#include "session_input_qt.h"
+#include "shared_lists.h"
 
 namespace dsd_qt {
 namespace {
@@ -132,9 +140,30 @@ entryUidsMinted(const QJsonObject& stored, const QVariantMap& row) {
     }
     return false;
 }
+
+constexpr QLatin1String kOpened("opened");
+
+/* The row that the library's record @p stored is, with @p object from shared_objects(). */
+QVariantMap
+sharedRow(const SharedRow& stored, const QJsonObject& object) {
+    QVariantMap row = normalize(object.toVariantMap());
+    row[QStringLiteral("uid")] = to_qstring(stored->uid);
+    row[kOpened] = QVariant::fromValue(stored);
+    return row;
+}
+
+QVariantMap
+sharedRow(const SharedRow& stored) {
+    return sharedRow(stored, shared_objects(dsd_library::Store::ScanLists, {*stored}).at(0).toObject());
+}
 } // namespace
 
-ScanListsModel::ScanListsModel(QObject* parent) : QAbstractListModel(parent) {
+ScanListsModel::ScanListsModel(QObject* parent) : QAbstractListModel(parent), m_lists(SharedLists::instance()) {
+    if (m_lists != nullptr) {
+        m_lists->whenRead(this, [this] { showShared(); });
+        showShared();
+        return;
+    }
     QSet<QString> ids;
     QSet<QString> entryIds;
     bool entryUidsRepaired = false;
@@ -171,6 +200,32 @@ ScanListsModel::ScanListsModel(QObject* parent) : QAbstractListModel(parent) {
     if ((m_uidsRepaired || entryUidsRepaired) && !save(m_rows)) {
         LOG_WARN("Scan-list identity repair could not be persisted; identities may change on restart.\n");
     }
+}
+
+void
+ScanListsModel::showShared() {
+    const std::vector<dsd_library::Row>& stored = m_lists->shown().rows(dsd_library::Store::ScanLists);
+    const QJsonArray objects = shared_objects(dsd_library::Store::ScanLists, stored);
+    QList<QVariantMap> rows;
+    for (std::size_t i = 0; i < stored.size(); ++i) {
+        rows << sharedRow(std::make_shared<const dsd_library::Row>(stored[i]),
+                          objects.at(static_cast<qsizetype>(i)).toObject());
+    }
+    beginResetModel();
+    m_rows = std::move(rows);
+    endResetModel();
+    Q_EMIT countChanged();
+}
+
+bool
+ScanListsModel::isWhole() const {
+    return m_lists == nullptr
+           || m_lists->shown().state(dsd_library::Store::ScanLists) == dsd_library::StoredRows::State::Whole;
+}
+
+bool
+ScanListsModel::isUnreadable() const {
+    return m_lists != nullptr && m_lists->isUnread(dsd_library::Store::ScanLists);
 }
 
 int
@@ -221,7 +276,112 @@ ScanListsModel::newEntryId() const {
 }
 
 bool
+ScanListsModel::isSaved(const dsd_library::Saved& saved) {
+    m_lastSave = shared_answer(saved);
+    if (saved.status == dsd_library::Status::MaybeSaved) {
+        m_lists->readAgain();
+    }
+    return saved.status == dsd_library::Status::Ok;
+}
+
+QVariantMap
+ScanListsModel::openedRow(int* row, QVariantMap* edit) {
+    const SharedRow opened = take_opened(edit);
+    if (m_lists == nullptr || !opened) {
+        return get(*row);
+    }
+    const QString uid = to_qstring(opened->uid);
+    if (rowForUid(uid) < 0 && !isWhole()) {
+        m_lists->readAgain();
+    }
+    *row = rowForUid(uid);
+    if (*row < 0) {
+        dsd_library::Saved gone;
+        gone.status = !isWhole()                                ? dsd_library::Status::CannotRead
+                      : opened->mark == m_lists->shown().mark() ? dsd_library::Status::Deleted
+                                                                : dsd_library::Status::OtherLibrary;
+        (void)isSaved(gone);
+        return {};
+    }
+    return sharedRow(opened);
+}
+
+QVariantMap
+ScanListsModel::savedRow(const QVariantMap& otherwise) const {
+    const QString uid = otherwise.value("uid").toString();
+    const SharedRow stored = m_lists->saved(dsd_library::Store::ScanLists, uid);
+    if (stored) {
+        return sharedRow(stored);
+    }
+    dsd_library::Row row{m_lists->saves().mark(), to_text(uid), {}};
+    (void)shared_fields(dsd_library::Store::ScanLists, QJsonObject::fromVariantMap(otherwise),
+                        &row.fields); // just saved
+    return sharedRow(std::make_shared<const dsd_library::Row>(std::move(row)));
+}
+
+bool
+ScanListsModel::storeRow(int row, const QVariantMap& was, const QVariantMap& edited,
+                         const std::vector<dsd_library::PickedFile>& files) {
+    if (!isSaved(m_lists->edit(dsd_library::Store::ScanLists, was.value(kOpened).value<SharedRow>(),
+                               QJsonObject::fromVariantMap(was), QJsonObject::fromVariantMap(edited), files, nullptr,
+                               &m_triedEdits))) {
+        return false;
+    }
+    m_rows[row] = savedRow(edited);
+    Q_EMIT dataChanged(index(row), index(row));
+    return true;
+}
+
+bool
+ScanListsModel::addShared(const QVariantMap& list) {
+    m_lists->readIfUnread(dsd_library::Store::ScanLists);
+    QVariantMap draft = list;
+    const std::vector<dsd_library::PickedFile> files = take_picked(&draft);
+    const QString again = draft.take(QStringLiteral("again")).toString();
+    auto row = normalize(draft, {}, entryUids(m_rows, again.isEmpty() ? -1 : rowForUid(again)));
+    if (!again.isEmpty()) {
+        row["uid"] = again;
+    } else if (rowForUid(row.value("uid").toString()) >= 0) {
+        row["uid"] = uuid();
+    }
+    row["lastHeard"] = 0;
+    const QString uid = row.value("uid").toString();
+    dsd_library::Row record{m_lists->shown().mark(), to_text(uid), {}};
+    if (!shared_fields(dsd_library::Store::ScanLists, QJsonObject::fromVariantMap(row), &record.fields)) {
+        return isSaved({}); // Failed
+    }
+    if (!isSaved(
+            m_lists->add(dsd_library::Store::ScanLists, {record}, files, nullptr, !again.isEmpty(), &m_triedAdd))) {
+        m_lastSave.insert(QStringLiteral("uid"), uid);
+        if (!again.isEmpty()) {
+            m_lists->readAgain(); // it can be there, without the edit
+        }
+        return false;
+    }
+    const int at = rowForUid(uid);
+    if (at < 0) {
+        insertRow(savedRow(row));
+    } else {
+        m_rows[at] = savedRow(row);
+        Q_EMIT dataChanged(index(at), index(at));
+    }
+    return true;
+}
+
+void
+ScanListsModel::insertRow(const QVariantMap& row) {
+    beginInsertRows({}, count(), count());
+    m_rows << row;
+    endInsertRows();
+    Q_EMIT countChanged();
+}
+
+bool
 ScanListsModel::add(const QVariantMap& list) {
+    m_lastSave.clear();
+    if (m_lists != nullptr) {
+        return addShared(list);
+    }
     auto row = normalize(list, {}, entryUids(m_rows));
     if (rowForUid(row.value("uid").toString()) >= 0) {
         row["uid"] = uuid();
@@ -232,21 +392,26 @@ ScanListsModel::add(const QVariantMap& list) {
     if (!save(next)) {
         return false;
     }
-    beginInsertRows({}, count(), count());
-    m_rows = std::move(next);
-    endInsertRows();
-    Q_EMIT countChanged();
+    insertRow(row);
     return true;
 }
 
 bool
 ScanListsModel::update(int row, const QVariantMap& list) {
-    if (row < 0 || row >= count()) {
+    m_lastSave.clear();
+    QVariantMap edit = list;
+    const std::vector<dsd_library::PickedFile> files = take_picked(&edit);
+    const QVariantMap was = openedRow(&row, &edit);
+    if (was.isEmpty()) {
         return false;
     }
-    auto next = m_rows;
     // The list's own entries keep their uids; one another list holds is given a new one, as at load and in add().
-    next[row] = normalize(list, next[row], entryUids(next, row));
+    const QVariantMap edited = normalize(edit, was, entryUids(m_rows, row));
+    if (m_lists != nullptr) {
+        return storeRow(row, was, edited, files);
+    }
+    auto next = m_rows;
+    next[row] = edited;
     if (!save(next)) {
         return false;
     }
@@ -255,17 +420,9 @@ ScanListsModel::update(int row, const QVariantMap& list) {
     return true;
 }
 
-bool
-ScanListsModel::remove(int row) {
-    if (row < 0 || row >= count()) {
-        return false;
-    }
+void
+ScanListsModel::dropRow(int row, QList<QVariantMap>&& next) {
     const QString uid = m_rows[row].value("uid").toString();
-    auto next = m_rows;
-    next.removeAt(row);
-    if (!save(next)) {
-        return false;
-    }
     beginRemoveRows({}, row, row);
     m_rows = std::move(next);
     endRemoveRows();
@@ -278,12 +435,74 @@ ScanListsModel::remove(int row) {
         QFile::remove(json_store_path(QStringLiteral("scan_lists/") + uid + QStringLiteral(".csv")));
     }
     Q_EMIT countChanged();
+}
+
+bool
+ScanListsModel::removeShared(int row, const SharedRow& opened) {
+    const SharedRow gone = opened ? opened : get(row).value(kOpened).value<SharedRow>();
+    if (!gone) {
+        if (isUnreadable()) {
+            m_lists->readAgain();
+            dsd_library::Saved unread;
+            unread.status = dsd_library::Status::CannotRead;
+            m_lastSave = shared_answer(unread);
+        }
+        return false;
+    }
+    const dsd_library::Saved removed = m_lists->saves().remove(dsd_library::Store::ScanLists, *gone);
+    if (!isSaved(removed)) {
+        if (removed.status == dsd_library::Status::Clash) {
+            m_lists->readAgain(); // the next question is about what is there now
+        }
+        return false;
+    }
+    const int at = rowForUid(to_qstring(gone->uid));
+    if (at >= 0) {
+        auto next = m_rows;
+        next.removeAt(at);
+        dropRow(at, std::move(next));
+    } else if (isUnreadable()) {
+        m_lists->readAgain();
+    }
+    return true;
+}
+
+bool
+ScanListsModel::remove(int row, const QVariant& opened) {
+    m_lastSave.clear();
+    if (m_lists != nullptr) {
+        return removeShared(row, opened.value<SharedRow>());
+    }
+    if (row < 0 || row >= count()) {
+        return false;
+    }
+    auto next = m_rows;
+    next.removeAt(row);
+    if (!save(next)) {
+        return false;
+    }
+    dropRow(row, std::move(next));
     return true;
 }
 
 void
 ScanListsModel::touch(int row) {
-    update(row, {{"lastHeard", realtimeSecsSinceEpoch()}});
+    if (m_lists == nullptr) {
+        update(row, {{"lastHeard", realtimeSecsSinceEpoch()}});
+        return;
+    }
+    const SharedRow heard = get(row).value(kOpened).value<SharedRow>();
+    if (!heard) {
+        return;
+    }
+    const dsd_library::Status saved =
+        m_lists->saves().heard(dsd_library::Store::ScanLists, heard->mark, heard->uid, realtimeSecsSinceEpoch()).status;
+    if (saved == dsd_library::Status::MaybeSaved) {
+        m_lists->readAgain();
+    } else if (saved == dsd_library::Status::Ok) {
+        m_rows[row] = savedRow(m_rows[row]);
+        Q_EMIT dataChanged(index(row), index(row));
+    }
 }
 
 int
@@ -392,6 +611,10 @@ ScanListsModel::clearCsvPath(const QString& path) {
 
 bool
 ScanListsModel::save(const QList<QVariantMap>& rows) const {
+    if (m_lists != nullptr) {
+        LOG_ERROR("The scan lists that the programs share are not replaced as a whole. Nothing was saved.\n");
+        return false;
+    }
     QJsonArray array;
     for (const auto& row : rows) {
         array.append(QJsonObject::fromVariantMap(row));

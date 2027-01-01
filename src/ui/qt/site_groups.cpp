@@ -282,37 +282,63 @@ site_next_free_suffix(const QString& name, const SiteSuffixPlan& plan, QHash<QSt
     return suffix;
 }
 
+/* How many rows of a card have one name, in all and on one receiver. */
+struct SiteCopies {
+    bool oneReceiver = false; // of all rows of that name
+    int here = 0;             // on the row's receiver
+    int terminal = 0;         // of those, from the terminal program
+};
+
+/* The plan of row @p key, which has a name that other rows of its card have too. */
+SiteSuffixPlan
+site_suffix_plan(const SiteLabelKey& key, const SiteCopies& copies) {
+    SiteSuffixPlan plan;
+    // The one copy that came from the terminal says so, and the others are named as if it were not there.
+    const bool told = copies.here > 1 && copies.terminal == 1;
+    const int others = copies.here - (told ? 1 : 0);
+    if (told && key.terminal) {
+        const QString text = QCoreApplication::translate("SavedSystemsModel", "from the terminal");
+        const bool alone = copies.oneReceiver || key.receiverText.isEmpty();
+        plan.base = alone ? text : key.receiverText + QStringLiteral(", ") + text;
+        plan.series = QStringLiteral("f:") + key.name + QLatin1Char('\n') + key.receiver;
+        return plan;
+    }
+    if (told && copies.oneReceiver && others == 1) {
+        return plan;
+    }
+    // A name's rows on one receiver are one series, its rows with no receiver text another, and each
+    // receiver's copies of it one more.
+    if (copies.oneReceiver) {
+        plan.series = QStringLiteral("n:") + key.name;
+    } else if (key.receiverText.isEmpty()) {
+        plan.series = QStringLiteral("t:") + key.name;
+    } else {
+        plan.base = key.receiverText;
+        plan.series = QStringLiteral("r:") + key.name + QLatin1Char('\n') + key.receiver;
+    }
+    plan.numbered = plan.base.isEmpty() || others > 1;
+    return plan;
+}
+
 QList<SiteSuffixPlan>
 site_suffix_plans(const QList<SiteLabelKey>& card) {
     using Copy = QPair<QString, QString>;
     QHash<QString, int> named;
     QHash<QString, QSet<QString>> receivers;
-    QHash<Copy, int> copies;
+    QHash<Copy, SiteCopies> copies;
     for (const SiteLabelKey& key : card) {
         ++named[key.name];
         receivers[key.name].insert(key.receiver);
-        ++copies[Copy(key.name, key.receiver)];
+        SiteCopies& here = copies[Copy(key.name, key.receiver)];
+        here.here += 1;
+        here.terminal += key.terminal ? 1 : 0;
     }
     QList<SiteSuffixPlan> plans;
     plans.reserve(card.size());
     for (const SiteLabelKey& key : card) {
-        SiteSuffixPlan plan;
-        if (named.value(key.name) < 2) {
-            plans.append(plan);
-            continue;
-        }
-        // A name's rows on one receiver are one series, its rows with no receiver text another, and each
-        // receiver's copies of it one more.
-        if (receivers.value(key.name).size() == 1) {
-            plan.series = QStringLiteral("n:") + key.name;
-        } else if (key.receiverText.isEmpty()) {
-            plan.series = QStringLiteral("t:") + key.name;
-        } else {
-            plan.base = key.receiverText;
-            plan.series = QStringLiteral("r:") + key.name + QLatin1Char('\n') + key.receiver;
-        }
-        plan.numbered = plan.base.isEmpty() || copies.value(Copy(key.name, key.receiver)) > 1;
-        plans.append(plan);
+        SiteCopies here = copies.value(Copy(key.name, key.receiver));
+        here.oneReceiver = receivers.value(key.name).size() == 1;
+        plans.append(named.value(key.name) < 2 ? SiteSuffixPlan() : site_suffix_plan(key, here));
     }
     return plans;
 }

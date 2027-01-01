@@ -8,6 +8,7 @@
 
 #include <QAbstractListModel>
 #include <QByteArray>
+#include <QChar>
 #include <QDebug>
 #include <QHash>
 #include <QJsonArray>
@@ -31,6 +32,7 @@
 #include <vector>
 
 #include "saved_systems_model.h"
+#include "scan_lists_model.h"
 #include "session_input_qt.h"
 #include "shared_lists.h"
 #include "shared_models_checks.h"
@@ -64,6 +66,29 @@ site() {
                                     {QStringLiteral("rrSid"), 12},
                                     {QStringLiteral("rrSiteId"), 3}};
     return record;
+}
+
+/* Another program has the lock as the window starts: the lists say that they could not be read, and the first thing that
+ * is added to one is there beside what it had. To be the first case: a window reads the library once by itself. */
+void
+test_the_lock_is_held_at_the_start() {
+    OtherProgram other(Store::Systems);
+    OtherProgram lists(Store::ScanLists);
+    const QString uid = other.add(site());
+    const QString list = lists.add({{"name", "Evening"}});
+    auto held = std::make_unique<HeldLock>();
+    SavedSystemsModel model;
+    const dsd_qt::ScanListsModel scanLists;
+    expect("not read", model.count() == 0 && model.isUnreadable() && !model.storeLoaded() && scanLists.count() == 0
+                           && scanLists.isUnreadable());
+    const QVariantMap mine{{"name", "Mine"}};
+    expect("nor can anything be added", !model.add(mine) && !said(model, "text").isEmpty() && model.isUnreadable());
+    held.reset();
+    expect("added", model.add(mine) && model.count() == 2 && !model.isUnreadable() && model.rowForUid(uid) == 0
+                        && other.count() == 2);
+    expect("the other list is read with it", scanLists.count() == 1 && !scanLists.isUnreadable());
+    while (model.count() != 0 && model.remove(0)) {}
+    expect("nothing is left", other.count() == 0 && lists.remove(list) == Status::Ok);
 }
 
 /* The systems cannot be read: there is no row to remove, which is said, and the next time there is. */
@@ -875,6 +900,46 @@ test_several_at_once() {
     (void)other.remove(uid);
 }
 
+/* The same site from the window and from the terminal: the list says which is which. */
+void
+test_labels_of_copies() {
+    OtherProgram other(Store::Systems);
+    QJsonObject theirs = site();
+    theirs.insert("addedBy", "terminal");
+    QJsonObject remote = site();
+    remote.insert("sourceType", "rtltcp");
+    remote.insert("host", "192.0.2.1");
+    remote.insert("port", 1234);
+    const QStringList uids{other.add(site()), other.add(theirs), other.add(site()), other.add(remote),
+                           other.add(theirs)};
+    const auto labels = [&uids] {
+        SharedLists::instance()->readAgain();
+        const SavedSystemsModel model;
+        QStringList out;
+        for (const QString& uid : uids) {
+            if (model.rowForUid(uid) >= 0) {
+                out.append(model.siteLabel(uid));
+            }
+        }
+        return out;
+    };
+    expect("two from the terminal are numbered like the others",
+           labels()
+               == QStringList({"North · USB (1)", "North · USB (2)", "North · USB (3)",
+                               "North · RTL-TCP 192.0.2.1:1234", "North · USB (4)"}));
+    (void)other.remove(uids.at(4));
+    expect("one says so", labels()
+                              == QStringList({"North · USB (1)", "North · USB, from the terminal", "North · USB (2)",
+                                              "North · RTL-TCP 192.0.2.1:1234"}));
+    (void)other.remove(uids.at(3));
+    expect("on one receiver", labels() == QStringList({"North (1)", "North · from the terminal", "North (2)"}));
+    (void)other.remove(uids.at(2));
+    expect("and the last other one needs nothing", labels() == QStringList({"North", "North · from the terminal"}));
+    (void)other.remove(uids.at(0));
+    expect("alone it is the site", labels() == QStringList({"North"}));
+    (void)other.remove(uids.at(1));
+}
+
 /* What replaces the store as a whole is not for the library. */
 void
 test_whole_lists_are_refused() {
@@ -888,10 +953,129 @@ test_whole_lists_are_refused() {
     (void)other.remove(uid);
 }
 
+/* After an edit that nobody can tell the end of, the form says something else of what was tried, with the same opened
+ * system. What of it arrived is the user's own, and nobody else's change is lost. */
+void
+test_edit_after_an_uncertain_one() {
+    struct Case {
+        const char* what;
+        QJsonObject others;
+        const char* name;
+        bool happens;
+        bool saved;
+    };
+
+    const Case cases[] = {
+        {"arrived, and changed back", {}, "County — North", true, true},
+        {"not arrived, and changed back", {}, "County — North", false, true},
+        {"arrived, and another field is another's", {{"hangtime", "4"}}, "County — North", true, true},
+        {"arrived, and written over", {{"name", "Theirs"}}, "Mine", true, false}};
+    for (const Case& one : cases) {
+        OtherProgram other(Store::Systems);
+        const QString uid = other.add(site());
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        model.setSavedRowCheck([](const QVariantMap&) { return QString(); });
+        model.setReceiverOptionCheck([](const QVariantMap&, const QString&) { return QVariantMap(); });
+        const QVariantMap opened = model.get(0);
+        QVariantMap form = opened;
+        form.insert("name", "Night");
+        form.insert("freqMhz", "852.5"); // without the site's own fields it ends
+        form.remove("rrSiteId");
+        {
+            const UncertainSaves uncertain(one.happens);
+            expect(one.what, !model.update(0, form) && model.lastSave().value("uncertain").toBool());
+        }
+        expect("tried", (other.stored(uid).value("rrSiteId") == 0) == one.happens);
+        if (!one.others.isEmpty()) {
+            expect("the other's", other.change(uid, one.others) == Status::Ok);
+        }
+        form = opened;
+        form.insert("name", one.name);
+        {
+            const HeldLock lock;
+            expect("not while nobody can look", !model.update(0, form) && !said(model, "text").isEmpty());
+        }
+        expect(one.what, model.update(0, form) == one.saved && (one.saved || said(model, "reason") == "clash"));
+        const QJsonObject stored = other.stored(uid);
+        expect(one.what,
+               stored.value("name") == (one.saved ? "County — North" : "Theirs")
+                   && stored.value("hangtime").toString() == one.others.value("hangtime").toString()
+                   && (!one.saved || (stored.value("freqMhz") == "851.0125" && stored.value("rrSiteId") == 3)));
+
+        // The receiver, which has a form of its own.
+        SharedLists::instance()->readAgain();
+        QVariantMap serial{{"kind", "usb"}, {"rtlSerial", "night"}, {"opened", model.get(0).value("opened")}};
+        {
+            const UncertainSaves uncertain(one.happens);
+            expect("no yes to a receiver", !model.updateReceiver(uid, serial).value("ok").toBool());
+        }
+        serial.insert("rtlSerial", "");
+        expect("the receiver changed back", model.updateReceiver(uid, serial).value("ok").toBool()
+                                                && other.stored(uid).value("rtlSerial").toString().isEmpty());
+        (void)other.remove(uid);
+    }
+}
+
+/* Two answers of the decoder with one opened system: what the first one asked for stays when nobody can tell its end. */
+void
+test_two_requests_after_an_uncertain_one() {
+    for (const bool happens : {false, true}) {
+        OtherProgram other(Store::Systems);
+        const QString uid = other.add(site());
+        SharedLists::instance()->readAgain();
+        SavedSystemsModel model;
+        const QVariant opened = model.get(0).value("opened");
+        {
+            const UncertainSaves uncertain(happens);
+            expect("no yes", !model.updateRadioSettings(uid, {{"decodeFlag", "-f1"}, {"opened", opened}}));
+            expect("nor to the second", !model.updateRadioSettings(uid, {{"squelch", "-60"}, {"opened", opened}}));
+        }
+        expect("the third", model.updateRadioSettings(uid, {{"modulation", 1}, {"opened", opened}}));
+        const QJsonObject stored = other.stored(uid);
+        const QJsonObject settings = stored.value("radioSettings").toObject();
+        expect("all of them are saved", stored.value("decodeFlag") == "-f1" && settings.value("decodeFlag") == "-f1"
+                                            && settings.value("squelch") == "-60" && settings.value("modulation") == 1);
+        (void)other.remove(uid);
+    }
+}
+
+/* A number that Qt cannot read: the form does not show it, so it does not write over it. */
+void
+test_edit_of_what_cannot_be_shown() {
+    OtherProgram other(Store::Systems);
+    const QString uid = other.add(site());
+    expect("a system of later", other.put_odd_number(uid, u"place", "{\"later\":", "}"));
+    SharedLists::instance()->readAgain();
+    SavedSystemsModel model;
+    expect("all but the place", model.update(0, {{"name", "Mine"}}) && other.stored(uid).value("name") == "Mine");
+    const QVariantMap place{{"states", QVariantList{QVariantMap{{"stid", 39}, {"name", "Ohio"}}}}};
+    expect("not the place", !model.update(0, {{"name", "Once more"}, {"place", place}})
+                                && said(model, "text").contains("cannot be read")
+                                && other.stored(uid).value("name") == "Mine");
+    (void)other.remove(uid);
+}
+
+/* More than a store can hold is refused, and is no system without anything in it. */
+void
+test_too_large() {
+    OtherProgram other(Store::Systems);
+    SharedLists::instance()->readAgain();
+    SavedSystemsModel model;
+    QVariantMap form = site().toVariantMap();
+    form.insert("extraArgs", QString(17 << 20, u'x'));
+    expect("not added", !model.add(form) && !said(model, "text").isEmpty() && other.count() == 0);
+    expect("added", model.add(site().toVariantMap()));
+    expect("not saved", !model.update(0, form) && !said(model, "text").isEmpty()
+                            && model.get(0).value("extraArgs").toString().isEmpty());
+    expect("removed", model.remove(0));
+}
+
 } // namespace
 
 void
 check_shared_systems() {
+    test_the_lock_is_held_at_the_start();
     test_changes_of_an_unread_list();
     test_an_edit_keeps_what_others_changed();
     test_refusals();
@@ -920,5 +1104,10 @@ check_shared_systems() {
     test_add_sites();
     test_attach_a_list();
     test_several_at_once();
+    test_labels_of_copies();
+    test_edit_after_an_uncertain_one();
+    test_two_requests_after_an_uncertain_one();
+    test_edit_of_what_cannot_be_shown();
+    test_too_large();
     test_whole_lists_are_refused();
 }

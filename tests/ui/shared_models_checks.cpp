@@ -106,8 +106,9 @@ Status
 OtherProgram::change(const QString& uid, const QJsonObject& fields) {
     (void)m_library.load();
     const Row* const row = m_library.find(m_store, to_text(uid));
-    return row == nullptr ? Status::Deleted
-                          : m_library.save(m_store, Row(*row), dsd_qt::shared_fields(m_store, fields)).status;
+    dsd_library::Fields draft;
+    expect("the other's fields", dsd_qt::shared_fields(m_store, fields, &draft));
+    return row == nullptr ? Status::Deleted : m_library.save(m_store, Row(*row), draft).status;
 }
 
 Status
@@ -120,8 +121,23 @@ OtherProgram::remove(const QString& uid) {
 QString
 OtherProgram::add(const QJsonObject& record) {
     (void)m_library.load();
-    const Saved saved = m_library.add(m_store, {m_library.mark(), {}, dsd_qt::shared_fields(m_store, record)});
+    Row draft{m_library.mark(), {}, {}};
+    expect("the other's record", dsd_qt::shared_fields(m_store, record, &draft.fields));
+    const Saved saved = m_library.add(m_store, draft);
     return saved.status == Status::Ok ? dsd_qt::to_qstring(saved.uid) : QString();
+}
+
+bool
+OtherProgram::put_odd_number(const QString& uid, const char16_t* field, const QByteArray& before,
+                             const QByteArray& after) {
+    (void)m_library.load();
+    const Row* const row = m_library.find(m_store, to_text(uid));
+    if (row == nullptr) {
+        return false;
+    }
+    const QByteArray text = before + "1e999" + after;
+    return m_library.save(m_store, Row(*row), {{field, dsd_library::Json(text.cbegin(), text.cend())}}).status
+           == Status::Ok;
 }
 
 QJsonObject
@@ -194,6 +210,7 @@ main(int argc, char** argv) {
         return end;
     }
     check_shared_systems();
+    check_shared_scan_lists();
     dsd_test_leave_library(config);
     return g_failures == 0 ? 0 : 1;
 }

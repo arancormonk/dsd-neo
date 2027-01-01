@@ -46,6 +46,14 @@ struct TriedAdd {
     std::vector<dsd_library::PickedFile> files;
 };
 
+/** An edit that nobody can tell the end of, for a form that saves the same record once more. */
+struct TriedEdit {
+    /** The record that it began with; gone once no form and no model has it. */
+    std::weak_ptr<const dsd_library::Row> opened;
+    /** With the fields alone that were to become others. */
+    dsd_library::Row draft;
+};
+
 /** The library of this process. What is shown is read by another one than saves go through, so a save never makes what is
  * shown look new: whether the screen is old has one answer. */
 class SharedLists {
@@ -90,6 +98,18 @@ class SharedLists {
                            const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
                            bool again, TriedAdd* tried);
 
+    /**
+     * @brief Saves what differs in @p edited from @p was, which is the record @p opened with Qt's types
+     * (changed_members()).
+     *
+     * After an answer that nobody knows @p tried has what was tried. The next edit of the same @p opened then also says
+     * each of those fields, as @p edited has it by now, and what is stored exactly as it was tried is the user's own: the
+     * edit begins with that, and it is no other program's change.
+     */
+    dsd_library::Saved edit(dsd_library::Store store, const SharedRow& opened, const QJsonObject& was,
+                            const QJsonObject& edited, const std::vector<dsd_library::PickedFile>& files,
+                            const dsd_library::Library::Check& check, std::vector<TriedEdit>* tried);
+
     /** @brief Whether the records of @p store could not be read, so that what is shown of them is none of them. So it is
      * when another program had the lock as the window started. */
     bool
@@ -122,8 +142,23 @@ class SharedLists {
  * leaves it as it is. */
 QJsonArray shared_objects(dsd_library::Store store, const std::vector<dsd_library::Row>& rows);
 
-/** @brief The fields of @p record, no settings, as the library keeps them. */
-dsd_library::Fields shared_fields(dsd_library::Store store, const QJsonObject& record);
+/** @brief Puts the fields of @p record, no settings, into @p fields as the library keeps them.
+ * @return False for a record that is larger than a store can be. Nothing of it is to be saved then. */
+bool shared_fields(dsd_library::Store store, const QJsonObject& record, dsd_library::Fields* fields);
+
+/**
+ * @brief shared_fields() of @p changed, what an edit of the record @p opened changes (changed_members()).
+ * @return Ok; CannotRead when one of them has a value in @p opened that Qt cannot read (shared_objects()), so that the
+ * user did not see what would be written over; or Failed for what is larger than a store can be, which the log says.
+ */
+dsd_library::Status shared_changes(dsd_library::Store store, const dsd_library::Row& opened, const QJsonObject& changed,
+                                   dsd_library::Fields* fields);
+
+/** @brief @p opened with the last edit of it in @p tried; @p opened itself when there is none. */
+SharedRow as_tried(const SharedRow& opened, const std::vector<TriedEdit>& tried);
+
+/** @brief Whether the terminal program made the saved system @p row; false for null. */
+bool added_by_terminal(const SharedRow& row);
 
 /** @brief The members of @p to that @p from does not have like that: what an edit changed. */
 QJsonObject changed_members(const QJsonObject& from, const QJsonObject& to);

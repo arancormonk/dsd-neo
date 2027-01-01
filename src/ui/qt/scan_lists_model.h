@@ -15,12 +15,23 @@
 #include <dsd-neo/app_control/session_scan_protocols.h>
 #include <functional>
 #include <utility>
+#include <vector>
 #include "scan_protocol_catalog.h"
+#include "shared_lists.h"
+
+namespace dsd_library {
+struct PickedFile;
+struct Saved;
+} // namespace dsd_library
 
 namespace dsd_qt {
 class ScanListsModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    /* The library's lists cannot be read now: none of them is shown, which is not the same as having none. */
+    Q_PROPERTY(bool unreadable READ isUnreadable NOTIFY countChanged)
+    /* All of them are shown, as far as the window knows: one that is not among them is gone. */
+    Q_PROPERTY(bool whole READ isWhole NOTIFY countChanged)
     /** @brief The protocols a frequency entry can run, in picker order (issue #890, scan_protocols_variant()): the one
      *  list the scan list editor reads its protocol ids, labels and capabilities from. */
     Q_PROPERTY(QVariantList protocols READ protocols CONSTANT)
@@ -34,6 +45,9 @@ class ScanListsModel : public QAbstractListModel {
     count() const {
         return m_rows.size();
     }
+
+    bool isUnreadable() const;
+    bool isWhole() const;
 
     QVariantList
     protocols() const {
@@ -64,9 +78,35 @@ class ScanListsModel : public QAbstractListModel {
 
     Q_INVOKABLE QVariantMap newDraft() const;
     Q_INVOKABLE QString newEntryId() const;
+    /**
+     * @brief Append @p list, each of its entries under an id of its own. Persists first; false leaves the lists as they
+     * were.
+     *
+     * When the window works on the library that the programs share (shared_lists.h), @p list can have "pickedFiles"
+     * (take_picked()). After an uncertain save (lastSave()) a form that tries once more gives the list the uid it was
+     * told back as "again": what is there by then is not added a second time, and what the form says otherwise now is an
+     * edit of it (SharedLists::add()).
+     */
     Q_INVOKABLE bool add(const QVariantMap& list);
+    /**
+     * @brief Replace the fields of row @p row that @p list has. Persists first; false leaves the row as it was.
+     *
+     * On the library @p list can have "opened", get()'s value when the form opened, and "pickedFiles": the list is the
+     * one that was opened then, and only what the edit changes is saved (SavedSystemsModel::update()).
+     */
     Q_INVOKABLE bool update(int row, const QVariantMap& list);
-    Q_INVOKABLE bool remove(int row);
+    /** @brief Remove row @p row, or on the library the list @p opened, as it was when the user was asked
+     * (SavedSystemsModel::remove()). Persists first. While the lists are unreadable no row is there: lastSave() says so,
+     * and they are read again. */
+    Q_INVOKABLE bool remove(int row, const QVariant& opened = QVariant());
+
+    /** @brief What became of the last add(), update() or remove(): shared_answer(), empty on the window's own lists and
+     * for what was refused before the library was asked. touch() leaves it as it is. */
+    Q_INVOKABLE QVariantMap
+    lastSave() const {
+        return m_lastSave;
+    }
+
     /** @brief Names of the lists that name @p path in any CSV field: target CSV or a fallback file. */
     Q_INVOKABLE QStringList listsReferencingPath(const QString& path) const;
     /** @brief Names of the lists that run from target CSV @p path; clearing it makes them drafts. */
@@ -78,6 +118,7 @@ class ScanListsModel : public QAbstractListModel {
      *
      * A list that ran from @p path as its target CSV becomes a draft; a fallback file is emptied, and the list runs
      * without it. Returns false, with every list unchanged, when the save fails, and true when nothing named @p path.
+     * On the library nobody calls it: an import that the programs share is removed by Library::remove_files().
      */
     Q_INVOKABLE bool clearCsvPath(const QString& path);
     /** @brief Every CSV path the lists name (target CSVs and fallback files), each once: what clearCsvPath() clears. */
@@ -111,7 +152,32 @@ class ScanListsModel : public QAbstractListModel {
     void countChanged();
 
   private:
+    /** Write @p rows as the window's own store. Never on the library, where it says no. */
     bool save(const QList<QVariantMap>& rows) const;
+    /** The lists of the library as they were read last. */
+    void showShared();
+    /** Keep @p saved for lastSave(); true when it is saved. When nobody can tell, the lists are read again. */
+    bool isSaved(const dsd_library::Saved& saved);
+    /** The row that @p edit, whose "opened" it takes out, begins with, and in @p row where it is shown now; empty, with
+     *  lastSave(), when there is none. */
+    QVariantMap openedRow(int* row, QVariantMap* edit);
+    /** The list of @p otherwise as the last save left it, or that itself when nobody can tell (no memory). */
+    QVariantMap savedRow(const QVariantMap& otherwise) const;
+    /** Save @p edited, made of @p was, into the library and take it over as row @p row. */
+    bool storeRow(int row, const QVariantMap& was, const QVariantMap& edited,
+                  const std::vector<dsd_library::PickedFile>& files);
+    bool addShared(const QVariantMap& list);
+    bool removeShared(int row, const SharedRow& opened);
+    /** Take row @p row out, which is saved, with the targets generated for it; @p next are the rows without it. */
+    void dropRow(int row, QList<QVariantMap>&& next);
+    /** Append @p row, which is saved. */
+    void insertRow(const QVariantMap& row);
+
+    SharedLists* m_lists; // null on the window's own lists
+    QVariantMap m_lastSave;
+    TriedAdd m_triedAdd;
+    std::vector<TriedEdit> m_triedEdits;
+    /* On the library each has the record it was made from as "opened" (shared_lists.h). */
     QList<QVariantMap> m_rows;
     /* scan_protocols_variant(), built once: what protocols gives QML, and the protocol*() lookups' answers. */
     const QVariantList m_protocols = scan_protocols_variant();

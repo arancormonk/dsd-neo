@@ -410,7 +410,7 @@ Item {
                 compare(scanLists.get(0).name, "County lists");
             } else {
                 findChild(editor, "scanRemoveList").clicked();
-                findChild(findChild(editor, "scanListRemoveDialog"), "scanRemoveConfirm").clicked();
+                findChild(findChild(editor, "scanListRemoveDialog"), "confirmActionButton").clicked();
                 compare(root.editorSignals.join(), "closed");
                 compare(scanLists.count, 0);
             }

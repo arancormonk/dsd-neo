@@ -803,6 +803,7 @@ class SavedSystemsModel : public QAbstractListModel {
     SharedLists* m_lists; // null on the window's own lists
     QVariantMap m_lastSave;
     TriedAdd m_triedAdd;
+    std::vector<TriedEdit> m_triedEdits;
     QStringList m_maybePlayed;
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;

@@ -3003,11 +3003,9 @@ test_dmr_channel_bridge() {
         dsd_library::Library program;
         check(program.load() == dsd_library::Status::Ok);
         const dsd_library::Row theirs = *program.find(dsd_library::Store::Systems, dsd_qt::to_text(siteA));
-        const QJsonObject none{{"dmrChannels", QJsonArray()}};
-        check(
-            program.save(dsd_library::Store::Systems, theirs, dsd_qt::shared_fields(dsd_library::Store::Systems, none))
-                .status
-            == dsd_library::Status::Ok);
+        dsd_library::Fields none;
+        check(dsd_qt::shared_fields(dsd_library::Store::Systems, {{"dmrChannels", QJsonArray()}}, &none)
+              && program.save(dsd_library::Store::Systems, theirs, none).status == dsd_library::Status::Ok);
         again = bridge.saveDmrChannelEdit(siteA, 32, DSD_UI_DMR_T3_OP_SET, 451162500, asked);
         check(!again.value("saved").toBool() && again.value("saveText").toString().startsWith("Another program changed")
               && again.value("opened") == asked && systems.dmrChannels(siteA).isEmpty());

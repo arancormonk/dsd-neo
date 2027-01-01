@@ -1857,7 +1857,10 @@ Window {
     // accepted start's record is never cut: a recreated Activity names the
     // running session's lists from it by position (the host can still read
     // idle when this runs), and every start writes it anew.
+    // Lists that cannot be read, or not all of them, are not gone.
     function pruneScanCompanions() {
+        if (!scanLists.whole)
+            return;
         var started = mainRoot.existingScanListUids(prefs.lastStartedCompanions);
         if (started.length !== (prefs.lastStartedCompanions || []).length)
             prefs.lastStartedCompanions = started;

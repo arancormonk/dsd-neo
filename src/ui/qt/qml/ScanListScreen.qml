@@ -33,6 +33,9 @@ Rectangle {
     property bool targetsRead: false
     // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
     property var pickedFiles: ({})
+    // The id of a new list of which nobody can tell whether it was saved: Save says it again, so that it is not there
+    // twice. Another draft knows nothing of it.
+    property string againUid: ""
     // Shared files: which version of the target file the preview is of. Another one while the targets are not a file's,
     // before the files were listed, and when the file or its record can be read again.
     readonly property string targetsVersion: {
@@ -329,38 +332,35 @@ Rectangle {
         id: discardDialog
         objectName: "scanListDiscardDialog"
     }
-    ModalSheet {
+    ConfirmDialog {
         id: removeDialog
         objectName: "scanListRemoveDialog"
-        accessibleName: qsTr("Remove scan list")
-        ReadableText {
-            width: parent.width
-            text: qsTr("Remove %1?").arg(screen.draft.name || "")
-            wrapMode: Text.Wrap
-            color: Theme.textPrimary
-            font.pixelSize: Theme.fontSize(18)
+        // The list that the question is about, as the library had it; undefined on the window's own lists.
+        property var openedRecord: undefined
+        destructive: true
+        confirmText: qsTr("Remove list")
+        message: qsTr("This deletes the scan list and its settings. Imported files stay in the library.")
+        function ask(record, name) {
+            openedRecord = record;
+            title = qsTr("Remove %1?").arg(name);
         }
-        OutlineButton {
-            width: parent.width
-            objectName: "scanRemoveCancel"
-            text: qsTr("Cancel")
-            onClicked: removeDialog.visible = false
-        }
-        OutlineButton {
-            width: parent.width
-            objectName: "scanRemoveConfirm"
-            text: qsTr("Remove list")
-            textColor: Theme.magenta
-            border.color: Theme.magenta
-            onClicked: {
-                removeDialog.visible = false;
-                if (scanLists.remove(scanLists.rowForUid(screen.editUid)))
-                    screen.closed();
-                else
-                    screen.showValidation(qsTr("Could not remove the scan list."));
+        onConfirmed: {
+            if (scanLists.remove(scanLists.rowForUid(screen.editUid), openedRecord)) {
+                screen.closed();
+                return;
             }
+            var said = scanLists.lastSave();
+            var list = scanLists.getByUid(screen.editUid);
+            if (said.reason === "clash" && list.uid !== undefined) {
+                ask(list.opened, list.name);
+                askAgain(said.text);
+                return;
+            }
+            screen.showValidation(Util.saveText(said, qsTr("Could not remove the scan list.")));
         }
     }
+    // The list's name as it is saved, which a removal asks with: what is typed may never be.
+    property string storedName: ""
 
     function openFor(row) {
         // A pick or copy from the list this editor showed before is not this one's.
@@ -368,6 +368,7 @@ Rectangle {
         editRow = row;
         draft = row >= 0 ? scanLists.get(row) : prefillFromAppReceiver(freshDraft());
         editUid = row >= 0 ? draft.uid || "" : "";
+        storedName = draft.name || "";
         entries = draft.entries || [];
         clearImportProblem();
         showValidation("");
@@ -394,6 +395,7 @@ Rectangle {
         scroll.contentY = 0;
         targetRows = [];
         pickedFiles = {};
+        againUid = "";
         if (csvMode && draft.targetsCsvPath)
             readTargets();
         scanAirspy.resetText();
@@ -535,27 +537,35 @@ Rectangle {
             showValidation(qsTr("Name this scan list."), nameField);
             return false;
         }
-        var value = selectedDraft();
+        // "opened" is among what scanLists.get() gave the draft.
+        var value = Object.assign({}, selectedDraft(), {pickedFiles: pickedFiles});
         var row = editUid.length ? scanLists.rowForUid(editUid) : -1;
-        if (editUid.length && row < 0) {
+        // On the library the model knows why it is not there: removed, another library, or not read.
+        if (editUid.length && row < 0 && draft.opened === undefined) {
             showValidation(qsTr("This scan list was removed."));
             return false;
         }
-        if (row >= 0) {
+        if (editUid.length) {
             if (!scanLists.update(row, value)) {
-                showValidation(qsTr("Could not save the scan list."));
+                showValidation(Util.saveText(scanLists.lastSave(), qsTr("Could not save the scan list.")));
                 return false;
             }
+            row = scanLists.rowForUid(editUid);
         } else {
+            if (againUid.length)
+                value.again = againUid;
             if (!scanLists.add(value)) {
-                showValidation(qsTr("Could not save the scan list."));
+                if (scanLists.lastSave().uncertain === true)
+                    againUid = scanLists.lastSave().uid;
+                showValidation(Util.saveText(scanLists.lastSave(), qsTr("Could not save the scan list.")));
                 return false;
             }
-            row = scanLists.count - 1;
+            row = againUid.length ? scanLists.rowForUid(againUid) : scanLists.count - 1;
         }
         editRow = row;
         draft = scanLists.get(row);
         editUid = draft.uid;
+        storedName = draft.name;
         entries = draft.entries;
         return true;
     }
@@ -1613,7 +1623,10 @@ Rectangle {
                 textColor: Theme.magenta
                 border.color: Theme.magenta
                 visible: screen.editUid.length > 0
-                onClicked: removeDialog.visible = true
+                onClicked: {
+                    removeDialog.ask(screen.draft.opened, screen.storedName);
+                    removeDialog.open();
+                }
             }
         }
     }

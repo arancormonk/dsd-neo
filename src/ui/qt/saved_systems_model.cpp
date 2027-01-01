@@ -394,9 +394,9 @@ same_frequency(const QString& a, const QString& b) {
     return a == b || (hz != 0U && hz == freq_mhz_hz(b));
 }
 
-/** What the rule of a site's end reads of @p system. */
-dsd_library::Fields
-site_tuning(const QVariantMap& system) {
+/** What the rule of a site's end reads of @p system into @p fields; false when it is too large for that. */
+bool
+site_tuning(const QVariantMap& system, dsd_library::Fields* fields) {
     QJsonObject tuning;
     const auto take = [&system, &tuning](const QString& name) {
         if (system.contains(name)) {
@@ -407,13 +407,16 @@ site_tuning(const QVariantMap& system) {
         take(QLatin1String(key));
     }
     take(QStringLiteral("rrSiteFreqsHz"));
-    return shared_fields(dsd_library::Store::Systems, tuning);
+    return shared_fields(dsd_library::Store::Systems, tuning, fields);
 }
 
 /** SavedSystemsModel::tuningChangeEndsSite(): the library's rule, which every program has. */
 bool
 tuning_change_ends_site(const QVariantMap& previous, const QVariantMap& draft) {
-    return dsd_library::tuning_change_ends_site(site_tuning(previous), site_tuning(draft));
+    dsd_library::Fields before;
+    dsd_library::Fields after;
+    return !site_tuning(previous, &before) || !site_tuning(draft, &after)
+           || dsd_library::tuning_change_ends_site(before, after);
 }
 
 /**
@@ -1377,8 +1380,11 @@ SavedSystemsModel::addShared(const QList<Row>& added, const std::vector<dsd_libr
     std::vector<dsd_library::Row> drafts;
     QStringList ids;
     for (const Row& row : added) {
-        drafts.push_back(
-            {m_lists->shown().mark(), to_text(row.uid), shared_fields(dsd_library::Store::Systems, storedForm(row))});
+        dsd_library::Row draft{m_lists->shown().mark(), to_text(row.uid), {}};
+        if (!shared_fields(dsd_library::Store::Systems, storedForm(row), &draft.fields)) {
+            return isSaved({}); // Failed
+        }
+        drafts.push_back(std::move(draft));
         ids.append(row.uid);
     }
     sharePlayedPathsToo(added);
@@ -1736,9 +1742,8 @@ SavedSystemsModel::storeRow(int row, const Row& was, const Row& edited,
         return true;
     }
     sharePlayedPathsToo({edited});
-    const QJsonObject changed = changed_members(storedForm(was), storedForm(edited));
-    if (!isSaved(m_lists->saves().save(dsd_library::Store::Systems, *was.stored,
-                                       shared_fields(dsd_library::Store::Systems, changed), files, check))) {
+    if (!isSaved(m_lists->edit(dsd_library::Store::Systems, was.stored, storedForm(was), storedForm(edited), files,
+                               check, &m_triedEdits))) {
         return false;
     }
     m_rows[row] = savedRow(edited.uid, edited);
@@ -1783,7 +1788,10 @@ SavedSystemsModel::updateRadioSettings(const QString& uid, const QVariantMap& as
     if (row < 0 || changes.isEmpty() || !radio_settings_valid(changes)) {
         return false;
     }
-    auto settings = (opened ? sharedRow(opened) : m_rows.at(row)).radioSettings;
+    // What was tried with this record and may be saved goes along: one request says nothing of the one before.
+    const SharedRow tried = as_tried(opened, m_triedEdits);
+    const Row before = opened ? sharedRow(tried) : m_rows.at(row);
+    auto settings = before.radioSettings;
     if (changes.contains(QStringLiteral("decodeFlag"))) {
         settings.remove(QStringLiteral("modulation"));
     }
@@ -1796,6 +1804,8 @@ SavedSystemsModel::updateRadioSettings(const QString& uid, const QVariantMap& as
     }
     if (changes.contains(QStringLiteral("decodeFlag"))) {
         fields.insert(QStringLiteral("decodeFlag"), changes.value(QStringLiteral("decodeFlag")));
+    } else if (tried != opened) {
+        fields.insert(QStringLiteral("decodeFlag"), before.decodeFlag);
     }
     return update(row, fields);
 }
@@ -2086,7 +2096,7 @@ SavedSystemsModel::updateReceiver(const QString& uid, const QVariantMap& receive
     QVariantMap ok{{QStringLiteral("ok"), true}};
     // Compared as stored: QVariant equality takes a number for the string of its digits, and a switch that repairs a
     // restored Airspy serial stored as a number to its string must be saved.
-    if (storedForm(switched) == storedForm(was)) {
+    if (storedForm(switched) == storedForm(was) && as_tried(was.stored, m_triedEdits) == was.stored) {
         return ok;
     }
     if (!storeRow(row, was, switched, {}, nullptr)) {
@@ -2197,6 +2207,7 @@ SavedSystemsModel::siteLabelOf(const QString& uid) const {
         key.receiverText =
             site_receiver_text(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
                                at.rtlSerial, at.filePath);
+        key.terminal = added_by_terminal(at.stored);
         keys.append(key);
     }
     const QStringList suffixes = site_disambiguations(keys);
@@ -2481,9 +2492,17 @@ SavedSystemsModel::storeRows(QList<Row>* next, const QList<int>& changed) {
         return saveRows(*next) ? dsd_library::Status::Ok : dsd_library::Status::Failed;
     }
     std::vector<dsd_library::RecordEdit> edits;
+    QList<int> edited;
     for (const int row : changed) {
-        const QJsonObject fields = changed_members(storedForm(m_rows.at(row)), storedForm(next->at(row)));
-        edits.push_back({*m_rows.at(row).stored, shared_fields(dsd_library::Store::Systems, fields)});
+        const Row& was = m_rows.at(row);
+        dsd_library::RecordEdit edit{*was.stored, {}};
+        const QJsonObject fields = changed_members(storedForm(was), storedForm(next->at(row)));
+        if (shared_changes(dsd_library::Store::Systems, edit.opened, fields, &edit.draft) == dsd_library::Status::Ok) {
+            edits.push_back(std::move(edit));
+            edited.append(row);
+        } else {
+            (*next)[row] = was; // left out
+        }
     }
     sharePlayedPathsToo(*next);
     const dsd_library::SavedAll saved = m_lists->saves().save_all(dsd_library::Store::Systems, edits);
@@ -2495,7 +2514,7 @@ SavedSystemsModel::storeRows(QList<Row>* next, const QList<int>& changed) {
         return saved.status;
     }
     for (std::size_t i = 0; i < saved.each.size(); ++i) {
-        const int row = changed.at(static_cast<qsizetype>(i));
+        const int row = edited.at(static_cast<qsizetype>(i));
         (*next)[row] = saved.each[i].status == dsd_library::Status::Ok ? savedRow(m_rows.at(row).uid, next->at(row))
                                                                        : m_rows.at(row);
     }
@@ -2795,9 +2814,10 @@ SavedSystemsModel::savedRow(const QString& uid, const Row& otherwise) const {
     if (stored) {
         return sharedRow(stored);
     }
+    dsd_library::Row record{m_lists->saves().mark(), to_text(uid), {}};
+    (void)shared_fields(dsd_library::Store::Systems, storedForm(otherwise), &record.fields); // it was just saved
     Row row = otherwise;
-    row.stored = std::make_shared<const dsd_library::Row>(dsd_library::Row{
-        m_lists->saves().mark(), to_text(uid), shared_fields(dsd_library::Store::Systems, storedForm(otherwise))});
+    row.stored = std::make_shared<const dsd_library::Row>(std::move(record));
     return row;
 }
 
