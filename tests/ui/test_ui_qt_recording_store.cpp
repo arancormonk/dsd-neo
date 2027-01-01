@@ -948,6 +948,41 @@ test_folders_follow_their_owner(void) {
     }
 }
 
+/* The file that "Show in folder" is about: the newest of an entry's, in whichever of its folders. */
+void
+test_newest_recording(void) {
+    Roots roots;
+    const QString left = QStringLiteral("/TEMP_20261027_120000_0123456789ABCDEF_9.wav");
+    QString one;
+    QString two;
+    {
+        Store s(roots.list());
+        one = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
+        s.store.endSession();
+    }
+    two = roots.internal + QStringLiteral("/County (1a2b3c4d)");
+    expect("a second folder of the owner",
+           QDir().mkpath(two)
+               && QFile::copy(one + QStringLiteral("/folder.json"), two + QStringLiteral("/folder.json")));
+    record(one, QStringLiteral("00000000000000A1-1"), QStringLiteral("old.wav"), 1754706001, 1);
+    record(two, QStringLiteral("00000000000000A2-1"), QStringLiteral("new.wav"), 1754706009, 2);
+    record(two, QStringLiteral("00000000000000A2-2"), QStringLiteral("mid.wav"), 1754706005, 3);
+    make_file(two + left, 10);
+    Store s(roots.list());
+    expect("two folders are one entry", s.store.folders().size() == 1 && s.store.recordingCount() == 3);
+    expect("the newest is found in either",
+           s.store.newestRecordingPath(kUidA, false) == two + QStringLiteral("/new.wav"));
+    expect("an owner without any has none", s.store.newestRecordingPath(kUidB, false).isEmpty());
+    expect("an unfinished one is asked for by itself",
+           s.store.unfinishedCount() == 1 && s.store.newestRecordingPath(QString(), true) == two + left);
+    expect("the storage of the newest goes",
+           QDir().rename(roots.dir.path() + QStringLiteral("/int"), roots.dir.path() + QStringLiteral("/away")));
+    s.pass();
+    expect("the newest that can be reached is left",
+           s.store.newestRecordingPath(kUidA, false) == one + QStringLiteral("/old.wav"));
+    expect("and no unfinished one", s.store.newestRecordingPath(QString(), true).isEmpty());
+}
+
 /* Deletion removes only indexed regular files inside a known root, re-checked right before the unlink; it waits for
  * the rdio uploader, the player and an export; and this process's temp files are never touched, while an earlier
  * process's are unfinished recordings the user may delete. */
@@ -7612,6 +7647,7 @@ main(int argc, char** argv) {
     test_changes_behind_the_store();
     test_folders_follow_their_owner();
     test_session_starts_while_the_worker_publishes();
+    test_newest_recording();
     test_deletion_safety();
     test_retention();
     test_free_space_warning();

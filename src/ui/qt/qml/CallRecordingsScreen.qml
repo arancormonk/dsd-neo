@@ -132,6 +132,28 @@ Item {
         noticeProblem = problem;
         if (problem || readOut === true)
             Navigation.announce(screen, noticeText, text);
+        // It is above the list, which can be scrolled.
+        if (problem)
+            Qt.callLater(revealNotice);
+    }
+    function revealNotice() {
+        content.forceLayout();
+        Desktop.reveal(noticeText);
+    }
+
+    // On a computer: the file manager with the folder of an entry's newest recording, since an entry can have several.
+    function showAction(available) {
+        return {text: qsTr("Show in folder"), key: "show", objectName: "folderActionShow", enabled: available, description: qsTr("Opens the folder of the newest recording.")};
+    }
+    readonly property string folderFailedText: qsTr("The folder could not be opened.")
+    function showInFolder(folder) {
+        var path = recordings.newestRecordingPath(folder ? folder.uid : "", folder === null);
+        if (path.length === 0) {
+            say(!recordings.available ? Util.recordingStorageAwayText() : !recordings.indexed ? qsTr("Recordings are still loading. Try again in a moment.") : folderFailedText, true);
+            return;
+        }
+        say("", false);
+        decoderHost.showInFolder(path);
     }
 
     function openFolder(folder) {
@@ -139,6 +161,8 @@ Item {
         var items = [];
         if (decoderHost.recordingExportSupported)
             items.push({text: qsTr("Export as zip"), key: "export", objectName: "folderActionExport", enabled: folder.available !== false && screen.exportSelection === 0});
+        if (decoderHost.showInFolderSupported)
+            items.push(showAction(folder.available !== false));
         items.push({text: folder.kind === "scan" ? qsTr("Delete all for this scan list") : folder.kind === "saved" ? qsTr("Delete all for this system") : qsTr("Delete all from Explore"), key: "delete", destructive: true, objectName: "folderActionDelete", enabled: folder.available !== false});
         folderMenu.title = folder.name;
         folderMenu.actions = items;
@@ -147,12 +171,14 @@ Item {
     function openUnfinished() {
         subject = null;
         folderMenu.title = qsTr("Unfinished recordings");
-        folderMenu.actions = [{text: qsTr("Delete unfinished"), key: "deleteUnfinished", destructive: true, objectName: "unfinishedActionDelete"}];
+        folderMenu.actions = (decoderHost.showInFolderSupported ? [showAction(recordings.available)] : []).concat([{text: qsTr("Delete unfinished"), key: "deleteUnfinished", destructive: true, objectName: "unfinishedActionDelete"}]);
         folderMenu.open();
     }
     function folderAction(key) {
         if (key === "export")
             chooseRange(subject);
+        else if (key === "show")
+            showInFolder(subject);
         else if (key === "delete")
             askDelete("folder", subject);
         else if (key === "deleteUnfinished")
@@ -315,6 +341,10 @@ Item {
         ignoreUnknownSignals: true
         function onRecordingTransferFinished(selection, result, missing) {
             screen.exportFinished(selection, result, missing);
+        }
+        function onShowInFolderFailed() {
+            if (screen.visible) // it can come seconds after the press
+                screen.say(screen.folderFailedText, true);
         }
     }
 

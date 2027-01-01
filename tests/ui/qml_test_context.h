@@ -4033,6 +4033,11 @@ class ReadingMap : public QQmlPropertyMap {
         noteCall(QStringLiteral("cancelRecordingTransfer"), {});
     }
 
+    Q_INVOKABLE void
+    showInFolder(const QString& path) {
+        noteCall(QStringLiteral("showInFolder"), {{QStringLiteral("path"), path}});
+    }
+
     Q_INVOKABLE bool
     shareRecording(const QString& path, const QString& title) {
         noteCall(QStringLiteral("shareRecording"), {{QStringLiteral("path"), path}, {QStringLiteral("title"), title}});
@@ -4331,6 +4336,7 @@ class ReadingMap : public QQmlPropertyMap {
     void recordingTransferFinished(int selection, int result, int missing);
     void recordingFilesMissing(const QStringList& paths);
     void recordingShareFailed(const QString& path);
+    void showInFolderFailed();
     void tunerChanged();
     void controlChanged();
     /* Issue #936: MetricsModel's input-level group, raised by setMetric()/setMetrics() for an inputLevel* key. */
@@ -4685,6 +4691,14 @@ class RecordingsFake : public QQmlPropertyMap {
     Q_INVOKABLE void
     setStorageAway(bool away) {
         m_storageAway = away;
+    }
+
+    /* None while setLoading(true) or while the storage is away, as in the store. */
+    Q_INVOKABLE QString
+    newestRecordingPath(const QString& uid, bool unfinished) {
+        return m_loading || !value(QStringLiteral("available")).toBool()
+                   ? QString()
+                   : QStringLiteral("/r/%1/newest.wav").arg(unfinished ? QStringLiteral("left") : uid);
     }
 
     Q_INVOKABLE QVariantMap
@@ -6832,6 +6846,12 @@ class Setup : public QObject {
     finishRecordingTransfer(int selection, int result, int missing) {
         setHostReading(QStringLiteral("recordingTransferActive"), false);
         Q_EMIT m_host_readings->recordingTransferFinished(selection, result, missing);
+    }
+
+    /** @brief The folder asked for could not be opened (DecoderHost::showInFolderFailed()). */
+    Q_INVOKABLE void
+    failShowInFolder() {
+        Q_EMIT m_host_readings->showInFolderFailed();
     }
 
     /** @brief A share the host took could not be handed over after all (DecoderHost::recordingShareFailed()). */
@@ -9241,6 +9261,7 @@ class Setup : public QObject {
         host[QStringLiteral("playbackSupported")] = false;
         host.insert(ReadingMap::idlePlaybackReadings());
         host[QStringLiteral("recordingExportSupported")] = false;
+        host[QStringLiteral("showInFolderSupported")] = false;
         host[QStringLiteral("recordingTransferActive")] = false;
         host[QStringLiteral("recordingTransferBytes")] = 0;
         host[QStringLiteral("recordingTransferTotalBytes")] = 0;

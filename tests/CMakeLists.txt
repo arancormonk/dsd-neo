@@ -37132,7 +37132,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         AND Python3_Interpreter_FOUND
     )
         add_test(
-            NAME UI_SHARED_TOGETHER
+            NAME UI_QT_SHARED_TOGETHER
             COMMAND
                 ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/ui/both_programs_check.py
@@ -37140,7 +37140,7 @@ if(DSD_ENABLE_TERMINAL_UI)
                 $<TARGET_FILE:dsd-neo_test_ui_shared_wizard>
         )
         set_tests_properties(
-            UI_SHARED_TOGETHER
+            UI_QT_SHARED_TOGETHER
             PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
         )
     endif()
@@ -37747,6 +37747,19 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_executable(
+        dsd-neo_test_gui_show_in_folder
+        gui/test_gui_show_in_folder.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_gui_show_in_folder
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_show_in_folder
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_SHOW_IN_FOLDER COMMAND dsd-neo_test_gui_show_in_folder)
     # Who has a session's recording folder, at each way out of a start and until the session's thread has ended.
     add_executable(
         dsd-neo_test_gui_recording_hold
@@ -37920,6 +37933,9 @@ if(DSD_ENABLE_QT_UI)
             add_dependencies(dsd-neo_qt_ui_tests ${_dsd_test_target})
         endif()
     endforeach()
+    if(TEST UI_QT_SHARED_TOGETHER) # the terminal's half of it
+        add_dependencies(dsd-neo_qt_ui_tests dsd-neo_test_ui_shared_wizard)
+    endif()
 endif()
 
 # Every test here gets a temp folder of its own in the build tree, emptied

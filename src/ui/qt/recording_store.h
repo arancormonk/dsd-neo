@@ -278,6 +278,11 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     qint64 unfinishedBytes() const;
     /** @brief One map per owner: uid, kind, name, count, bytes, first and last start, available. Newest first. */
     QVariantList folders() const;
+    /**
+     * @brief The file of the newest recording of the owner @p uid (an owner can have several folders), or with
+     * @p unfinished of the unfinished ones, whose they are. Empty while there is none that can be reached.
+     */
+    Q_INVOKABLE QString newestRecordingPath(const QString& uid, bool unfinished) const;
     /** @brief Free bytes where new recordings go; -1 when unknown. */
     qint64 freeBytes() const;
     bool lowSpace() const;

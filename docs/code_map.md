@@ -71,6 +71,13 @@ Generated (do not edit/commit):
     Saves one recording at a time on another thread, which the close waits for as for any file being written; a cancel or
     `abortDocumentTransfers()` stops it at its next piece and leaves no file.
     `receiverKinds()` names the receivers this build opens, from its own feature macros.
+    `showInFolder()`, which the window offers while the programs share their files: the system's file manager with a
+    recording picked out, and where that is not to be had, or the file is gone (the store then looks at it again), with
+    its folder alone. What is no folder is never opened. How the system is asked is in `decoder_host_folders.cpp`:
+    Windows picks a file out by its shell, macOS by `/usr/bin/open -R`, which opens nothing, Linux by
+    `org.freedesktop.FileManager1` on the session bus (Qt's D-Bus module, optional; an error there or no answer in 10 s
+    opens the folder, unless another recording was asked for meanwhile). Elsewhere folders open by `QDesktopServices`,
+    with a separator at their end. `showInFolderFailed()` has only what the system tells.
   - `notice_folder.*`: where a package that carries Qt keeps its licence files, for the Licenses screen.
   - `window_place.*`: the window's first size, and its size, place and fill as it was left, in the settings file under
     `desktopWindow/` (this computer's own: no backup carries it). `Main.qml` leaves a desktop's window hidden until the
@@ -24804,8 +24811,11 @@ Qt Quick frontend (`src/ui/qt`):
     Unfinished recordings, Export as zip by date preset (the selection first, then the picker; a dismissed picker
     releases it; the owner's name made file-safe by the store's folder rule), progress with Cancel, the result of its
     own selection only, deletes with confirmations, and the limit's removals and failed deletes since the screen opened,
-    and `deletesWaiting`. A preset is a range of dates (`recording_export_days()`), turned once, at the press, into
-    the instants those dates span in the press's zone (below), never by an unchecked `QDate::startOfDay()`: a date the
+    and `deletesWaiting`. Where the host has `showInFolderSupported` (a computer), each entry also has "Show in folder":
+    the newest of its recordings (`newestRecordingPath()`, an owner can have several folders) goes to
+    `showInFolder()`, and `showInFolderFailed()` is said on the screen. A preset is a range of dates
+    (`recording_export_days()`), turned once, at the press, into the instants those dates span in the press's zone
+    (below), never by an unchecked `QDate::startOfDay()`: a date the
     zone skipped (Pacific/Apia 2011-12-30) has no start of its own, so it spans no instant and selects nothing, and a
     25-hour day spans all 25 hours. The press reads today once, in local time
     (`recording_export_press_zone()`, not `QTimeZone::systemTimeZone()`, which for a POSIX TZ string such as
@@ -28567,7 +28577,7 @@ Qt Quick frontend (`src/ui/qt`):
     need a file in there. `reclaimRevisions()` cleans up the window's own folder only: it is reached from the index
     alone, which is not used while sharing.
   - Tests: `UI_QT_SHARED_IMPORTS` (a second real process is the terminal program: `shared_imports_checks.h`),
-    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_SHARED_TOGETHER` (the
+    `UI_QT_QML_SHARED_IMPORTS` (`tests/ui/qml_shared`, with `DSD_QML_TEST_SHARED=1`), `UI_QT_SHARED_TOGETHER` (the
     terminal's
     real wizard and browser beside the window's models, two programs at once that take turns: `both_programs_check.py`),
     `tst_talkgroup_save_flow.qml`.
