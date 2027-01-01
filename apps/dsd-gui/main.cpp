@@ -22,7 +22,6 @@
 #include <QThread>
 #include <QWindow>
 #include <Qt>
-#include <cstdlib>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/log.h>
@@ -41,6 +40,7 @@
 #include "console_capture.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
+#include "end_process.h"
 #include "heard_talkgroup_store.h"
 #include "import_service.h"
 #include "json_store.h"
@@ -104,7 +104,7 @@ end_within(int ms, int code) {
     try {
         std::thread([ms, code] {
             QThread::msleep(static_cast<unsigned long>(ms));
-            std::_Exit(code);
+            dsd_gui::end_process(code);
         }).detach();
     } catch (const std::system_error&) {
         LOG_WARN("No thread to end the app with, should it hang.\n"); // it closes as it would have
@@ -146,7 +146,7 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     steps.endWithin = [code](int ms) { end_within(ms, code); };
     steps.endNow = [code] {
         dsd_qt::DiagnosticsLog::flushAtQuit(); // bounded
-        std::_Exit(code);
+        dsd_gui::end_process(code);
     };
     return steps;
 }

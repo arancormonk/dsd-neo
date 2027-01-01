@@ -101,6 +101,8 @@ Generated (do not edit/commit):
     leave the event loop. After 10 s the UI offers to close at once; a second signal does: what the
     UI has is saved and the process ends within 3 s. After the event loop the teardown has 10 s. A logout that is announced
     only saves; one that comes about waits 2 s for the session and 1 s for the saves.
+  - `end_process.*`: that end, and the one of a teardown that takes longer. On Windows by `TerminateProcess()`: `_Exit()`
+    has the libraries clean up there after the other threads were stopped wherever they were.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
     another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
