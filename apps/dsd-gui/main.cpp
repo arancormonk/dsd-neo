@@ -28,7 +28,6 @@
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <memory>
-#include <qflags.h>
 #include <signal.h>
 #include <system_error>
 #include <thread>
@@ -38,6 +37,7 @@
 #include "call_history_exporter.h"
 #include "call_history_model.h"
 #include "capture_store.h"
+#include "come_forward.h"
 #include "console_capture.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
@@ -151,21 +151,6 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     return steps;
 }
 
-/* @p window in front, from wherever it was. A desktop that lets no window take the focus marks it instead. */
-void
-come_forward(QWindow* window) {
-    if (window == nullptr) {
-        return;
-    }
-    if ((window->windowStates() & Qt::WindowMinimized) != 0) {
-        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
-    }
-    window->show();
-    window->raise();
-    window->requestActivate();
-    window->alert(0);
-}
-
 /* Why no window opens, in the log and, unless this is a self-test, to the user. The program's exit code. */
 int
 cannot_open(bool selfTest, const QString& why) {
@@ -183,9 +168,6 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
            std::unique_ptr<dsd_gui::WindowPlaceKeeper>& place) {
     dsd_qt::use_computer_words();
     if (!dsd_qt::ui_load(engine, &host)) {
-        // Another start brings the message forward, the one window there is.
-        QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,
-                         [] { come_forward(QGuiApplication::topLevelWindows().value(0)); });
         return cannot_open(selfTest.asked, QCoreApplication::translate(
                                                "main", "The window could not be loaded. A part of Qt it needs may be "
                                                        "missing: install DSD-neo again."));
@@ -207,8 +189,6 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &quit, [&quit] { quit.endOfDesktopSession(); });
 
     instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
-    QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,
-                     [&engine] { come_forward(qobject_cast<QWindow*>(engine.rootObjects().value(0))); });
 
     // The UI's first window, at the place it was left; its file was read, and repaired if need be, by ui_load().
     place = std::make_unique<dsd_gui::WindowPlaceKeeper>(qobject_cast<QWindow*>(engine.rootObjects().value(0)),
@@ -257,6 +237,7 @@ main(int argc, char* argv[]) {
 
     // Before the first store is read: they have one writer.
     dsd_gui::SingleInstance instance(owned_folders(), dsd_gui::place_of_start());
+    dsd_gui::come_forward_when_asked(instance); // from the first window on, be it only a message
     switch (instance.claim()) {
         case dsd_gui::SingleInstance::Claim::Owner:
             if (!launched.open()) {

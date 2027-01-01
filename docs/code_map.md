@@ -113,6 +113,8 @@ Generated (do not edit/commit):
     and output, but for the RTL performance CSV; a serial device given as the input can wait for its carrier; playback of
     files (`-r`) reads as running from its start, as on Android, also when no file then
     plays; a session whose input has ended reads as running while its last calls are uploaded, and Stop drops those.
+  - `come_forward.*`: a second start brings forward whichever window there is then, `Main.qml`'s or the small one of a
+    message. `main()` asks for it before the lock is taken. Dialogs and hidden windows are left alone.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.
