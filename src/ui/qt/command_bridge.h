@@ -27,8 +27,11 @@
 #include <QtGlobal>
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/recording_view.h>
+#include <memory>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 class QTemporaryFile;
+
+#include "shared_lists.h"
 
 namespace dsd_qt {
 class DecryptionProfileProvider;
@@ -167,9 +170,13 @@ class CommandBridge : public QObject {
      * saving again" after a save that failed): @p op, @p lpcn and @p hz as setDmrChannel() sent them, kept as
      * dmrChannelResultReceived() keeps an "ok" answer (SavedSystemsModel::applyDmrChannelEdit()).
      *
-     * @return {saved, saveError}, with the answer's meanings: "no-system" also for an empty @p systemUid.
+     * @return {saved, saveError}, with the answer's meanings: "no-system" also for an empty @p systemUid. On the library
+     *         also saveText, its sentence when it is not saved, and opened: the system as the edit was asked for, which
+     *         goes back as @p opened the next time, or once it is saved as it is then. When another program changed the
+     *         channels, present is the system as it is now: it goes back once the user was told.
      */
-    Q_INVOKABLE QVariantMap saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz);
+    Q_INVOKABLE QVariantMap saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz,
+                                               const QVariant& opened = QVariant());
 
     /** @brief Where an applied channel edit is kept (the saved systems); nullptr: nowhere, saved is false. */
     void setSavedSystems(SavedSystemsModel* systems);
@@ -536,7 +543,7 @@ class CommandBridge : public QObject {
      * (decimal), systemUid (the one setDmrChannel() captured), saved (an "ok" edit was kept on that system),
      * saveError ("" when saved or nothing was to be kept: not "ok", or no system; else applyDmrChannelEdit()'s error,
      * "not-saved" for a failed write, "session-only" for a restore no saved entry made, or "no-store" with no saved
-     * systems set)}.
+     * systems set)}. On the library with saveDmrChannelEdit()'s saveText and opened.
      */
     void dmrChannelResultReceived(const QVariantMap& result);
     void dmrChannelResultChanged();
@@ -567,8 +574,11 @@ class CommandBridge : public QObject {
         int op = 0;
         qint64 hz = 0;
         QString systemUid;
+        SharedRow opened; // the system as it was then (SavedSystemsModel::sharedRecord())
     };
 
+    /* saveDmrChannelEdit() of the edit @p q, on the system as it was when it was asked for. */
+    QVariantMap keepDmrChannelEdit(const DmrChannelRequest& q);
     /* The answer map for @p r, the request @p q it answers; an "ok" one kept on its system first. */
     QVariantMap dmrChannelAnswer(const dsd_app_dmr_channel_set_result& r, const DmrChannelRequest& q);
     QPointer<SavedSystemsModel> m_savedSystems;

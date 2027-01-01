@@ -31,6 +31,7 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
 #include <QVariant>
@@ -46,11 +47,15 @@
 #include <mutex>
 #include <qflags.h>
 #include <qsystemdetection.h>
+#include <string>
 #include <utility>
 
+#include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/platform/file_compat.h>
 
+#include "../test_support/qt_library_start.h"
 #include "../test_support/qt_test_paths.h"
 #include "../test_support/test_support.h"
 #include "backup_apply.h"
@@ -62,6 +67,7 @@
 #include "qt_ui.h"
 #include "replay_store.h"
 #include "saved_systems_model.h"
+#include "shared_lists.h"
 
 using dsd_qt::DecoderHost;
 using dsd_qt::DocumentImportTransport;
@@ -668,6 +674,13 @@ test_unreadable_manifest() {
     CHECK(systems.add(replay_system(QStringLiteral("Unlisted"), d)), "a copy the manifest no longer lists saves");
 }
 
+/* The file of the saved systems, in the library with --library. */
+QString
+systems_store() {
+    const QString name = QStringLiteral("saved_systems.json");
+    return dsd_qt::SharedLists::instance() == nullptr ? dsd_qt::json_store_path(name) : dsd_test_library_store(name);
+}
+
 /* Release comes after the save that dropped the last system naming the copy, on a remove and on an edit. */
 void
 test_release_after_remove_and_edit() {
@@ -682,7 +695,7 @@ test_release_after_remove_and_edit() {
     CHECK(systems.add(replay_system(QStringLiteral("One"), e)) && systems.add(replay_system(QStringLiteral("Two"), e)),
           "two systems name one copy");
     CHECK(systems.remove(0) && manifest().value(e) == QStringLiteral("kept"), "still kept while one names it");
-    const QString store = dsd_qt::json_store_path(QStringLiteral("saved_systems.json"));
+    const QString store = systems_store();
     const QByteArray saved = read_file(store);
     CHECK(QFile::remove(store) && QDir().mkpath(store), "the saved systems store is blocked");
     CHECK(!systems.remove(0), "the remove fails");
@@ -697,6 +710,33 @@ test_release_after_remove_and_edit() {
     CHECK(systems.remove(0) && manifest().value(f) == QStringLiteral("pending"), "a remove releases its copy");
     rig.store->reclaim(systems, systems.storeLoaded());
     CHECK(replay_files().isEmpty() && manifest().isEmpty(), "released copies are reclaimed at the next start");
+}
+
+/* On the library: another program saved a system that plays the same copy, and this window does not show it yet. */
+void
+test_release_asks_the_library() {
+    reset_data();
+    write_file(sources_dir() + QStringLiteral("/g.wav"), QByteArray("g"));
+    Rig rig;
+    dsd_qt::SharedLists::instance()->readAgain();
+    SavedSystemsModel systems;
+    systems.setReplayStore(rig.store.get());
+    const QString g = rig.import(QStringLiteral("content://test/g.wav"), QString()).value("path").toString();
+    for (const bool edit : {true, false}) {
+        CHECK(systems.add(replay_system(QStringLiteral("Mine"), g)), "a system names the copy");
+        dsd_library::Library other;
+        CHECK(other.load() == dsd_library::Status::Ok, "the other program reads the library");
+        const QJsonObject theirs = QJsonObject::fromVariantMap(replay_system(QStringLiteral("Theirs"), g));
+        const dsd_library::Saved added =
+            other.add(dsd_library::Store::Systems,
+                      {other.mark(), {}, dsd_qt::shared_fields(dsd_library::Store::Systems, theirs)});
+        CHECK(added.status == dsd_library::Status::Ok && systems.count() == 1, "the other program names it too");
+        CHECK(edit ? systems.update(0, {{QStringLiteral("filePath"), QString()}}) : systems.remove(0), "it is let go");
+        CHECK(manifest().value(g) == QStringLiteral("kept"), "the copy that the other system plays is kept");
+        const dsd_library::Row record = *other.find(dsd_library::Store::Systems, added.uid);
+        CHECK(other.remove(dsd_library::Store::Systems, record).status == dsd_library::Status::Ok, "it goes");
+        while (systems.count() != 0 && systems.remove(0)) {}
+    }
 }
 
 /* A restore clears filePath but keeps the files: a kept copy stays kept. A restore waiting or stopped part-way skips
@@ -1327,6 +1367,17 @@ int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     dsd_test_qt_isolate_paths();
+    if (argc == 2) {
+        const QTemporaryDir folder;
+        const QString config = folder.filePath(QStringLiteral("config"));
+        const int end = dsd_test_library_or_end(folder.path(), config);
+        if (end < 0) {
+            test_release_after_remove_and_edit();
+            test_release_asks_the_library();
+            dsd_test_leave_library(config);
+        }
+        return failures != 0 ? 1 : end < 0 ? 0 : end;
+    }
     test_names();
     test_capture_pick_refused();
     test_local_reference_answers_its_path();

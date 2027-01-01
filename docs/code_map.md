@@ -28516,15 +28516,42 @@ Qt Quick frontend (`src/ui/qt`):
 - The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
   null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
   that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
-  asked with `whenRead()` take it over. A row of a model keeps the library's record it was made from (`SharedRow`) and
+  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. A row of a model keeps the library's record it was made from (`SharedRow`) and
   gives it to a form as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked
   with the marks they had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with
   their sentence. All of it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
+  - `SavedSystemsModel` on the library: every change is the operation that says what it is. An edit (`update()`, the
+    receiver, a radio setting, a channel of Tier III) is `save()` of the fields that the edit makes others than they were
+    in the opened record, so the site it ends and the name it changes follow from that record; `updateIf()` adds a check
+    of the library it goes into. `remove()`, `heard()` and `attach_list()` are the library's own. What comes in for
+    several systems by itself, names and places of RadioReference and replay paths, is `save_all()`: a system that
+    another program changed meanwhile is left as it is. `remove()` takes the record that the question was about. What a
+    save brings along of another program's is told with the row, in no role by name. A replay copy is given up only when
+    no system that the save has just seen plays it. `saveRows()`, the store as a whole, refuses there, and with it
+    `clearCsvPath()` and `invalidatePathProvenance()`, which nobody calls for shared files. Old forms are brought up to
+    date in the rows alone.
+  - The answers: QML gets the yes or no it gets on the window's own lists, and `lastSave()` has the rest until the next
+    change that somebody asks this model for. After an uncertain one the lists are read again, and nothing that was made
+    for it may be removed. An uncertain `add()` gives its ids in `lastSave().uids`; a form that saves again hands each
+    back as "again", and one that was closed in between does not, so it adds another system. `SharedLists::add()` then
+    says once more exactly what was tried (`TriedAdd`), adds what of it somebody removed since, and what the form has
+    otherwise by now is an edit of that in one write. The files that such a save may have named stay in
+    `filePathsAnswer()` until the systems were read whole.
+  - Limits: a listening session's list is attached, and an answer of the decoder kept, only while nobody else changed
+    the same fields. Sites that are added take the files of the first one and a list that the card has under the names
+    they have, also when such an import was renewed since. What another program does to the rest of a card in the moment
+    before a save is not looked at: a second copy of a site on one receiver can come of it. A re-import that is open
+    while another program changes the same system can lose the site's details. After an uncertain import of several
+    sites no other files can be picked for them before they are saved, and sites that are imported anew instead are
+    there twice. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
+    `UI_QT_SHARED_MODELS` beside another program, and `UI_QT_PERSISTENCE_LIBRARY`, the cases of `UI_QT_PERSISTENCE` on
+    the library.
 - Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
   `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,
   and `libraryRoot()` is that folder. Everything else stays with the index: a lock that fails, and a window that shares
-  its files but works on its own lists, because it could not make the library. The two ways
+  its files but works on its own lists, because it could not make the library. A run without lists of either kind
+  (`DSD_APP_LISTS_NONE`) shows no imports, says that they cannot be read, and changes none. The two ways
   part in load, commit and remove: `imported_files_shared.cpp` is the model's side, `shared_imports.{h,cpp}`
   (`SharedImports`) the worker's.
   - Threads: `SharedImports` has one worker thread of its own, not the import worker, which a document's provider can

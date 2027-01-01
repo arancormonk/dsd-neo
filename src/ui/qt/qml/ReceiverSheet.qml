@@ -197,7 +197,10 @@ ModalSheet {
         // A site's receiver on its row alone; refused, the row is as it was
         // and the reason shows.
         if (siteMode) {
-            var result = savedSystems.updateReceiver(siteUid, choice());
+            var receiver = choice();
+            if (siteRow.opened !== undefined)
+                receiver.opened = siteRow.opened;
+            var result = savedSystems.updateReceiver(siteUid, receiver);
             if (result.ok !== true) {
                 localMessage = result.message || qsTr("Could not save the receiver. Check the fields and try again.");
                 reveal(validationLine);

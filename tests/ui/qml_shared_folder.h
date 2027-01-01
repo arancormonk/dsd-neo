@@ -23,12 +23,15 @@
 #include <QString>
 #include <QTemporaryDir>
 #include <QtGlobal>
+#include <cerrno>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <memory>
 
 #include "../test_support/qt_library_start.h"
+#include "library_files.h"
+#include "shared_lists.h"
 
 class QmlSharedFolder : public QObject {
     Q_OBJECT
@@ -122,6 +125,20 @@ class QmlSharedFolder : public QObject {
         m_busy.reset(on ? new Turn() : nullptr);
     }
 
+    /** @brief From now on nobody can tell whether a save of the library is in place, which it is; or, with @p on false,
+     * everybody can again. */
+    Q_INVOKABLE void
+    setUncertain(bool on) const {
+        looks() = false;
+        dsd_library::step_hook_for_test(on ? &QmlSharedFolder::beforeStep : nullptr);
+    }
+
+    /** @brief Have the window's lists read the library again, as they do when they see that it changed. */
+    Q_INVOKABLE void
+    lookAgain() const {
+        dsd_qt::SharedLists::instance()->readAgain();
+    }
+
     Q_INVOKABLE bool
     exists(const QString& name) const {
         return QFileInfo::exists(path(name));
@@ -184,6 +201,25 @@ class QmlSharedFolder : public QObject {
             return held;
         }
     };
+
+    /* Whether the library is about to look at what it put in place. */
+    static bool&
+    looks() {
+        static bool next = false;
+        return next;
+    }
+
+    static dsd_library::StepFate
+    beforeStep(dsd_library::FileStep step, const char* /*path*/) {
+        errno = EIO;
+        if (step == dsd_library::FileStep::Replace) {
+            looks() = true;
+            return dsd_library::StepFate::DoneButFails;
+        }
+        const bool fails = step == dsd_library::FileStep::Read && looks();
+        looks() = looks() && !fails;
+        return fails ? dsd_library::StepFate::Fail : dsd_library::StepFate::Go;
+    }
 
     bool
     replace(const QString& name, const QString& text) const {

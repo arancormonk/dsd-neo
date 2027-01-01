@@ -189,6 +189,7 @@ ModalSheet {
             systemRevision++;
             return;
         }
+        openedRecord = system.opened;
         if (currentLabel.length) {
             var chosen = decryptionProfiles.get(selectedProfileUid).label || qsTr("this profile");
             replaceProfile.title = qsTr("Replace the profile for “%1”?").arg(system.name);
@@ -200,13 +201,18 @@ ModalSheet {
         }
         writeSystemProfile(selectedProfileUid);
     }
+    // The system as the library had it when useForSystem() was asked; undefined on the window's own lists.
+    property var openedRecord: undefined
     function writeSystemProfile(profileUid) {
         var row = savedSystems.rowForUid(systemUid);
+        var edit = {
+            decryptionProfileUid: profileUid
+        };
+        if (openedRecord !== undefined)
+            edit.opened = openedRecord;
         if (row < 0) {
             notice = qsTr("“%1” is no longer a saved system. Nothing was changed.").arg(savedSystemName);
-        } else if (savedSystems.update(row, {
-                decryptionProfileUid: profileUid
-            })) {
+        } else if (savedSystems.update(row, edit)) {
             var label = decryptionProfiles.get(profileUid).label || qsTr("this profile");
             var name = savedSystems.get(row).name;
             notice = (materialProfile.uid || "") === profileUid ? Util.fill(qsTr("“%1” will start with “%2”."), [name, label]) : Util.fill(qsTr("“%1” will start with “%2”. Apply it to use it in this session too."), [name, label]);

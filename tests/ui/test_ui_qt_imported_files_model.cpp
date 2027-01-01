@@ -105,6 +105,8 @@ extern "C" {
 #include "platform_path.h"
 #include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
+#include "shared_imports_probe.h"
+#include "shared_lists.h"
 
 /* The library's sources are built to call these for dsd_rename_noreplace(), dsd_path_file_mark() and
  * dsd_file_lock_take() (tests/CMakeLists.txt): a move that happens and is reported as failed, as a network folder can,
@@ -3051,6 +3053,9 @@ test_own_lists_after_sharing(bool locks) {
            read_file(theirs + ".rr") == record
                && QDir(config + "/imports").entryList(QDir::Files, QDir::Name)
                       == QStringList({"theirs.csv", "theirs.csv.rr"}));
+    if (locks) {
+        dsd_test_leave_library(config);
+    }
 }
 
 /* Nobody can tell which lists this run may work on, as while another program is making the library: it has no imports, and
@@ -3106,6 +3111,15 @@ test_no_lists_no_imports() {
                                            && dsd_qt::ImportService::journalEntries(&known) == QStringList{left});
     expect("and nothing is new in the shared folder", QDir(config + "/imports").entryList(QDir::Files, QDir::Name)
                                                           == QStringList({"theirs.csv", "theirs.csv.rr"}));
+    // By now the library is there, which this run did not begin with: its systems are none, and none goes in.
+    expect("the library was made",
+           QDir().mkpath(config + "/library") && write_file(config + "/library/mark", QByteArray(32, 'a'))
+               && write_file(config + "/library/saved_systems.json", "[{\"name\":\"Theirs\"}]"));
+    dsd_qt::SavedSystemsModel systems;
+    dsd_qt::SharedLists::instance()->readAgain();
+    expect("no systems", systems.count() == 0 && !systems.storeLoaded() && !systems.add({{"name", "Mine"}})
+                             && !systems.lastSave().value("text").toString().isEmpty()
+                             && read_file(config + "/library/saved_systems.json") == "[{\"name\":\"Theirs\"}]");
     dsd_test_leave_library(config);
 }
 
@@ -6420,6 +6434,11 @@ main(int argc, char** argv) {
     QDir(dataDir).removeRecursively();
 
     if (argc == 2) {
+        const bool needs_locks = qstrcmp(argv[1], "--own-lists") == 0 || qstrcmp(argv[1], "--no-lists") == 0;
+        const QTemporaryDir probe;
+        if (needs_locks && shared_imports_has_locks(QDir::toNativeSeparators(probe.path()).toUtf8().constData()) == 0) {
+            return shared_imports_not_checked("lists of the programs: this file system has no locks");
+        }
         if (qstrcmp(argv[1], "--no-locks") == 0) {
             test_own_lists_after_sharing(false);
         } else if (qstrcmp(argv[1], "--own-lists") == 0) {

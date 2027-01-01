@@ -247,10 +247,11 @@ main(int argc, char** argv) {
     test_opened_goes_through_qml();
     test_answers();
     expect("none on the window's own lists", SharedLists::instance() == nullptr);
-    if (dsd_test_start_on_library(folder.filePath(QStringLiteral("config")))) {
+    const QString config = folder.filePath(QStringLiteral("config"));
+    const int end = dsd_test_library_or_end(folder.path(), config);
+    if (end < 0) {
         test_the_library();
-    } else {
-        DSD_FPRINTF(stderr, "not checked: no library can be made here\n");
+        dsd_test_leave_library(config);
     }
-    return g_failures == 0 ? 0 : 1;
+    return g_failures != 0 ? 1 : end < 0 ? 0 : end;
 }

@@ -426,6 +426,8 @@ Item {
         chanCsvPath = "";
         groupCsvPath = "";
         pickedFiles = {};
+        openedRecord = undefined;
+        againUids = [];
         rememberTalkgroups = true;
         keyCsvPath = "";
         keyCsvHex = false;
@@ -512,6 +514,8 @@ Item {
         chanCsvPath = "";
         groupCsvPath = "";
         pickedFiles = {};
+        openedRecord = undefined;
+        againUids = [];
         rememberTalkgroups = true;
         keyCsvPath = "";
         keyCsvHex = false;
@@ -577,6 +581,8 @@ Item {
         chanCsvPath = sys.chanCsvPath;
         groupCsvPath = sys.groupCsvPath;
         pickedFiles = {};
+        openedRecord = sys.opened;
+        againUids = [];
         openedCsv = {chan: chanCsvPath, group: groupCsvPath};
         // An older saved system has no answer: it remembers.
         rememberTalkgroups = sys.rememberTalkgroups !== false;
@@ -835,7 +841,13 @@ Item {
             var site = i === 0 ? Object.assign({}, imported, sys) : Object.assign({}, sys, imported);
             delete site.avoidSite;
             site.importIntent = importIntent(site, imported);
-            return site;
+            // The form has the first site's own files; the others come with theirs.
+            if (i > 0)
+                site.pickedFiles = Object.assign({}, sys.pickedFiles, {
+                    chanCsvPath: {path: site.chanCsvPath, mark: site.chanCsvMark || ""},
+                    groupCsvPath: {path: site.groupCsvPath, mark: site.groupCsvMark || ""}
+                });
+            return withAgain(site, i);
         });
         var keySource = encryptionEditor.keepingKey ? retainedKeySourceUid : "";
         var keyGone = encryptionEditor.keepingKey && savedSystems.rowForUid(keySource) < 0;
@@ -851,6 +863,7 @@ Item {
         }
         var first = keyGone ? -1 : savedSystems.addAll(sites, keySource);
         if (first < 0) {
+            keepAgain();
             showSaveProblem(keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : qsTr("Could not save this imported system."));
             return;
         }
@@ -904,7 +917,8 @@ Item {
             encKeyType: encryptionEditor.clearingKey ? "" : encKeyType,
             encForceKey: encForceKey,
             p25BandplanCsvPath: p25BandplanCsvPath,
-            srcCsvPath: srcCsvPath
+            srcCsvPath: srcCsvPath,
+            pickedFiles: pickedByField()
         };
         if (!encryptionEditor.keepingKey)
             sys.encKeyValue = encryptionEditor.clearingKey ? "" : encKeyValue;
@@ -929,17 +943,20 @@ Item {
             if (sys.name === editOpenedName.trim())
                 delete sys.name;
             sys.importIntent = intent;
+            if (openedRecord !== undefined)
+                sys.opened = openedRecord;
             if (!savedSystems.update(editRow, sys)) {
                 showSaveProblem(qsTr("Could not save the system."));
                 return;
             }
             wizard.saved(editRow);
         } else {
-            if (!savedSystems.add(sys)) {
+            if (!savedSystems.add(withAgain(sys, 0))) {
+                keepAgain();
                 showSaveProblem(qsTr("Could not save the system."));
                 return;
             }
-            wizard.saved(savedSystems.count - 1);
+            wizard.saved(againUids.length > 0 ? savedSystems.rowForUid(againUids[0]) : savedSystems.count - 1);
         }
     }
 
@@ -964,6 +981,26 @@ Item {
 
     // The files that were picked here, by field, each with the mark of what was shown: Save takes no other one for it.
     property var pickedFiles: ({})
+    // pickedFiles by the fields of the saved system.
+    function pickedByField() {
+        var fields = {chan: "chanCsvPath", group: "groupCsvPath", keys: "keyCsvPath", p25Bandplan: "p25BandplanCsvPath", src: "srcCsvPath"};
+        var picked = {};
+        for (var target in pickedFiles)
+            picked[fields[target]] = pickedFiles[target];
+        return picked;
+    }
+    // The edited system as the library had it when this opened (savedSystems.get()); undefined on the window's own lists.
+    property var openedRecord: undefined
+    // The ids of new systems of which nobody can tell whether they were saved: Save says them again, so that none is there
+    // twice. Another form knows nothing of them.
+    property var againUids: []
+    function withAgain(sys, at) {
+        return againUids[at] ? Object.assign({}, sys, {again: againUids[at]}) : sys;
+    }
+    function keepAgain() {
+        if (savedSystems.lastSave().uncertain === true)
+            againUids = savedSystems.lastSave().uids || [];
+    }
 
     // Takes @p file, a picker's entry or an import's result, for the field @p target. False when it is another one by
     // now.
@@ -1034,6 +1071,7 @@ Item {
             editSiteLabel = "";
             result = importedSites[0];
         }
+        againUids = [];
         importedSite = result;
 
         var keepPicked = editRow >= 0;

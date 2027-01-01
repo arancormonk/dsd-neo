@@ -1425,50 +1425,73 @@ CommandBridge::setDmrChannel(int lpcn, int op, qint64 hz, qint64 expectedHz, int
     if (m_dmrChannelRequests.size() >= kDmrChannelRequestsMax) {
         m_dmrChannelRequests.removeFirst();
     }
-    m_dmrChannelRequests.append({payload.request, lpcn, op, payload.hz, systemUid});
+    m_dmrChannelRequests.append({payload.request, lpcn, op, payload.hz, systemUid,
+                                 m_savedSystems ? m_savedSystems->sharedRecord(systemUid) : nullptr});
     m_lastDmrChannelRequest = payload.request;
     Q_EMIT lastDmrChannelRequestChanged();
     return true;
 }
 
 QVariantMap
-CommandBridge::saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz) {
+CommandBridge::saveDmrChannelEdit(const QString& systemUid, int lpcn, int op, qint64 hz, const QVariant& opened) {
+    return keepDmrChannelEdit({0, lpcn, op, hz, systemUid, opened.value<SharedRow>()});
+}
+
+QVariantMap
+CommandBridge::keepDmrChannelEdit(const DmrChannelRequest& q) {
     bool saved = false;
+    QVariantMap shared;
     QString saveError;
-    if (systemUid.isEmpty()) {
+    if (q.systemUid.isEmpty()) {
         saveError = QStringLiteral("no-system");
     } else if (m_savedSystems) {
-        const QVariantMap kept =
-            m_savedSystems->applyDmrChannelEdit(systemUid, lpcn, op, op == DSD_UI_DMR_T3_OP_SET ? hz : 0);
+        const QVariantMap kept = m_savedSystems->applyDmrChannelEdit(q.systemUid, q.lpcn, q.op,
+                                                                     q.op == DSD_UI_DMR_T3_OP_SET ? q.hz : 0, q.opened);
         saved = kept.value(QStringLiteral("ok")).toBool();
+        if (saved) {
+            // What waits for its answer still begins with the system as this edit left it.
+            for (DmrChannelRequest& waiting : m_dmrChannelRequests) {
+                if (waiting.systemUid == q.systemUid) {
+                    waiting.opened = m_savedSystems->sharedRecord(q.systemUid);
+                }
+            }
+        }
         saveError = kept.value(QStringLiteral("error")).toString();
+        const QVariantMap said = m_savedSystems->lastSave();
+        if (!said.isEmpty()) {
+            const SharedRow present = m_savedSystems->sharedRecord(q.systemUid);
+            const SharedRow opened = saved || !q.opened ? present : q.opened;
+            shared = {{QStringLiteral("saveText"), said.value(QStringLiteral("text")).toString()},
+                      {QStringLiteral("opened"), QVariant::fromValue(opened)}};
+            if (present && said.value(QStringLiteral("reason")) == QLatin1String("clash")) {
+                shared.insert(QStringLiteral("present"), QVariant::fromValue(present));
+            }
+        }
     } else {
         saveError = QStringLiteral("no-store");
     }
-    return {{QStringLiteral("saved"), saved}, {QStringLiteral("saveError"), saveError}};
+    shared.insert(QStringLiteral("saved"), saved);
+    shared.insert(QStringLiteral("saveError"), saveError);
+    return shared;
 }
 
 QVariantMap
 CommandBridge::dmrChannelAnswer(const dsd_app_dmr_channel_set_result& r, const DmrChannelRequest& q) {
-    bool saved = false;
-    QString saveError;
+    QVariantMap answer{{QStringLiteral("saved"), false}, {QStringLiteral("saveError"), QString()}};
     if (r.code == DSD_APP_DMR_CHANNEL_SET_OK && !q.systemUid.isEmpty()) {
-        const QVariantMap kept = saveDmrChannelEdit(q.systemUid, q.lpcn, q.op, q.hz);
-        saved = kept.value(QStringLiteral("saved")).toBool();
-        saveError = kept.value(QStringLiteral("saveError")).toString();
+        answer = keepDmrChannelEdit(q);
     }
-    return {{QStringLiteral("request"), QVariant::fromValue<quint32>(r.request)},
-            {QStringLiteral("lpcn"), q.lpcn},
-            {QStringLiteral("op"), q.op},
-            {QStringLiteral("hz"), QVariant::fromValue<qint64>(q.hz)},
-            {QStringLiteral("code"), r.code},
-            {QStringLiteral("result"), dmrChannelResultKey(r.code)},
-            {QStringLiteral("revision"), QVariant::fromValue<quint32>(r.revision)},
-            {QStringLiteral("session"), QString::number(r.session_seq)},
-            {QStringLiteral("sequence"), QString::number(r.sequence)},
-            {QStringLiteral("systemUid"), q.systemUid},
-            {QStringLiteral("saved"), saved},
-            {QStringLiteral("saveError"), saveError}};
+    answer.insert({{QStringLiteral("request"), QVariant::fromValue<quint32>(r.request)},
+                   {QStringLiteral("lpcn"), q.lpcn},
+                   {QStringLiteral("op"), q.op},
+                   {QStringLiteral("hz"), QVariant::fromValue<qint64>(q.hz)},
+                   {QStringLiteral("code"), r.code},
+                   {QStringLiteral("result"), dmrChannelResultKey(r.code)},
+                   {QStringLiteral("revision"), QVariant::fromValue<quint32>(r.revision)},
+                   {QStringLiteral("session"), QString::number(r.session_seq)},
+                   {QStringLiteral("sequence"), QString::number(r.sequence)},
+                   {QStringLiteral("systemUid"), q.systemUid}});
+    return answer;
 }
 
 void

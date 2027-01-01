@@ -1166,6 +1166,47 @@ Item {
             verify(findChild(edit, "channelEditHide").enabled);
         }
 
+        // On the library: what it says is shown, and an owed save begins with the record that came with the answer, until the
+        // user was told that another program changed the channels.
+        function test_owed_save_keeps_its_record() {
+            openSheet(view({}));
+            tap(row("channelsChannelRow", 20));
+            tryCompare(edit, "visible", true);
+            var remove = findChild(edit, "channelEditRemove");
+            tap(remove);
+            tap(remove);
+            commands.answerDmrChannel({result: "ok", saved: false, saveError: "not-saved", saveText: "Nobody knows.", opened: "asked"});
+            tryCompare(edit, "visible", false);
+            compare(item("channelsStatus").text, "Nobody knows.");
+            commands.setDmrChannelSaveResult({saved: false, saveError: "not-saved", saveText: "It changed.", opened: "asked", present: "now"});
+            var retry = item("channelsRetrySave");
+            tap(retry);
+            compare(commands.dmrChannelSaves()[0].opened, "asked");
+            compare(item("channelsStatus").text, "It changed.");
+            commands.setDmrChannelSaveResult({saved: true, saveError: "", saveText: "", opened: "saved"});
+            tap(retry);
+            compare(commands.dmrChannelSaves()[1].opened, "now");
+            compare(item("channelsStatus").text, "Saved.");
+        }
+
+        // Two are owed and one is told: the other keeps its record, though it has changed too.
+        function test_owed_save_that_was_not_told() {
+            openSheet(view({}));
+            for (var uid of ["a", "b"])
+                sheet.owe({systemUid: uid, lpcn: 20, op: 1, hz: 451000000, saved: false, saveError: "not-saved", saveText: "Disk.", opened: uid + " asked"});
+            commands.setDmrChannelSaveResult({saved: false, saveError: "not-saved", saveText: "It changed.", opened: "asked", present: "now"});
+            sheet.retrySaves();
+            compare(item("channelsStatus").text, "It changed.");
+            compare(sheet.owedSaves["a|20"].opened, "now");
+            compare(sheet.owedSaves["b|20"].opened, "asked");
+            // Asked for here, and shown by itself: told as well.
+            sheet.applied({systemUid: "c", lpcn: 20, op: 1, hz: 451000000, saved: false, saveError: "not-saved", saveText: "So did this.", opened: "asked", present: "now"}, false);
+            compare(item("channelsStatus").text, "So did this.");
+            compare(sheet.owedSaves["c|20"].opened, "now");
+            sheet.owedSaves = {};
+            sheet.owedSaveCount = 0;
+        }
+
         // R8: an editor opened while an earlier edit was due goes read-only when that edit's save fails, and says why.
         function test_save_owed_locks_the_open_editor() {
             openSheet(view({}));

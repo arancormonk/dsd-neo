@@ -20,6 +20,9 @@ Item {
     property string systemUid: ""
     property bool active: false
     property var pending: ({})
+    // The system as the library had it when the first of them was asked for, or as the last save of one left it;
+    // undefined on the window's own lists.
+    property var openedRecord: undefined
     // Why a Radio setting other than the squelch could not be saved.
     property string error: ""
     // Issue #899 (B11): Clear took the saved squelch out, until the next request.
@@ -58,6 +61,8 @@ Item {
         if (key === "decodeFlag")
             delete next.modulation;
         next[key] = value;
+        if (Object.keys(pending).length === 0)
+            openedRecord = savedSystems.getByUid(systemUid).opened;
         pending = next;
         if (key === "squelch") {
             squelchCleared = false;
@@ -107,6 +112,7 @@ Item {
         delete next.squelch;
         pending = next;
         if (savedSystems.clearRadioSetting(systemUid, "squelch")) {
+            openedRecord = savedSystems.getByUid(systemUid).opened;
             squelchStoreError = "";
             squelchCleared = true;
             saved();
@@ -158,7 +164,10 @@ Item {
         // so a later successful clear can take it back without hiding a
         // failure of the other settings, and the reverse.
         var others = Object.keys(changes).some(function (key) { return key !== "squelch"; });
+        if (openedRecord !== undefined)
+            changes.opened = openedRecord;
         if (savedSystems.updateRadioSettings(systemUid, changes)) {
+            openedRecord = savedSystems.getByUid(systemUid).opened;
             if (others)
                 error = "";
             if (changes.squelch !== undefined)
