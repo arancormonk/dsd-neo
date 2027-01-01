@@ -7,6 +7,7 @@
 #include <dsd-neo/app_control/library_owners.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/session_input.h>
@@ -15,11 +16,13 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <exception>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -552,6 +555,37 @@ Library::recording_protection(const Pairing& data, RecordingProtection* out) {
         LOG_ERROR("Library: what the storage limit has to know cannot be told now: %s\n", error.what());
     }
     return false;
+}
+
+std::string
+loose_name(const std::string& path) {
+#ifdef _WIN32
+    const std::size_t end = path.find_last_of("/\\");
+#else
+    const std::size_t end = path.rfind('/');
+#endif
+    std::string out;
+    for (const char c : path.substr(end == std::string::npos ? 0 : end + 1)) {
+        if (static_cast<unsigned char>(c) < 0x80U) {
+            out += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        } else if (out.empty() || out.back() != '\x7F') {
+            out += '\x7F';
+        }
+    }
+    return out;
+}
+
+std::set<std::string>
+loose_names(const RecordingProtection& protection) {
+    std::set<std::string> names;
+    for (const std::string& path : protection.played) {
+        std::array<char, 4096> opened = {};
+        if (dsd_path_expand_user(path.c_str(), opened.data(), opened.size()) == 0
+            && dsd_path_is_absolute(opened.data()) == 0) {
+            names.insert(loose_name(opened.data()));
+        }
+    }
+    return names;
 }
 
 } // namespace dsd_library

@@ -345,7 +345,9 @@ HeardTalkgroupStore::dropOwner(const QString& ownerUid) {
 }
 
 void
-HeardTalkgroupStore::purgeMissingOwners(const QSet<QString>& liveUids) {
+HeardTalkgroupStore::purgeMissingOwners(
+    const QSet<QString>& liveUids,
+    const std::function<bool(const QString& uid, const std::function<void()>& removal)>& may) {
     if (!m_loaded) {
         return;
     }
@@ -355,14 +357,21 @@ HeardTalkgroupStore::purgeMissingOwners(const QSet<QString>& liveUids) {
             gone.append(it.key());
         }
     }
-    if (gone.isEmpty()) {
-        return;
-    }
+    bool removed = false;
     for (const QString& owner : gone) {
-        m_owners.remove(owner);
+        const auto remove = [this, &owner] { m_owners.remove(owner); };
+        if (may && !may(owner, remove)) {
+            break;
+        }
+        if (!may) {
+            remove();
+        }
         changed(owner);
+        removed = true;
     }
-    queueWrite();
+    if (removed) {
+        queueWrite();
+    }
 }
 
 void

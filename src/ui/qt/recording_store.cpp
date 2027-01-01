@@ -469,6 +469,11 @@ RecordingStore::setNamedFiles(NamedFiles named) {
 }
 
 void
+RecordingStore::setLimitOwner(std::unique_ptr<RecordingLimitOwner> owner) {
+    m_limitOwner = std::move(owner);
+}
+
+void
 RecordingStore::start() {
     QString fallback;
     {
@@ -2022,6 +2027,24 @@ RecordingStore::removalTarget(const QString& id, DeleteCause cause, const Delete
     return lookForRemoval(entry, cause, pass, look);
 }
 
+bool
+RecordingStore::limitOwnerLets(DeleteCause cause, std::shared_ptr<void>* hold) {
+    if (cause != DeleteCause::Limit || !m_limitOwner) {
+        return true;
+    }
+    *hold = m_limitOwner->hold();
+    m_limitRefused = *hold == nullptr;
+    return !m_limitRefused;
+}
+
+bool
+RecordingStore::limitOwnerTells(bool told) {
+    if (!told) {
+        m_limitAgainMs = dsd_realtime_mono_ms() + m_folderLookMs; // asked again then
+    }
+    return told;
+}
+
 RecordingStore::DeleteResult
 RecordingStore::deleteEntry(const QString& id, DeleteCause cause, Pass* pass, const QList<bool>* counted,
                             const DeleteAsk* expected, qint64* foundBytes) {
@@ -2043,6 +2066,10 @@ RecordingStore::deleteEntry(const QString& id, DeleteCause cause, Pass* pass, co
     UnlinkAttempt attempt;
     {
         yieldToReaders();
+        std::shared_ptr<void> hold; // until the file is gone
+        if (!limitOwnerLets(cause, &hold)) {
+            return DeleteResult::Stale;
+        }
         const std::lock_guard<std::mutex> lock(m_mutex);
         const DeleteResult decided = unlinkEntryLocked(id, path, uploading, cause, expected, pass, &attempt);
         if (foundBytes != nullptr) {
@@ -2162,7 +2189,7 @@ RecordingStore::dropUnremovableLocked(const QString& id, OnDisk found, Pass* pas
 
 bool
 RecordingStore::KeptFiles::has(const QString& path) const {
-    if (paths.contains(path, kPathCase)) {
+    if (paths.contains(path, kPathCase) || (owner != nullptr && owner->keepsName(path))) {
         return true;
     }
     if (objects.isEmpty()) {
@@ -2187,11 +2214,11 @@ RecordingStore::playedFiles(QStringList* played) const {
     return true;
 }
 
-void
+bool
 RecordingStore::lookAtKept(KeptFiles* kept) const {
     for (const QString& file : std::as_const(kept->played)) {
         if (outOfTime()) {
-            return; // nothing is removed any more
+            return true; // nothing is removed any more
         }
         // The file itself, which a link or another form of the path names as well.
         dsd_file_object_t object{};
@@ -2200,6 +2227,8 @@ RecordingStore::lookAtKept(KeptFiles* kept) const {
         }
         kept->paths.append(clean_absolute(file));
     }
+    kept->owner = m_limitOwner.get();
+    return kept->owner == nullptr || kept->owner->look(&kept->objects);
 }
 
 bool
@@ -2281,7 +2310,7 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         m_limitPending = false;
-        usage->limit = m_limitBytes;
+        usage->limit = m_limitOwner ? m_limitOwner->bytes() : m_limitBytes;
         if (!m_limitSet || usage->limit <= 0) {
             return false; // no limit, or not the user's yet
         }
@@ -2319,8 +2348,8 @@ RecordingStore::countLimitUsage(bool looked, LimitUsage* usage) {
         return false; // nothing to remove, or no telling what must stay: the next publish asks again
     }
     usage->played = kept.played;
-    if (looked) {
-        lookAtKept(&kept);
+    if (looked && !limitOwnerTells(lookAtKept(&kept))) {
+        return false;
     }
     listForLimit(entries, counts, folderTable, looked ? &kept : nullptr, usage);
     usage->held.clear();
@@ -2463,6 +2492,7 @@ RecordingStore::enforceLimit(Pass* pass) {
     int removed = 0;
     bool looked = false;
     m_limitAgainMs = 0U;
+    m_limitRefused = false;
     dsd_app_limit_walk walk{};
     // A root found gone during the run took its recordings out of the usage, and a system saved during it can have made
     // others stay: the total is summed again, and only then is it decided whether anything needs to go.
@@ -2490,6 +2520,9 @@ RecordingStore::enforceLimit(Pass* pass) {
         }
         const size_t going = beginLimitWalk(&usage, &walk);
         recount = removeForLimit(usage, going, &walk, pass, &removed);
+        if (m_limitRefused) {
+            break; // whatever else changed: the next pass asks anew
+        }
         if (!recount && dsd_app_recording_limit_retry(&walk) != 0) {
             // What is left over the target is held: a hold's release, or the next timed pass, tries again. One that was
             // let go before this is said has asked for nothing, so it is counted again here.
@@ -3529,6 +3562,9 @@ RecordingStore::dropDeletes(Pass* pass) {
 
 bool
 RecordingStore::askForLimit(bool looked, Pass* pass) {
+    if (!limitOwnerTells(!m_limitOwner || m_limitOwner->read())) {
+        return false;
+    }
     if (!m_locks || !looked) {
         return true; // before the files are looked at, it is not known yet whether there is too much
     }
@@ -3646,7 +3682,8 @@ RecordingStore::applyLimit(bool due, Pass* pass) {
     if (m_locks && !mayApplyLimit(&gained)) {
         return;
     }
-    if (due || gained || (m_limitAgainMs != 0U && dsd_realtime_mono_ms() >= m_limitAgainMs)) {
+    const bool other = m_limitOwner && m_limitOwner->changed();
+    if (due || gained || other || (m_limitAgainMs != 0U && dsd_realtime_mono_ms() >= m_limitAgainMs)) {
         enforceLimit(pass);
     }
 }

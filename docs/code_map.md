@@ -11419,8 +11419,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       made, and `UI_QT_SCAN_START_KNOWN` runs each of its lists through `plan_scan()` too.
     - `recording_protection()` has what the storage limit needs: the limit, what saved systems play, and each file that
       a typed `-i` opens, read from a system's options and those for all as a start reads them (`typed_input_files()`).
-      One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
-      A MB is 1,000,000 bytes, as the window counts.
+      One that is not absolute keeps every recording of its file name (`loose_names()`). A MB is 1,000,000 bytes, as the
+      window counts.
       `protection_holds()` gives the shared lock with its yes, so that no program saves until the recording is removed.
       It does not wait, and with a lock that is broken for this program both say no.
     - `include/dsd-neo/app_control/library_session.h` (`library_session.cpp`): a start of a saved system or of a scan
@@ -25943,6 +25943,8 @@ Qt Quick frontend (`src/ui/qt`):
     a symlink between them could exploit; the roots are app-private storage, so only the app can make that swap. The
     store assumes one app process per set of roots while the programs share nothing: another live instance's temp files
     carry another token and would read as unfinished.
+  - Another one can say the limit and what stays (`RecordingLimitOwner`, `setLimitOwner()`): the library that the
+    programs share. Then `limitMb` only says that a limit applies, and a removal it does not let go is `Stale`.
   - Limit (D2): `limitMb` (decimal MB, 0 none) applies only once the app has set it (`setLimitMb()`; a first pass
     never applies the 1000 MB default to someone who chose more), then after each publish, at start and on a change,
     and only with the index settled as the refusals have it (`storageReadLocked()`: no pass asked for, no folder on
@@ -28742,6 +28744,17 @@ Qt Quick frontend (`src/ui/qt`):
     save is open. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
     `UI_QT_SHARED_MODELS` beside another program, and `UI_QT_PERSISTENCE_LIBRARY`, the cases of `UI_QT_PERSISTENCE` on
     the library.
+  - What the window removes by itself (`shared_owners.{h,cpp}`): `SharedOwners` is for one pass on its thread, over
+    what was heard of systems that are gone (`heard_talkgroups_follow_systems()`). It asks `owners()` before it is
+    worked out what goes, by the records that are shown, and `owners_hold()` for each removal; one that is refused ends
+    the pass. What was heard of a system that the window removes goes by the records as that removal left them
+    (`afterRemoval()`), or else with a later pass. Whose the data folder is (`pair_folder()`) is asked anew for each
+    pass. What systems play, typed `-i` included, is `recording_protection()` alone, and not what the window shows:
+    `shared_recording_limit()` reads it with a `Library` of its own, for `ReplayStore::reclaim()` over the replay
+    copies, and on another thread for the recordings' storage limit. There it is the `RecordingLimitOwner` of the
+    store, which asks it for the limit and for what systems play as it counts, and for its hold right before each
+    removal. A change of the library is a reason for a pass. On the window's own lists and on Android nothing of this
+    is asked. Tests: `UI_QT_SHARED_OWNERS` and `UI_QT_SHARED_OWNERS_LIBRARY`, the same folder on either.
 - The library's settings in the window (`shared_settings.{h,cpp}`): `AppPrefs` has the keys of `sharedKeys()` and
   `listen/lastStartedCompanions` from there and saves them there, and has them in its own file while the window works on
   its own lists. A setter saves its one key. What belongs together is one save: the receiver with the bias tee

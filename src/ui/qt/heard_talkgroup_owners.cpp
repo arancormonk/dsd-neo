@@ -11,11 +11,13 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <functional>
 #include <memory>
 
 #include "backup_apply.h"
 #include "heard_talkgroup_store.h"
 #include "saved_systems_model.h"
+#include "shared_owners.h"
 
 namespace dsd_qt {
 
@@ -33,9 +35,15 @@ heard_talkgroups_follow_systems(HeardTalkgroupStore* store, SavedSystemsModel* s
     QObject::connect(systems, &QAbstractItemModel::rowsInserted, store, refresh);
     QObject::connect(systems, &QAbstractItemModel::rowsRemoved, store, refresh);
     QObject::connect(systems, &QAbstractItemModel::dataChanged, store, refresh);
-    QObject::connect(systems, &SavedSystemsModel::systemRemoved, store, &HeardTalkgroupStore::dropOwner);
-    if (heard_talkgroups_may_purge(*systems, restore)) {
-        store->purgeMissingOwners(systems->uids());
+    QObject::connect(systems, &SavedSystemsModel::systemRemoved, store, [store](const QString& uid) {
+        // What may not go now is left for the next purge.
+        (void)SharedOwners::afterRemoval().remove(uid, [store, &uid] { store->dropOwner(uid); });
+    });
+    const SharedOwners owners;
+    if (heard_talkgroups_may_purge(*systems, restore) && owners.certain()) {
+        store->purgeMissingOwners(systems->uids(), [&owners](const QString& uid, const std::function<void()>& removal) {
+            return owners.remove(uid, removal);
+        });
     }
 }
 

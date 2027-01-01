@@ -155,6 +155,33 @@ void recording_store_serve_host(RecordingStore* store, DecoderHost* host);
  * none until it has one, so this comes before RecordingStore::start(). */
 void recording_store_follow_limit(RecordingStore* store, const AppPrefs* prefs);
 
+/** Who says how far the recordings' storage limit goes and what it leaves, where that is not the window alone: the library
+ * that the programs share (shared_recording_limit()). Asked on the store's worker. */
+class RecordingLimitOwner {
+  public:
+    virtual ~RecordingLimitOwner() = default;
+
+    /** @brief Finds out all of what follows as it is now. @return False while it cannot be told: nothing may go then. */
+    virtual bool read() = 0;
+    /** @brief Whether it can be other than it was read. */
+    virtual bool changed() const = 0;
+    /** @brief The limit, 0 for none. */
+    virtual qint64 bytes() const = 0;
+    /** @brief Adds the files that are there and stay whatever the limit is to @p files. @return False when one cannot be
+     * looked at. */
+    virtual bool look(QList<dsd_file_object_t>* files) const = 0;
+    /** @brief Whether a recording at @p path stays for its name alone: one that stays is named without its folder. */
+    virtual bool keepsName(const QString& path) const = 0;
+    /** @brief For one removal: that all of it stays so until the last copy goes. Null when it is not so any more, or
+     * cannot be had now. */
+    virtual std::shared_ptr<void> hold() const = 0;
+
+  protected:
+    RecordingLimitOwner() = default;
+    RecordingLimitOwner(const RecordingLimitOwner&) = default;
+    RecordingLimitOwner& operator=(const RecordingLimitOwner&) = default;
+};
+
 class RecordingStore : public QObject, public CallRecordingProvider, public RecordingSessions {
     Q_OBJECT
     Q_PROPERTY(bool ready READ ready NOTIFY changed)
@@ -216,6 +243,10 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
      * Nothing is asked when a system lets a recording go: the next publish, limit change or start applies the limit.
      */
     void setNamedFiles(NamedFiles named);
+
+    /** @brief Has @p owner say the limit and, beside setNamedFiles(), what stays, before start(). setLimitMb() then only
+     * says that a limit applies. A removal that it does not let go ends the pass; the next one begins anew. */
+    void setLimitOwner(std::unique_ptr<RecordingLimitOwner> owner);
 
     /** @brief Build the index (on the worker thread) and keep it current. */
     void start();
@@ -771,8 +802,8 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     /* Whether the delete asked for @p id waits for another program's upload. Under the store's lock. */
     bool waitsForOthersLocked(const QString& id) const;
     /* Before what may go for the limit is listed, once it is known that there is too much: who has each folder that
-     * something in the count lies in. False: nothing goes now, there is no longer too much or a folder is read first.
-     * */
+     * something in the count lies in. Before all that, what the limit's owner says now. False: nothing goes now, as it
+     * cannot tell, there is no longer too much or a folder is read first. */
     bool askForLimit(bool looked, Pass* pass);
     /* A pass has read storage again: which of the deletes that wait are dropped. */
     void dropDeletes(Pass* pass);
@@ -941,14 +972,20 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
         QStringList played;
         QStringList paths;
         QList<dsd_file_object_t> objects;
+        const RecordingLimitOwner* owner = nullptr;
 
         bool has(const QString& path) const;
     };
 
     /* What the saved systems and the session play now; false when the systems' files are not known. */
     bool playedFiles(QStringList* played) const;
-    /* See which files @p kept's played ones are. It asks the storage about each, so without the store's lock. */
-    void lookAtKept(KeptFiles* kept) const;
+    /* See which files @p kept's played ones are. It asks the storage about each, so without the store's lock. False when
+     * one that the limit's owner keeps cannot be looked at. */
+    bool lookAtKept(KeptFiles* kept) const;
+    /* Whether the limit's owner lets a removal for @p cause go, which stays so as long as @p hold. */
+    bool limitOwnerLets(DeleteCause cause, std::shared_ptr<void>* hold);
+    /* @p told, and when it is false the limit is due again in a while: its owner could not tell. */
+    bool limitOwnerTells(bool told);
     /* The player, an export or a save holds @p path. */
     bool heldLocked(const QString& path) const;
     void noteDeleteFailure(DeleteCause cause, const QString& error);
@@ -1205,9 +1242,12 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     quint64 m_lastFolderLookMs = 0U;
     /* When the limit is applied again for what other programs' folders keep over it; 0 for nothing. */
     quint64 m_limitAgainMs = 0U;
+    /* The limit's owner let the last removal not go: nothing more goes in this pass. */
+    bool m_limitRefused = false;
     std::function<bool(const QString&)> m_uploadHolds;
     /* Set before the worker starts, then only read. */
     NamedFiles m_namedFiles;
+    std::unique_ptr<RecordingLimitOwner> m_limitOwner;
     std::function<qint64(const QString&)> m_freeSpaceProbe;
     qint64 m_freeBytes = -1;
     bool m_lowSpace = false;

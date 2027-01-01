@@ -45,6 +45,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -162,6 +163,13 @@ struct RecordingProtection {
     /** In bytes, 1,000,000 for each MB that the user chose, as the window counts; 0 is none. */
     std::int64_t limit = 0;
 };
+
+/** @brief The file name at the end of @p path so that names which one disk or another takes for the same are: without the
+ * case of a letter, and with one sign for letters outside of ASCII, whose case and form nobody can tell here. */
+std::string loose_name(const std::string& path);
+
+/** @brief The loose_name() of each file in RecordingProtection::played that is not absolute once it is expanded. */
+std::set<std::string> loose_names(const RecordingProtection& protection);
 
 /** A file that a record is to name, as it was when it was picked. */
 struct PickedFile {
