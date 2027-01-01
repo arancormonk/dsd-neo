@@ -105,6 +105,8 @@ Generated (do not edit/commit):
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
     another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
     folders and look at a lock that appears meanwhile, which Qt on Windows answers wrongly without the care taken there.
+    A lock left by a crash is taken over, also when the new process has the number of the one that crashed on this
+    machine.
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
   - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
     command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own

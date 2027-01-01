@@ -6,6 +6,7 @@
 #include "single_instance.h"
 
 #include <QChar>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -13,6 +14,7 @@
 #include <QIODevice>
 #include <QLocalSocket>
 #include <QSaveFile>
+#include <QSysInfo>
 #include <QThread>
 #include <QTimer>
 #include <QtGlobal>
@@ -97,14 +99,27 @@ is_no_file(const QString& path) {
     return dsd_stat_path(dsd_qt::platform_path(path).constData(), &st) == 0 && !dsd_stat_is_regular(&st);
 }
 
-/* A process killed as it made its lock leaves one that names nobody. Only such a one goes by its age: Qt takes it away once
-   it is ten seconds old and no living process has it open or locked. */
+/* What Qt calls this machine in a lock: on Windows without asking the network for it. */
+QString
+machine_name() {
+#if DSD_PLATFORM_WIN_NATIVE
+    return QString::fromUtf8(dsd_env_value("COMPUTERNAME").c_str());
+#else
+    return QSysInfo::machineHostName();
+#endif
+}
+
+/* A process killed as it made its lock leaves one that names nobody, and one that crashed on this machine can have had the
+   number this one has now, which to Qt is a process that runs. Only such a one goes by its age: Qt takes it away once it is that old, here
+   ten seconds or at once, and no living process has it open or locked. */
 void
 take_over_unfinished(QLockFile& lock) {
     qint64 pid = 0;
     QString host;
     QString app;
-    lock.setStaleLockTime(lock.getLockInfo(&pid, &host, &app) ? 0 : 10000);
+    const bool named = lock.getLockInfo(&pid, &host, &app);
+    const bool ours = named && pid == QCoreApplication::applicationPid() && host == machine_name();
+    lock.setStaleLockTime(!named ? 10000 : ours ? 1 : 0);
 }
 
 /* The holder may take the foreground, which Windows grants only from the process the user has just started. */
