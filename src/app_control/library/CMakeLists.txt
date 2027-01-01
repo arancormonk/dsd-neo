@@ -23,6 +23,7 @@ target_sources(
         library_operations.cpp
         library_owners.cpp
         library_pair_system.cpp
+        library_pairing.cpp
         library_pairs.cpp
         library_references.cpp
         library_removal.cpp

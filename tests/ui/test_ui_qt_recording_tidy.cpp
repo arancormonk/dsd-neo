@@ -240,7 +240,9 @@ int
 other_pass(const QString& root, int limit_mb) {
     const QByteArray path = platform_path(root);
     dsd_app_tidy_request request = {};
+    const QByteArray data = platform_path(QFileInfo(root).path());
     request.root = path.constData();
+    request.data_dir = data.constData();
     request.limit = limit_mb * RecordingStore::kBytesPerMb;
     std::size_t removed = 0;
     const dsd_app_tidy_answer answer = dsd_app_recording_tidy(&request, &removed);

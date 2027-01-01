@@ -211,8 +211,16 @@ test_path_mark(const char* path, dsd_file_mark_t* out) {
     return fails(&g_mark, path) ? -1 : dsd_path_file_mark(path, out);
 }
 
+static int g_lists;
+
+int
+tidy_host_lists(void) {
+    return g_lists;
+}
+
 int
 test_list_all(const char* dir, dsd_dir_list_cb cb, void* user) {
+    g_lists++;
     const int rc = dsd_dir_list_all(dir, cb, user);
     return fails(&g_list, dir) ? -1 : rc;
 }

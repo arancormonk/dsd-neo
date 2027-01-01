@@ -42,6 +42,7 @@ static int g_mkdir_nth;
 static int g_mkdir_error;
 static int g_mkdirs;
 static int g_waits;
+static uint64_t g_longest_pairing_wait;
 static void (*g_before_mkdir)(void);
 static void (*g_before_lock)(void);
 
@@ -169,6 +170,11 @@ host_waits(void) {
     return g_waits;
 }
 
+uint64_t
+host_longest_pairing_wait_ns(void) {
+    return g_longest_pairing_wait;
+}
+
 int
 host_mkdirs(void) {
     return g_mkdirs;
@@ -196,9 +202,17 @@ hook_once(void (**at)(void)) {
 
 dsd_file_lock_status
 test_lock_take(const char* path, int shared, uint64_t deadline_ns, dsd_file_lock** out) {
-    hook_once(&g_before_lock);
+    const int is_pairing = strstr(path, "shared-with.lock") != NULL;
+    if (!is_pairing) {
+        hook_once(&g_before_lock);
+    }
     if (g_mkdir_nth != 0 && deadline_ns != 0U) {
         g_waits++;
+    }
+    if (deadline_ns != 0U && is_pairing) {
+        const uint64_t now = dsd_realtime_mono_ns();
+        const uint64_t wait = deadline_ns > now ? deadline_ns - now : 0U;
+        g_longest_pairing_wait = wait > g_longest_pairing_wait ? wait : g_longest_pairing_wait;
     }
     const dsd_file_lock_status status = dsd_file_lock_take(path, shared, deadline_ns, out);
     if (g_lock_error == 0 || status != DSD_FILE_LOCK_OK) {

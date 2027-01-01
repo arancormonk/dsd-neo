@@ -12,6 +12,7 @@
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/user_data_dir.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,7 +96,9 @@ ask_played(const dsd_app_tidy_request* request) {
 dsd_app_tidy_answer
 test_recording_tidy(const dsd_app_tidy_request* request, size_t* removed) {
     (void)removed;
+    char data_dir[4096];
     CHECK(strcmp(request->root, "root") == 0 && request->limit == DSD_APP_TIDY_SHARED_LIMIT);
+    CHECK(strcmp(request->data_dir, dsd_user_data_dir(data_dir, sizeof data_dir) == 0 ? data_dir : "") == 0);
     ask_played(request);
     dsd_mutex_lock(&g_mu);
     g_passes++;

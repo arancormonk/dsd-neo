@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -13,7 +14,6 @@
 #include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
-#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
 #include <functional>
@@ -524,14 +524,11 @@ Library::start_holds(const std::vector<UsedRecord>& used) {
 }
 
 bool
-Library::recording_protection(RecordingProtection* out) {
+Library::recording_protection(const Pairing& data, RecordingProtection* out) {
     try {
         RecordingProtection next;
-        /* With a lock that is broken for this program others can save all the same. */
-        if (dsd_managed_current_mode() == DSD_MANAGED_BROKEN
-            || refresh(m_loaded.get(), deadline_in(m_wait_ms)) != Status::Ok
-            || state(Store::Systems) != StoredRows::State::Whole
-            || state(Store::Settings) != StoredRows::State::Whole) {
+        if (refresh(m_loaded.get(), deadline_in(m_wait_ms)) != Status::Ok
+            || owners(data, OwnerUse::SystemsAndSettings) != Owners::Certain) {
             return false;
         }
         const StoredSettings settings = read_settings(rows(Store::Settings).front().fields);
@@ -552,18 +549,6 @@ Library::recording_protection(RecordingProtection* out) {
     } catch (const std::exception& error) {
         LOG_ERROR("Library: what the storage limit has to know cannot be told now: %s\n", error.what());
     }
-    return false;
-}
-
-bool
-Library::protection_holds(dsd_file_lock** lock) const {
-    *lock = nullptr;
-    if (dsd_managed_current_mode() != DSD_MANAGED_BROKEN && dsd_managed_lock(1, 0, lock) == DSD_MANAGED_OK
-        && !changed(false)) {
-        return true;
-    }
-    dsd_file_lock_release(*lock);
-    *lock = nullptr;
     return false;
 }
 

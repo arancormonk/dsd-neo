@@ -14,6 +14,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/user_data_dir.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -37,6 +38,7 @@ struct dsd_storage_limit {
     int last_pass; /* the thread's own: it makes the one that was asked for at the end */
     dsd_thread_t thread;
     char* root;
+    char* data_dir;
     char* journal;
     char* played;
 };
@@ -46,6 +48,7 @@ limit_free(dsd_storage_limit* limit) {
     (void)dsd_cond_destroy(&limit->changed);
     (void)dsd_mutex_destroy(&limit->mu);
     free(limit->root);
+    free(limit->data_dir);
     free(limit->journal);
     free(limit->played);
     free(limit);
@@ -92,6 +95,7 @@ limit_played(void* user, dsd_app_tidy_path_fn add, void* to) {
 static dsd_app_tidy_answer
 limit_pass(dsd_storage_limit* limit) {
     const dsd_app_tidy_request request = {.root = limit->root,
+                                          .data_dir = limit->data_dir,
                                           .limit = DSD_APP_TIDY_SHARED_LIMIT,
                                           .played = limit_played,
                                           .stop = limit_stops,
@@ -177,10 +181,13 @@ dsd_storage_limit*
 dsd_storage_limit_begin(const char* root, const char* journal, const char* played) {
     dsd_storage_limit* limit = limit_new();
     if (limit != NULL) {
+        char data_dir[4096];
+        /* Without it nobody can tell whose the recordings are, and none goes. */
+        limit->data_dir = dsd_strdup(dsd_user_data_dir(data_dir, sizeof data_dir) == 0 ? data_dir : "");
         limit->root = dsd_strdup(root);
         limit->journal = dsd_strdup(journal);
         limit->played = dsd_strdup(played);
-        if (limit->root != NULL && limit->journal != NULL && limit->played != NULL
+        if (limit->root != NULL && limit->data_dir != NULL && limit->journal != NULL && limit->played != NULL
             && dsd_thread_create(&limit->thread, limit_thread, limit) == 0) {
             return limit;
         }

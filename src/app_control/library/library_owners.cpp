@@ -23,6 +23,7 @@
 #include "library_commit.h"
 #include "library_losses.h"
 #include "library_merge.h"
+#include "library_pairing.h"
 #include "stored_json.h"
 
 namespace dsd_library {
@@ -59,19 +60,6 @@ operator==(const Damage& a, const Damage& b) {
     return a.mark == b.mark && a.content == b.content && a.unsets_limit == b.unsets_limit;
 }
 
-/* Nothing is noted in a data folder yet, so no other library is known there. */
-Pairing
-pair_folder(const std::string& data_dir, const std::string& config_dir) {
-    Pairing out;
-    out.is = data_dir.empty() || config_dir.empty() ? Pairing::Is::Untold : Pairing::Is::Ours;
-    return out;
-}
-
-Pairing
-take_folder(const std::string& data_dir, const std::string& config_dir) {
-    return pair_folder(data_dir, config_dir);
-}
-
 Owners
 Library::owners(const Pairing& data, OwnerUse use) const {
     if (!can_be_read(*m_loaded, use)) {
@@ -91,15 +79,21 @@ Library::owners(const Pairing& data, OwnerUse use) const {
 }
 
 bool
-Library::owners_hold(const Pairing& data, OwnerUse use, std::uint64_t seen, dsd_file_lock** lock) const {
-    *lock = nullptr;
-    if (seen == revision() && owners(data, use) == Owners::Certain && dsd_managed_lock(1, 0, lock) == DSD_MANAGED_OK
-        && !changed(false)) {
-        return true;
+Library::owners_hold(const Pairing& data, OwnerUse use, std::uint64_t seen, OwnersLock* lock) const {
+    lock->release();
+    dsd_file_lock* folder = nullptr;
+    if (seen != revision() || owners(data, use) != Owners::Certain
+        || !hold_folder(data.data_dir, dsd_managed_config_dir(), &folder)) {
+        return false;
     }
-    dsd_file_lock_release(*lock);
-    *lock = nullptr;
-    return false;
+    dsd_file_lock* library = nullptr; /* after that of the folder, as everywhere */
+    const bool is_held = dsd_managed_lock(1, 0, &library) == DSD_MANAGED_OK;
+    *lock = OwnersLock(folder, library);
+    if (!is_held || changed(false)) {
+        lock->release();
+        return false;
+    }
+    return true;
 }
 
 bool

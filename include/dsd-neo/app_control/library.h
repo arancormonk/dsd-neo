@@ -43,7 +43,6 @@
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
-#include <dsd-neo/platform/file_lock.h>
 #include <functional>
 #include <memory>
 #include <string>
@@ -249,6 +248,7 @@ enum class Owners;
 enum class OwnerUse;
 struct Pairing;
 struct Damage;
+class OwnersLock;
 
 /* What is said once: <dsd-neo/app_control/library_notices.h>. */
 enum class Program;
@@ -390,23 +390,12 @@ class Library {
     /**
      * @brief What a pass that keeps the storage limit of the call recordings has to know, as it is now.
      *
-     * To be asked when the pass begins, and again when protection_holds() says no.
-     * @return False when the saved systems or the settings cannot be told whole, or the lock between the programs is
-     *         broken: then nothing may be removed.
+     * To be asked when the pass begins, and again when owners_hold() says no, which is asked before each removal with
+     * the revision() of this answer.
+     * @param data Whose the data folder with the recordings is.
+     * @return False when owners() is not Certain now: then nothing may be removed.
      */
-    bool recording_protection(RecordingProtection* out);
-
-    /**
-     * @brief Whether what recording_protection() told last is still so, and stays so until @p lock is given back: no
-     * program saves meanwhile. For the removal of one recording.
-     *
-     * It does not wait: no also when another program has the lock right now. Between the two nothing else may be asked
-     * of this Library, for what it was told then is what this looks at.
-     *
-     * @param lock Receives what the caller gives to dsd_file_lock_release() right after it, NULL where there are no
-     *             locks and for the answer no.
-     */
-    bool protection_holds(dsd_file_lock** lock) const;
+    bool recording_protection(const Pairing& data, RecordingProtection* out);
 
     /* Who owns something (<dsd-neo/app_control/library_owners.h>). */
 
@@ -414,13 +403,11 @@ class Library {
     Owners owners(const Pairing& data, OwnerUse use) const;
 
     /**
-     * @brief Whether owners() is still Certain for the rows of @p seen, a revision(), and stays so until @p lock is given
-     * back: no program saves meanwhile. For one removal of what lies outside of the library. It does not wait: no also
-     * when another program has the lock right now.
-     *
-     * @param lock Receives what the caller gives to dsd_file_lock_release() right after it, NULL for the answer no.
+     * @brief Whether owners() is still Certain for the rows of @p seen, a revision(), and stays so until @p lock is
+     * released: no program saves meanwhile, or comes to the data folder with other lists. For one removal of what lies
+     * outside of the library. It does not wait: no also when another program has one of the locks right now.
      */
-    bool owners_hold(const Pairing& data, OwnerUse use, std::uint64_t seen, dsd_file_lock** lock) const;
+    bool owners_hold(const Pairing& data, OwnerUse use, std::uint64_t seen, OwnersLock* lock) const;
 
     /** @brief What was lost of the lists, as they were read last. */
     Damage damage() const;

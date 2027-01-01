@@ -409,6 +409,13 @@ library_folder_leave(void) {
 
 void
 library_folder_wipe(void) {
+    /* The data folder, and the config folders of others. */
+    static const char* const k_beside[] = {"data", "data-away", "other", "third"};
+    for (size_t i = 0; i < sizeof k_beside / sizeof k_beside[0]; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        assert(dsd_test_path_join(path, sizeof path, g_marks, k_beside[i]) == 0);
+        (void)dsd_remove_tree(path);
+    }
     managed_folder_wipe();
 }
 

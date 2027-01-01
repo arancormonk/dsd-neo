@@ -508,6 +508,8 @@ def the_last_pass(place, program):
     first = record("1.wav")
     session = Listening(place, program, {"recording/limitMb": 250})
     check("last pass: the first one", session.wait(lambda: not os.path.exists(first)))
+    with open(os.path.join(place.data, "dsd-neo", "DSD-neo", "shared-with"), encoding="utf-8") as text:
+        check("last pass: it is noted whose they are", json.load(text) == {"folders": [os.path.realpath(place.config)]})
     second = record("2.wav")
     code, err, _ = session.stop()
     check("last pass: after the session", code == 0 and not os.path.exists(second), "{}\n{}".format(code, err))

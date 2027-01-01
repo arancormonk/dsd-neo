@@ -31,6 +31,16 @@ std::string beside(const std::string& config_dir, const char* name);
  * tell. */
 bool is_out_of_reach(std::string path);
 
+/** The window's old lists in its data folder: backup_store_names() (src/ui/qt/backup_archive.cpp). */
+constexpr const char* kWindowStores[] = {"saved_systems.json", "scan_lists.json", "imported_files.json",
+                                         "decryption_profiles.json", "signal-search-ranges.json"};
+
+/** @brief The copies "<name>.unreadable-1" to 99 in @p dir, in which a damaged store was kept, or may have been. */
+std::vector<std::string> kept_copies(const std::string& dir, const char* name);
+
+/** @brief Whether one of them, or a copy of one, is in @p data_dir, or may be. */
+bool has_old_lists(const std::string& data_dir);
+
 /** Something in the way, or nothing (DSD_APP_LISTS_NO_REASON). */
 struct Trouble {
     Obstacle what;

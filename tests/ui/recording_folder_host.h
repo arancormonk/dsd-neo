@@ -40,7 +40,9 @@ int host_mkdirs(void);
 void host_before_mkdir(void (*hook)(void));
 /** How often a lock was asked for that could be waited for. */
 int host_waits(void);
-/** Calls @p hook once, before the next lock is asked for. */
+/** The longest that was to be waited for `shared-with.lock`. */
+uint64_t host_longest_pairing_wait_ns(void);
+/** Calls @p hook once, before the next lock is asked for, but for `shared-with.lock`. */
 void host_before_lock(void (*hook)(void));
 
 /* dsd_file_lock_take() and dsd_mkdir() as the code under test calls them. */

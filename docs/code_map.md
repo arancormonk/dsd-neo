@@ -11362,10 +11362,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       first, and at the end the note without a loss, and when the settings were lost, or may have been, no limit of the
       recordings is set unless there is a valid one. Inside the library what removes a file or a profile because nobody
       names it asks in its own change (`who_names()`, the answer `Status::Lost`), again after its last lock.
-      What a program saves or forgets by itself, as an import that becomes a system, waits for `is_complete()`.
-      `reading()` says whether the rows are those of now: on `Busy` they are those before, which are shown and decide
-      nothing. `library_notices.cpp` (`library_notices.h`) is for what each program says once. Tests:
-      `APP_CONTROL_LIBRARY_OWNERS_*`.
+      The data folder with the recordings, heard talkgroups and replay copies can be used with the lists of more than
+      one config folder: each run on a library notes its own in `shared-with` there, once (`library_pairing.cpp`,
+      `pair_folder()`, which only looks after that and is asked at each pass), and when there is another one nobody
+      cleans up in that folder, from either side, until the user says whose lists count (`take_folder()`: for the folder
+      that was shown, `Pairing::object`, and no other at its path). Nobody else takes one out of it: a library that is
+      not there can be on a drive that is away. What could not be noted is tried again at each pass. `owners_hold()`
+      looks there again and keeps `shared-with.lock` with the lock between the programs until the removal is done:
+      always that one first. The storage limit asks the same (`recording_protection()`). What a program saves or forgets
+      by itself, as an import that becomes a system, waits for `is_complete()`. `reading()` says whether the rows are
+      those of now: on `Busy` they are those before, which are shown and decide nothing.
+      `library_notices.cpp` (`library_notices.h`) is for what each program says once.
+      Tests: `APP_CONTROL_LIBRARY_OWNERS_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.
