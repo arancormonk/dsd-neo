@@ -284,6 +284,7 @@ enum class MessageId {
     ScanNotSaved,
     ScanRateSkip,
     ScanRateSkips,
+    ScanEntryRefused,
     LibraryBusy,
     LibraryClash,
     LibraryMoved,

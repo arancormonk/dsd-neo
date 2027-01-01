@@ -24,7 +24,13 @@ using dsd_session::MessageId;
 using dsd_session::SessionArgsError;
 using dsd_session::StartPrefs;
 
-/* Each of the shared settings under the name that a start has for it. */
+bool
+is_whole(const Library& library, Store store) {
+    return library.state(store) == StoredRows::State::Whole;
+}
+
+} // namespace
+
 StartPrefs
 start_prefs(const StoredSettings& settings) {
     StartPrefs prefs;
@@ -48,13 +54,6 @@ start_prefs(const StoredSettings& settings) {
     prefs.host_options_apart = true;
     return prefs;
 }
-
-bool
-is_whole(const Library& library, Store store) {
-    return library.state(store) == StoredRows::State::Whole;
-}
-
-} // namespace
 
 Message
 plan_start(const Library& library, const Row& row, StartPlan* plan) {

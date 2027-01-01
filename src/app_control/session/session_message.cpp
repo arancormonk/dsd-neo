@@ -245,6 +245,8 @@ constexpr MessageRow kMessages[] = {
     /* %1: the first target and why. %2: how many more. */
     {MessageId::ScanRateSkip, "Skipped at every visit at this bandwidth: %1."},
     {MessageId::ScanRateSkips, "Skipped at every visit at this bandwidth: %1 (and %2 more)."},
+    /* %1: the entry. %2: the sentence about it. */
+    {MessageId::ScanEntryRefused, "%1 cannot be scanned: %2"},
     /* What became of a change of the lists that the programs share (library_said()). */
     {MessageId::LibraryBusy, "Another program is using your lists right now. Nothing was changed. Try again."},
     {MessageId::LibraryClash, "Another program changed this too. Nothing was changed here."},

@@ -5,6 +5,7 @@
 
 /* A session on a system of the library or on a config, up to the decoder's own bootstrap, and everything given back. */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,15 +30,21 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "library_checks.h"
 #include "library_folder.h"
 #include "stored_record_checks.h"
 #include "test_env.h"
+#include "test_support.h"
 
 namespace library_checks {
 
+using dsd_library::ChosenScanList;
 using dsd_library::ChosenSystem;
 using dsd_library::LibrarySession;
 using dsd_library::SessionHost;
@@ -579,6 +586,485 @@ session_memory() {
         }
         session.end();
         check_all_back();
+    }
+    CHECK(refusals > 10);
+    return finish();
+}
+
+namespace {
+
+constexpr const char* kList = "list-1";
+constexpr const char* kTargetsRecord = "kind = targets\nsid = 0\n";
+
+ChosenScanList
+chosen_list(const std::string& uid = kList) {
+    return {kMark, wide(uid)};
+}
+
+/* The scan list kList with the members @p more. */
+std::string
+list_with(const std::string& more) {
+    return std::string(R"({"uid":")") + kList + R"(","name":"All: north","sourceType":"usb",)" + more + "}";
+}
+
+/* One target on the system kSystem, and one on a frequency with the profile "p". */
+const char kTwoTargets[] =
+    R"("entries":[{"uid":"a","kind":"system","systemUid":"0a0b0c0d-0000-4000-8000-000000000001"},)"
+    R"({"uid":"b","kind":"freq","protocol":"p25","freqMhz":"851.0125","decryptionMode":"profile",)"
+    R"("decryptionProfileUid":"p"},)"
+    R"({"uid":"c","kind":"system","systemUid":"nobody","enabled":false}])";
+
+void
+begin_scan(const std::string& list) {
+    begin(kWhole, profile("p", "p25") + "," + profile("q", "p25"));
+    put_text(store_file(Store::ScanLists), "[" + list_with(list) + "]");
+}
+
+std::string
+targets_file() {
+    return made_folders().empty() ? std::string() : made_folders().front() + "/All_ north.csv";
+}
+
+/* Nothing of a start from the list is left, neither protected, nor made, nor held. */
+void
+check_list_back() {
+    check_all_back();
+    CHECK(asked_for_folder(recordings() + "/All_ north (list-1)") != DSD_APP_RECORDING_BUSY);
+}
+
+bool
+list_is_held() {
+    dsd_app_recording_hold* hold = nullptr;
+    const std::string folder = recordings() + "/All_ north (list-1)";
+    const dsd_app_recording_answer answer = dsd_app_recording_folder_hold(folder.c_str(), &hold);
+    dsd_app_recording_hold_release(&hold);
+    return is_there(folder) && answer == DSD_APP_RECORDING_BUSY;
+}
+
+} // namespace
+
+/* From the list to a decoder that scans its targets, and back. */
+int
+session_scan() {
+    begin_scan(std::string(kTwoTargets) + R"(,"defaultDwellMs":900,"voiceOnly":true)");
+    share();
+    Library library(kPatientMs);
+    LibrarySession session(kPatientMs);
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None);
+    const std::string targets = text_at(targets_file());
+    CHECK(targets.find("a,dmr-conventional,451012500,") != std::string::npos);
+    CHECK(targets.find(std::string("-H ") + kKey) != std::string::npos);
+    CHECK(targets.find("b,p25-conventional,851012500,") != std::string::npos);
+    CHECK(targets.find("--key-profile-ref r1") != std::string::npos && targets.find("nobody") == std::string::npos);
+    CHECK(somebody_uses() && list_is_held());
+
+    Decoder decoder;
+    CHECK(decoder.started_by(&session).empty() && decoder.rc == DSD_BOOTSTRAP_CONTINUE);
+    const dsd_opts& opts = *decoder.opts;
+    CHECK(opts.trunk_scan_list_count == 1 && text_at(opts.trunk_scan_lists[0].path) == targets);
+    CHECK(std::string(opts.audio_in_dev).compare(0, 20, "rtl:0:451.0125M:30:4") == 0);
+    CHECK(std::string(opts.audio_out_dev) == "null" && opts.trunk_scan_idle_dwell_ms == 900);
+    CHECK(std::string(opts.wav_out_dir) == recordings() + "/All_ north (list-1)");
+    CHECK(words(session.prepare(chosen_list(), host())) == "It cannot start now. The log says why.");
+
+    session.opened();
+    CHECK(library.load() == Status::Ok);
+    const dsd_library::StoredSettings settings = read_settings(library.rows(Store::Settings).front().fields);
+    CHECK(settings.last_started_kind == u"scan" && settings.last_started_uid == wide(kList));
+    CHECK(dsd_library::read_scan_list(library.find(Store::ScanLists, wide(kList))->fields).last_heard > 1000000);
+    CHECK(read_system(library.find(Store::Systems, wide(kSystem))->fields).last_heard == 0);
+    session.end();
+    check_list_back();
+
+    /* The receiver that all starts use. */
+    put_text(store_file(Store::Settings),
+             R"({"receiver/choice":"{\"kind\":\"rtltcp\",\"host\":\"192.0.2.7\",\"port\":1234}"})");
+    Decoder other;
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None && other.started_by(&session).empty());
+    CHECK(std::string(other.opts->audio_in_dev).find("rtltcp:192.0.2.7:1234:451.0125M:") == 0);
+    session.end();
+    return finish();
+}
+
+/* An imported file is scanned under the name of the list, or from itself. */
+int
+session_scan_file() {
+    begin_scan("");
+    const std::string head = "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\n";
+    put_text(import_file("map.csv"), "ChannelNumber(dec),frequency(Hz)\n1,851012500\n");
+    const std::string targets = import_file("t.csv");
+    put_text(targets, head + "x,p25-trunk,851000000,map.csv,,,\n");
+    put_text(targets + ".rr", kTargetsRecord);
+    const auto list = [&](const std::string& path, const std::string& more = "") {
+        put_text(store_file(Store::ScanLists),
+                 "[" + list_with(R"("targetSource":"csv","targetsCsvPath":")" + path + "\"" + more) + "]");
+    };
+    std::string spelled = targets;
+    for (std::size_t i = spelled.find('\\'); i != std::string::npos; i = spelled.find('\\', i)) {
+        spelled[i] = '/';
+    }
+    list(spelled);
+    share();
+    LibrarySession session(kPatientMs);
+    Decoder decoder;
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None);
+    CHECK(text_at(targets_file()).find("../../imports/map.csv") != std::string::npos);
+    CHECK(decoder.started_by(&session).empty() && decoder.rc == DSD_BOOTSTRAP_CONTINUE);
+    CHECK(text_at(decoder.opts->trunk_scan_lists[0].path) == text_at(targets_file()));
+    session.end();
+    check_all_back();
+
+    /* No folder for the copy: the imported file itself, and that is said. */
+    library_folder_private_answer(-1);
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None);
+    library_folder_private_answer(0);
+    CHECK(g_log.find("runs from its imported file") != std::string::npos);
+    Decoder itself;
+    CHECK(itself.started_by(&session).empty() && itself.rc == DSD_BOOTSTRAP_CONTINUE);
+    CHECK(text_at(itself.opts->trunk_scan_lists[0].path) == text_at(targets));
+    session.end();
+
+    const auto refused = [&]() {
+        const std::string said = words(session.prepare(chosen_list(), host()));
+        check_list_back();
+        return said;
+    };
+    const std::string unavailable =
+        "The selected target CSV is unavailable. Import it again or select another imported target CSV.";
+    list("");
+    CHECK(refused() == "Choose a target CSV for this list: import one, or select one you imported before.");
+    list(spelled + ".none");
+    CHECK(refused() == unavailable);
+    list(spelled, R"(,"srcCsvPath":"/no/such/names.csv")");
+    CHECK(refused() == "The list's fallback talkgroup or source-alias CSV is missing or invalid.");
+    list(spelled);
+    /* It is an import of targets by its record alone. */
+    put_text(targets + ".rr", "kind = group\nsid = 0\n");
+    CHECK(refused() == unavailable);
+    put_text(targets + ".rr", "what\n");
+    CHECK(refused() == "t.csv cannot be read.");
+    CHECK(dsd_remove_file((targets + ".rr").c_str()) == 0);
+    CHECK(refused() == unavailable);
+    put_text(targets + ".rr", kTargetsRecord);
+
+    /* What will be skipped is told of a scan that starts, not of one that is refused. */
+    put_text(targets, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                      "x,nfm-conventional,155000000,,,,,--nfm-bandwidth-hz 12500\n");
+    list(spelled, R"(,"bandwidthKhz":8)");
+    put_text(store_file(Store::Settings), R"({"decode/extraArgs":"-o null"})");
+    g_log.clear();
+    CHECK(refused().find("The program sets the display") == 0 && g_log.find("Skipped") == std::string::npos);
+    put_text(store_file(Store::Settings), "{}");
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None);
+    CHECK(g_log.find("Scan list: Skipped at every visit at this bandwidth: Target x") != std::string::npos);
+    session.end();
+
+    list(spelled);
+    put_text(targets, head + "x,p25-trunk,10000000,map.csv,,,\n");
+    put_text(store_file(Store::Settings), R"({"receiver/choice":"{\"kind\":\"airspy\"}"})");
+    CHECK(refused().find("A target at 10.000000 MHz is outside the 24 to 1700 MHz an Airspy tunes.") == 0);
+    put_text(targets, "no targets\n");
+    const std::string said = refused();
+    CHECK(!said.empty() && said.find("rejected") == std::string::npos && said != unavailable);
+    return finish();
+}
+
+/* The files that the decoder opens after its bootstrap stay protected, and no other. */
+int
+session_scan_used() {
+    begin_scan("");
+    const auto quoted = [](const std::string& name) { return "\"" + name + "\""; };
+    for (const char* const name : {"g.csv", "k.csv", "h.csv", "inner.csv", "other.csv", "listed.csv"}) {
+        put_text(import_file(name), "1,2\n");
+    }
+    put_text(import_file("map.csv"), "channel,frequency_hz,name,mode,options\n1,851012500,One,p25,-k inner.csv\n");
+    const auto path = [](const std::string& name) {
+        std::string spelled = import_file(name);
+        std::replace(spelled.begin(), spelled.end(), '\\', '/');
+        return spelled;
+    };
+    put_text(
+        store_file(Store::Systems),
+        "["
+            + system_with(R"("name":"County","sourceType":"usb","freqMhz":"851.5","decodeFlag":"-ft","trunking":true,)"
+                          R"("chanCsvPath":)"
+                          + quoted(path("map.csv")) + R"(,"groupCsvPath":)" + quoted(path("g.csv"))
+                          + R"(,"decryptionProfileUid":"p")")
+            + "]");
+    std::string files = profile("p", "p25");
+    const std::string compiled = R"("compiled":{)";
+    files.insert(files.find(compiled) + compiled.size(), R"("keysHexCsvPath":)" + quoted(path("h.csv")) + ",");
+    put_text(store_file(Store::Profiles), "[" + files + "]");
+    put_text(store_file(Store::ScanLists),
+             "[" + list_with(std::string(R"("entries":[{"uid":"a","kind":"system","systemUid":")") + kSystem + R"("}])")
+                 + "]");
+    share();
+    LibrarySession session(kPatientMs);
+    const auto used = [](const std::string& what) {
+        const char* const name = what.c_str();
+        dsd_file_lock* lock = nullptr;
+        CHECK(dsd_managed_lock(0, UINT64_MAX, &lock) == DSD_MANAGED_OK);
+        const bool answer = dsd_managed_in_use(&name, 1) != 0;
+        dsd_file_lock_release(lock);
+        return answer;
+    };
+    const auto starts = [&](const std::vector<std::string>& names) {
+        Decoder decoder;
+        CHECK(words(session.prepare(chosen_list(), host())).empty() && used(import_file("other.csv")));
+        CHECK(decoder.started_by(&session).empty() && decoder.rc == DSD_BOOTSTRAP_CONTINUE);
+        for (const std::string& name : names) {
+            CHECK(used(import_file(name)));
+        }
+        CHECK(!used(import_file("other.csv")) && !used(std::string(DSD_MANAGED_PROFILE) + "r9"));
+    };
+    starts({"map.csv", "inner.csv", "g.csv", "h.csv"});
+    CHECK(used(std::string(DSD_MANAGED_PROFILE) + "r1"));
+    session.end();
+    check_list_back();
+
+    put_text(import_file("t.csv"), "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                                   "x,p25-trunk,851000000,map.csv,,,,-k k.csv\n");
+    put_text(import_file("t.csv") + ".rr", kTargetsRecord);
+    put_text(store_file(Store::ScanLists),
+             "[" + list_with(R"("targetSource":"csv","targetsCsvPath":)" + quoted(path("t.csv"))) + "]");
+    starts({"map.csv", "inner.csv", "k.csv"});
+    CHECK(!used(import_file("g.csv")));
+    session.end();
+    return finish();
+}
+
+/* A file that a record names from the current folder on is the one that the decoder opens, or nothing starts. */
+int
+session_scan_meant() {
+    begin_scan("");
+    const std::string head =
+        R"("name":"County","sourceType":"usb","decodeFlag":"-ft","trunking":true,"freqMhz":"851.5",)";
+    const std::string here = in_temporary("here");
+    const std::string literal = here + "/$DSD_TEST_DRAFT";
+    for (const std::string& folder : {here, here + "/real", here + "/real/deep", literal}) {
+        CHECK(dsd_mkdir(folder.c_str(), 0700) == 0);
+    }
+    CHECK(dsd_test_unsetenv("DSD_TEST_DRAFT") == 0);
+    for (const std::string& file : {here + "/k.csv", here + "/real/k.csv", literal + "/k.csv"}) {
+        put_text(file, "1,1122334455\n");
+    }
+    const std::string map = "channel,frequency_hz\n1,851012500\n";
+    put_text(here + "/map.csv", map);
+    /* The profile "p" with the key file @p file, on the system and on a frequency. */
+    const auto with_profile = [&](const std::string& file) {
+        std::string text = profile("p", "p25");
+        const std::string compiled = R"("compiled":{)";
+        text.insert(text.find(compiled) + compiled.size(), R"("keysHexCsvPath":")" + file + R"(",)");
+        put_text(store_file(Store::Profiles), "[" + text + "]");
+    };
+    const auto with_system = [&](const std::string& more) {
+        put_text(store_file(Store::Systems), "[" + system_with(head + more) + "]");
+    };
+    const std::string on_system =
+        std::string(R"("entries":[{"uid":"a","kind":"system","systemUid":")") + kSystem + R"("}])";
+    const std::string on_frequency = R"("entries":[{"uid":"b","kind":"freq","protocol":"p25","freqMhz":"851.0125",)"
+                                     R"("decryptionMode":"profile","decryptionProfileUid":"p"}])";
+    char before[4096];
+    CHECK(dsd_test_getcwd(before, sizeof before) != nullptr);
+    share();
+    {
+        LibrarySession session(kPatientMs);
+        const auto said = [&](const std::string& list) {
+            put_text(store_file(Store::ScanLists), "[" + list_with(list) + "]");
+            const Message message = session.prepare(chosen_list(), host());
+            const std::string targets = message.id == MessageId::None ? text_at(targets_file()) : "";
+            session.end();
+            check_list_back();
+            return message.id == MessageId::None ? targets : words(message);
+        };
+        const std::string unusable =
+            "County cannot be scanned: A CSV file is missing or unreadable. Select an existing imported CSV.";
+
+        CHECK(dsd_test_chdir(here.c_str()) == 0);
+        with_profile("k.csv");
+        with_system(R"("decryptionProfileUid":"p","chanCsvPath":"map.csv")");
+        for (const std::string& list : {on_system, on_frequency}) {
+            const std::string targets = said(list);
+            CHECK(targets.find("/here/k.csv\"") != std::string::npos && targets.find("\"k.csv") == std::string::npos);
+        }
+
+        /* A map that is there, and that nobody can look into. */
+        put_text("map.csv", map + '\0' + "\n");
+        CHECK(said(on_system).find("County cannot be scanned: Scan list rejected: ") == 0);
+        put_text("map.csv", map);
+
+        /* The reader refuses a target: which one is told. */
+        const std::string wrong = said(R"("entries":[{"uid":"x","kind":"system","systemUid":"no","enabled":false},)"
+                                       R"({"uid":"b","kind":"freq","protocol":"p25","freqMhz":"851.0125"},)"
+                                       R"({"uid":"a","kind":"freq","protocol":"dmr","freqMhz":"452.5",)"
+                                       R"("modulation":"cqpsk"}])");
+        CHECK(wrong.find("452.5 MHz cannot be scanned: Scan list rejected: row 3 ") == 0);
+
+        /* The decoder expands what the folder is called. */
+        CHECK(dsd_test_chdir(literal.c_str()) == 0);
+        with_system(R"("decryptionProfileUid":"p")");
+        CHECK(said(on_system) == unusable);
+        CHECK(said(on_frequency).find("851.0125 MHz cannot be scanned: A CSV file is missing") == 0);
+        with_system(R"("groupCsvPath":"k.csv")");
+        CHECK(said(on_system) == unusable);
+        with_system("\"gainDb\":1");
+        CHECK(said(on_system + R"(,"groupCsvPath":"k.csv")")
+              == "A CSV file is missing or unreadable. Select an existing imported CSV.");
+
+#ifndef _WIN32
+        /* Before ".." stands a link. */
+        CHECK(symlink((here + "/real/deep").c_str(), (here + "/link").c_str()) == 0);
+        CHECK(dsd_test_chdir(here.c_str()) == 0);
+        with_profile("link/../k.csv");
+        with_system(R"("decryptionProfileUid":"p")");
+        CHECK(said(on_system) == unusable);
+        with_profile("real/../k.csv");
+        CHECK(said(on_system).find("/here/k.csv\"") != std::string::npos);
+#endif
+
+        /* Half a character in a path of an imported list, without which it would be a file that is there. */
+        CHECK(dsd_test_chdir(here.c_str()) == 0);
+        const std::string targets = import_file("t.csv");
+        put_text(targets, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\n"
+                          "x,p25-conventional,851000000,,,,\n");
+        put_text(targets + ".rr", kTargetsRecord);
+        put_text("g.csv", "id,mode,name\n1,A,One\n");
+        std::string spelled = targets;
+        std::replace(spelled.begin(), spelled.end(), '\\', '/');
+        const std::string imported = R"("targetSource":"csv","targetsCsvPath":")" + spelled + "\"";
+        CHECK(said(imported + R"(,"groupCsvPath":"g.csv")").find("x,p25-conventional") != std::string::npos);
+        CHECK(said(imported + R"(,"groupCsvPath":"g\ud800.csv")")
+              == "A CSV file is missing or unreadable. Select an existing imported CSV.");
+        CHECK(dsd_test_chdir(before) == 0);
+    }
+#ifndef _WIN32
+    CHECK(dsd_remove_file((here + "/link").c_str()) == 0);
+#endif
+    CHECK(dsd_remove_tree(here.c_str()) == 0);
+    return finish();
+}
+
+/* Each refusal has its sentence, and nothing was made or stays taken. */
+int
+session_scan_refused() {
+    begin_scan(kTwoTargets);
+    share();
+    LibrarySession session(kPatientMs);
+    const auto refused = [&](const ChosenScanList& which) {
+        const std::string said = words(session.prepare(which, host()));
+        CHECK(!said.empty() && !is_there(recordings()));
+        check_list_back();
+        return said;
+    };
+    const auto with = [&](const std::string& more) {
+        put_text(store_file(Store::ScanLists), "[" + list_with(more) + "]");
+        return refused(chosen_list());
+    };
+    const std::string system = std::string(R"({"uid":"a","kind":"system","systemUid":")") + kSystem + R"(")";
+    CHECK(refused(chosen_list("list-2")) == "This was removed meanwhile.");
+    CHECK(refused({kOtherMark, wide(kList)}) == "Your lists were replaced. Nothing was changed. Choose again.");
+    CHECK(with(std::string(kTwoTargets) + R"(,"isDraft":true)")
+          == "This scan list is a draft. Edit and save it before listening.");
+    CHECK(with(R"("entries":[{"uid":"a","kind":"system","systemUid":"gone"}])")
+          == "Entry number 1 cannot be scanned: A saved system in this list no longer exists.");
+    CHECK(with(R"("entries":[)" + system + R"(,"decryptionMode":"profile","decryptionProfileUid":"none"}])")
+          == "County cannot be scanned: The decryption profile is missing. Select another profile.");
+    CHECK(with(R"("entries":[{"uid":"b","kind":"freq","protocol":"p25","freqMhz":"851.0125","decryptionMode":"what"}])")
+          == "851.0125 MHz cannot be scanned: Choose an inherited profile, a selected profile, or no keys for this "
+             "entry.");
+    CHECK(with(R"("entries":[)" + system + R"(,"dwellMs":7}])")
+          == "County cannot be scanned: Dwell and hold must be 250..600000 ms, or 0 to inherit.");
+    CHECK(with(R"("entries":[])") == "Enable at least one scan-list entry.");
+    put_text(store_file(Store::Settings), R"({"decode/extraArgs":"-o null"})");
+    CHECK(with(kTwoTargets).find("The program sets the display") == 0);
+    put_text(store_file(Store::Settings), "{}");
+
+    /* An avoided system is scanned like any other. */
+    put_text(store_file(Store::Systems),
+             "[" + system_with(std::string(kWhole) + R"(,"rrSid":1,"rrSiteId":2,"avoidSite":true)") + "]");
+    put_text(store_file(Store::ScanLists), "[" + list_with(kTwoTargets) + "]");
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None);
+    session.end();
+
+    /* Without a file of its targets there is nothing to scan. */
+    (void)dsd_remove_tree(recordings().c_str());
+    library_folder_private_answer(-1);
+    CHECK(refused(chosen_list()) == "Cannot save the scan-list CSV.");
+    library_folder_private_answer(0);
+
+    /* A store that the list needs cannot be read whole; one that it does not need is not asked. */
+    const std::string unreadable = "It cannot start: your lists cannot be read now. The log says why.";
+    const std::string alone = R"("entries":[{"uid":"b","kind":"freq","protocol":"p25","freqMhz":"851.0125"}])";
+    put_text(store_file(Store::Profiles), "{");
+    CHECK(refused(chosen_list()) == unreadable);
+    put_text(store_file(Store::Systems), "{");
+    put_text(store_file(Store::ScanLists), "[" + list_with(alone) + "]");
+    CHECK(session.prepare(chosen_list(), host()).id == MessageId::None);
+    session.end();
+    (void)dsd_remove_tree(recordings().c_str());
+    put_text(store_file(Store::ScanLists), "[" + list_with(kTwoTargets) + "]");
+    put_text(store_file(Store::Profiles), "[" + profile("p", "p25") + "]");
+    CHECK(refused(chosen_list()) == unreadable);
+    put_text(store_file(Store::ScanLists), "{");
+    CHECK(refused(chosen_list()) == unreadable);
+    return finish();
+}
+
+/* What another program changes of all that the list is made from, before it starts. */
+int
+session_scan_changed() {
+    /* As the window saves one: with the field of the targets that it does not use. */
+    begin_scan(std::string(kTwoTargets) + R"(,"targetSource":"entries","targetsCsvPath":"")");
+    const Peer peer;
+    share();
+    LibrarySession session(kPatientMs);
+    const auto after = [&](Store store, const char* uid, const char* draft) {
+        CHECK(session.prepare(chosen_list(), host()).id == MessageId::None && list_is_held());
+        CHECK(peer.save(store, uid, draft) == Status::Ok);
+        Decoder decoder;
+        const std::string said = decoder.started_by(&session);
+        CHECK(said.empty() == (decoder.rc == DSD_BOOTSTRAP_CONTINUE));
+        if (!said.empty()) {
+            check_list_back(); /* before anybody ends it */
+        }
+        session.end();
+        check_list_back();
+        return said;
+    };
+    const std::string changed = "It was changed meanwhile. Start it again.";
+    CHECK(after(Store::ScanLists, kList, R"({"lastHeard":7})").empty());
+    CHECK(after(Store::ScanLists, kList, R"({"voiceOnly":true})") == changed);
+    CHECK(after(Store::Systems, kSystem, R"({"gainDb":3})") == changed);
+    CHECK(after(Store::Profiles, "p", R"({"runtimeRef":"r9"})") == changed);
+    CHECK(after(Store::Profiles, "q", R"({"runtimeRef":"r8"})").empty());
+    CHECK(after(Store::Settings, "", R"({"tuner/ppm":9})") == changed);
+    return finish();
+}
+
+/* With too little memory at any point it is prepared whole or refused, and nothing stays. */
+int
+session_scan_memory() {
+    if (!can_be_short_of_memory()) {
+        return library_folder_not_checked("too little memory: this build has its own");
+    }
+    begin_scan(kTwoTargets);
+    share();
+    LibrarySession session(kPatientMs);
+    int refusals = 0;
+    bool failed = true;
+    for (long nth = 0; failed; nth += 11) {
+        Message said;
+        const ChosenScanList which = chosen_list();
+        const SessionHost program = host();
+        failed = short_of_memory(nth, [&]() { said = session.prepare(which, program); });
+        CHECK(failed || said.id == MessageId::None);
+        CHECK((said.id == MessageId::None) == somebody_uses());
+        if (said.id != MessageId::None) {
+            ++refusals;
+            check_list_back(); /* before anybody ends it */
+        }
+        session.end();
+        check_list_back();
     }
     CHECK(refusals > 10);
     return finish();

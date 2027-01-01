@@ -11367,10 +11367,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
       `protection_holds()` gives the shared lock with its yes, so that no program saves until the recording is removed.
       It does not wait, and with a lock that is broken for this program both say no.
-    - `include/dsd-neo/app_control/library_session.h` (`library_session.cpp`): a start of a saved system without Qt, and of
-      a config of `config_entries()`, on the thread that decodes later. `prepare()` protects every file, reads the
-      library anew, and works out the arguments (`build_start()`, with `StartPrefs::host_options_apart`: the program's
-      own front end and output come first), the file of the DMR channels and the recording folder. `bootstrap()` asks
+    - `include/dsd-neo/app_control/library_session.h` (`library_session.cpp`): a start of a saved system or of a scan
+      list without Qt, and of a config of `config_entries()`, on the thread that decodes later. `prepare()` protects
+      every file, reads the library anew, and works out the arguments (`build_start()`, with
+      `StartPrefs::host_options_apart`: the program's own front end and output come first), the file of the DMR channels
+      and the recording folder. For a scan list that is `plan_scan()` and `build_scan()`, and the file of its targets in
+      the folder of the session, under the name of the list; an imported file that cannot be copied there is scanned
+      from itself. Every record that an entry uses is among those that `start_holds()` compares. The targets that were
+      written are read as the decoder reads them: each file that they name has to be the one that the record means, seen
+      from the current folder (`ScanPlan::files`), and is on the session's lease before the bootstrap narrows it. Else
+      nothing starts, and so it is with a channel map that is there and cannot be looked into. Limit: a file exchanged
+      by hand, past the lock, between `prepare()` and the receiver is used as it is then. `bootstrap()` asks
       `start_holds()` and goes on into `dsd_runtime_bootstrap_as()`, once for each `prepare()`. `opened()` notes the
       start. Whatever refuses, and `end()`, gives all of it back. The window has a way of its own (`session_args.cpp`),
       with the same rules and sentences. Tests: `APP_CONTROL_LIBRARY_SESSION_*`,

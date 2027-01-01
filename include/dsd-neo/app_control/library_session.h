@@ -5,8 +5,8 @@
 
 /**
  * @file
- * @brief One session on an entry of a list, for a program without Qt: a saved system of the shared library, or a config
- * file (<dsd-neo/app_control/config_entries.h>).
+ * @brief One session on an entry of a list, for a program without Qt: a saved system or a scan list of the shared
+ * library, or a config file (<dsd-neo/app_control/config_entries.h>).
  *
  *     LibrarySession session;
  *     Message refusal = session.prepare(system, host);
@@ -57,6 +57,13 @@ struct ChosenSystem {
     Text uid;
 };
 
+/** A scan list that was chosen from the list. */
+struct ChosenScanList {
+    /** Library::mark() of the list it was chosen from. */
+    std::string mark;
+    Text uid;
+};
+
 /** What the program itself decides of a session. */
 struct SessionHost {
     /** Its options, as on a command line: the front end, the sound output. They come first. */
@@ -85,6 +92,20 @@ class LibrarySession {
      */
     dsd_session::Message prepare(const ChosenSystem& chosen, const SessionHost& host);
 
+    /**
+     * @brief The same for a scan list: with each saved system and decryption profile that its entries use, and the
+     * shared settings with the app receiver (plan_scan()).
+     *
+     * The file of its targets is written for this start, under the name of the list. An imported file is copied there
+     * so that the decoder calls the list by its name; where that is not possible it is scanned from itself, and the log
+     * says why. Targets that the decoder will skip are told in the log. It is refused when the decoder would open
+     * another file for a target than its record means, as "$NAME" in the name of a folder can have it. Each file that a
+     * target names stays protected until end(), but for a program that does not ask: one that is exchanged by hand
+     * before the decoder opens it is used.
+     * @return An entry that keeps the list from starting is named in the sentence.
+     */
+    dsd_session::Message prepare(const ChosenScanList& chosen, const SessionHost& host);
+
     /** @brief The same for @p config, which needs no library. Its recordings go where it says. The bootstrap reads the
      * file, and refuses it when it does not load whole. */
     dsd_session::Message prepare(const dsd_session::ConfigEntry& config, const SessionHost& host);
@@ -99,8 +120,8 @@ class LibrarySession {
      */
     dsd_session::Message bootstrap(dsd_opts* opts, dsd_state* state, int* rc, int* exit_rc);
 
-    /** @brief Once the input is open: the library notes the system as the one started last, and as heard now. What cannot
-     * be noted is logged, and the session goes on. Nothing for a config. */
+    /** @brief Once the input is open: the library notes the system or the list as the one started last, and as heard
+     * now. What cannot be noted is logged, and the session goes on. Nothing for a config. */
     void opened();
 
     /** @brief Gives everything back. The files made for the start go with it, or later when they cannot go now
@@ -113,10 +134,14 @@ class LibrarySession {
     using Argument = std::vector<char, WipingAllocator<char>>;
     enum class Stage { Empty, Prepared, Started };
 
-    dsd_session::Message prepare_system(const ChosenSystem& chosen, const SessionHost& host);
-    dsd_session::Message read_records(const ChosenSystem& chosen, StartPlan* plan);
-    void take_recording_folder(const SessionHost& host, const Text& name, dsd_session::StartPrefs* prefs);
+    dsd_session::Message prepare_entry(Store store, const std::string& mark, const Text& uid, const SessionHost& host);
+    dsd_session::Message prepare_system(const SessionHost& host);
+    dsd_session::Message prepare_scan(const SessionHost& host);
     bool is_whole(Store store) const;
+    dsd_session::Message read_chosen();
+    dsd_session::Message read_system_records(StartPlan* plan);
+    void take_recording_folder(const SessionHost& host, const Text& name, dsd_session::StartPrefs* prefs);
+    void take_arguments(const SessionHost& host, const std::vector<Text>& planned);
     bool take_turn();
     void begin_arguments(const SessionHost& host);
     void add_argument(const std::string& argument);
@@ -124,7 +149,10 @@ class LibrarySession {
     Library m_library;
     Stage m_stage = Stage::Empty;
     dsd_start_kind m_kind = DSD_START_LIBRARY;
-    ChosenSystem m_chosen;
+    /* What was chosen, a saved system or a scan list, and from which library. */
+    Store m_store = Store::Systems;
+    std::string m_mark;
+    Text m_uid;
     std::string m_config_path;
     std::string m_config_profile;
     std::vector<UsedRecord> m_used;
