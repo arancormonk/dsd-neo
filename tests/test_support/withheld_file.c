@@ -15,7 +15,10 @@ static HANDLE s_held;
 
 int
 dsd_test_withhold(const char* path) {
-    s_held = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    wchar_t wide[1024]; /* the name is UTF-8 */
+    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1024);
+    assert(size > 0);
+    s_held = CreateFileW(wide, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     assert(s_held != INVALID_HANDLE_VALUE);
     return 1;
 }

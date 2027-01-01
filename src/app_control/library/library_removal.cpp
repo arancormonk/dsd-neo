@@ -50,7 +50,6 @@
 #include "library_merge.h"
 #include "library_namings.h"
 #include "library_references.h"
-#include "stored_json.h"
 
 namespace dsd_library {
 
@@ -270,20 +269,6 @@ class Finder {
 
 /* ---- Who names them ---- */
 
-/* Ends the site of @p system, as when its file goes. A place that is no site's stays with it otherwise. */
-void
-end_site(Fields* system) {
-    const std::pair<const char16_t*, Json> ended[] = {
-        {u"rrSid", whole_json(0)},         {u"rrSiteId", whole_json(0)},      {u"avoidSite", flag_json(false)},
-        {u"siteName", text_json(Text())},  {u"siteLat", whole_json(0)},       {u"siteLon", whole_json(0)},
-        {u"hasSitePos", flag_json(false)}, {u"place", object_json(Fields())}, {u"rrSiteFreqsHz", list_json({})}};
-    for (const auto& field : ended) {
-        if (system->count(field.first) != 0) {
-            (*system)[field.first] = field.second;
-        }
-    }
-}
-
 /* Whether the system @p uid has a site that ends when the file @p goner in its field @p key goes. */
 bool
 has_site_of(const Loaded& now, const Text& uid, const Text& key, const Goner& goner) {
@@ -354,23 +339,13 @@ let_go(const Loaded& now, const std::vector<FileUser>& users) {
         Change::Write write = {store, now.at(store).stored.rows};
         const auto first = user;
         for (Row& row : write.rows) {
-            Fields fields = row.fields;
+            std::vector<Text> keys;
             bool ends = false;
-            const auto before = user;
             for (; user != users.end() && user->store == store && user->uid == row.uid; ++user) {
-                fields[user->key] = text_json(Text());
-                if (user->key == u"targetsCsvPath") {
-                    fields[u"isDraft"] = flag_json(true);
-                }
+                keys.push_back(user->key);
                 ends = ends || user->ends_site;
             }
-            if (ends) {
-                end_site(&fields);
-            }
-            if (user != before) {
-                settle(store, row.fields, fields, &fields);
-                row.fields = std::move(fields);
-            }
+            clear_files(store, keys, ends, &row.fields);
         }
         if (user != first) {
             out.push_back(std::move(write));

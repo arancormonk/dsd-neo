@@ -212,6 +212,10 @@ class AppPrefs : public QObject {
     static QStringList sharedKeys();
     /** @brief Portable keys present in the persisted settings, read through a fresh QSettings on the same file. */
     static QVariantMap readPortable();
+    /** @brief What of these settings a library has: as in readPortable() the keys with shared set, and the other lists of
+     *         the scan last started ("listen/lastStartedCompanions", a string list), which no backup has. False when the
+     *         settings file could not be read. */
+    static bool readShared(QVariantMap* values);
     /** @brief Set every portable key present in @p values, remove every portable key absent from it; ignore other
      *         keys; sync() and return status() == QSettings::NoError. Device-local keys are never touched. */
     static bool replacePortable(const QVariantMap& values);

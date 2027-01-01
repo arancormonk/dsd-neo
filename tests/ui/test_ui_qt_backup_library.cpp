@@ -23,8 +23,10 @@
 #include <QMap>
 #include <QObject>
 #include <QSet>
+#include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QVariant>
 #include <QVariantMap>
 #include <atomic>
@@ -35,6 +37,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
@@ -52,6 +55,7 @@
 #include "backup_apply.h"
 #include "backup_model.h"
 #include "decryption_profiles_model.h"
+#include "first_library.h"
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "platform_path.h"
@@ -61,6 +65,7 @@
 #include "recording_tidy_host.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
+#include "withheld_file.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -664,6 +669,58 @@ case_shared_keys() {
     return 0;
 }
 
+/* What the window gives to the first library: its shared settings, read there as here, and none of its own. */
+int
+case_settings_for_library() {
+    start();
+    dsd_qt::AppPrefs prefs;
+    prefs.setLastStartedKind(QStringLiteral("scan"));
+    prefs.setLastStartedUid(kList);
+    prefs.setLastStartedCompanions({QStringLiteral("m"), QStringLiteral("n")});
+    prefs.setHangtimeSec(3.5);
+    prefs.setRelaxedCrc(true);
+    prefs.setSkipEncrypted(false);
+    prefs.setGainDb(17);
+    prefs.setExtraArgs(QStringLiteral("-X \"a b\""));
+    prefs.setRrUsername(QStringLiteral("somebody"));
+    prefs.setMetricUnits(!prefs.metricUnits());
+    dsd_library::Fields fields;
+    CHECK(dsd_qt::settings_for_library(&fields));
+    const dsd_library::StoredSettings read = dsd_library::read_settings(fields);
+    CHECK(read.last_started_kind == u"scan" && read.last_started_uid == QString(kList).toStdU16String());
+    CHECK(read.last_started_companions == std::vector<dsd_library::Text>({u"m", u"n"}));
+    CHECK(read.hangtime_sec > 3.4 && read.hangtime_sec < 3.6 && read.relaxed_crc && !read.skip_encrypted);
+    CHECK(read.gain_db == 17 && read.extra_args == u"-X \"a b\"" && read.rr_username == u"somebody");
+    QStringList known = dsd_qt::AppPrefs::sharedKeys();
+    known.append(QStringLiteral("listen/lastStartedCompanions"));
+    CHECK(fields.size() == 9);
+    for (const auto& field : fields) {
+        CHECK(known.contains(QString::fromStdU16String(field.first)));
+    }
+    return 0;
+}
+
+/* A settings file that is there and cannot be read now is not one without settings. */
+int
+case_settings_unread() {
+    start();
+    const QTemporaryDir other; /* where no QSettings of this program has read yet */
+    CHECK(other.isValid());
+    const QString file = other.path() + QLatin1Char('/') + dsd_qt::AppPrefs::settingsOrganization() + QLatin1Char('/')
+                         + dsd_qt::AppPrefs::settingsApplication() + QStringLiteral(".ini");
+    write(file, "[tuner]\ngainDb=17\n");
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, other.path());
+    if (dsd_test_withhold(platform_path(file).constData()) == 0) {
+        DSD_FPRINTF(stderr, "NOT CHECKED: settings that cannot be read: this user may read every file\n");
+        return 77;
+    }
+    dsd_library::Fields fields;
+    const bool told = dsd_qt::settings_for_library(&fields);
+    dsd_test_give_back();
+    CHECK(!told && fields.empty());
+    return 0;
+}
+
 /* What older versions refuse is not in the backup, and is named. */
 int
 case_older_readers() {
@@ -1097,6 +1154,8 @@ struct Named {
 const Named kCases[] = {
     {"whole", case_whole},
     {"shared_keys", case_shared_keys},
+    {"settings_for_library", case_settings_for_library},
+    {"settings_unread", case_settings_unread},
     {"older_readers", case_older_readers},
     {"linked_imports", case_linked_imports},
     {"paths", case_paths},

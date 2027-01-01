@@ -4,19 +4,37 @@
  */
 
 /* Test temp files go to the temp directory, never the working directory, when no temp variable is set: a test run
- * from a checkout that aborted before its cleanup used to leave dsdneo_* files in the repository root. */
+ * from a checkout that aborted before its cleanup used to leave dsdneo_* files in the repository root. And ctest gives
+ * each test folders of its own for settings, data and caches, so that none reaches the user's. */
 
 #include <assert.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dsd-neo/platform/platform.h"
 #include "test_env.h"
 #include "test_support.h"
 
+/* Whether @p name is a folder of this test's own temp folder. Started without ctest, there is nothing to look at. */
+static void
+check_home(const char* name) {
+    const char* const own = getenv("DSD_NEO_TEST_TMPDIR");
+    const char* const home = getenv(name);
+    if (own != NULL) {
+        assert(home != NULL && strncmp(home, own, strlen(own)) == 0 && strlen(home) > strlen(own));
+    }
+}
+
 int
 main(void) {
+    check_home("XDG_CONFIG_HOME");
+    check_home("XDG_DATA_HOME");
+    check_home("XDG_CACHE_HOME");
+    check_home("DSD_NEO_CACHE_DIR");
+    const char* const config = getenv("DSD_NEO_CONFIG");
+    assert(getenv("DSD_NEO_TEST_TMPDIR") == NULL || config == NULL || config[0] == '\0');
     assert(dsd_test_unsetenv("DSD_NEO_TEST_TMPDIR") == 0);
 
 #if DSD_PLATFORM_WIN_NATIVE

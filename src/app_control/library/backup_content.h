@@ -37,6 +37,8 @@ struct Companion {
     std::string name;
     /** Where it is. */
     std::string file;
+    /** Of the window's own lists: a channel map in which every name was found to be kept (names_in()). */
+    bool is_map = false;
 };
 
 /** An imported file, of the backup or of those here. */

@@ -26,6 +26,10 @@ namespace dsd_library {
 /** @brief The path of @p name in the config folder @p config_dir. */
 std::string beside(const std::string& config_dir, const char* name);
 
+/** @brief Whether @p path, in which nothing was found, is or lies behind a link that leads nowhere now, or nobody can
+ * tell. */
+bool is_out_of_reach(std::string path);
+
 /** Something in the way, or nothing (DSD_APP_LISTS_NO_REASON). */
 struct Trouble {
     Obstacle what;

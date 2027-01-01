@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-/** @brief Keep the regular file @p path from being opened by anybody until dsd_test_give_back(), one file at a time: on
+/** @brief Keep the regular file @p path, a name in UTF-8, from being opened by anybody until dsd_test_give_back(), one file at a time: on
  * Windows by holding it, else by its rights. @return 0 when this user may open it all the same, as root may, with nothing
  * to give back. */
 int dsd_test_withhold(const char* path);
