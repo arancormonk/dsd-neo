@@ -525,10 +525,11 @@ try_once(Loaded* loaded, std::uint64_t deadline_ns, Change* change) {
     return Attempt::Answered;
 }
 
-/* How it goes on after the rows were found outdated: another try, unless the time is up. The thread that decodes has none. */
+/* How it goes on after the rows were found outdated: another try, unless the time is up. After the @p is_first time there
+   is one in any case: nobody holds the lists then, they have only changed. The thread that decodes has none. */
 Status
-after_outdated(const Loaded& loaded, std::uint64_t deadline_ns) {
-    const bool enough = dsd_managed_is_decoding() != 0 || dsd_realtime_mono_ns() >= deadline_ns;
+after_outdated(const Loaded& loaded, std::uint64_t deadline_ns, bool is_first) {
+    const bool enough = dsd_managed_is_decoding() != 0 || (!is_first && dsd_realtime_mono_ns() >= deadline_ns);
     return loaded.status == Status::Ok && enough ? Status::Busy : loaded.status;
 }
 
@@ -636,6 +637,7 @@ commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const
         wanted = *mark; /* it can be that of a row, which is replaced here */
     }
     bool fresh = false;
+    bool is_first = true;
     Status status = Status::Ok;
     if (loaded->status != Status::Ok) {
         status = refresh(loaded, deadline_ns);
@@ -656,7 +658,8 @@ commit(Loaded* loaded, std::uint64_t deadline_ns, const std::string* mark, const
                 fresh = true;
             }
             if (attempt != Attempt::Answered) {
-                status = status == Status::Ok ? after_outdated(*loaded, deadline_ns) : status;
+                status = status == Status::Ok ? after_outdated(*loaded, deadline_ns, is_first) : status;
+                is_first = false;
                 continue;
             }
             if (change.saved.status != Status::CannotRead) {

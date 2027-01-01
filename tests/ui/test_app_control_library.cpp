@@ -1428,6 +1428,25 @@ races() {
               .status
           == Status::Deleted);
     CHECK(text_at(store_file(Store::Systems)) == "[]");
+    /* One that waits for nobody tries once more after that too; after the second time it is told. */
+    Library prompt(0);
+    for (const int times : {1, 2}) {
+        (void)open();
+        CHECK(prompt.load() == Status::Ok);
+        const Row shown = *prompt.find(Store::Systems, wide(kSystem));
+        int saved = 0;
+        const Steps steps([&](FileStep step, int /*number*/) {
+            if (step == FileStep::Lock && saved < times) {
+                ++saved;
+                const std::string draft = R"({"gainDb":)" + std::to_string(saved) + "}";
+                CHECK(peer.save(Store::Systems, kSystem, draft.c_str()) == Status::Ok);
+            }
+            return StepFate::Go;
+        });
+        const Status came_to = prompt.save(Store::Systems, shown, fields(R"({"name":"mine"})")).status;
+        CHECK(saved == times && came_to == (times == 1 ? Status::Ok : Status::Busy));
+        CHECK(stored_value(Store::Systems, kSystem, "name") == (times == 1 ? "\"mine\"" : "\"one\""));
+    }
     /* The other order: the later one works on what the first one saved. */
     Row opened = open();
     CHECK(library.save(Store::Systems, opened, fields(R"({"name":"mine"})")).status == Status::Ok);
