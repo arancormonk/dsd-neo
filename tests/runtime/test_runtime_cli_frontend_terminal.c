@@ -28,6 +28,10 @@ static int g_engine_calls;
 static int g_engine_saw_stop_blocked = -1;
 static int g_ui_start_calls;
 static int g_ui_stop_calls;
+static int g_ui_start_rc;
+static int g_opened;  /* told that the input is open */
+static int g_started; /* told that the frontends run too */
+static int g_opened_before_ui;
 
 static int
 stop_blocked_here(void) {
@@ -43,7 +47,7 @@ ui_start(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
     g_ui_start_calls++;
-    return 0;
+    return g_ui_start_rc;
 }
 
 void
@@ -59,6 +63,21 @@ dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_engine
         hooks->stop(opts, state, hooks->context);
     }
     return 23;
+}
+
+static void
+opened(const dsd_opts* opts, void* user) {
+    (void)opts;
+    (void)user;
+    g_opened++;
+    g_opened_before_ui = g_ui_start_calls == 0;
+}
+
+static void
+started(const dsd_opts* opts, void* user) {
+    (void)opts;
+    (void)user;
+    g_started++;
 }
 
 static int
@@ -96,6 +115,18 @@ main(void) {
     rc |= expect_int("terminal stopped", g_ui_stop_calls, 1);
     /* The run's tail and exit take no stop: the block outlives the UI. */
     rc |= expect_int("blocked after the run", stop_blocked_here(), 1);
+
+    /* Who has something to say is told before the terminal takes the screen; who notes a start only once it runs. */
+    dsd_cli_frontend_on_open(opened, NULL);
+    dsd_cli_frontend_on_start(started, NULL);
+    g_ui_start_calls = 0;
+    (void)dsd_cli_frontend_run(&opts, &state);
+    rc |= expect_int("told of the open input first", g_opened == 1 && g_opened_before_ui && g_started == 1, 1);
+    g_ui_start_rc = -1;
+    (void)dsd_cli_frontend_run(&opts, &state);
+    rc |= expect_int("no start without the terminal", g_opened == 2 && g_started == 1, 1);
+    dsd_cli_frontend_on_open(NULL, NULL);
+    dsd_cli_frontend_on_start(NULL, NULL);
 
     if (rc == 0) {
         puts("RUNTIME_CLI_FRONTEND_TERMINAL: OK");

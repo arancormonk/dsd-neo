@@ -1031,8 +1031,7 @@ bootstrap_apply_runtime_config_after_cli(dsd_opts* opts, dsd_state* state, int* 
     if (bootstrap_publish_config(out_exit_rc) != 0) {
         return -1;
     }
-    dsd_apply_runtime_config_to_opts(dsd_neo_get_config(), opts, state);
-    dsd_apply_start_environment_to_opts(dsd_neo_get_config(), opts);
+    dsd_apply_environment_to_start(dsd_neo_get_config(), opts, state);
     return 0;
 }
 

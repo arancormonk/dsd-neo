@@ -224,7 +224,8 @@ Saved
 Library::last_started(const std::string& from, const Text& kind, const Text& uid, const std::vector<Text>& companions) {
     return guarded([&]() {
         std::vector<Json> others;
-        std::transform(companions.begin(), companions.end(), std::back_inserter(others), text_json);
+        std::transform(companions.begin(), companions.end(), std::back_inserter(others),
+                       [](const Text& uid) { return text_json(uid); });
         Fields started = {{u"listen/lastStartedKind", text_json(kind)}, {u"listen/lastStartedUid", text_json(uid)}};
         const Text companions_key = u"listen/lastStartedCompanions";
         if (!others.empty()) {

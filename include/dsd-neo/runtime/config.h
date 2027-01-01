@@ -523,6 +523,10 @@ void dsd_apply_runtime_config_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* 
  */
 void dsd_apply_start_environment_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* opts);
 
+/** @brief All that the environment gives a start once its command line is read: dsd_apply_runtime_config_to_opts(), then
+ * dsd_apply_start_environment_to_opts(). */
+void dsd_apply_environment_to_start(const dsdneoRuntimeConfig* cfg, dsd_opts* opts, dsd_state* state);
+
 /**
  * @brief The variable @p name is one dsd_apply_start_environment_to_opts() reads: a change of it while the program runs
  * reaches nothing. Returns what the terminal calls the setting, or NULL for any other variable.

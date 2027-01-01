@@ -14,6 +14,7 @@
 #include <dsd-neo/app_control/session_scan_targets.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/runtime/analog_channel.h>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -65,9 +66,10 @@ avoid_device(Text stem) {
     const std::size_t size = head.find_last_not_of(u' ') + 1;
     const Text device = upper_ascii(head.substr(0, size));
     const Text port = device.substr(0, 3);
-    const bool numbered =
-        device.size() == 4 && (port == u"COM" || port == u"LPT")
-        && ((device[3] >= u'1' && device[3] <= u'9') || Text(u"\u00B9\u00B2\u00B3").find(device[3]) != Text::npos);
+    static constexpr char16_t kRaised[] = {u'\u00B9', u'\u00B2', u'\u00B3'};
+    const bool numbered = device.size() == 4 && (port == u"COM" || port == u"LPT")
+                          && ((device[3] >= u'1' && device[3] <= u'9')
+                              || std::find(std::begin(kRaised), std::end(kRaised), device[3]) != std::end(kRaised));
     if (numbered || device == u"CON" || device == u"PRN" || device == u"AUX" || device == u"NUL") {
         stem.insert(size, 1, u'_');
     }

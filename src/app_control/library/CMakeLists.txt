@@ -35,6 +35,7 @@ target_sources(
         recording_tidy.cpp
         scan_plan.cpp
         scan_start.cpp
+        setup_system.cpp
         start_list.cpp
         start_plan.cpp
         stored_json.cpp
