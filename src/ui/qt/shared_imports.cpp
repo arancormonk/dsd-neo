@@ -59,6 +59,7 @@
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "realtime_clock.h"
+#include "shared_lists.h"
 #include "teardown_trace.h"
 
 namespace dsd_qt {
@@ -1255,15 +1256,7 @@ same_shared_import(const SharedImport& a, const SharedImport& b) {
 
 QString
 shared_import_mark(const dsd_app_import_seen& seen) {
-    QStringList parts;
-    for (const dsd_file_mark_t* const mark : {&seen.file, &seen.record}) {
-        const dsd_file_object_t& object = mark->object;
-        const QByteArray id(reinterpret_cast<const char*>(object.id), sizeof object.id);
-        parts << QString::number(object.kind) << QString::number(object.volume) << QString::fromLatin1(id.toHex())
-              << QString::number(mark->identity.size) << QString::number(mark->identity.mtime_s)
-              << QString::number(mark->identity.mtime_ns);
-    }
-    return parts.join(QLatin1Char(' '));
+    return file_mark_text(seen.file, seen.record);
 }
 
 QString

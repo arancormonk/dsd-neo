@@ -28513,6 +28513,13 @@ Qt Quick frontend (`src/ui/qt`):
   pins for each test file, and `testContext.resetPins()` clears them between cases. Tests: `UI_QT_PERSISTENCE`
   (`test_one_system_pin_per_card()`, `test_merged_cards_keep_one_pin()`, `test_one_system_pin_capacity_and_unpin()`,
   `test_one_system_pin_through_splits()`, `test_system_pin_spans_receivers()`).
+- The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
+  null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
+  that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
+  asked with `whenRead()` take it over. A row of a model keeps the library's record it was made from (`SharedRow`) and
+  gives it to a form as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked
+  with the marks they had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with
+  their sentence. All of it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
 - Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
   `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,

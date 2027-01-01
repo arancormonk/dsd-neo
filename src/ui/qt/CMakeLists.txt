@@ -115,6 +115,7 @@ target_sources(
         session_input_qt.cpp
         settings_recovery.cpp # Issue #828
         shared_imports.cpp
+        shared_lists.cpp
         store_notices.cpp # Issue #828
         rr_saved_password.cpp
         sign_in_autofill.cpp

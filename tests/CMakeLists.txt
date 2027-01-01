@@ -7282,6 +7282,7 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_args_bridge.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/session_input_qt.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_lists.cpp
     )
     # The window's lists ask the library that the programs share, when it is there.
     target_link_libraries(
@@ -7860,6 +7861,30 @@ if(DSD_ENABLE_QT_UI)
     )
     dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_session_input)
     add_test(NAME UI_QT_SESSION_INPUT COMMAND dsd-neo_test_ui_qt_session_input)
+
+    find_package(Qt6 REQUIRED COMPONENTS Qml)
+    # The window's side of the library that the programs share: records, picked files and answers with Qt's types.
+    add_executable(
+        dsd-neo_test_ui_qt_shared_lists
+        ui/test_ui_qt_shared_lists.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_shared_lists
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_shared_lists
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_test_qt_session_rules
+            Qt6::Qml
+            dsd-neo_runtime
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_shared_lists
+        PRIVATE QT_NO_KEYWORDS
+    )
+    add_test(NAME UI_QT_SHARED_LISTS COMMAND dsd-neo_test_ui_qt_shared_lists)
 
     # The library's readers of stored records against the window's own models: the same JSON text through both.
     add_executable(
