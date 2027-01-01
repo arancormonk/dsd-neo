@@ -20,11 +20,11 @@
 #include <QStringList>
 #include <QThread>
 #include <QVariant>
-#include <Qt>
 #include <cstdio>
 #include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -95,21 +95,16 @@ entry(const char* profile, dsdneoUserInputSource source, dsdneoUserDecodeMode mo
     return out;
 }
 
-/* Runs the event loop until the look that was asked for is in. */
+/* Runs the event loop until the file was read @p reads times and @p is_in says that the window's thread has what was
+ * read: that comes to it only after the look. */
 void
-settle(ConfigEntriesModel& model, File& file, int reads) {
+settle(File& file, int reads, const std::function<bool()>& is_in) {
     QElapsedTimer timer;
     timer.start();
-    while (file.reads() < reads && timer.elapsed() < 20000) {
+    while ((file.reads() < reads || !is_in()) && timer.elapsed() < 20000) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
     }
-    expect("it was read", file.reads() == reads);
-    bool told = false;
-    /* What the look posted is before this. */
-    QMetaObject::invokeMethod(&model, [&told] { told = true; }, Qt::QueuedConnection);
-    while (!told && timer.elapsed() < 20000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    }
+    expect("it was read", file.reads() == reads && is_in());
 }
 
 QString
@@ -164,7 +159,7 @@ test_rows() {
     QObject::connect(&model, &QAbstractItemModel::dataChanged, &model,
                      [&](const QModelIndex& from) { changed.append(text(model, from.row(), "name")); });
     model.refresh();
-    settle(model, file, 1);
+    settle(file, 1, [&changes] { return changes == 1; });
     expect("read elsewhere", file.elsewhere());
     expect("as the terminal's list has them",
            model.names() == QStringList({"config.ini", "config.ini:Car", "config.ini:Sound", "config.ini:Old"})
@@ -189,7 +184,7 @@ test_rows() {
               entry("Car", DSDCFG_INPUT_UNSET, DSDCFG_MODE_UNSET, "a key has no value"), silent,
               entry("Old", DSDCFG_INPUT_FILE, DSDCFG_MODE_TETRA)});
     model.refresh();
-    settle(model, file, 2);
+    settle(file, 2, [&changed] { return changed.size() == 3; });
     expect("in place", changes == 1 && changed == QStringList({"config.ini:Car", "config.ini:Sound", "config.ini:Old"})
                            && text(model, 1, "refusal") == "a key has no value"
                            && text(model, 2, "detail") == QString::fromUtf8("SoapySDR \xC2\xB7 No sound")
@@ -198,7 +193,7 @@ test_rows() {
     /* Two names that a screen shows alike are two rows. */
     file.set({entry("a\tb", DSDCFG_INPUT_UNSET, DSDCFG_MODE_DMR), entry("a\\tb", DSDCFG_INPUT_UNSET, DSDCFG_MODE_YSF)});
     model.refresh();
-    settle(model, file, 3);
+    settle(file, 3, [&changes] { return changes == 2; });
     host.accepts = true;
     expect("shown alike", text(model, 0, "name") == text(model, 1, "name"));
     for (const int row : {0, 1}) {
@@ -210,7 +205,7 @@ test_rows() {
     file.set({});
     model.refresh();
     model.refresh();
-    settle(model, file, 5);
+    settle(file, 5, [&changes] { return changes == 3; });
     expect("gone", model.rowCount() == 0 && changes == 3 && model.fileName().isEmpty());
 }
 
