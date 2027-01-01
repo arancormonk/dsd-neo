@@ -3062,6 +3062,29 @@ rr_shared_job_fail(RrWizardCore* w, int answered, const char* text) {
     rr_core_fail(w, text);
 }
 
+/** @brief Say what became of the import as a saved system, beside the decoder's own message, which the status line is
+ * for. */
+static void
+rr_shared_import_say_system(RrWizardCore* w, const RrSharedImport* job) {
+    if (job->system_text[0] == '\0') {
+        return;
+    }
+    if (w->plan.awaiting_selection) {
+        (void)DSD_SNPRINTF(w->plan.blocked_reason, sizeof w->plan.blocked_reason, "%s %s", job->system_text,
+                           w->info.conventional ? k_rr_next_repeaters : k_rr_next_site);
+    } else if (w->kept_half == NULL && job->held == DSD_APP_IMPORT_HELD) {
+        rr_core_status_notify(w, job->system_text);
+    }
+}
+
+/** @brief Fail with @p text, why the session did not take the import of @p job, and with what became of its system. */
+static void
+rr_shared_import_fail(RrWizardCore* w, const RrSharedImport* job, const char* text) {
+    char both[sizeof w->error_text];
+    (void)DSD_SNPRINTF(both, sizeof both, "%s%s%s", text, job->system_text[0] != '\0' ? " " : "", job->system_text);
+    rr_shared_job_fail(w, job->answered, both);
+}
+
 /** @brief What became of the import, back on the UI thread. */
 static void
 rr_shared_import_landed(RrWizardCore* w, const RrSharedImport* job) {
@@ -3084,12 +3107,12 @@ rr_shared_import_landed(RrWizardCore* w, const RrSharedImport* job) {
     (void)DSD_SNPRINTF(w->last_chan_path, sizeof w->last_chan_path, "%s", result->chan_path);
     w->kept_half = result->group_stays ? "talkgroup list" : (result->chan_stays ? "channel map" : NULL);
     if (job->held == DSD_APP_IMPORT_HOLD_REFUSED) {
-        rr_shared_job_fail(w, job->answered, text);
+        rr_shared_import_fail(w, job, text);
         return;
     }
     if (job->held == DSD_APP_IMPORT_HELD && !job->applied) {
         const int has_files = job->group_text != NULL || job->chan_text != NULL;
-        rr_shared_job_fail(w, job->answered, has_files ? k_rr_err_apply : k_rr_err_apply_unsaved);
+        rr_shared_import_fail(w, job, has_files ? k_rr_err_apply : k_rr_err_apply_unsaved);
         return;
     }
     w->step = RR_STEP_SYSTEM;
@@ -3099,6 +3122,7 @@ rr_shared_import_landed(RrWizardCore* w, const RrSharedImport* job) {
     if (job->held == DSD_APP_IMPORT_HOLD_CHANGED) {
         rr_core_status_notify(w, text);
     }
+    rr_shared_import_say_system(w, job);
 }
 
 /** @brief The record of one half of the plan, with the whole answer about encrypted talkgroups. */

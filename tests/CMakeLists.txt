@@ -5476,6 +5476,7 @@ add_executable(
     ui/test_app_control_library_session.cpp
     ui/test_app_control_library_start.cpp
     ui/test_app_control_library_window.cpp
+    ui/test_app_control_pair_system.cpp
     ui/test_app_control_setup_system.cpp
     ui/test_app_control_start_list.cpp
     ui/library_folder.c
@@ -5672,6 +5673,10 @@ foreach(
         setup_saved_as_compared
         setup_for_all_systems
         setup_paths
+        import_saved
+        import_saved_as_installed
+        import_saved_alone
+        import_saved_in_session
         asked_for
         replacing_all
         replacing_refused
@@ -37507,6 +37512,10 @@ if(DSD_ENABLE_TERMINAL_UI)
         import_not_told
         import_answered
         import_refused
+        import_becomes_system
+        import_without_files
+        import_without_session_becomes_system
+        import_changed_before_saved
         no_locks
         refresh
         refresh_reloads

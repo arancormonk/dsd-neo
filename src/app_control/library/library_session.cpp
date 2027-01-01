@@ -31,6 +31,7 @@
 #include <dsd-neo/runtime/path_policy.h>
 #include <exception>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +40,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "start_plan.h"
+#include "terminal_systems.h"
 
 namespace dsd_library {
 
@@ -55,6 +57,10 @@ constexpr auto kFolderPathBytes = sizeof(dsd_opts::wav_out_dir);
 
 /* The one that the files of this program are protected for, null for none: there is one session in a program. */
 std::atomic<const LibrarySession*> g_protected{nullptr};
+
+/* running_receiver() */
+std::mutex g_running_mutex;
+Fields g_running_receiver;
 
 /* library_said() for a start, which saves nothing. */
 Message
@@ -309,6 +315,12 @@ note(const char* what, const Saved& saved) {
 
 } // namespace
 
+Fields
+running_receiver() {
+    const std::lock_guard<std::mutex> guard(g_running_mutex);
+    return g_running_receiver;
+}
+
 LibrarySession::LibrarySession(unsigned wait_ms) : m_library(wait_ms) {}
 
 LibrarySession::~LibrarySession() { end(); }
@@ -322,6 +334,10 @@ LibrarySession::end() {
     dsd_app_recording_hold_release(&m_recording);
     m_arguments.clear();
     m_used.clear();
+    if (m_stage == Stage::Started) {
+        const std::lock_guard<std::mutex> guard(g_running_mutex);
+        g_running_receiver.clear();
+    }
     m_stage = Stage::Empty;
 }
 
@@ -614,6 +630,10 @@ LibrarySession::opened() {
         return;
     }
     try {
+        {
+            const std::lock_guard<std::mutex> guard(g_running_mutex);
+            g_running_receiver = receiver_in(m_used.front().row.fields);
+        }
         /* With their lengths, or GCC 15 warns of an overlong read when it links. */
         const Text kind = m_store == Store::ScanLists ? Text(u"scan", 4) : Text(u"saved", 5);
         note("what was started last", m_library.last_started(m_mark, kind, m_uid, {}));

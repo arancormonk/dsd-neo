@@ -24,6 +24,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/import_naming.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/parse.h>
@@ -234,7 +235,17 @@ can_stay(const dsd_app_library_pair& pair, const dsd_app_library_half& half, con
     return Stays::Yes;
 }
 
-/* The import that @p pair is once more: both files of the lowest number that has them, or none. */
+/* Whether the file of @p entry has the bytes of @p half. One that cannot be read now has others. */
+bool
+has_text_of(const dsd_app_import_entry& entry, const dsd_app_library_half& half) {
+    Kept there;
+    return copy_text(entry, &there) == Stays::Yes && there.text == std::string(half.text, half.len);
+}
+
+/* The import that @p pair is once more: both files of the lowest number that has them, or none. In a program that works on
+   a library one text alone is also the file of its kind that has no other half and the same bytes, or each import would
+   be another saved system. An earlier pair goes first, also when its other half can stay no more: the text gets a new
+   name then, and is another saved system. */
 Entries
 find_earlier(const ImportList& all, const dsd_app_library_pair& pair) {
     std::map<int, Entries> found;
@@ -257,7 +268,15 @@ find_earlier(const ImportList& all, const dsd_app_library_pair& pair) {
     const auto both = std::find_if(found.begin(), found.end(), [](const std::pair<const int, Entries>& one) {
         return one.second[0] != nullptr && one.second[1] != nullptr;
     });
-    return both != found.end() ? both->second : Entries{};
+    if (both != found.end()) {
+        return both->second;
+    }
+    const std::size_t half = pair.group.text != nullptr ? 0 : 1;
+    const bool is_alone = halves[1 - half]->text == nullptr && dsd_app_library_source() == DSD_APP_LISTS_LIBRARY;
+    const auto same = std::find_if(found.begin(), found.end(), [&](const std::pair<const int, Entries>& one) {
+        return is_alone && one.second[half] != nullptr && has_text_of(*one.second[half], *halves[half]);
+    });
+    return same != found.end() ? same->second : Entries{};
 }
 
 /* ---- Names ---- */
@@ -317,7 +336,7 @@ Stays
 place_over(const dsd_app_library_pair& pair, const Entries& there, Placed* placed, Result* result) {
     const auto halves = halves_of(pair);
     for (std::size_t i = 0; i < kHalves; i++) {
-        placed->stays[i] = halves[i]->text == nullptr;
+        placed->stays[i] = halves[i]->text == nullptr && there[i] != nullptr;
         const Stays stays = placed->stays[i] ? can_stay(pair, *halves[i], *there[i], &placed->kept[i]) : Stays::Yes;
         if (stays != Stays::Yes) {
             if (stays == Stays::NotCopied) {
@@ -329,7 +348,8 @@ place_over(const dsd_app_library_pair& pair, const Entries& there, Placed* place
     }
     placed->there = there;
     for (std::size_t i = 0; i < kHalves; i++) {
-        (void)DSD_SNPRINTF(paths_of(result)[i], DSD_APP_IMPORT_PATH_MAX, "%s", there[i]->path);
+        (void)DSD_SNPRINTF(paths_of(result)[i], DSD_APP_IMPORT_PATH_MAX, "%s",
+                           there[i] != nullptr ? there[i]->path : "");
     }
     return Stays::Yes;
 }
@@ -397,7 +417,7 @@ note_installed(const dsd_app_import_change* change, const Placed& placed, Result
 Outcome
 choose_place(const ImportList& all, const dsd_app_library_pair& pair, Placed* placed, Result* result) {
     const Entries earlier = find_earlier(all, pair);
-    switch (earlier[0] != nullptr ? place_over(pair, earlier, placed, result) : Stays::No) {
+    switch (earlier[0] != nullptr || earlier[1] != nullptr ? place_over(pair, earlier, placed, result) : Stays::No) {
         case Stays::Yes: return DSD_APP_LIBRARY_PAIR_DONE;
         case Stays::Changed: return DSD_APP_LIBRARY_PAIR_CHANGED;
         case Stays::NotCopied: return DSD_APP_LIBRARY_PAIR_NOT_KEPT;

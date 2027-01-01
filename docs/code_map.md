@@ -11400,6 +11400,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       as the setup's own proposal, not as a wish: a monitor gain of 1, where a saved start has 2, and a squelch at or
       below the level where the decoder begins, which cuts nothing. Nothing is saved into a damaged list. The program
       offers it for `--interactive-setup`, too. Tests: `APP_CONTROL_LIBRARY_SETUP_*`, `CLI_START_SYSTEMS_SETUP`.
+    - `library_pair_system.cpp` (`dsd_app_library_pair_save_system()` in `library_pairs.h`, C) saves an import of the
+      terminal as a system, with `system_of_import()` of `terminal_systems.h`, once: not when a system names one of its
+      files, or, of an import without files, when there is the same system. What goes in are the very files that were put
+      in place. Its receiver is `running_receiver()`, that of the record this session was started from as it was then, with
+      its squelch, else that of config.ini. The wizard's job calls it after the session got the files, or did not get
+      them: what became of the system is said with the reason. Limit: two programs that import one site at the same
+      moment save it twice. Tests: `APP_CONTROL_LIBRARY_IMPORT_SAVED*`, `UI_SHARED_WIZARD_IMPORT_*`.
     - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in
       `session_message.cpp`. A new `Status` needs its line there (`APP_CONTROL_LIBRARY_SENTENCES`).
     - `library_removal.cpp`: `remove_files()` removes imports as they were seen (`dsd_app_import_entry`), with their

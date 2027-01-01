@@ -673,7 +673,9 @@ session_scan() {
     CHECK(settings.last_started_kind == u"scan" && settings.last_started_uid == wide(kList));
     CHECK(dsd_library::read_scan_list(library.find(Store::ScanLists, wide(kList))->fields).last_heard > 1000000);
     CHECK(read_system(library.find(Store::Systems, wide(kSystem))->fields).last_heard == 0);
+    CHECK(read_system(dsd_library::running_receiver()).source == u"usb"); /* an import of this session is on it, too */
     session.end();
+    CHECK(dsd_library::running_receiver().empty());
     check_list_back();
 
     /* The receiver that all starts use. */
