@@ -46,7 +46,7 @@ dsd_library::Pairing
 data_folder() {
     const QString folder = QFileInfo(json_store_path(QStringLiteral("shared-with"))).path();
     return dsd_library::pair_folder(platform_path(folder).toStdString(), dsd_managed_config_dir(),
-                                    std::uint64_t{dsd_library::Library::kWaitMs} * 1000000);
+                                    dsd_library::WasLoaded::No, std::uint64_t{dsd_library::Library::kWaitMs} * 1000000);
 }
 
 /* Says once in a run for each file why nothing is cleaned up. */
