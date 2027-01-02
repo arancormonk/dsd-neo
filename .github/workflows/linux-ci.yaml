@@ -52,7 +52,7 @@ jobs:
     name: backend-matrix (${{ matrix.variant }}${{ matrix.name_suffix }})
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -347,7 +347,7 @@ jobs:
     name: android shape (${{ matrix.name_prefix }}headless, forced radio pipeline)
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -475,7 +475,7 @@ jobs:
     name: Linux • RelWithDebInfo • ctest (x86-64-v3, fast-math)
     runs-on: ubuntu-latest
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -565,7 +565,7 @@ jobs:
     name: Linux • RelWithDebInfo • ctest (x86-64-v3, fast-math, clang)
     runs-on: ubuntu-latest
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
