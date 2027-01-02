@@ -5776,6 +5776,7 @@ foreach(
         start_busy
         start_deleted
         start_stays_out
+        start_owner_told
         start_owner_untold
         start_dots
         start_stray_file

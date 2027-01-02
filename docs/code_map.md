@@ -11256,7 +11256,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - **Who was on a library never gets the old lists again**, whatever stands in the way: every way out of the start
       that would end with them asks `probe()` first, and with `library`, `library.sessions/before` or `library.made`
       there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
-      do `is_other_users()`, for whoever makes a folder before the start, and `folder_before()` (`library_owners.h`),
+      do `is_other_users()` and `find_owner()`, whose answer whoever makes a folder before the start hands to it
+      (`StartRequest::owner`), and `folder_before()` (`library_owners.h`),
       which tells whose the data folder is.
     - Old lists on purpose, without a lock and with nothing made or shared: no config folder; a data folder that could
       not be looked up (`StartRequest::data_dir_untold`); one of the two whose path is not the file system's own

@@ -116,7 +116,7 @@ obstacle_from(const Work& work, const std::string& name) {
     return {DSD_APP_LISTS_NO_RIGHT, name};
 }
 
-enum class Whose { Ours, Others, Untold };
+using Whose = FolderOwner::Is;
 
 /* Whose @p folder is, or where it is missing the nearest one above it that is there. */
 Whose
@@ -218,16 +218,11 @@ class Start {
         if (!is_plain_path(dir) || m_request.data_dir_untold || (!data.empty() && !is_plain_path(data))) {
             return on_old_lists(obstacle_of(ENOENT, is_plain_path(dir) ? data : dir));
         }
-        const std::string* folder = &dir;
-        Whose owner = whose(dir);
-        if (owner == Whose::Ours && !data.empty()) {
-            folder = &data;
-            owner = whose(data);
+        const FolderOwner owner = m_request.owner.is != Whose::NotAsked ? m_request.owner : find_owner(dir, data);
+        if (owner.is == Whose::Others) {
+            return on_old_lists({DSD_APP_LISTS_OTHER_OWNER, owner.folder});
         }
-        if (owner == Whose::Others) {
-            return on_old_lists({DSD_APP_LISTS_OTHER_OWNER, *folder});
-        }
-        return owner == Whose::Untold && stays_out_of({DSD_APP_LISTS_UNREADABLE, *folder});
+        return owner.is == Whose::Untold && stays_out_of({DSD_APP_LISTS_UNREADABLE, owner.folder});
     }
 
     /* Nobody can tell now whose a folder is. That says nothing of a library, so the old lists are for where none is or
@@ -750,6 +745,22 @@ source() {
 bool
 is_other_users(const std::string& folder) {
     return whose(folder) != Whose::Ours;
+}
+
+FolderOwner
+find_owner(const std::string& config_dir, const std::string& data_dir) {
+    FolderOwner out;
+    for (const std::string& folder : {config_dir, data_dir}) {
+        if (out.is != Whose::NotAsked && (out.is != Whose::Ours || folder.empty())) {
+            break;
+        }
+        out.folder = without_dots(folder);
+        out.is = whose(out.folder);
+    }
+    if (out.is == Whose::Ours) {
+        out.folder.clear();
+    }
+    return out;
 }
 
 Present

@@ -252,6 +252,12 @@ constexpr MessageRow kMessages[] = {
     {MessageId::LibraryClash, "Another program changed this too. Nothing was changed here."},
     {MessageId::LibraryMoved,
      "Your lists have changed meanwhile. Nothing was changed here. Look again, then repeat it."},
+    /* Why there are no lists now, beside a button that tries again (unavailable_said()). %1: a file or a folder. */
+    {MessageId::LibraryNowBusy, "Another DSD-neo is busy with the lists."},
+    {MessageId::LibraryNowUnreadable, "%1 cannot be read now."},
+    {MessageId::LibraryNowNoRoom, "There is no room left on the disk. Make some, then try again."},
+    {MessageId::LibraryNowNoUse, "DSD-neo cannot use %1. Look whether it may write there, then try again."},
+    {MessageId::LibraryNowRemoved, "Your saved lists were removed. Close DSD-neo and open it again to begin new ones."},
     {MessageId::LibraryThere, "It is in your list already, perhaps with other values."},
     {MessageId::LibraryDeleted, "This was removed meanwhile."},
     {MessageId::LibraryReplaced, "Your lists were replaced. Nothing was changed. Choose again."},
