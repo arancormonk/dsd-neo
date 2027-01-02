@@ -147,6 +147,7 @@
 #include "json_store.h"
 #include "key_gate.h"
 #include "known_frequency_index.h"
+#include "library_notices.h"
 #include "listen_pins.h"
 #include "local_day_watch.h"
 #include "location_feed.h"
@@ -9643,6 +9644,7 @@ class Setup : public QObject {
         ctx->setContextProperty(QStringLiteral("textOrder"), new dsd_qt::TextOrder(engine));
         // Issue #828: the production list, which outlives every engine here as it does in the app.
         ctx->setContextProperty(QStringLiteral("storeNotices"), dsd_qt::StoreNotices::instance());
+        ctx->setContextProperty(QStringLiteral("libraryNotices"), new dsd_qt::LibraryNotices(false, engine));
     }
 
   private:

@@ -28786,6 +28786,18 @@ Qt Quick frontend (`src/ui/qt`):
     `settingRefused()` and the forms' errors; for files it is "detail", which `ImportedFilesModel::sentenceOf()` has for
     who shows it in the place of its own words. What stays the window's own, such as its look, is stored as before.
     Tests: `UI_QT_OWN_LISTS`, `tst_main_own_lists.qml`.
+  - What is said once about these lists (`LibraryNotices`, `library_notices.{h,cpp}`, context property
+    `libraryNotices`): the sentences of `owed()` for the window in `LibraryNoticeCard.qml` at the top of Listen. Seen
+    for three seconds with nothing over it and its end in view, or dismissed, they are noted as told and do not come at
+    a later start; until they are dismissed they stay, as long as they are so: each reading asks `owed()` anew, with
+    those that are on the card. `LeftOutSheet.qml`, which the card opens, has the rows of `left_rows()`,
+    what was lost first and all of it, and, when something was lost or the data folder is not of these lists alone, what
+    going on means, with the button that does it (`go_on()`). It goes by the lists as they are shown, and says nothing
+    before they were read once, nor once they are not there any more. Each question has a number (`asked`), which
+    `goOn()` is given: the lists can be read again under the open sheet, and what it did not show is not agreed to. It
+    shows another question from its top then, and its button takes no press before all has stood for a moment, as in
+    `LibraryRestoreSheet.qml`. On the window's own lists it is empty. Tests: `UI_QT_LIBRARY_NOTICES`,
+    `tst_home_library_notice.qml`.
   - A save that the system says failed while nobody can tell whether it did (`Status::MaybeSaved`) has one place,
     `SharedLists`. `saves()` is only to be read, and `add()`, `edit()`, `remove()`, `heard()` and `change()` are all
     that writes. Each reads the store again right after such an answer, and what is stored makes it a plain one. A store

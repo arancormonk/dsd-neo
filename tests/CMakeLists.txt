@@ -8273,6 +8273,33 @@ if(DSD_ENABLE_QT_UI)
     )
     set_tests_properties(UI_QT_SHARED_PROFILES PROPERTIES SKIP_RETURN_CODE 77)
 
+    # What the window says once about the library.
+    add_executable(
+        dsd-neo_test_ui_qt_library_notices
+        ui/test_ui_qt_library_notices.cpp
+        ui/shared_imports_probe.c
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_library_notices
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_library_notices
+        PRIVATE dsd-neo_ui_qt Qt6::Test dsd-neo_crypto dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_library_notices
+        PRIVATE QT_NO_KEYWORDS
+    )
+    add_test(
+        NAME UI_QT_LIBRARY_NOTICES
+        COMMAND dsd-neo_test_ui_qt_library_notices
+    )
+    set_tests_properties(UI_QT_LIBRARY_NOTICES PROPERTIES SKIP_RETURN_CODE 77)
+
     # The window's own lists, which another program can bring into the library any moment. The test says whether one can.
     add_executable(
         dsd-neo_test_ui_qt_own_lists
@@ -8289,9 +8316,7 @@ if(DSD_ENABLE_QT_UI)
     )
     target_compile_definitions(
         dsd-neo_test_ui_qt_own_lists
-        PRIVATE
-            QT_NO_KEYWORDS
-            dsd_app_old_lists_may_change=test_may_change
+        PRIVATE QT_NO_KEYWORDS dsd_app_old_lists_may_change=test_may_change
     )
     add_test(NAME UI_QT_OWN_LISTS COMMAND dsd-neo_test_ui_qt_own_lists)
 
@@ -9602,6 +9627,7 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/known_frequency_index.cpp
             # Issue #801: the shortcuts pinned to Listen.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/listen_pins.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/library_notices.cpp
             # Issue #782: whether a screen reader is on, as views read it.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/screen_reader_state.cpp
             # Issue #828: Home's store notice card reads the production list,
@@ -15972,6 +15998,7 @@ foreach(
     dsd-neo_test_ui_qt_shared_profiles
     dsd-neo_test_ui_qt_decryption_profiles
     dsd-neo_test_ui_qt_own_lists
+    dsd-neo_test_ui_qt_library_notices
     dsd-neo_test_ui_qt_radio_reference_model
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards

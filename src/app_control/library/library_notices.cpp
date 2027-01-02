@@ -450,14 +450,18 @@ read_made(const Fields& settings, Made* out) {
 }
 
 std::vector<Owed>
-Library::owed(Program program, const Pairing& data, bool has_variable) const {
+Library::owed(Program program, const Pairing& data, bool has_variable, const std::vector<Owed>& besides) const {
     std::vector<Owed> out;
     const std::vector<Row>& settings = rows(Store::Settings);
     /* While they cannot be read nobody knows what was told, and it is told once more. */
     const Fields fields = settings.empty() ? Fields() : settings.front().fields;
     const std::vector<Json> before = told_in(fields, program);
-    const auto is_told = [&before](Notice what, const std::string& incident) {
-        return std::find(before.begin(), before.end(), told_word(what, incident)) != before.end();
+    const auto is_told = [&](Notice what, const std::string& incident) {
+        const bool is_shown = std::any_of(besides.begin(), besides.end(), [&](const Owed& one) {
+            return one.what == what && one.mark == mark()
+                   && std::find(one.incidents.begin(), one.incidents.end(), incident) != one.incidents.end();
+        });
+        return !is_shown && std::find(before.begin(), before.end(), told_word(what, incident)) != before.end();
     };
     Made made;
     if (read_made(fields, &made)) {

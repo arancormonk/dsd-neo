@@ -23,6 +23,7 @@
 #include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/history_tap.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/git_ver.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
@@ -52,6 +53,7 @@
 #include "json_store.h"
 #include "key_gate.h"
 #include "known_frequency_index.h"
+#include "library_notices.h"
 #include "library_restore.h"
 #include "listen_pins.h"
 #include "location_feed.h"
@@ -483,6 +485,9 @@ publish_app_context(QQmlContext* context, DecoderHost* host, RadioReferenceModel
     context->setContextProperty(QStringLiteral("appVersionText"), QString::fromUtf8(GIT_TAG));
     publish_input_context(context, host, radioReference, prefs, owner);
     context->setContextProperty(QStringLiteral("storeNotices"), StoreNotices::instance());
+    const dsd_env_value config("DSD_NEO_CONFIG");
+    const bool hasVariable = config.c_str() != nullptr && config.c_str()[0] != '\0';
+    context->setContextProperty(QStringLiteral("libraryNotices"), new LibraryNotices(hasVariable, owner));
 }
 
 /* The RadioReference import, the password the user asked to keep for it (#1160), and the service that names the saved

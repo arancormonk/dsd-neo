@@ -465,8 +465,10 @@ class Library {
     /* What is said once (<dsd-neo/app_control/library_notices.h>). */
 
     /** @brief What @p program has not told the user yet, in the order in which it is said. @p has_variable: whether
-     * DSD_NEO_CONFIG is set. */
-    std::vector<Owed> owed(Program program, const Pairing& data, bool has_variable) const;
+     * DSD_NEO_CONFIG is set. @p besides: what was told and is on the screen still, which is given as well as long as it
+     * is so. */
+    std::vector<Owed> owed(Program program, const Pairing& data, bool has_variable,
+                           const std::vector<Owed>& besides = {}) const;
 
     /** @brief Notes that the user has seen @p notices, some of owed(), in @p program. */
     Saved told(Program program, const std::vector<Owed>& notices);

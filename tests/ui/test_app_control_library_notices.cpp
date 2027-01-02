@@ -197,6 +197,20 @@ notices_told() {
     CHECK(library.told(Program::Terminal, library.owed(Program::Terminal, ours(), true)).status == Status::Ok);
     CHECK(library.owed(Program::Terminal, ours(), true).empty());
     CHECK(library.owed(Program::Window, ours(), true).size() == 1); /* whom the other one has not told */
+    /* What is on the screen still comes along, as long as it is so and is of this library. */
+    CHECK(library.told(Program::Window, {owed[1]}).status == Status::Ok);
+    CHECK(library.owed(Program::Window, ours(), true).empty());
+    CHECK(library.owed(Program::Window, ours(), true, owed).size() == 3);
+    Pairing with_others = ours();
+    with_others.is = Pairing::Is::Several;
+    with_others.others = {"/b"};
+    CHECK(lines(library.owed(Program::Window, with_others, false, {owed[1]})).find("Both programs")
+          == std::string::npos);
+    std::vector<Owed> elsewhere = owed;
+    for (Owed& one : elsewhere) {
+        one.mark = "another library";
+    }
+    CHECK(library.owed(Program::Window, ours(), true, elsewhere).empty());
     /* A start that began before is none with other settings. */
     CHECK(library.start_holds(used).status == Status::Ok);
 
