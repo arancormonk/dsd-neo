@@ -551,6 +551,7 @@ class PlayedFiles {
             m_known = m_library->read() && m_library->look(&m_files);
         } else {
             m_named = systems.filePaths();
+            m_known = own_systems_are_complete();
         }
     }
 

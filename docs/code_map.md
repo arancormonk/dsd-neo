@@ -28880,8 +28880,10 @@ Qt Quick frontend (`src/ui/qt`):
     the limit and for what systems play as it counts, and for its hold right before each removal; when it says no,
     nothing more goes in that pass. A change of the library is a reason for a pass. A file that is played and cannot be
     looked at keeps everything from going, which the log says once in a run. On the window's own lists and on Android
-    nothing of this is asked. Limit: a replay copy that is marked kept stays when the terminal removes the last system
-    that plays it, since a restore keeps such copies too (`replay_store.h`). Tests: `UI_QT_SHARED_OWNERS` and
+    nothing of this is asked. Only in a program that asked for the library (`has_asked()`) does an unreadable copy of
+    its own saved systems keep the replay copies and what was heard (`own_systems_are_complete()`, which looks for each
+    name that such a copy can have). Limit: a replay copy that is marked kept stays when the terminal removes the last
+    system that plays it, since a restore keeps such copies too (`replay_store.h`). Tests: `UI_QT_SHARED_OWNERS` and
     `UI_QT_SHARED_OWNERS_LIBRARY`, the same folder on either.
   - What another program changes in the library while the window is open (`Main.qml`, `listsLook`): once a second
     `SessionArgsBuilder::lookAtLists()` asks `SharedLists::lookAgain()`, which looks at the files' sizes and times and

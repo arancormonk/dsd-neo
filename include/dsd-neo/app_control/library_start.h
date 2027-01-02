@@ -227,6 +227,10 @@ Started start(const StartRequest& request, Library* library);
 
 Source source();
 
+/** @brief Whether this program has asked for the library at its start, whatever that came to. Without that it is as if it
+ * knew nothing of libraries. */
+bool has_asked();
+
 /** What probe() finds. */
 enum class Present {
     Nothing,
