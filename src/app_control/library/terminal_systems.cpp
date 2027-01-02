@@ -22,6 +22,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 #include <dsd-neo/runtime/squelch.h>
@@ -231,7 +232,9 @@ read_config(TerminalSystems* all) {
     const ConfigPtr config(new dsdneoUserConfig());
     dsd_user_config_init(config.get());
     const char* const path = dsd_user_config_default_path();
+    const int hushed = dsd_neo_log_hush(1); /* a start with this config says what is wrong in it */
     const int rc = path != nullptr ? dsd_user_config_load(path, config.get()) : DSD_USER_CONFIG_NOT_FOUND;
+    (void)dsd_neo_log_hush(hushed);
     all->config_unread = rc == DSD_USER_CONFIG_READ_ERROR || config->includes_unopened != 0
                          || (rc == DSD_USER_CONFIG_OPEN_FAILED && dsd_path_may_open_later(path) != 0);
     if ((rc != 0 && rc != DSD_USER_CONFIG_NOT_FOUND) || config->includes_left_out != 0

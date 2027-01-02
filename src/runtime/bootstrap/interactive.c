@@ -52,6 +52,25 @@ trim_newline(char* s) {
     }
 }
 
+/* dsd_bootstrap_on_first_question() */
+static dsd_bootstrap_first_question g_first_question;
+static int g_awaits_answer; /* the hook's @c before was called, and nobody has typed since */
+
+void
+dsd_bootstrap_on_first_question(const dsd_bootstrap_first_question* hook) {
+    static const dsd_bootstrap_first_question k_none = {NULL, NULL, NULL};
+    g_first_question = hook != NULL ? *hook : k_none;
+    g_awaits_answer = 0;
+}
+
+static void
+first_question_comes(void) {
+    if (g_first_question.before != NULL) {
+        g_first_question.before(g_first_question.user);
+        g_awaits_answer = 1;
+    }
+}
+
 /* One answer: the line read into @p buf (at most @p size - 1 bytes, its newline dropped), NULL at end of input. Whatever
    is left of a line longer than @p buf is read and dropped, so the next question never takes the rest of this answer
    as its own (a pasted line of 1023 X's then `1` was refused, then read again as index 1). */
@@ -67,6 +86,10 @@ read_answer_line(char* buf, int size) {
         consumed_newline = ch == '\n';
     }
     dsd_bootstrap_answer_done(consumed_newline);
+    if (g_awaits_answer) {
+        g_awaits_answer = 0;
+        g_first_question.answered(g_first_question.user);
+    }
     trim_newline(buf);
     return buf;
 }
@@ -615,6 +638,7 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
     LOG_INFO("NOTICE: Starting interactive setup.\n");
     LOG_INFO("NOTICE: Press Enter to accept defaults in [brackets].\n");
 
+    first_question_comes();
     int src = interactive_choose_input_source();
     interactive_configure_input_source(opts, &src);
 

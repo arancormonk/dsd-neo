@@ -79,6 +79,10 @@ int dsd_fileno(FILE* fp);
  */
 int dsd_isatty(int fd);
 
+/** @brief Whether @p fd is a terminal that somebody can look at. On Windows dsd_isatty() says so of every device, NUL
+ * among them; this one asks for a console. */
+int dsd_fd_is_console(int fd);
+
 /**
  * @brief Disable text translation on an open descriptor used for raw bytes.
  *

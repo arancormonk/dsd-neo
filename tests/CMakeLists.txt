@@ -5713,6 +5713,7 @@ foreach(
         notices_fit
         notices_go_on
         notices_of_owners
+        notices_of_no_lists
         notices_in_c
         sentences
         session_started
@@ -13105,6 +13106,33 @@ add_test(
     COMMAND dsd-neo_test_runtime_cli_argv_check
 )
 
+# What a typed start will come to, told before it begins, without a trace.
+add_executable(
+    dsd-neo_test_runtime_read_start
+    runtime/test_runtime_read_start.c
+)
+target_include_directories(
+    dsd-neo_test_runtime_read_start
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_runtime_read_start
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_runtime_read_start
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME RUNTIME_READ_START COMMAND dsd-neo_test_runtime_read_start)
+
 # The Android service's check of a start's arguments (#1037), free of JNI: the UTF-16 units the JVM holds, converted,
 # with one program name, unreadable ones refused.
 add_executable(
@@ -14218,12 +14246,34 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND
                 ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_start_systems.py
-                $<TARGET_FILE:dsd-neo>
+                $<TARGET_FILE:dsd-neo_test_cli_library_0>
                 $<TARGET_FILE:dsd-neo_test_cli_on_a_library> ${_case}
                 $<BOOL:${DSD_ENABLE_TERMINAL_UI}>
         )
         set_tests_properties(
             CLI_START_SYSTEMS_${_case_upper}
+            PROPERTIES TIMEOUT 300
+        )
+    endforeach()
+    # When dsd-neo starts that library itself, by each value of DSD_APP_LIBRARY (apps/CMakeLists.txt).
+    foreach(
+        _case
+        IN
+        ITEMS ends screen no_screen no_lists notices off
+    )
+        string(TOUPPER ${_case} _case_upper)
+        add_test(
+            NAME CLI_LIBRARY_START_${_case_upper}
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_library_start.py
+                $<TARGET_FILE:dsd-neo_test_cli_library_0>
+                $<TARGET_FILE:dsd-neo_test_cli_library_1>
+                $<TARGET_FILE:dsd-neo_test_cli_library_2>
+                $<BOOL:${DSD_ENABLE_TERMINAL_UI}> ${_case}
+        )
+        set_tests_properties(
+            CLI_LIBRARY_START_${_case_upper}
             PROPERTIES TIMEOUT 300
         )
     endforeach()

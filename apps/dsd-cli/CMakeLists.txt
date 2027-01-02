@@ -1,67 +1,99 @@
-add_executable(dsd-neo)
+# The program, as ${_program}. ${_library}: what it does about the library that the programs of a user share, a number of
+# dsd_cli_library (start_session.h). main.c alone reads it.
+function(dsd_neo_cli_program _program _library)
+    add_executable(${_program})
 
-target_sources(
-    dsd-neo
-    PRIVATE
-        main.c
-        frontend.c
-        launch_rule.c
-        start_options.c
-        start_prompt.cpp
-        start_session.cpp
-        storage_limit.c
-)
-if(WIN32)
-    target_sources(dsd-neo PRIVATE launch_window_win32.c)
-    target_link_libraries(dsd-neo PRIVATE user32)
-else()
-    target_sources(dsd-neo PRIVATE launch_window_posix.c)
-    if(APPLE)
-        target_link_libraries(dsd-neo PRIVATE "-framework Security")
-    endif()
-endif()
-
-# Link against modular libraries
-target_link_libraries(
-    dsd-neo
-    PRIVATE
-        dsd-neo_library
-        dsd-neo_app_control
-        dsd-neo_engine
-        dsd-neo_feature_rtlsdr
-        dsd-neo_feature_codec2
-        ${LIBS}
-)
-
-if(DSD_ENABLE_API)
-    target_compile_definitions(dsd-neo PRIVATE DSD_CLI_HAS_API=1)
-    target_link_libraries(dsd-neo PRIVATE dsd-neo_api)
-else()
-    target_compile_definitions(dsd-neo PRIVATE DSD_CLI_HAS_API=0)
-endif()
-
-if(DSD_ENABLE_TERMINAL_UI)
-    target_compile_definitions(dsd-neo PRIVATE DSD_CLI_HAS_TERMINAL_UI=1)
-    target_include_directories(
-        dsd-neo
-        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/terminal
+    target_sources(
+        ${_program}
+        PRIVATE
+            main.c
+            frontend.c
+            launch_rule.c
+            start_options.c
+            start_prompt.cpp
+            start_session.cpp
+            storage_limit.c
     )
-    target_link_libraries(dsd-neo PRIVATE dsd-neo_ui_terminal)
-else()
-    target_compile_definitions(dsd-neo PRIVATE DSD_CLI_HAS_TERMINAL_UI=0)
-endif()
+    if(WIN32)
+        target_sources(${_program} PRIVATE launch_window_win32.c)
+        target_link_libraries(${_program} PRIVATE user32)
+    else()
+        target_sources(${_program} PRIVATE launch_window_posix.c)
+        if(APPLE)
+            target_link_libraries(${_program} PRIVATE "-framework Security")
+        endif()
+    endif()
 
-# Target include directories (prefer target-scoped over global)
-target_include_directories(dsd-neo SYSTEM PRIVATE ${_PUBLIC_INCLUDES})
-target_include_directories(dsd-neo PRIVATE "${PROJECT_SOURCE_DIR}/include")
-if(RTLSDR_FOUND)
-    target_include_directories(dsd-neo SYSTEM PRIVATE ${RTLSDR_INCLUDE_DIRS})
-endif()
-if(CODEC2_FOUND)
-    target_include_directories(dsd-neo SYSTEM PRIVATE ${CODEC2_INCLUDE_DIRS})
-endif()
+    # Link against modular libraries
+    target_link_libraries(
+        ${_program}
+        PRIVATE
+            dsd-neo_library
+            dsd-neo_app_control
+            dsd-neo_engine
+            dsd-neo_feature_rtlsdr
+            dsd-neo_feature_codec2
+            ${LIBS}
+    )
 
-target_link_libraries(dsd-neo PRIVATE dsd-neo_warnings)
+    if(DSD_ENABLE_API)
+        target_compile_definitions(${_program} PRIVATE DSD_CLI_HAS_API=1)
+        target_link_libraries(${_program} PRIVATE dsd-neo_api)
+    else()
+        target_compile_definitions(${_program} PRIVATE DSD_CLI_HAS_API=0)
+    endif()
+
+    if(DSD_ENABLE_TERMINAL_UI)
+        target_compile_definitions(
+            ${_program}
+            PRIVATE DSD_CLI_HAS_TERMINAL_UI=1
+        )
+        target_include_directories(
+            ${_program}
+            PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/terminal
+        )
+        target_link_libraries(${_program} PRIVATE dsd-neo_ui_terminal)
+    else()
+        target_compile_definitions(
+            ${_program}
+            PRIVATE DSD_CLI_HAS_TERMINAL_UI=0
+        )
+    endif()
+
+    # Target include directories (prefer target-scoped over global)
+    target_include_directories(${_program} SYSTEM PRIVATE ${_PUBLIC_INCLUDES})
+    target_include_directories(
+        ${_program}
+        PRIVATE "${PROJECT_SOURCE_DIR}/include"
+    )
+    if(RTLSDR_FOUND)
+        target_include_directories(
+            ${_program}
+            SYSTEM
+            PRIVATE ${RTLSDR_INCLUDE_DIRS}
+        )
+    endif()
+    if(CODEC2_FOUND)
+        target_include_directories(
+            ${_program}
+            SYSTEM
+            PRIVATE ${CODEC2_INCLUDE_DIRS}
+        )
+    endif()
+
+    target_link_libraries(${_program} PRIVATE dsd-neo_warnings)
+
+    target_compile_definitions(${_program} PRIVATE DSD_APP_LIBRARY=${_library})
+endfunction()
+
+dsd_neo_cli_program(dsd-neo ${DSD_APP_LIBRARY})
+
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Each test names the program it needs, so none depends on what dsd-neo itself does.
+    foreach(_value 0 1 2)
+        dsd_neo_cli_program(dsd-neo_test_cli_library_${_value} ${_value})
+    endforeach()
+endif()
 
 if(BUILD_TESTING)
     add_test(

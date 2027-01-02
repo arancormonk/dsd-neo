@@ -9,6 +9,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include "launch_rule.h"
 
 typedef struct {
@@ -16,6 +17,70 @@ typedef struct {
     dsd_launch_facts facts;
     dsd_launch_choice choice;
 } row;
+
+/* Whether @p line is one that the first library can come of. */
+static void
+expect_plain(int want, const char* line, const dsd_launch_facts* facts) {
+    char text[128];
+    char* argv[8] = {NULL};
+    int argc = 0;
+    DSD_SNPRINTF(text, sizeof text, "dsd-neo %s", line);
+    for (char* word = text; *word != '\0' && argc < 7;) {
+        const size_t length = strcspn(word, " ");
+        const int is_last = word[length] == '\0';
+        argv[argc++] = word;
+        word[length] = '\0';
+        word += length + (is_last ? 0U : 1U);
+    }
+    if (dsd_launch_is_plain(facts, argc, argv) != want) {
+        DSD_FPRINTF(stderr, "FAIL: \"%s\" is %splain\n", line, want ? "not " : "");
+        assert(0);
+    }
+}
+
+static void
+test_plain(void) {
+    static const char* const plain[] = {"",
+                                        "--systems",
+                                        "--interactive-setup",
+                                        "-N",
+                                        "--frontend terminal",
+                                        "--frontend=terminal",
+                                        "-N --systems --frontend terminal",
+                                        "--interactive-setup -N"};
+    static const char* const others[] = {"-h",
+                                         "-NN",
+                                         "-N -h",
+                                         "--system County",
+                                         "--list-systems",
+                                         "-N -i rtl",
+                                         "--config",
+                                         "--config a.ini",
+                                         "a.ini",
+                                         "-N --frontend none",
+                                         "--frontend",
+                                         "--frontend gui",
+                                         "--frontend -N",
+                                         "-N --api 1",
+                                         "-N -f3",
+                                         "terminal",
+                                         "--interactive-setup x",
+                                         "--api-token -N",
+                                         "--"};
+    static const dsd_launch_facts none = {0, NULL, NULL, NULL, NULL, NULL};
+    static const dsd_launch_facts empty = {0, NULL, NULL, "", "1", "0"};
+    static const dsd_launch_facts config = {0, NULL, NULL, "a.ini", NULL, NULL};
+    static const dsd_launch_facts port = {0, NULL, NULL, NULL, NULL, "1"};
+    for (size_t i = 0; i < sizeof plain / sizeof plain[0]; i++) {
+        expect_plain(1, plain[i], &none);
+        expect_plain(1, plain[i], &empty);
+        expect_plain(0, plain[i], &config);
+        expect_plain(0, plain[i], &port);
+    }
+    for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
+        expect_plain(0, others[i], &none);
+    }
+}
 
 int
 main(void) {
@@ -64,6 +129,7 @@ main(void) {
             failed = 1;
         }
     }
+    test_plain();
     assert(!failed);
     return failed;
 }

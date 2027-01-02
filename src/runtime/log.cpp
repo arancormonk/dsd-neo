@@ -20,6 +20,10 @@
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/unicode.h>
+#include <new>
+#include <set>
+#include <string>
+#include <utility>
 #include "dsd-neo/core/safe_api.h"
 
 #ifdef __ANDROID__
@@ -44,6 +48,22 @@ thread_local char* g_error_capture = nullptr;
 thread_local size_t g_error_capture_size = 0;
 /* dsd_neo_log_hush() */
 thread_local int g_hushed = 0;
+/* dsd_neo_log_once(): what was said since, or none. */
+thread_local std::set<std::string>* g_said = nullptr;
+
+/* Whether this thread does not say @p text: it is hushed, or has said it before and says nothing twice now. Without the
+   memory to tell it is said. */
+bool
+is_held_back(const char* text) {
+    if (g_hushed != 0 || g_said == nullptr) {
+        return g_hushed != 0;
+    }
+    try {
+        return !g_said->insert(text).second;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
 
 std::atomic<int> g_log_sink{kLogSinkUnresolved};
 
@@ -142,6 +162,12 @@ dsd_neo_log_hush(int on) {
 }
 
 extern "C" void
+dsd_neo_log_once(int on) {
+    delete g_said;
+    g_said = on != 0 ? new (std::nothrow) std::set<std::string>() : nullptr;
+}
+
+extern "C" void
 dsd_neo_log_set_sink(dsd_neo_log_sink_t sink) {
     g_log_sink.store((int)sink, std::memory_order_relaxed);
 }
@@ -166,12 +192,12 @@ void log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* 
 
 void
 log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, va_list args) {
-    if (g_hushed != 0) {
-        return;
-    }
     /* Format into a temporary buffer first so we can apply ASCII fallback if needed. */
     char buf[4096];
     DSD_VSNPRINTF(buf, sizeof(buf), format, args);
+    if (is_held_back(buf)) {
+        return;
+    }
 
     /* Writable only where the platform sink trims the message in place. */
 #ifdef __ANDROID__

@@ -267,6 +267,7 @@ int notices_of_losses();
 int notices_fit();
 int notices_go_on();
 int notices_of_owners();
+int notices_of_no_lists();
 int notices_in_c();
 int sentences();
 int session_started();

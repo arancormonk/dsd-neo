@@ -48,6 +48,15 @@ int dsd_launch_forbids_questions(const dsd_launch_facts* facts);
  * there is somebody to ask is for the caller to see. */
 int dsd_launch_asks(const dsd_launch_facts* facts);
 
+/**
+ * @brief Whether neither the command line @p argv nor the variables have anything that could keep a start in the terminal
+ * from coming to a screen: no argument, or only --systems, --interactive-setup, -N and --frontend terminal.
+ *
+ * Only such a start may make the first library. Nothing else is foreseen: whatever names an input, a mode, a config or
+ * the API can turn out wrong later in the start.
+ */
+int dsd_launch_is_plain(const dsd_launch_facts* facts, int argc, char** argv);
+
 #ifdef __cplusplus
 }
 #endif

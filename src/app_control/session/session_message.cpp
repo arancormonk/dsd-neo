@@ -320,6 +320,23 @@ constexpr MessageRow kMessages[] = {
     {MessageId::LibraryAcceptLimit,
      "No storage limit for recordings is set any more. Set one to have old recordings removed again."},
     {MessageId::LibraryAcceptFolder, "Your lists are settled. Press it again for the recordings' folder."},
+    /* Why a program works on no shared lists (lists_said()). */
+    {MessageId::LibraryNoneYet, "There is no shared list of saved systems yet."},
+    {MessageId::LibraryRemoved, "Your saved lists were removed. \"dsd-neo --systems\" begins new ones."},
+    {MessageId::LibraryUnavailable, "Saved lists are unavailable. Try again."},
+    {MessageId::LibraryWindowFirst, "The desktop window has to bring your saved data here first. Close every DSD-neo "
+                                    "terminal and open the window once."},
+    {MessageId::LibraryWindowRestore,
+     "A restore in the desktop window is not finished. Close every DSD-neo terminal and open the window once."},
+    {MessageId::LibraryOthersRun, "Another DSD-neo is running. Close it and start this again to share your lists."},
+    /* %1: a file or a folder. */
+    {MessageId::LibraryOtherOwner, "%1 belongs to another user, so nothing is shared there."},
+    {MessageId::LibraryNoneUnreadable, "%1 cannot be read, so each program keeps its own lists."},
+    {MessageId::LibraryNoneUnwritable, "%1 cannot be written, so each program keeps its own lists."},
+    {MessageId::LibraryNoneNoFolder, "There is no folder for shared lists, so each program keeps its own lists."},
+    {MessageId::LibraryNoneNoRoom, "The disk is full, so each program keeps its own lists."},
+    {MessageId::LibraryNoneTooMany, "There are too many imported files to share, so each program keeps its own lists."},
+    {MessageId::LibraryNoneTooLarge, "%1 is too large to share, so each program keeps its own lists."},
     {MessageId::LibraryMaybeSaved,
      "The system reported an error, and it cannot be told whether this was saved. Look before you save it again."},
     {MessageId::LibraryFailed, "It was not saved. The log says why."},

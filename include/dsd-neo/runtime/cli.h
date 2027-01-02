@@ -303,6 +303,10 @@ int dsd_cli_refuse_malformed_argv(int argc, char** argv, int* out_exit_rc);
 /** @brief Print the CLI usage/help text. */
 void dsd_cli_usage(void);
 
+/** @brief Has the usage text name --systems, --system and --list-systems, for a program that takes them: they are the
+ * program's own, and unknown to the parser. */
+void dsd_cli_usage_with_systems(void);
+
 /**
  * @brief Run the DMR TIII LCN calculator one-shot utility.
  *
@@ -339,6 +343,16 @@ void dsd_bootstrap_choose_audio_input(dsd_opts* opts);
 /** @brief Run the interactive bootstrap wizard when no CLI args/config are present.
  * @return 0, or -1 when the setup stopped (a channel map that failed to import): the start is refused. */
 int dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state);
+
+/** Who has something to show with the setup's first question. */
+typedef struct {
+    void (*before)(void* user);   /**< right before it, behind the banner and the setup's introduction */
+    void (*answered)(void* user); /**< somebody typed an answer, after @c before; once. The end of the input is none */
+    void* user;
+} dsd_bootstrap_first_question;
+
+/** @brief Has the next dsd_bootstrap_interactive() call @p hook, until NULL is given. On the thread that asks. */
+void dsd_bootstrap_on_first_question(const dsd_bootstrap_first_question* hook);
 
 /** @brief Print @p question and read the answer, a line without its end, as the setup does. What does not fit @p buf is
  * dropped. @return @p buf, or NULL at the end of the input. */

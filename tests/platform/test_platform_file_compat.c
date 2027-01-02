@@ -306,6 +306,17 @@ expect_negative_descriptor_wrappers(void) {
     return rc;
 }
 
+/* The null device is a terminal for dsd_isatty() on Windows, and nobody can look at it. */
+static int
+expect_null_device_is_no_console(void) {
+    FILE* sink = dsd_fopen_private(dsd_null_device(), "w");
+    if (sink == NULL) {
+        return 1;
+    }
+    const int is_console = dsd_fd_is_console(dsd_fileno(sink));
+    return fclose(sink) != 0 || is_console ? 1 : 0;
+}
+
 static int
 expect_descriptor_wrappers(void) {
     const char* name = "dsd_neo_descriptor_wrappers_test.tmp";
@@ -316,7 +327,7 @@ expect_descriptor_wrappers(void) {
         return 1;
     }
     int fd = dsd_fileno(fp);
-    int ok = fd >= 0 && dsd_fileno(NULL) == -1 && dsd_isatty(-1) == 0;
+    int ok = fd >= 0 && dsd_fileno(NULL) == -1 && dsd_isatty(-1) == 0 && dsd_fd_is_console(-1) == 0;
     if (dsd_write(fd, "abc", 3) != 3 || dsd_fsync(fd) != 0) {
         ok = 0;
     }
@@ -3107,6 +3118,7 @@ main(void) {
     rc |= expect_many_unique_temp_files();
     rc |= expect_temp_name_not_reused_after_rename();
     rc |= expect_descriptor_wrappers();
+    rc |= expect_null_device_is_no_console();
     rc |= expect_negative_descriptor_wrappers();
     rc |= expect_private_open_modes_and_read_fallback();
     rc |= expect_private_open_reports_the_open();

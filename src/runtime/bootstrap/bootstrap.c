@@ -1465,6 +1465,71 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
     return bootstrap_check_readable_start_argv(argc, argv, msg, msg_size);
 }
 
+/* Whether the cluster of short options @p arg has one that prints and ends. @p span receives how many arguments it
+   takes. */
+static int
+outlook_cluster_ends(const char* arg, int* span) {
+    *span = 1;
+    for (const char* letter = arg + 1; *letter != '\0'; letter++) {
+        if (dsd_cli_short_option_takes_value(*letter)) {
+            *span = letter[1] == '\0' ? 2 : 1;
+            return 0;
+        }
+        if (*letter == 'h' || *letter == 'O') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The same for the long option @p arg, without a value that is attached. */
+static int
+outlook_long_ends(const char* arg) {
+    static const char* const k_ends[] = {"--rtl-list", "--airspy-list", "--iq-info", "--calc-lcn"};
+    const size_t len = strcspn(arg, "=");
+    for (size_t k = 0; k < sizeof k_ends / sizeof k_ends[0]; k++) {
+        if (strlen(k_ends[k]) == len && strncmp(arg, k_ends[k], len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether an option of the parser's in @p argv, which is sound, prints or works something out and ends. */
+static int
+outlook_option_ends(int argc, char** argv) {
+    for (int i = 1; i < argc && strcmp(argv[i], "--") != 0;) {
+        const char* arg = argv[i];
+        int span = 1;
+        if (arg[0] == '-' && arg[1] == '-') {
+            if (outlook_long_ends(arg)) {
+                return 1;
+            }
+            span = dsd_cli_long_option_span(argc, argv, i);
+        } else if (arg[0] == '-' && outlook_cluster_ends(arg, &span)) {
+            return 1;
+        }
+        i += span > 0 ? span : 1;
+    }
+    return 0;
+}
+
+int
+dsd_runtime_read_start(int argc, char** argv, dsd_start_outlook* out) {
+    DSD_MEMSET(out, 0, sizeof *out);
+    if (dsd_runtime_check_start_argv(argc, argv, NULL, 0U) != 0) {
+        return 1;
+    }
+    bootstrap_cli_args args;
+    bootstrap_parse_cli_args(argc, argv, &args);
+    char calc[2];
+    const size_t calc_size = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_DMR_T3_CALC_CSV", calc, sizeof calc);
+    out->ends_by_itself = outlook_option_ends(argc, argv) || calc_size > 1U || args.print_config_cli
+                          || args.dump_template_cli || args.validate_config_cli || args.list_profiles_cli;
+    out->asks_setup = args.force_bootstrap_cli;
+    return 0;
+}
+
 /* The argv's structure and then its values first (issue #1037): a refused command line loads no config, prints no notice,
    opens no file and runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
 static int

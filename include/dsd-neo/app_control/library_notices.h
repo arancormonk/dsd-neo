@@ -17,6 +17,7 @@
 #define DSD_NEO_APP_CONTROL_LIBRARY_NOTICES_H
 
 #include <dsd-neo/app_control/library_owners.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <string>
@@ -25,7 +26,6 @@
 namespace dsd_library {
 
 class Library;
-struct Obstacle;
 
 enum class Program { Terminal, Window };
 
@@ -74,6 +74,10 @@ struct LeftOut {
 
 /** @brief Why nothing is removed now that has no owner; none for Certain. */
 dsd_session::Message owners_said(Owners owners, const Pairing& data);
+
+/** @brief Why the terminal has no shared lists in this run, for who asks for one: @p lists is OLD or NONE, and @p why
+ * what the start said. */
+dsd_session::Message lists_said(Source lists, const Obstacle& why);
 
 /** @brief What the user agrees to by going on with what is here (go_on()), a sentence each. Every other folder that
  * @p data is used with is named, however long that is: nobody is put out whom the user was not shown. */

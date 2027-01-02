@@ -72,3 +72,27 @@ int
 dsd_launch_asks(const dsd_launch_facts* facts) {
     return facts->argc <= 1 && !is_set(facts->config) && !dsd_launch_forbids_questions(facts);
 }
+
+/* How many arguments the plain option at @p i takes; 0 when it is none. */
+static int
+plain_span(int argc, char** argv, int i) {
+    static const char* const k_plain[] = {"--systems", "--interactive-setup", "-N", "--frontend=terminal"};
+    for (size_t k = 0; k < sizeof k_plain / sizeof k_plain[0]; k++) {
+        if (strcmp(argv[i], k_plain[k]) == 0) {
+            return 1;
+        }
+    }
+    return i + 1 < argc && strcmp(argv[i], "--frontend") == 0 && strcmp(argv[i + 1], "terminal") == 0 ? 2 : 0;
+}
+
+int
+dsd_launch_is_plain(const dsd_launch_facts* facts, int argc, char** argv) {
+    int is_plain = !is_set(facts->config) && !is_port(facts->api_port);
+    int i = 1;
+    while (is_plain && i < argc) {
+        const int span = plain_span(argc, argv, i);
+        is_plain = span > 0;
+        i += span;
+    }
+    return is_plain;
+}

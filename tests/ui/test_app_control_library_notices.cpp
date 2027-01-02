@@ -476,6 +476,32 @@ notices_of_owners() {
     return 0;
 }
 
+/* Why there are no shared lists in this run. */
+int
+notices_of_no_lists() {
+    const auto said = [](dsd_library::Source source, dsd_app_lists_reason why, const char* name) {
+        return sentence(dsd_library::lists_said(source, {why, name}));
+    };
+    const std::string own = ", so each program keeps its own lists.";
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_NO_REASON, "") == "There is no shared list of saved systems yet.");
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_WINDOW_STORES, "/w/a").find("The desktop window has to bring") == 0);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_RESTORE_WAITS, "/w/r").find("A restore in the desktop window") == 0);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_OTHERS_RUN, "").find("Another DSD-neo is running.") == 0);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_OTHER_OWNER, "/c").find("/c belongs to another user") == 0);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_UNREADABLE, "/c") == "/c cannot be read" + own);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_NO_RIGHT, "/c") == "/c cannot be written" + own);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_NO_RIGHT, "") == "There is no folder for shared lists" + own);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_NO_ROOM, "") == "The disk is full" + own);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_TOO_MANY, "") == "There are too many imported files to share" + own);
+    CHECK(said(DSD_APP_LISTS_OLD, DSD_APP_LISTS_TOO_LARGE, "a.json") == "a.json is too large to share" + own);
+    for (const dsd_app_lists_reason why :
+         {DSD_APP_LISTS_OTHERS_RUN, DSD_APP_LISTS_UNREADABLE, DSD_APP_LISTS_THERE_NOW}) {
+        CHECK(said(DSD_APP_LISTS_NONE, why, "/c") == "Saved lists are unavailable. Try again.");
+    }
+    CHECK(said(DSD_APP_LISTS_NONE, DSD_APP_LISTS_GONE, "/c").find("Your saved lists were removed.") == 0);
+    return 0;
+}
+
 /* The terminal's side of it: the notices, what was left out, and going on without what was lost. */
 int
 notices_in_c() {

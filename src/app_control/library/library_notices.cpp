@@ -297,6 +297,36 @@ owners_said(Owners owners, const Pairing& data) {
     return {};
 }
 
+Message
+lists_said(Source lists, const Obstacle& why) {
+    static constexpr struct {
+        dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON;
+        MessageId said = MessageId::None;
+        bool names_it = false;
+    } kOld[] = {{DSD_APP_LISTS_WINDOW_STORES, MessageId::LibraryWindowFirst, false},
+                {DSD_APP_LISTS_RESTORE_WAITS, MessageId::LibraryWindowRestore, false},
+                {DSD_APP_LISTS_OTHERS_RUN, MessageId::LibraryOthersRun, false},
+                {DSD_APP_LISTS_NO_ROOM, MessageId::LibraryNoneNoRoom, false},
+                {DSD_APP_LISTS_TOO_MANY, MessageId::LibraryNoneTooMany, false},
+                {DSD_APP_LISTS_OTHER_OWNER, MessageId::LibraryOtherOwner, true},
+                {DSD_APP_LISTS_UNREADABLE, MessageId::LibraryNoneUnreadable, true},
+                {DSD_APP_LISTS_TOO_LARGE, MessageId::LibraryNoneTooLarge, true},
+                {DSD_APP_LISTS_NO_RIGHT, MessageId::LibraryNoneUnwritable, true}};
+
+    if (lists != DSD_APP_LISTS_OLD) {
+        return {why.reason == DSD_APP_LISTS_GONE ? MessageId::LibraryRemoved : MessageId::LibraryUnavailable, {}};
+    }
+    if (why.reason == DSD_APP_LISTS_NO_RIGHT && why.name.empty()) {
+        return {MessageId::LibraryNoneNoFolder, {}};
+    }
+    const auto* const known =
+        std::find_if(std::begin(kOld), std::end(kOld), [&why](const auto& one) { return one.why == why.reason; });
+    if (known == std::end(kOld)) {
+        return {MessageId::LibraryNoneYet, {}};
+    }
+    return {known->said, known->names_it ? std::vector<Text>{from_c_text(why.name)} : std::vector<Text>()};
+}
+
 std::vector<Message>
 accept_said(const Damage& damage, const Pairing& data) {
     std::vector<Message> out = {{MessageId::LibraryAccept, {}}};

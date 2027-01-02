@@ -356,8 +356,13 @@ class Start {
 
     bool
     on_no_lists(Obstacle why) {
-        LOG_ERROR("Library: this run works on no lists: there is or was a library in %s, or that cannot be told now\n",
-                  m_request.config_dir.c_str());
+        if (m_request.is_said) {
+            LOG_DEBUG("Library: this run works on no lists (%s)\n", m_request.config_dir.c_str());
+        } else {
+            LOG_ERROR("Library: this run works on no lists: there is or was a library in %s, or that cannot be told "
+                      "now\n",
+                      m_request.config_dir.c_str());
+        }
         if (why.reason == DSD_APP_LISTS_NO_REASON) {
             why.reason = DSD_APP_LISTS_THERE_NOW;
         }
