@@ -1,0 +1,14 @@
+# dsd-neo RadioReference provenance. Regenerated on refresh; do not edit.
+kind = chan
+sid = 9
+site_ids = 61,62
+partial_enc_as_de = 1
+system_name = Harbor
+site_label = 2 repeaters
+imported_at = 1790000000
+protocol = nxdn48_conv
+tune_hz = 453112500
+trunking = 0
+scan_list = 1
+simulcast = 0
+esk = 0

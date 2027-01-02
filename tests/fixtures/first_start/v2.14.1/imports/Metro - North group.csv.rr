@@ -1,0 +1,14 @@
+# dsd-neo RadioReference provenance. Regenerated on refresh; do not edit.
+kind = group
+sid = 7
+site_ids = 41
+partial_enc_as_de = 1
+system_name = Metro
+site_label = North
+imported_at = 1790000000
+protocol = dmr_capplus
+tune_hz = 451012500
+trunking = 1
+scan_list = 0
+simulcast = 0
+esk = 0

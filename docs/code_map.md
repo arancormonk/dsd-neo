@@ -83,7 +83,8 @@ Generated (do not edit/commit):
     played then is not followed. What the setup's questions came to is offered for the list (`system_of_setup()`): the
     name is asked with them, and it is saved once the input is open, before the terminal's front end takes the screen.
     Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the program on a library
-    (`cli_on_a_library.c`), `CLI_LIBRARY_START_*` the programs of all three values.
+    (`cli_on_a_library.c`), `CLI_LIBRARY_START_*` the programs of all three values, `CLI_FIRST_START_*` the first start
+    with the files of an older version (`docs/testing.md`).
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window

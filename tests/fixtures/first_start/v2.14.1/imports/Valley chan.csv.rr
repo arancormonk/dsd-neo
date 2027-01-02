@@ -1,0 +1,8 @@
+# dsd-neo RadioReference provenance. Regenerated on refresh; do not edit.
+kind = chan
+sid = 10
+site_ids = 71
+partial_enc_as_de = 1
+system_name = Valley
+site_label = 
+imported_at = 1790000000
