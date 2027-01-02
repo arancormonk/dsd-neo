@@ -12,9 +12,12 @@
 #
 # XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME name folders in it that are
 # not there, so that no test reaches the settings and the data of the user who
-# runs it, and one that makes such a folder and leaves it is found. Windows and
-# macOS find these folders in other ways: there a Qt test is kept from them by
-# dsd_test_qt_isolate_paths() alone, as is one started without ctest.
+# runs it, and one that makes such a folder and leaves it is found. APPDATA is
+# one too: the programs take their config folder from it on Windows, and with it
+# the lists that they share. Qt finds its folders on Windows and macOS in other
+# ways: there a Qt test is kept from them by dsd_test_qt_isolate_paths() alone,
+# as is one started without ctest. LOCALAPPDATA stays: the decoder's cache has a
+# name of its own, below, and PowerShell keeps files there.
 # DSD_NEO_CONFIG, with which somebody can name a config file for all programs, is
 # empty, and DSD_NEO_CACHE_DIR a folder of the same kind.
 # A test that compiles something does so without ccache, whose files would be
@@ -69,6 +72,15 @@ function(dsd_neo_add_test_tmpdirs)
                 )
             endif()
         endforeach()
+        if(NOT _environment MATCHES "(^|;)APPDATA=[^;]")
+            cmake_path(APPEND _dir "appdata" OUTPUT_VARIABLE _home)
+            cmake_path(NATIVE_PATH _home _home)
+            set_property(
+                TEST ${_test}
+                APPEND
+                PROPERTY ENVIRONMENT "APPDATA=${_home}"
+            )
+        endif()
         # The decoder's own two: an empty one names no config file.
         if(NOT _environment MATCHES "(^|;)DSD_NEO_CONFIG=")
             set_property(
