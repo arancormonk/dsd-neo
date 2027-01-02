@@ -39,6 +39,10 @@ rr_shared_import_free(RrSharedImport* job) {
     if (job != NULL) {
         free(job->group_text);
         free(job->chan_text);
+        if (job->session != NULL) {
+            DSD_SECURE_ZERO(job->session, sizeof *job->session); /* the application key */
+            free(job->session);
+        }
         free(job);
     }
 }
@@ -94,8 +98,8 @@ import_run(void* user) {
     }
     if (result->outcome == DSD_APP_LIBRARY_PAIR_DONE) {
         import_apply(job);
-        const int changed =
-            dsd_app_library_pair_save_system(result, &job->group_record, job->system_text, sizeof job->system_text);
+        const int changed = dsd_app_library_pair_save_system(
+            result, &job->group_record, job->session, job->session_bias_tee, job->system_text, sizeof job->system_text);
         if (changed && job->held == DSD_APP_IMPORT_HOLD_CHANGED) {
             job->system_text[0] = '\0'; /* the session's answer says it */
         }

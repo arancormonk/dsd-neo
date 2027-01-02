@@ -5752,6 +5752,9 @@ foreach(
         setup_for_all_systems
         setup_paths
         import_saved
+        import_saved_on_input
+        import_saved_antenna_power
+        import_saved_receiver_options
         import_saved_as_installed
         import_saved_alone
         import_saved_in_session
@@ -38030,6 +38033,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         import_answered
         import_refused
         import_becomes_system
+        import_in_replay_becomes_system
         import_without_files
         import_without_session_becomes_system
         import_changed_before_saved

@@ -23,6 +23,7 @@
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/managed_share.h>
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
@@ -3144,6 +3145,24 @@ rr_shared_import_record(const RrWizardCore* w, const char* kind, dsd_import_reco
     return dsd_import_record_set_sites(record, w->plan.site_ids);
 }
 
+/** @brief Give @p job what the session runs on, where that is known. A replay runs on no radio: its config would name the
+ * one of the config that was loaded, so that this is not lost. @return 0, or -1 without memory. */
+static int
+rr_shared_import_session(const RrWizardCore* w, RrSharedImport* job) {
+    const dsd_opts* opts = rr_core_session_opts(w);
+    const dsd_state* state = rr_core_session_state(w);
+    if (opts == NULL || state == NULL || dsd_opts_input_is_iq_replay(opts)) {
+        return 0;
+    }
+    job->session_bias_tee = opts->rtl_bias_tee;
+    job->session = (dsdneoUserConfig*)calloc(1U, sizeof *job->session);
+    if (job->session == NULL) {
+        return -1;
+    }
+    dsd_snapshot_opts_to_user_config_as_run(opts, state, job->session);
+    return 0;
+}
+
 /** @brief Give @p job the plan: its texts, and all that its records and the session need. @return 0, or -1. */
 static int
 rr_shared_import_fill(RrWizardCore* w, RrSharedImport* job) {
@@ -3152,7 +3171,7 @@ rr_shared_import_fill(RrWizardCore* w, RrSharedImport* job) {
     if (rr_import_compose_stem(w->info.name, plan->site_label, job->stem, sizeof job->stem) == 0U
         || dsd_app_rr_fill_apply_payload(plan, NULL, NULL, &job->payload) != 0
         || rr_shared_import_record(w, "group", &job->group_record) != 0
-        || rr_shared_import_record(w, "chan", &job->chan_record) != 0) {
+        || rr_shared_import_record(w, "chan", &job->chan_record) != 0 || rr_shared_import_session(w, job) != 0) {
         return -1;
     }
     job->may_replace = dsd_rr_sanitize_file_part(plan->site_label, site, sizeof site) > 0U;

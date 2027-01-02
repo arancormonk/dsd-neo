@@ -18,6 +18,7 @@
 #include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/runtime/config.h>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,14 @@ Fields receiver_in(const Fields& fields);
  */
 bool system_of_import(const dsd_app_import_entry& first, const dsd_app_import_entry* second, const Fields* receiver,
                       Row* row, StaysFile* why);
+
+/** @brief The same on the radio that @p session names, what a running session would save as its config. An RTL-SDR has
+ * its bias tee on or off as @p bias_tee says, which a config does not, and never as it is set for all systems. */
+bool system_of_import(const dsd_app_import_entry& first, const dsd_app_import_entry* second,
+                      const dsdneoUserConfig& session, bool bias_tee, Row* row, StaysFile* why);
+
+/** @brief Whether the input that @p config names is a radio, also one that no saved system can have. */
+bool names_radio(const dsdneoUserConfig& config);
 
 } // namespace dsd_library
 

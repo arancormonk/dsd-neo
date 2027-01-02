@@ -23,6 +23,7 @@
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
@@ -110,17 +111,21 @@ void dsd_app_library_pair_renew(const dsd_app_library_renewal* files, size_t cou
 
 /** @brief Save the system of @p installed, an import that is DONE, as a saved system of the library.
  *
- * On the radio of the record that this session was started from, as it was then, else on the one that config.ini names.
+ * On the radio of the record that this session was started from, as it was then; else on that of @p session, and when it
+ * runs on none on the one that config.ini names.
  * Nothing is saved when a saved system names one of the two files already, as when the import went over an earlier one;
  * of an import without files, when there is the same system. Nor when a file is another one by then than was put in, or
- * without a library, or while its systems cannot be read whole.
+ * without a library, or while its systems or settings cannot be read whole. Nor when the extra options that are set for
+ * all systems choose the receiver: another one would get what is saved for this one, as the power for its antenna.
  *
  * @param record That of either half, which says how to start the system, for an import without files.
+ * @param session This session's input, as a config of it would be saved; null when that is not known, and for a replay.
+ * @param bias_tee Whether @p session has an RTL-SDR's bias tee on, which a config does not say. It is saved as on or off.
  * @param out Receives a sentence, "Saved as ..." or why it is not saved; "" when there is nothing to say.
  * @return 1 when it says that a file is another one by then, which the caller can have said already; else 0.
  */
 int dsd_app_library_pair_save_system(const dsd_app_library_pair_result* installed, const dsd_import_record* record,
-                                     char* out, size_t out_size);
+                                     const dsdneoUserConfig* session, int bias_tee, char* out, size_t out_size);
 
 #ifdef __cplusplus
 }
