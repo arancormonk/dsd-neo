@@ -44,6 +44,7 @@
 #include "../test_support/test_env.h"
 #include "backup_apply.h"
 #include "json_store.h"
+#include "library_notices.h"
 #include "library_start_steps.h"
 #include "lists_start.h"
 
@@ -391,7 +392,13 @@ restore_beside_a_note(const char* note, bool makes) {
           has_library() == makes && lists.started().source == (makes ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_OLD));
     check("none of them came along", lists.brought().systems == 0);
     check("the restore is left for later", restore.times == 0 && !lists.restored());
-    check("which is why", makes || lists.started().obstacle.reason == DSD_APP_LISTS_RESTORE_WAITS);
+    const bool waits = QFileInfo::exists(dsd_qt::json_store_path(QStringLiteral("restore-pending/COMMITTED")));
+    const dsd_library::Obstacle& why = lists.started().obstacle;
+    check("which is why, or the note when there is none",
+          makes
+              || (waits ? why.reason == DSD_APP_LISTS_RESTORE_WAITS
+                        : why.reason == DSD_APP_LISTS_UNREADABLE
+                              && QString::fromStdString(why.name).endsWith("/shared-with")));
     check("nothing is shown", shown.still == 0 && shown.asked == 0);
     return 0;
 }
@@ -403,6 +410,12 @@ case_restore_not_brought() {
 
 int
 case_restore_untold() {
+    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/COMMITTED")), "0");
+    return restore_beside_a_note("[", false);
+}
+
+int
+case_note_untold() {
     return restore_beside_a_note("[", false);
 }
 
@@ -435,6 +448,49 @@ case_makes_none_removed() {
     check("begun anew", lists.started().source == DSD_APP_LISTS_LIBRARY && lists.started().made == DSD_APP_LISTS_EMPTIED
                             && has_library());
     check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+/* On its own lists the window says why, at each start as long as it is so, and Settings has it also once it was
+   dismissed. What nobody can do anything about is in Settings alone, and without a reason nothing is said. */
+int
+case_says_why() {
+    own_lists(3);
+    Restore restore;
+    restore.outcome = ApplyOutcome::Deferred;
+    const QString why = QStringLiteral("A restore was still waiting when this window opened. Close DSD-neo and open it "
+                                       "again to share your lists with the terminal program. Until then each program "
+                                       "keeps its own lists.");
+    Shown shown;
+    check("nothing before the library was asked for", dsd_qt::LibraryNotices(false).whyOwn().isEmpty());
+    for (int start = 0; start < 2; start++) {
+        restore.times = 0;
+        dsd_gui::ListsStart lists(true, restore.apply());
+        lists.askOwner();
+        check("goes on", lists.decide(false, shown.windows));
+        dsd_qt::LibraryNotices notices(false);
+        check("the card says it", !notices.shared() && notices.notices() == QStringList{why});
+        check("and leads nowhere", !notices.leadsToLeftOut() && notices.question().isEmpty());
+        notices.seen();
+        check("it stays", notices.notices().size() == 1);
+        notices.dismiss();
+        check("until it is dismissed", notices.notices().isEmpty());
+        check("Settings keeps it", notices.whyOwn() == why);
+        dsd_library::start_forget_for_test();
+    }
+    g_own = 0;
+    dsd_gui::ListsStart others(true);
+    others.askOwner();
+    g_own = 1;
+    check("goes on", others.decide(false, shown.windows));
+    const dsd_qt::LibraryNotices of_others(false);
+    check("for who looks for it", of_others.notices().isEmpty() && of_others.whyOwn().contains("another user"));
+    dsd_library::start_forget_for_test();
+    dsd_gui::ListsStart none(false);
+    none.askOwner();
+    check("goes on", none.decide(false, shown.windows));
+    const dsd_qt::LibraryNotices of_none(false);
+    check("there is no reason", of_none.notices().isEmpty() && of_none.whyOwn().isEmpty());
     return 0;
 }
 
@@ -527,8 +583,10 @@ constexpr Case kCases[] = {
     {"restore_marker", case_restore_marker},
     {"restore_not_brought", case_restore_not_brought},
     {"restore_untold", case_restore_untold},
+    {"note_untold", case_note_untold},
     {"makes_none", case_makes_none},
     {"makes_none_removed", case_makes_none_removed},
+    {"says_why", case_says_why},
     {"other_user", case_other_user},
     {"untold_alone", case_untold_alone},
     {"untold_clears", case_untold_clears},

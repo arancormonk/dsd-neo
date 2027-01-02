@@ -6,7 +6,8 @@ import QtQuick
 // What there is to say once about the lists that the window shares with the
 // terminal program, at the top of Listen until dismissed (library_notices.h,
 // which has the sentences). Seen for three seconds, or dismissed, none of it
-// comes again at a later start.
+// comes again at a later start. Why they are not shared is among it as long as
+// that is so, at each start.
 UiPanel {
     id: card
     objectName: "libraryNoticeCard"

@@ -6,7 +6,8 @@
 /**
  * @file
  * @brief What the window says once about the lists that the programs share, and what was left out of them or lost
- * (<dsd-neo/app_control/library_notices.h>). On the window's own lists it has nothing to say.
+ * (<dsd-neo/app_control/library_notices.h>). On the window's own lists it says why they are not shared, when the program
+ * asked for the library and there is a reason: that is so in this run, so it is not noted as told and comes at each start.
  *
  * For the window's thread. To note what was told, and to go on, wait for the lock between the programs as a save does.
  */
@@ -31,6 +32,9 @@ class LibraryNotices : public QObject {
     Q_PROPERTY(bool shared READ shared CONSTANT)
     /** What the user has not seen in an earlier run, and has not put away in this one: a sentence each. */
     Q_PROPERTY(QStringList notices READ notices NOTIFY changed)
+    /** Why the window works on its own lists, and what to do about it, also once it was dismissed; empty on the library,
+     * and for no reason. */
+    Q_PROPERTY(QString whyOwn READ whyOwn CONSTANT)
     /** Whether one of them is about something that lost or leftOut has. */
     Q_PROPERTY(bool leadsToLeftOut READ leadsToLeftOut NOTIFY changed)
     /** What was lost, a row each: what goOn() accepts. */
@@ -59,6 +63,12 @@ class LibraryNotices : public QObject {
     }
 
     QStringList notices() const;
+
+    QString
+    whyOwn() const {
+        return m_whyOwn;
+    }
+
     bool leadsToLeftOut() const;
 
     QStringList
@@ -118,7 +128,9 @@ class LibraryNotices : public QObject {
 
     SharedLists* const m_lists; /* null on no library */
     const bool m_hasVariable;
-    bool m_isKnown = false; /* the lists were read once, so that the rest says something */
+    QString m_whyOwn;
+    bool m_saysWhyOwn = false; /* among the notices, until it is dismissed */
+    bool m_isKnown = false;    /* the lists were read once, so that the rest says something */
     std::vector<dsd_library::Owed> m_shown;
     std::vector<dsd_library::Owed> m_seen; /* in this run, and still on the screen */
     std::vector<dsd_library::Owed> m_away; /* put away in this run, also when that could not be noted */

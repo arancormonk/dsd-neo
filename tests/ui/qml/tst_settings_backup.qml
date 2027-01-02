@@ -291,6 +291,20 @@ Item {
             app.sessionDestination = "";
         }
 
+        // Why the lists are not shared with the terminal program, where somebody looks for them; else nothing of it.
+        function test_why_the_lists_are_its_own() {
+            var line = findChild(settings, "settingsListsWhyOwn");
+            compare(libraryNotices.whyOwn, "");
+            compare(settings.whyOwnLists, "");
+            verify(!line.visible);
+            compare(findChild(settings, "settingsBackupHeader").text, "Backup");
+            settings.whyOwnLists = "There was not enough room on the disk to share your lists. Free some space, then open DSD-neo again.";
+            verify(line.visible);
+            compare(line.text, settings.whyOwnLists);
+            compare(findChild(settings, "settingsBackupHeader").text, "Backup and lists");
+            settings.whyOwnLists = "";
+        }
+
         function test_restore_row_follows_restore_allowed_data() {
             return [
                 // A job on the worker shuts the row but is no reason to stop listening.

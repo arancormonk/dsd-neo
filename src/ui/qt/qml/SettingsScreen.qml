@@ -180,6 +180,8 @@ Item {
     // Only the lists that the programs share are in the terminal too.
     readonly property bool sharesLists: typeof libraryNotices !== "undefined" && libraryNotices.shared
     readonly property string listsFolder: sharesLists ? libraryNotices.folder : ""
+    // Why they are not shared, also once the card on Listen was dismissed.
+    property string whyOwnLists: typeof libraryNotices !== "undefined" ? libraryNotices.whyOwn : ""
     readonly property string listsCommand: "dsd-neo --systems"
     function copyOfLists(what, text) {
         if (!decoderHost.copyText(text))
@@ -1632,7 +1634,7 @@ Item {
                         objectName: "settingsBackupHeader"
                         width: parent.width
                         wrapMode: Text.Wrap
-                        text: backup.shared ? qsTr("Backup and lists") : qsTr("Backup")
+                        text: backup.shared || screen.whyOwnLists.length > 0 ? qsTr("Backup and lists") : qsTr("Backup")
                         leftPadding: Theme.cardPadding
                         bottomPadding: 6
                     }
@@ -1731,6 +1733,32 @@ Item {
                             width: parent.width
                             text: backup.shared ? qsTr("Discard") : qsTr("Cancel restore")
                             onClicked: screen.cancelRestoreRequested()
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        visible: screen.whyOwnLists.length > 0
+                        spacing: 14
+                        bottomPadding: 10
+
+                        Rectangle {
+                            x: Theme.cardPadding
+                            width: parent.width - Theme.cardPadding
+                            height: 1
+                            color: Theme.divider
+                        }
+                        ReadableText {
+                            objectName: "settingsListsWhyOwn"
+                            x: Theme.cardPadding
+                            width: parent.width - 2 * Theme.cardPadding
+                            text: screen.whyOwnLists
+                            // It can name a folder.
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: Theme.sans
+                            font.pixelSize: Theme.fontSize(13)
+                            color: Theme.textSecondary
                         }
                     }
 

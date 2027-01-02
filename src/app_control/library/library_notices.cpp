@@ -332,34 +332,74 @@ owners_said(Owners owners, const Pairing& data) {
     return {};
 }
 
+namespace {
+
+/* Why there are no shared lists, for the terminal and for the window, and whether the window has a next step for it. */
+struct WhyOld {
+    dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON;
+    MessageId said = MessageId::None;
+    MessageId window = MessageId::None;
+    bool names_it = false;
+    bool has_next = false;
+};
+
+constexpr WhyOld kWhyOld[] = {
+    {DSD_APP_LISTS_WINDOW_STORES, MessageId::LibraryWindowFirst, MessageId::None, false, false},
+    {DSD_APP_LISTS_RESTORE_WAITS, MessageId::LibraryWindowRestore, MessageId::LibraryOwnRestore, false, true},
+    {DSD_APP_LISTS_OTHERS_RUN, MessageId::LibraryOthersRun, MessageId::LibraryOwnOthersRun, false, true},
+    {DSD_APP_LISTS_NO_ROOM, MessageId::LibraryNoneNoRoom, MessageId::LibraryOwnNoRoom, false, true},
+    {DSD_APP_LISTS_TOO_MANY, MessageId::LibraryNoneTooMany, MessageId::LibraryOwnTooMany, false, true},
+    {DSD_APP_LISTS_OTHER_OWNER, MessageId::LibraryOtherOwner, MessageId::LibraryOtherOwner, true, false},
+    {DSD_APP_LISTS_UNREADABLE, MessageId::LibraryNoneUnreadable, MessageId::LibraryOwnNoUse, true, true},
+    {DSD_APP_LISTS_TOO_LARGE, MessageId::LibraryNoneTooLarge, MessageId::LibraryOwnTooLarge, true, false},
+    {DSD_APP_LISTS_NO_RIGHT, MessageId::LibraryNoneUnwritable, MessageId::LibraryOwnNoUse, true, true},
+};
+
+const WhyOld*
+why_old(const Obstacle& why) {
+    const auto* const known = std::find_if(std::begin(kWhyOld), std::end(kWhyOld),
+                                           [&why](const WhyOld& one) { return one.why == why.reason; });
+    return known != std::end(kWhyOld) ? known : nullptr;
+}
+
+bool
+has_no_folder(const Obstacle& why) {
+    return why.reason == DSD_APP_LISTS_NO_RIGHT && why.name.empty();
+}
+
+Message
+about(const WhyOld& known, MessageId said, const Obstacle& why) {
+    return {said, known.names_it ? std::vector<Text>{from_c_text(why.name)} : std::vector<Text>()};
+}
+
+} // namespace
+
 Message
 lists_said(Source lists, const Obstacle& why) {
-    static constexpr struct {
-        dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON;
-        MessageId said = MessageId::None;
-        bool names_it = false;
-    } kOld[] = {{DSD_APP_LISTS_WINDOW_STORES, MessageId::LibraryWindowFirst, false},
-                {DSD_APP_LISTS_RESTORE_WAITS, MessageId::LibraryWindowRestore, false},
-                {DSD_APP_LISTS_OTHERS_RUN, MessageId::LibraryOthersRun, false},
-                {DSD_APP_LISTS_NO_ROOM, MessageId::LibraryNoneNoRoom, false},
-                {DSD_APP_LISTS_TOO_MANY, MessageId::LibraryNoneTooMany, false},
-                {DSD_APP_LISTS_OTHER_OWNER, MessageId::LibraryOtherOwner, true},
-                {DSD_APP_LISTS_UNREADABLE, MessageId::LibraryNoneUnreadable, true},
-                {DSD_APP_LISTS_TOO_LARGE, MessageId::LibraryNoneTooLarge, true},
-                {DSD_APP_LISTS_NO_RIGHT, MessageId::LibraryNoneUnwritable, true}};
-
     if (lists != DSD_APP_LISTS_OLD) {
         return {why.reason == DSD_APP_LISTS_GONE ? MessageId::LibraryRemoved : MessageId::LibraryUnavailable, {}};
     }
-    if (why.reason == DSD_APP_LISTS_NO_RIGHT && why.name.empty()) {
+    if (has_no_folder(why)) {
         return {MessageId::LibraryNoneNoFolder, {}};
     }
-    const auto* const known =
-        std::find_if(std::begin(kOld), std::end(kOld), [&why](const auto& one) { return one.why == why.reason; });
-    if (known == std::end(kOld)) {
-        return {MessageId::LibraryNoneYet, {}};
+    const WhyOld* const known = why_old(why);
+    return known != nullptr ? about(*known, known->said, why) : Message{MessageId::LibraryNoneYet, {}};
+}
+
+OwnLists
+own_lists_said(const Obstacle& why) {
+    OwnLists out;
+    const WhyOld* const known = why_old(why);
+    if (has_no_folder(why)) {
+        out.said = {{MessageId::LibraryOwnNoFolder, {}}};
+    } else if (known != nullptr && known->window != MessageId::None) {
+        out.said = {about(*known, known->window, why)};
+        if (known->has_next) {
+            out.said.push_back({MessageId::LibraryOwnUntilThen, {}});
+        }
     }
-    return {known->said, known->names_it ? std::vector<Text>{from_c_text(why.name)} : std::vector<Text>()};
+    out.only_on_request = out.said.size() == 1; // without a next step
+    return out;
 }
 
 std::vector<Message>

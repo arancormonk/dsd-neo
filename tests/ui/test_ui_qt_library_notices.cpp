@@ -147,7 +147,7 @@ check_notices() {
         "2 saved systems came from the terminal.", "Both programs use the same lists and settings now.",
         "1 import could not become a saved system: config.ini names the receiver by its number.",
         "Saved systems use the settings shown here now. Check recording and upload before listening."};
-    expect("it is on the library", notices.shared() && QDir(notices.folder()).exists());
+    expect("it is on the library", notices.shared() && QDir(notices.folder()).exists() && notices.whyOwn().isEmpty());
     expect("what there is to say", notices.notices() == all);
     expect("one leads to what was left out", notices.leadsToLeftOut());
     expect("what was left out", notices.leftOut() == QStringList{"Metro: config.ini names the receiver by its number"});

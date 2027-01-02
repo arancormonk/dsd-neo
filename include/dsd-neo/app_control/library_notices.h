@@ -79,6 +79,17 @@ dsd_session::Message owners_said(Owners owners, const Pairing& data);
  * what the start said. */
 dsd_session::Message lists_said(Source lists, const Obstacle& why);
 
+/** What the window says while it works on its own lists. */
+struct OwnLists {
+    /** Why, as it was found at the start, with what to do, and what it means until then; empty for no reason. */
+    std::vector<dsd_session::Message> said;
+    /** Nobody can do anything about it: for who looks for it, and not for everybody. */
+    bool only_on_request = false;
+};
+
+/** @brief The same for the window, where @p why is why it has no shared lists (obstacle()). */
+OwnLists own_lists_said(const Obstacle& why);
+
 /** @brief What the user agrees to by going on with what is here (go_on()), a sentence each. Every other folder that
  * @p data is used with is named, however long that is: nobody is put out whom the user was not shown. */
 std::vector<dsd_session::Message> accept_said(const Damage& damage, const Pairing& data);

@@ -6,6 +6,7 @@
 #include "library_notices.h"
 
 #include <QByteArray>
+#include <QChar>
 #include <QDir>
 #include <QList>
 #include <algorithm>
@@ -73,6 +74,12 @@ LibraryNotices::LibraryNotices(bool sharesWithVariable, QObject* parent)
     if (m_lists != nullptr) {
         m_lists->whenRead(this, [this] { look(); });
         look();
+    } else if (dsd_library::has_asked()) {
+        const dsd_library::OwnLists own = dsd_library::own_lists_said(dsd_library::obstacle());
+        QStringList said;
+        std::transform(own.said.begin(), own.said.end(), std::back_inserter(said), &session_sentence);
+        m_whyOwn = said.join(QLatin1Char(' '));
+        m_saysWhyOwn = !m_whyOwn.isEmpty() && !own.only_on_request;
     }
 }
 
@@ -141,7 +148,7 @@ LibraryNotices::take(const Pairing& data) {
 
 QStringList
 LibraryNotices::notices() const {
-    QStringList out;
+    QStringList out = m_saysWhyOwn ? QStringList{m_whyOwn} : QStringList();
     std::transform(m_shown.begin(), m_shown.end(), std::back_inserter(out),
                    [](const Owed& one) { return session_sentence(one.said); });
     return out;
@@ -202,6 +209,7 @@ LibraryNotices::dismiss() {
     m_away.insert(m_away.end(), m_shown.begin(), m_shown.end());
     m_seen.clear();
     m_shown.clear();
+    m_saysWhyOwn = false;
     Q_EMIT changed();
 }
 

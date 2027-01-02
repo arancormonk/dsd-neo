@@ -773,6 +773,12 @@ has_asked() {
     return g_has_asked.load();
 }
 
+Obstacle
+obstacle() {
+    const std::lock_guard<std::mutex> guard(g_mutex);
+    return g_decided.what.source == DSD_APP_LISTS_OLD ? g_decided.what.obstacle : Obstacle();
+}
+
 bool
 is_other_users(const std::string& folder) {
     return whose(folder) != Whose::Ours;

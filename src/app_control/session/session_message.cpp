@@ -337,6 +337,22 @@ constexpr MessageRow kMessages[] = {
     {MessageId::LibraryNoneNoRoom, "The disk is full, so each program keeps its own lists."},
     {MessageId::LibraryNoneTooMany, "There are too many imported files to share, so each program keeps its own lists."},
     {MessageId::LibraryNoneTooLarge, "%1 is too large to share, so each program keeps its own lists."},
+    /* The same in the window, where it stands for the whole run: what was found as it opened (own_lists_said()).
+       %1: a file or a folder. */
+    {MessageId::LibraryOwnRestore,
+     "A restore was still waiting when this window opened. Close DSD-neo and open it again "
+     "to share your lists with the terminal program."},
+    {MessageId::LibraryOwnOthersRun,
+     "Another DSD-neo was using your lists. Close it, then open this window again to share them."},
+    {MessageId::LibraryOwnNoRoom,
+     "There was not enough room on the disk to share your lists. Free some space, then open DSD-neo again."},
+    {MessageId::LibraryOwnTooMany,
+     "There were too many imported files to share. Remove those that you do not need, then open DSD-neo again."},
+    {MessageId::LibraryOwnNoUse, "%1 could not be used to share your lists. Look whether DSD-neo may read and write "
+                                 "there, then open it again."},
+    {MessageId::LibraryOwnTooLarge, "%1 could not be read whole, so it is not shared."},
+    {MessageId::LibraryOwnNoFolder, "No folder was found for shared lists, so each program keeps its own."},
+    {MessageId::LibraryOwnUntilThen, "Until then each program keeps its own lists."},
     {MessageId::LibraryMaybeSaved,
      "The system reported an error, and it cannot be told whether this was saved. Look before you save it again."},
     {MessageId::LibraryFailed, "It was not saved. The log says why."},

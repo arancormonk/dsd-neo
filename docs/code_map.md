@@ -11488,9 +11488,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       notice fits into the 110 bytes of the terminal's line, with a path cut in its middle. `go_on()` is what the
       button does in both programs: read anew, `accept()`, then the folder, and only what the user was shown:
       `accept_said()`, the question before it, names every other config folder and cuts none. `lists_said()` is why the
-      terminal has no shared lists in a run. `left_rows()` has the rows of "What was left out", what was lost first.
-      `library_left.cpp` (`library_left.h`, C) is the same for the terminal, with these rows and going on without what
-      was lost. Tests: `APP_CONTROL_LIBRARY_NOTICES_*`.
+      terminal has no shared lists in a run. `own_lists_said()` is that for the window, from the same table.
+      `left_rows()` has the rows of "What was left out", what was lost first. `library_left.cpp` (`library_left.h`, C)
+      is the same for the terminal, with these rows and going on without what was lost. Tests:
+      `APP_CONTROL_LIBRARY_NOTICES_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.
@@ -28811,9 +28812,12 @@ Qt Quick frontend (`src/ui/qt`):
     before they were read once, nor once they are not there any more. Each question has a number (`asked`), which
     `goOn()` is given: the lists can be read again under the open sheet, and what it did not show is not agreed to. It
     shows another question from its top then, and its button takes no press before all has stood for a moment, as in
-    `LibraryRestoreSheet.qml`. On the window's own lists it is empty. Tests: `UI_QT_LIBRARY_NOTICES`,
-    `tst_home_library_notice.qml`. Settings has the lists' folder and the command that lists them in a terminal beside
-    the backup, only there. Tests: `tst_shared_left_out.qml`.
+    `LibraryRestoreSheet.qml`. On the window's own lists it says why they are not shared (`whyOwn`), when the program
+    asked for the library and there is a reason (`obstacle()`, `own_lists_said()`): on the card at each start, for that
+    is not noted as told, and in Settings also once it was dismissed. What has no next step is in Settings
+    alone. Tests: `UI_QT_LIBRARY_NOTICES`, `tst_home_library_notice.qml`, `GUI_LISTS_START_SAYS_WHY`. Settings has the
+    lists' folder and the command that lists them in a terminal beside the backup, only there. Tests:
+    `tst_shared_left_out.qml`.
   - The welcome pages are passed over for a run on the library that has something to start
     (`has_something_to_start()`): a saved system, a draft too, a scan list, an entry of config.ini that can start, or
     lists that could not be read whole. `ui_load()` asks once, and `AppPrefs::passWelcome()` stores nothing, so the next
