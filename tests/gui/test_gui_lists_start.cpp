@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief Which lists the window works on (apps/dsd-gui/lists_start.h). One case for each argument.
+ */
+
+#include <QByteArray>
+#include <QChar>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QIODevice>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QLatin1String>
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QtLogging>
+#include <cerrno>
+#include <cstring>
+#include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/library_window.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/platform/private_dir.h>
+#include <dsd-neo/runtime/config.h>
+#include <functional>
+#include <string>
+#include <utility>
+
+#include "../test_support/qt_library_start.h"
+#include "../test_support/qt_test_paths.h"
+#include "../test_support/test_env.h"
+#include "json_store.h"
+#include "library_start_steps.h"
+#include "lists_start.h"
+
+/* What library_start.cpp asks for the system's own (tests/CMakeLists.txt). */
+extern "C" {
+int test_path_exists(const char* path);
+int test_path_type(const char* path, dsd_path_type* out_type);
+int test_path_is_own(const char* path);
+}
+
+namespace {
+
+int g_failures = 0;
+/* Whose the folders are: 1 this user's, 0 another one's, -1 nobody can tell. */
+int g_own = 1;
+
+void
+check(const char* label, bool cond) {
+    if (!cond) {
+        qWarning("FAIL: %s", label);
+        g_failures++;
+    }
+}
+
+} // namespace
+
+int
+test_path_exists(const char* path) {
+    return dsd_path_exists_nofollow(path);
+}
+
+int
+test_path_type(const char* path, dsd_path_type* out_type) {
+    return dsd_path_type_nofollow(path, out_type);
+}
+
+int
+test_path_is_own(const char* path) {
+    const int own = dsd_path_is_own(path);
+    if (own >= 0 && g_own < 0) {
+        errno = EIO;
+        return -1;
+    }
+    return own == 1 ? g_own : own;
+}
+
+namespace {
+
+QString
+config(const char* name = "") {
+    return QFileInfo(QString::fromUtf8(dsd_user_config_default_path())).path() + QLatin1Char('/') + QLatin1String(name);
+}
+
+void
+write(const QString& path, const QByteArray& bytes) {
+    QFile file(path);
+    check("fixture", QDir().mkpath(QFileInfo(path).path()) && file.open(QIODevice::WriteOnly)
+                         && file.write(bytes) == bytes.size());
+}
+
+/* The window's own lists: one system, and @p files imported files. */
+void
+own_lists(int files) {
+    QJsonArray list;
+    for (int i = 0; i < files; i++) {
+        const QString path = dsd_qt::json_store_path(QStringLiteral("imports/groups%1.csv").arg(i));
+        write(path, "DEC,Mode,Name,Tag\n1,A,x,y\n");
+        list.append(QJsonObject{{"path", path}, {"name", QStringLiteral("groups%1.csv").arg(i)}, {"type", "group"}});
+    }
+    write(dsd_qt::json_store_path(QStringLiteral("imported_files.json")), QJsonDocument(list).toJson());
+    write(dsd_qt::json_store_path(QStringLiteral("saved_systems.json")),
+          QJsonDocument(QJsonArray{QJsonObject{{"name", "Here"}, {"uid", "0a0b0c0d-0000-4000-8000-000000000001"}}})
+              .toJson());
+}
+
+bool
+has_library() {
+    return QFileInfo::exists(config("library"));
+}
+
+/* What was shown, and the user's answers. */
+struct Shown {
+    int still = 0;
+    int asked = 0;
+    dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON;
+    bool upright = true; /* shown once before there is a library, and taken away when there is one */
+    std::function<bool()> answer = [] { return false; };
+    dsd_gui::ListsStartWindows windows;
+
+    Shown() {
+        windows.showStill = [this] {
+            upright = upright && still == 0 && !has_library();
+            still = 1;
+        };
+        windows.hideStill = [this] {
+            upright = upright && still == 1 && has_library();
+            still = 2;
+        };
+        windows.askAgain = [this](const dsd_library::Obstacle& obstacle) {
+            asked++;
+            why = obstacle.reason;
+            return asked < 10 && answer();
+        };
+    }
+
+    Shown(const Shown&) = delete;
+    Shown& operator=(const Shown&) = delete;
+};
+
+int
+case_made() {
+    own_lists(50);
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    check("nothing is made before the folders are the process's", !QFileInfo::exists(config()));
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("the first library", lists.started().source == DSD_APP_LISTS_LIBRARY
+                                   && lists.started().made == DSD_APP_LISTS_MADE && has_library());
+    check("of the window's own", lists.brought().systems == 1 && lists.brought().files == 50);
+    check("fifty files are no reason to say anything", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+int
+case_many_files() {
+    own_lists(51);
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("made", lists.started().made == DSD_APP_LISTS_MADE && lists.brought().files == 51);
+    check("the still window, until it is done", shown.still == 2 && shown.upright && shown.asked == 0);
+    return 0;
+}
+
+/* A library that is there is no reason for the still window, whatever the window has besides. */
+int
+case_there() {
+    check("folder", QDir().mkpath(config()));
+    check("library", dsd_library::make_empty(config().chopped(1).toStdString()).reason == DSD_APP_LISTS_NO_REASON);
+    own_lists(60);
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("the one that is there",
+          lists.started().source == DSD_APP_LISTS_LIBRARY && lists.started().made == DSD_APP_LISTS_NOT_MADE);
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+/* A restore that the user confirmed is not in the lists yet: no library is made of them. */
+int
+case_restore_waits() {
+    own_lists(60);
+    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/manifest.json")), "{}");
+    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/COMMITTED")), "0");
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("its own lists", lists.started().source == DSD_APP_LISTS_OLD
+                               && lists.started().obstacle.reason == DSD_APP_LISTS_RESTORE_WAITS && !has_library());
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+/* A restore that the user confirmed has no part in lists that stay where they are: this data folder is another library's,
+   and one is made without them. Nobody knows what they would be where that cannot be told. */
+int
+restore_beside_a_note(const char* note, bool makes) {
+    own_lists(60);
+    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/manifest.json")), "{}");
+    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/COMMITTED")), "0");
+    write(dsd_qt::json_store_path(QStringLiteral("shared-with")), note);
+    check("folder", QDir().mkpath(config()));
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("made without them, or not at all",
+          has_library() == makes && lists.started().source == (makes ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_OLD));
+    check("none of them came along", lists.brought().systems == 0);
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+int
+case_restore_not_brought() {
+    return restore_beside_a_note(R"({"notBrought":true})", true);
+}
+
+int
+case_restore_untold() {
+    return restore_beside_a_note("[", false);
+}
+
+/* Told to make no first one, it makes none, and nobody else makes one while it works on its own lists. */
+int
+case_makes_none() {
+    own_lists(60);
+    dsd_gui::ListsStart lists(false);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("its own lists", lists.started().source == DSD_APP_LISTS_OLD && !has_library());
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    dsd_file_lock* lock = nullptr;
+    const QByteArray path = QFile::encodeName(config("library.takeover.lock"));
+    check("nobody else can make one", dsd_file_lock_take(path.constData(), 0, 0U, &lock) == DSD_FILE_LOCK_BUSY);
+    dsd_file_lock_release(lock);
+    return 0;
+}
+
+/* One that was removed is begun anew all the same: whoever was on a library does not get the old lists again. */
+int
+case_makes_none_removed() {
+    own_lists(3);
+    write(config("library.made"), "");
+    dsd_gui::ListsStart lists(false);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("begun anew", lists.started().source == DSD_APP_LISTS_LIBRARY && lists.started().made == DSD_APP_LISTS_EMPTIED
+                            && has_library());
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+/* Another user's folders, as with sudo: its own lists beside a library too, and for the whole run, whoever made a folder
+   meanwhile. */
+int
+case_other_user() {
+    check("folder", QDir().mkpath(config()));
+    check("library", dsd_library::make_empty(config().chopped(1).toStdString()).reason == DSD_APP_LISTS_NO_REASON);
+    g_own = 0;
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    g_own = 1;
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("its own lists",
+          lists.started().source == DSD_APP_LISTS_OLD && lists.started().obstacle.reason == DSD_APP_LISTS_OTHER_OWNER);
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+/* Nobody can tell whose the folders are. Without a library its own lists do; none is made, also when it can be told
+   later. */
+int
+case_untold_alone() {
+    own_lists(60);
+    g_own = -1;
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    g_own = 1;
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("its own lists", lists.started().source == DSD_APP_LISTS_OLD && !has_library());
+    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    return 0;
+}
+
+/* Nothing is written while only the owner is asked. Beside a library they would be the wrong ones: there are none, until the user gives up or it can be told. */
+int
+untold_beside_a_library(bool clears) {
+    check("folder", QDir().mkpath(config()));
+    check("library", dsd_library::make_empty(config().chopped(1).toStdString()).reason == DSD_APP_LISTS_NO_REASON);
+    const auto there = [] { return QDir(config()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot); };
+    const QStringList before = there();
+    g_own = -1;
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    check("only looked", there() == before);
+    Shown shown;
+    shown.answer = [&shown, clears] {
+        if (shown.asked == 2) {
+            g_own = 1;
+            return clears;
+        }
+        return true;
+    };
+    check("goes on only with lists", lists.decide(false, shown.windows) == clears);
+    check("asked each time, with the reason", shown.asked == 2 && shown.why == DSD_APP_LISTS_UNREADABLE);
+    check("the library, or none", lists.started().source == (clears ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_NONE));
+    return 0;
+}
+
+int
+case_untold_clears() {
+    return untold_beside_a_library(true);
+}
+
+int
+case_untold_given_up() {
+    return untold_beside_a_library(false);
+}
+
+struct Case {
+    const char* name;
+    int (*run)();
+};
+
+constexpr Case kCases[] = {
+    {"made", case_made},
+    {"many_files", case_many_files},
+    {"there", case_there},
+    {"restore_waits", case_restore_waits},
+    {"restore_not_brought", case_restore_not_brought},
+    {"restore_untold", case_restore_untold},
+    {"makes_none", case_makes_none},
+    {"makes_none_removed", case_makes_none_removed},
+    {"other_user", case_other_user},
+    {"untold_alone", case_untold_alone},
+    {"untold_clears", case_untold_clears},
+    {"untold_given_up", case_untold_given_up},
+};
+
+} // namespace
+
+int
+main(int argc, char** argv) {
+    const QCoreApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo"));
+    QCoreApplication::setApplicationName(QStringLiteral("DSD-neo"));
+    const QTemporaryDir home;
+#ifdef Q_OS_MACOS
+    const QByteArray user = qgetenv("HOME");
+#endif
+    if (!home.isValid() || dsd_test_isolate_env(QFile::encodeName(home.path()).constData()) != 0) {
+        return 1;
+    }
+#ifdef Q_OS_MACOS
+    // Qt's test mode moves the folders that are in this one, and the system tells them without it.
+    qputenv("HOME", user);
+#endif
+    dsd_test_qt_isolate_paths();
+    // Beside the data folder, not around it.
+    if (dsd_test_setenv("XDG_CONFIG_HOME", QFile::encodeName(home.filePath("config")).constData(), 1) != 0) {
+        return 1;
+    }
+    for (const Case& one : kCases) {
+        if (argc == 2 && std::strcmp(argv[1], one.name) == 0) {
+            const int rc = one.run();
+            // Windows removes no file that is open: the slot in the library, and the lock of a run on old lists.
+            dsd_test_leave_library(QFileInfo(config("library")).path());
+            dsd_library::start_forget_for_test();
+            return g_failures == 0 ? rc : 1;
+        }
+    }
+    qWarning("FAIL: no such case");
+    return 1;
+}

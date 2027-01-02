@@ -124,6 +124,13 @@ Generated (do not edit/commit):
     and a still one while the main thread works, which has nothing to press. Light or dark as the user has chosen, or as the
     desktop is. That the last of them goes does not end the program. `dsd-neo_test_gui_startup_windows <folder>` takes
     pictures of them.
+  - `lists_start.*`: which lists the window works on (`dsd_library::start()`), only in a program built with `DSD_APP_LIBRARY`
+    other than 0 (`main.cpp`; 1 makes the first library, 2 uses one that is there, or begins it anew where it
+    was removed, and makes no first one). `askOwner()` comes before the lock of `single_instance.*`, which makes missing
+    folders, and only looks whose the folders are (`dsd_library::find_owner()`). `decide()` comes after the settings were
+    mended and before anything reads a list. It starts the library by that answer and by what `probe()` and
+    `folder_before()` say, and without lists it asks the user until there are some; the reasons are those of
+    `unavailable_said()`. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` run the whole window built with 1.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words

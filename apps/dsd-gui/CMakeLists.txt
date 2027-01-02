@@ -20,6 +20,7 @@ target_sources(
         end_process.cpp
         engine_run.cpp
         launch_word.cpp
+        lists_start.cpp
         notice_folder.cpp
         quit_coordinator.cpp
         quit_signals.cpp
