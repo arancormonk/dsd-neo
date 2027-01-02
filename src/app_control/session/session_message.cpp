@@ -250,6 +250,8 @@ constexpr MessageRow kMessages[] = {
     /* What became of a change of the lists that the programs share (library_said()). */
     {MessageId::LibraryBusy, "Another program is using your lists right now. Nothing was changed. Try again."},
     {MessageId::LibraryClash, "Another program changed this too. Nothing was changed here."},
+    /* %1: clash_words(), with commas. */
+    {MessageId::LibraryClashOf, "Another program changed this too: %1."},
     {MessageId::LibraryMoved,
      "Your lists have changed meanwhile. Nothing was changed here. Look again, then repeat it."},
     /* Why there are no lists now, beside a button that tries again (unavailable_said()). %1: a file or a folder. */

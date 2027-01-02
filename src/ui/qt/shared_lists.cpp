@@ -6,13 +6,11 @@
 #include "shared_lists.h"
 
 #include <QByteArray>
-#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QLatin1Char>
 #include <QMap>
 #include <QStringList>
-#include <QTimer>
 #include <QVariant>
 #include <QVariantList>
 #include <QtGlobal>
@@ -21,6 +19,7 @@
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -54,9 +53,6 @@ has_library() {
     return dsd_library::source() == DSD_APP_LISTS_LIBRARY;
 }
 
-/* Between two tries to read what another program keeps from being read. */
-constexpr int kTryAgainMs = 1000;
-
 } // namespace
 
 SharedLists::SharedLists() {
@@ -79,27 +75,34 @@ SharedLists::whenRead(QObject* owner, std::function<void()> tell) {
 
 void
 SharedLists::readAgain() {
-    if (!has_library()) {
-        return;
+    if (!has_library() || m_shown.load() == Status::Busy) {
+        return; // it has what it had
     }
-    if (m_shown.load() == Status::Busy) { // it has what it had
-        if (!m_triesAgain && QCoreApplication::instance() != nullptr) {
-            m_triesAgain = true;
-            QTimer::singleShot(kTryAgainMs, QCoreApplication::instance(), [this] {
-                if (std::exchange(m_triesAgain, false)) {
-                    readAgain();
-                }
-            });
-        }
-        return;
-    }
-    m_triesAgain = false;
     const QList<Reader> readers = m_readers; // a model can come or go while they are told
     for (const Reader& reader : readers) {
         if (!reader.owner.isNull()) {
             reader.tell();
         }
     }
+}
+
+void
+SharedLists::lookAgain(bool content) {
+    if (content || m_shown.reading() == Status::Busy || m_shown.changed(false)) {
+        readAgain();
+    }
+}
+
+Status
+SharedLists::lookFor(Store store, const OpenedRecord& form) {
+    readAgain();
+    const SharedRow opened = opened_row(form);
+    if (m_shown.reading() != Status::Ok || isUnread(store) || !opened) {
+        return m_shown.reading() == Status::Busy ? Status::Busy : Status::CannotRead;
+    }
+    return m_shown.mark() != opened->mark                ? Status::OtherLibrary
+           : m_shown.find(store, opened->uid) == nullptr ? Status::Deleted
+                                                         : Status::Ok;
 }
 
 void
@@ -411,7 +414,7 @@ SharedLists::add(Store store, const OpenedRecord& form, std::vector<dsd_library:
 dsd_library::Saved
 SharedLists::edit(Store store, const OpenedRecord& form, const QJsonObject& was, const QJsonObject& edited,
                   const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
-                  bool insists) {
+                  bool insists, const SharedRow& seen) {
     const SharedRow opened = form->rows.front();
     dsd_library::Fields draft;
     const Status status = shared_changes(store, *opened, changed_members(was, edited), &draft);
@@ -419,9 +422,10 @@ SharedLists::edit(Store store, const OpenedRecord& form, const QJsonObject& was,
         m_wasUncertain = false;
         return only(status);
     }
-    return carryOut(
-        store, {form, {}, {{opened->mark, opened->uid, draft}}, {}, false},
-        [&](dsd_library::Library& library) { return library.save(store, *opened, draft, files, check, insists); });
+    return carryOut(store, {form, {}, {{opened->mark, opened->uid, draft}}, {}, false},
+                    [&](dsd_library::Library& library) {
+                        return library.save(store, *opened, draft, files, check, insists, seen.get());
+                    });
 }
 
 namespace {
@@ -489,6 +493,11 @@ shared_changes(Store store, const dsd_library::Row& opened, const QJsonObject& c
         return stored == opened.fields.end() || !object_of(store, *stored).isEmpty();
     });
     return seen ? Status::Ok : Status::CannotRead;
+}
+
+bool
+same_record(const SharedRow& shown, const dsd_library::Row& read) {
+    return shown && shown->uid == read.uid && shown->mark == read.mark && shown->fields == read.fields;
 }
 
 bool
@@ -610,6 +619,29 @@ shared_answer(const dsd_library::Saved& saved, const QString& name) {
             {QStringLiteral("uid"), to_qstring(saved.uid)},
             {QStringLiteral("reason"), reason_of(saved.status)},
             {QStringLiteral("users"), users}};
+}
+
+bool
+was_changed_meanwhile(const QVariantMap& said) {
+    const QString reason = said.value(QStringLiteral("reason")).toString();
+    return reason == reason_of(Status::Clash) || reason == reason_of(Status::Deleted);
+}
+
+void
+put_question(Store store, const dsd_library::Saved& saved, QVariantMap* said) {
+    if (saved.status != Status::Clash || saved.present.uid.empty()) {
+        return;
+    }
+    QStringList words;
+    for (const std::string& word : dsd_library::clash_words(store, saved.replaced)) {
+        words.append(QString::fromStdString(word));
+    }
+    if (!words.isEmpty()) {
+        said->insert(QStringLiteral("question"), session_sentence({dsd_session::MessageId::LibraryClashOf,
+                                                                   {to_text(words.join(QStringLiteral(", ")))}}));
+    }
+    said->insert(QStringLiteral("theirs"),
+                 QVariant::fromValue(std::make_shared<const dsd_library::Row>(saved.present)));
 }
 
 } // namespace dsd_qt

@@ -329,6 +329,26 @@ Rectangle {
         id: discardDialog
         objectName: "scanListDiscardDialog"
     }
+    ClashDialog {
+        id: clashDialog
+        objectName: "scanListClashDialog"
+    }
+    // Asks what becomes of the form, when its save was refused for what another program did to the list. @p again is the
+    // save that it was.
+    function askAboutClash(again) {
+        clashDialog.askAbout(scanLists.lastSave(), {
+            mine: again,
+            theirs: function () {
+                discardDialog.askWith(function () {
+                    var there = sessionArgs.lookFor("scan", screen.draft.opened);
+                    if (there.ok)
+                        screen.openFor(scanLists.rowForUid(screen.editUid));
+                    else
+                        screen.showValidation(there.text);
+                }, qsTr("Open what the other program saved? What you changed here is lost."), qsTr("Open theirs"));
+            }
+        });
+    }
     ConfirmDialog {
         id: removeDialog
         objectName: "scanListRemoveDialog"
@@ -540,7 +560,8 @@ Rectangle {
         return -1;
     }
 
-    function persist() {
+    // @p theirs: the record of another program that this is to go over (ClashDialog), if any. @p again: who saves.
+    function persist(theirs, again) {
         if (!draft.name || !draft.name.trim().length) {
             showValidation(qsTr("Name this scan list."), nameField);
             return false;
@@ -553,9 +574,12 @@ Rectangle {
             showValidation(qsTr("This scan list was removed."));
             return false;
         }
+        if (theirs)
+            value.over = theirs;
         if (editUid.length) {
             if (!scanLists.update(row, value)) {
                 showValidation(Util.saveText(scanLists.lastSave(), qsTr("Could not save the scan list.")));
+                askAboutClash(again);
                 return false;
             }
             row = scanLists.rowForUid(editUid);
@@ -654,21 +678,21 @@ Rectangle {
         showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"), null, csvMode);
         return true;
     }
-    function save() {
+    function save(theirs) {
         if (!validate() || !pickedStay())
             return;
         draft.isDraft = false;
-        if (persist()) {
+        if (persist(theirs, save)) {
             saved();
             closed();
         }
     }
-    function saveDraft() {
+    function saveDraft(theirs) {
         Navigation.clearInput(screen.Window.window);
         if (!validateTunerSettings() || !validateEntrySettings() || !pickedStay())
             return;
         draft.isDraft = true;
-        if (persist()) {
+        if (persist(theirs, saveDraft)) {
             saved();
             closed();
         }

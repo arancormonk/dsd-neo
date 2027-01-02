@@ -655,6 +655,25 @@ SessionArgsBuilder::changedLists() {
         {unread() ? dsd_session::MessageId::LibraryStartUnreadable : dsd_session::MessageId::LibraryStartChanged, {}});
 }
 
+void
+SessionArgsBuilder::lookAtLists(bool content) {
+    if (SharedLists* const lists = SharedLists::instance()) {
+        lists->lookAgain(content);
+    }
+}
+
+QVariantMap
+SessionArgsBuilder::lookFor(const QString& kind, const QVariant& opened) {
+    dsd_library::Saved there;
+    if (SharedLists* const lists = SharedLists::instance()) {
+        const auto store = kind == QLatin1String("saved")  ? dsd_library::Store::Systems
+                           : kind == QLatin1String("scan") ? dsd_library::Store::ScanLists
+                                                           : dsd_library::Store::Profiles;
+        there.status = lists->lookFor(store, opened.value<OpenedRecord>());
+    }
+    return shared_answer(there);
+}
+
 QVariantMap
 SessionArgsBuilder::lastLook(const StartBuild& ready, const SharedStart& shared) {
     const QString changed = ready.error == SessionArgsError::None ? shared.holds().text : QString();

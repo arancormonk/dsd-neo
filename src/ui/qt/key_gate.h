@@ -71,6 +71,8 @@ class PressGate : public QObject {
      * holding no active focus), the item its focus scopes would hand the focus back to on its return. Null for none
      * or the window root. */
     Q_INVOKABLE QQuickItem* focusItemOf(QQuickItem* item) const;
+    /* Whether a mouse button is down somewhere in the window: what is under it is not to move then. */
+    Q_INVOKABLE static bool mouseDown();
 
     bool
     focusVisible() const {

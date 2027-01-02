@@ -39,8 +39,9 @@ class OtherProgram {
     dsd_library::Status remove(const QString& uid);
     /** Gives @p field of a record a value that Qt cannot read: a number beyond a double between @p before and @p after. */
     bool put_odd_number(const QString& uid, const char16_t* field, const QByteArray& before, const QByteArray& after);
-    /** With the id that @p record has, or a new one: that, or empty when it was refused. */
-    QString add(const QJsonObject& record);
+    /** With the id that @p record has, or a new one, and the list @p picked when it names one: that, or empty when it was
+     * refused. */
+    QString add(const QJsonObject& record, const QString& picked = QString());
     /** The record as it is stored now; empty for none. */
     QJsonObject stored(const QString& uid);
     int count();

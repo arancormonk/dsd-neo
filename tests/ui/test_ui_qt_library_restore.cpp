@@ -598,7 +598,7 @@ test_unread_settings(const QString& document) {
     (void)window.model->discardRestore();
 }
 
-/* Another program keeps the lists from being read right after a restore: they are read when it is done. */
+/* Another program keeps the lists from being read right after a restore: the window's next look reads them. */
 void
 test_read_later() {
     Window window;
@@ -609,8 +609,11 @@ test_read_later() {
     SharedLists::instance()->readAgain();
     SharedLists::instance()->readAgain();
     expect("what is shown stays", window.systems.count() == before);
+    SharedLists::instance()->lookAgain(false);
+    expect("nor does a look change it then", window.systems.count() == before);
     dsd_file_lock_release(lock);
-    expect("then it is read", wait_until([&] { return window.systems.count() == before + 1; }));
+    SharedLists::instance()->lookAgain(false);
+    expect("then it is read", window.systems.count() == before + 1);
 }
 
 void

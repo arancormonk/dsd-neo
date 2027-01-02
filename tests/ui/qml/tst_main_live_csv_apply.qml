@@ -33,6 +33,14 @@ Item {
             testContext.resetCommands()
         }
 
+        // No other program works on the window's own lists.
+        function test_nobody_looks_at_own_lists() {
+            var look = findChild(appLoader.item, "listsLook")
+            verify(look !== null)
+            tryCompare(appLoader.item, "listsQuiet", true)
+            compare(look.running, false)
+        }
+
         function test_src_import_clear_and_name_only_save() {
             var mainRoot = appLoader.item
             verify(mainRoot !== null, "Main.qml failed to load")

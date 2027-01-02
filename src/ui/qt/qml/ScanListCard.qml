@@ -14,6 +14,10 @@ UiPanel {
     // -1 when nobody knows how many there are.
     property int entryCount: 0
     property bool isDraft: false
+    // Which list it is, for who looks for its card.
+    property string uid: ""
+    readonly property alias playControl: playButton
+    readonly property alias moreControl: editButton
     // Issue #901 (D7): Compact view.
     property bool compact: false
     // The name's line box (r5 H3), as a system card's title has.

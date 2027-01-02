@@ -62,6 +62,27 @@ Item {
         id: discardDialog
         objectName: "wizardDiscardDialog"
     }
+    ClashDialog {
+        id: clashDialog
+        objectName: "wizardClashDialog"
+    }
+    // Asks what becomes of the form, when its save was refused for what another program did to the system.
+    function askAboutClash() {
+        clashDialog.askAbout(savedSystems.lastSave(), {
+            mine: function (theirs) {
+                wizard.commit(theirs);
+            },
+            theirs: function () {
+                discardDialog.askWith(function () {
+                    var there = sessionArgs.lookFor("saved", wizard.openedRecord);
+                    if (there.ok)
+                        wizard.openForEdit(savedSystems.rowForUid(wizard.editUid));
+                    else
+                        wizard.showSaveProblem(there.text);
+                }, qsTr("Open what the other program saved? What you changed here is lost."), qsTr("Open theirs"));
+            }
+        });
+    }
     // Reaching the tune step shows a refused gain or PPM that a source change
     // brought into view (see revealRefusedTuning()).
     onStepChanged: {
@@ -135,6 +156,40 @@ Item {
     // The files that the edited system came with, as long as the form has them: whether an import generated one is asked
     // when another import may put its own there.
     property var openedCsv: ({})
+    // What a running session takes at once when its system is saved, in parts that the user changes as one.
+    function filesOf(system) {
+        return {
+            chanCsvPath: [system.chanCsvPath || ""],
+            groupCsvPath: [system.groupCsvPath || ""],
+            keyCsvPath: [system.keyCsvPath || "", system.keyCsvHex],
+            p25BandplanCsvPath: [system.p25BandplanCsvPath || ""],
+            srcCsvPath: [system.srcCsvPath || ""]
+        };
+    }
+    // The parts of filesOf() that a running session is still owed, as a set: each save that is tried adds what it changes of
+    // the record as this form knows it then, and only one that is in takes them out. So a change that arrived with a save
+    // that nobody could tell the end of is not forgotten.
+    property var owedFiles: ({})
+    // What the session gets of a save that is in: those parts as the form has them. Null on the window's own lists.
+    property var sessionFiles: null
+    function oweFiles(system) {
+        if (openedRecord === undefined)
+            return;
+        var now = filesOf(system);
+        var was = filesOf(savedSystems.openedNow(openedRecord));
+        for (var part in now) {
+            if (JSON.stringify(now[part]) !== JSON.stringify(was[part]))
+                owedFiles[part] = true;
+        }
+    }
+    function payFiles(system) {
+        var now = filesOf(system);
+        sessionFiles = openedRecord === undefined ? null : Object.keys(owedFiles).reduce(function (files, part) {
+            files[part] = now[part];
+            return files;
+        }, {});
+        owedFiles = {};
+    }
     // Issue #903: the system remembers the talkgroups it hears (on for a new one).
     property bool rememberTalkgroups: true
     property string keyCsvPath: ""
@@ -556,6 +611,8 @@ Item {
         stopImports();
         resetImport();
         var sys = savedSystems.get(row);
+        if ((sys.uid || "") !== editUid)
+            owedFiles = {};
         retainedKeySourceUid = sys.uid || "";
         decryptionProfileUid = sys.decryptionProfileUid || "";
         editRow = row;
@@ -898,7 +955,8 @@ Item {
         });
     }
 
-    function commit() {
+    // @p theirs: the record of another program that this is to go over (ClashDialog), if any.
+    function commit(theirs) {
         if (!sourceKnown || !hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
         // The form has no picker for the files of the later sites.
@@ -966,10 +1024,15 @@ Item {
             sys.importIntent = intent;
             if (openedRecord !== undefined)
                 sys.opened = openedRecord;
+            if (theirs)
+                sys.over = theirs;
+            oweFiles(sys);
             if (!savedSystems.update(editRow, sys)) {
                 showSaveProblem(Util.saveText(savedSystems.lastSave(), qsTr("Could not save the system.")));
+                askAboutClash();
                 return;
             }
+            payFiles(sys);
             wizard.saved(editUid);
         } else {
             sys.form = newForm;

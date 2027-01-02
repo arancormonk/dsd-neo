@@ -2,7 +2,9 @@
 #include "key_gate.h"
 #include <QCoreApplication>
 #include <QEvent>
+#include <QFlags>
 #include <QFocusEvent>
+#include <QGuiApplication>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMetaMethod>
@@ -97,6 +99,11 @@ PressGate::instance() {
         gate = new PressGate(QCoreApplication::instance());
     }
     return gate;
+}
+
+bool
+PressGate::mouseDown() {
+    return QGuiApplication::mouseButtons() != Qt::NoButton;
 }
 
 bool

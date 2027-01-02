@@ -26,10 +26,22 @@ struct Merged {
     std::vector<Text> changes;
     /** The record to save. */
     Fields fields;
+    /** Saved::replaced */
+    std::vector<Clash> replaced;
 };
 
 /** @brief Puts what @p draft changes of @p opened into @p present. @p insists: Library::save(). */
 Merged merge(Store store, const Fields& opened, const Fields& draft, const Fields& present, bool insists = false);
+
+/**
+ * @brief merge() for an edit that is to go over what the other side made of the record, which is @p seen: there are clashes
+ * only when @p present is another one by now.
+ *
+ * How a saved system is received goes as a whole, with what, where and how it is decrypted, and so does where a scan list
+ * goes: nobody has seen two halves of it together. In either that is every field but a few that change nothing of it. When
+ * the draft changes anything of it, all is as the draft has it, and as @p opened where the draft does not say.
+ */
+Merged put_over(Store store, const Fields& opened, const Fields& draft, const Fields& seen, const Fields& present);
 
 /** @brief @p keys as clashes, with the values of @p present that may be shown. */
 std::vector<Clash> clashes_of(Store store, const std::vector<Text>& keys, const Fields& present);

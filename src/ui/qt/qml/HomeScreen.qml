@@ -670,6 +670,24 @@ Item {
     property bool systemsFocusOwed: false
     // The row whose More options takes the keyboard; null: none.
     property Item systemsFocusRow: null
+    // The scan list card that had the keyboard as all cards were made anew, {uid, control}: it gets it back when its list is
+    // still there.
+    property var listCardLeft: null
+    function noteListCardRemoved(item) {
+        if (holdsFocus(item)) {
+            listCardLeft = {uid: item.uid, control: screen.Window.window.activeFocusItem.objectName};
+            Qt.callLater(returnToListCard);
+        }
+    }
+    function returnToListCard() {
+        var left = listCardLeft;
+        listCardLeft = null;
+        for (var i = 0; left && !Navigation.topModal && i < scanListCards.count; ++i) {
+            var card = scanListCards.itemAt(i) as ScanListCard;
+            if (card.uid === left.uid && focusLost(screen.Window.window.activeFocusItem))
+                (left.control === "scanListPlay" ? card.playControl : card.moreControl).forceActiveFocus();
+        }
+    }
     function noteCardRemoved(item) {
         if (!holdsFocus(item))
             return;
@@ -1878,9 +1896,15 @@ Item {
 
                 // WP-S1: same play/edit gestures as saved systems.
                 Repeater {
+                    id: scanListCards
+                    objectName: "scanListCardsRepeater"
                     model: scanLists
+                    onItemRemoved: function (index, item) {
+                        screen.noteListCardRemoved(item);
+                    }
                     ScanListCard {
                         required property int index
+                        required uid
                         required property string name
                         required property var entries
                         required property string targetSource

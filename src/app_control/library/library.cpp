@@ -137,7 +137,7 @@ struct Edited {
 
 Edited
 edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files,
-       bool insists = false) {
+       bool insists = false, const Row* seen = nullptr) {
     const auto answer = [&opened](Change change) {
         Edited out;
         out.saved = std::move(change.saved);
@@ -151,9 +151,12 @@ edited(const Loaded& now, Store store, const Row& opened, const Fields& draft, c
     if (present == nullptr) {
         return answer(not_there(now, store, Status::Deleted));
     }
-    Merged merged = merge(store, opened.fields, draft, present->fields, insists);
+    Merged merged = seen != nullptr ? put_over(store, opened.fields, draft, seen->fields, present->fields)
+                                    : merge(store, opened.fields, draft, present->fields, insists);
     if (!merged.clashes.empty()) {
-        return answer(clash_with(*present, std::move(merged.clashes)));
+        Edited out = answer(clash_with(*present, std::move(merged.clashes)));
+        out.saved.replaced = put_over(store, opened.fields, draft, present->fields, present->fields).replaced;
+        return out;
     }
     const std::shared_ptr<Picks> picks = std::make_shared<Picks>(files);
     if (merged.changes.empty()) {
@@ -440,9 +443,10 @@ Library::add(Store store, const std::vector<Row>& drafts, const std::vector<Pick
 
 Saved
 Library::save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files,
-              const Check& check, bool insists) {
+              const Check& check, bool insists, const Row* seen) {
     return guarded([&]() {
         const Row row = copy_of(opened);
+        const Row theirs = seen != nullptr ? copy_of(*seen) : Row();
         Fields edit = draft;
         if (store != Store::Settings) {
             edit.erase(u"uid");
@@ -451,7 +455,7 @@ Library::save(Store store, const Row& opened, const Fields& draft, const std::ve
             if (check && !check(*this)) {
                 return only(Status::Clash, row.uid);
             }
-            Edited next = edited(now, store, row, edit, files, insists);
+            Edited next = edited(now, store, row, edit, files, insists, seen != nullptr ? &theirs : nullptr);
             Change out = next.present != nullptr ? write_record(now, store, *next.present, std::move(next.fields))
                                                  : only(Status::Ok);
             out.saved = std::move(next.saved);

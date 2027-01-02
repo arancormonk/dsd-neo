@@ -123,6 +123,9 @@ struct Saved {
      * out anew what follows from the edit, and saves with this row as the one that was opened. Without fields for a
      * Clash of a Check. */
     Row present;
+    /** Clash: what of @c present the same save with it as @p seen would replace, though another program changed it. It can be
+     * empty: then the two changes only go together badly, and nothing of the other one would be lost. */
+    std::vector<Clash> replaced;
     /** InUse by a session: who, "in use by the terminal program" (dsd_managed_refusal()). */
     std::string used_by;
     /** InUse of a saved system: all scan lists that need it now, for the question to the user. */
@@ -359,9 +362,13 @@ class Library {
      *              for nothing.
      * @param insists Every field of @p draft is to be stored as it says, also one that @p opened has the same: another
      *                value there by now is a Clash, and not left alone.
+     * @param seen For the save that came to a Clash once more, over what another program made of the record: the Saved::present
+     * of it. What @p draft changes is taken, and all else of theirs stays; how a saved system is received goes as a whole,
+     * and so does where a scan list goes. It is a Clash again when the record is not that one any more, but for when it was
+     * last heard.
      */
     Saved save(Store store, const Row& opened, const Fields& draft, const std::vector<PickedFile>& files = {},
-               const Check& check = nullptr, bool insists = false);
+               const Check& check = nullptr, bool insists = false, const Row* seen = nullptr);
 
     /**
      * @brief save() of all @p edits with one save. For saved systems alone: for any other @p store it is Failed.
@@ -584,6 +591,16 @@ class Library {
  * @param name What the user calls the saved system that was to be removed (Saved::users).
  */
 dsd_session::Message library_said(const Saved& saved, const Text& name = Text());
+
+/**
+ * @brief What @p replaced of a record of @p store (Saved::replaced) is called in a sentence, each once: "frequency (now
+ * 851.5)", "mode", "keys". With the value only where the user may see it and typed it: the name, the frequency and the
+ * host.
+ */
+std::vector<std::string> clash_words(Store store, std::vector<Clash> replaced);
+
+/** @brief What a sentence calls the field @p key of a record of @p store, or what it is a part of: "frequency", "keys". */
+const char* field_word(Store store, const Text& key);
 
 /** @brief library_said() for a start, which saves nothing: what start_holds() came to. */
 dsd_session::Message library_start_said(const Saved& saved);

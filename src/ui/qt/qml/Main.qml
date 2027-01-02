@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtQuick.Window
+import DsdNeo
 import "Util.js" as Util
 
 Window {
@@ -1584,8 +1585,36 @@ Window {
         Qt.callLater(mainRoot.maybeTakeIncoming);
     }
     onActiveChanged: {
-        if (active)
+        if (active) {
             updateSystemBars();
+            listsLook.content = true;
+        }
+    }
+    // Lists that the programs share: what another one changed is shown while nothing is being edited here, pressed or
+    // typed, and at once when that ends. A form goes on with what it was opened with, and its save tells what both
+    // changed. Nobody looks while the window is hidden or minimized, and never on the window's own lists.
+    readonly property bool listsQuiet: intakeFree && !typesIn(activeFocusItem) && visible && visibility !== Window.Minimized
+    // Whether @p item takes text that is not saved yet. A selector that takes none is no field.
+    function typesIn(item) {
+        return Navigation.editsText(item) && item.editable !== false;
+    }
+    Timer {
+        id: listsLook
+        objectName: "listsLook"
+        // By what is in the files: the first time after the window came forward.
+        property bool content: false
+        interval: 1000
+        repeat: true
+        triggeredOnStart: true
+        running: mainRoot.listsQuiet && mainRoot.sharesLists()
+        onTriggered: {
+            // While another window has the keyboard, the field that gets it back holds what was typed all the same.
+            if (PressGate.mouseDown() || mainRoot.typesIn(PressGate.focusItemOf(mainRoot.contentItem)))
+                return;
+            var all = content;
+            content = false;
+            sessionArgs.lookAtLists(all);
+        }
     }
     Connections {
         target: Theme
@@ -1600,6 +1629,14 @@ Window {
             mainRoot.publishChannelNames();
         }
         function onDataChanged() {
+            mainRoot.publishChannelNames();
+        }
+    }
+    // An entry goes by the name of its system, which another program can change.
+    Connections {
+        target: savedSystems
+        enabled: mainRoot.sharesLists()
+        function onModelReset() {
             mainRoot.publishChannelNames();
         }
     }
@@ -3591,6 +3628,12 @@ Window {
         }
     }
 
+    // How many sites the card of the saved system @p uid has. @p systems is how many there are, for a binding that is to
+    // follow when another program removes one.
+    function sitesOf(uid, systems) {
+        return savedSystems.siteCount(savedSystems.rowForUid(uid));
+    }
+
     // ---- Live monitor (owns the screen while a session is active) ----
     MonitorScreen {
         id: monitor
@@ -3619,7 +3662,7 @@ Window {
         // name for it stands in.
         scanListName: mainRoot.sessionLists.length > 1 ? mainRoot.sessionListName(metrics.scanActiveList) || metrics.scanListModel.listName(metrics.scanActiveList) : ""
         otherListCount: mainRoot.operatorHolds ? 0 : Math.max(0, mainRoot.sessionLists.length - 1)
-        sitesAvailable: mainRoot.running && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.capturesOpen && !mainRoot.mapOpen && !mainRoot.radioReferenceAccountOpen && !mainRoot.importsOpen && mainRoot.sessionSystem && savedSystems.siteCount(savedSystems.rowForUid(mainRoot.sessionSystem.uid || "")) > 0
+        sitesAvailable: mainRoot.running && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.capturesOpen && !mainRoot.mapOpen && !mainRoot.radioReferenceAccountOpen && !mainRoot.importsOpen && mainRoot.sessionSystem && mainRoot.sitesOf(mainRoot.sessionSystem.uid || "", mainRoot.sharesLists() ? savedSystems.count : 0) > 0
         onOpenSites: {
             mainRoot.cancelPendingRestart("sites");
             siteChooser.openFor(savedSystems.rowForUid(mainRoot.sessionSystem.uid));
@@ -3894,6 +3937,17 @@ Window {
             if (decoderHost.running && uid.length > 0 && uid === mainRoot.sessionRowUid) {
                 var was = mainRoot.sessionSystem || {};
                 var sys = savedSystems.getByUid(uid);
+                // In lists that other programs have too it gets the files that were changed in the form, or loses them, and
+                // no other: what it has may be neither what it was started with nor what is saved.
+                var mine = wizard.sessionFiles;
+                if (mine)
+                    was = Object.assign({}, sys);
+                for (var part in mine || {}) {
+                    was[part] = "?"; // whatever that is
+                    sys[part] = mine[part][0];
+                    if (part === "keyCsvPath")
+                        sys.keyCsvHex = mine[part][1];
+                }
                 // Clearing a picker to "None" is a change like any other, and
                 // only the clear commands can express it — the import commands
                 // all reject an empty path. Without this the file the user just
@@ -4100,7 +4154,8 @@ Window {
             items.push({text: qsTr("Compact view"), key: "compactView", objectName: "sessionMenuCompactView"});
             items.push({text: qsTr("Settings"), key: "settings", objectName: "sessionMenuSettings"});
             items.push({text: qsTr("Diagnostics"), key: "diagnostics", objectName: "sessionMenuDiagnostics"});
-            if (mainRoot.sessionRow >= 0)
+            // Another program can have removed it.
+            if (mainRoot.sessionRow >= 0 && (!mainRoot.sharesLists() || (savedSystems.count > 0 && savedSystems.rowForUid(mainRoot.sessionRowUid) >= 0)))
                 items.push({text: qsTr("Edit saved system"), key: "edit", objectName: "sessionMenuEdit"});
             return items;
         }

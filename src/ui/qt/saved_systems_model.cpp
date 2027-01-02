@@ -1223,9 +1223,7 @@ SavedSystemsModel::applyDmrChannelEdit(const QString& uid, int lpcn, int op, qin
     Row edited = was;
     edited.dmrChannels = channels;
     if (!storeRow(row, was, edited, {}, nullptr)) {
-        if (m_lastSave.value(QStringLiteral("reason")) == QLatin1String("clash")) {
-            m_lists->readAgain(); // what the user then asks for is for what is there now
-        }
+        readAfterClash();
         return dmr_channel_edit_result("not-saved");
     }
     tellChanged(row, row, {}, false);
@@ -1687,11 +1685,19 @@ SavedSystemsModel::newForm() const {
 bool
 SavedSystemsModel::isSaved(const dsd_library::Saved& saved, const QString& name) {
     m_lastSave = shared_answer(saved, name);
+    put_question(dsd_library::Store::Systems, saved, &m_lastSave);
     if (saved.status == dsd_library::Status::MaybeSaved) {
         keepMaybePlayed();
         m_lists->readAgain();
     }
     return saved.status == dsd_library::Status::Ok;
+}
+
+void
+SavedSystemsModel::readAfterClash() {
+    if (was_changed_meanwhile(m_lastSave)) {
+        m_lists->readAgain(); // what the user then asks for is for what is there now
+    }
 }
 
 bool
@@ -1778,8 +1784,8 @@ SavedSystemsModel::editedRow(const Row& was, const QVariantMap& system, Row* edi
 
 bool
 SavedSystemsModel::storeRow(int row, const Row& was, const Row& edited,
-                            const std::vector<dsd_library::PickedFile>& files,
-                            const dsd_library::Library::Check& check) {
+                            const std::vector<dsd_library::PickedFile>& files, const dsd_library::Library::Check& check,
+                            const SharedRow& over) {
     if (m_lists == nullptr) {
         auto next = m_rows;
         next[row] = edited;
@@ -1790,8 +1796,8 @@ SavedSystemsModel::storeRow(int row, const Row& was, const Row& edited,
         return true;
     }
     sharePlayedPathsToo({edited});
-    if (!isSaved(
-            m_lists->edit(dsd_library::Store::Systems, was.form, storedForm(was), storedForm(edited), files, check))) {
+    if (!isSaved(m_lists->edit(dsd_library::Store::Systems, was.form, storedForm(was), storedForm(edited), files, check,
+                               false, over))) {
         return false;
     }
     m_rows[row] = savedRow(edited.uid, edited);
@@ -1809,13 +1815,15 @@ SavedSystemsModel::updateIf(int row, const QVariantMap& system, const dsd_librar
     m_lastSave.clear();
     QVariantMap edit = system;
     const std::vector<dsd_library::PickedFile> files = take_picked(&edit);
+    const auto over = edit.take(QStringLiteral("over")).value<SharedRow>();
     Row was;
     Row edited;
     if (!openedRow(&row, &edit, &was) || !editedRow(was, edit, &edited)) {
         return false;
     }
     const QString file = edited.filePath;
-    if ((file != was.filePath && !adoptReplay(file)) || !storeRow(row, was, edited, files, check)) {
+    if ((file != was.filePath && !adoptReplay(file)) || !storeRow(row, was, edited, files, check, over)) {
+        readAfterClash();
         return false;
     }
     const QModelIndex idx = index(row);
@@ -1985,9 +1993,7 @@ SavedSystemsModel::removeShared(int row, const QStringList& agreed, const Opened
     std::transform(agreed.cbegin(), agreed.cend(), std::back_inserter(lists), to_text);
     const dsd_library::Saved removed = m_lists->remove(dsd_library::Store::Systems, *gone, lists);
     if (!isSaved(removed, sharedRow(gone).name)) {
-        if (removed.status == dsd_library::Status::Clash) {
-            m_lists->readAgain(); // the next question is about what is there now
-        }
+        readAfterClash();
         return false;
     }
     const int at = rowForUid(to_qstring(gone->uid));
@@ -2933,22 +2939,34 @@ SavedSystemsModel::savedRow(const QString& uid, const Row& otherwise) const {
 void
 SavedSystemsModel::showShared() {
     const dsd_library::Library& library = m_lists->shown();
-    m_storeLoaded = library.state(dsd_library::Store::Systems) == dsd_library::StoredRows::State::Whole;
+    const auto state = library.state(dsd_library::Store::Systems);
+    const bool other_state = std::exchange(m_shownState, state) != state;
+    m_storeLoaded = state == dsd_library::StoredRows::State::Whole;
     // A reading that failed takes nothing off the screen: the last rows stay, and nothing starts or goes by them.
     if (isUnreadable() && !m_rows.isEmpty()) {
-        Q_EMIT countChanged(); // `unreadable`
+        if (other_state) {
+            Q_EMIT countChanged(); // `unreadable`
+        }
         return;
     }
     const std::vector<dsd_library::Row>& stored = library.rows(dsd_library::Store::Systems);
+    if (m_storeLoaded) {
+        m_maybePlayed.clear();
+    }
+    if (std::equal(stored.begin(), stored.end(), m_rows.cbegin(), m_rows.cend(),
+                   [](const dsd_library::Row& read, const Row& shown) { return same_record(shown.stored, read); })) {
+        sharePlayedPaths(); // known from now on, or not any more
+        if (other_state) {
+            Q_EMIT countChanged(); // `unreadable`
+        }
+        return;
+    }
     const QJsonArray objects = shared_objects(dsd_library::Store::Systems, stored);
     QList<Row> rows;
     rows.reserve(objects.size());
     for (std::size_t i = 0; i < stored.size(); ++i) {
         rows.append(sharedRow(std::make_shared<const dsd_library::Row>(stored[i]),
                               objects.at(static_cast<qsizetype>(i)).toObject()));
-    }
-    if (m_storeLoaded) {
-        m_maybePlayed.clear();
     }
     beginResetModel();
     m_rows = std::move(rows);

@@ -18,6 +18,7 @@
 #include <QMap>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
@@ -93,7 +94,7 @@ test_edit() {
 
     (void)other.change(uid, {{"name", "Theirs"}});
     expect("a clash", !model.update(row - 1, {{"name", "Mine"}}) && said(model, "reason") == "clash"
-                          && !said(model, "text").isEmpty() && model.getByUid(uid).value("name") == "Evening");
+                          && !said(model, "text").isEmpty() && model.getByUid(uid).value("name") == "Theirs");
     const QVariantMap before = model.getByUid(uid);
     expect("removed there",
            other.remove(uid) == Status::Ok && !model.update(row - 1, before) && said(model, "reason") == "deleted");
@@ -130,6 +131,98 @@ test_add_and_remove() {
     SharedLists::instance()->readAgain();
     expect("removed", model.remove(0) && other.stored(uid).isEmpty() && model.count() == 1 && model.remove(0)
                           && other.count() == 0);
+}
+
+/* Over what another program changed too: what the user changed of the list, and what it scans as a whole. */
+void
+test_mine_anyway() {
+    OtherProgram other(Store::ScanLists);
+    const auto entry = [](const char* id, const char* name) {
+        return QJsonObject{{"uid", QStringLiteral("0c0c0c0c-0000-4000-8000-00000000000%1").arg(QLatin1String(id))},
+                           {"kind", "freq"},
+                           {"name", name},
+                           {"protocol", "dmr"},
+                           {"freqMhz", "460.5"},
+                           {"enabled", true}};
+    };
+    const QString uid =
+        other.add({{"name", "Evening"}, {"sourceType", "usb"}, {"entries", QJsonArray{entry("1", "One")}}});
+    SharedLists::instance()->readAgain();
+    ScanListsModel model;
+    QVariantMap form = model.getByUid(uid);
+    form["name"] = "Mine";
+    expect("theirs",
+           other.change(uid, {{"name", "Theirs"}, {"defaultDwellMs", 900}, {"entries", QJsonArray()}}) == Status::Ok);
+    expect("a clash", !model.update(model.rowForUid(uid), form));
+    expect("what would be replaced", said(model, "question") == "Another program changed this too: name (now Theirs).");
+    form["over"] = model.lastSave().value("theirs");
+    expect("saved", model.update(model.rowForUid(uid), form));
+    QJsonObject stored = other.stored(uid);
+    expect("mine, and the rest of theirs", stored.value("name") == "Mine" && stored.value("defaultDwellMs") == 900
+                                               && stored.value("entries").toArray().isEmpty());
+
+    form = model.getByUid(uid);
+    form["entries"] = QVariantList{entry("2", "Two").toVariantMap()};
+    expect("a file there",
+           other.change(uid, {{"targetSource", "csv"}, {"targetsCsvPath", "/elsewhere/t.csv"}}) == Status::Ok);
+    expect("a clash of what it scans",
+           !model.update(model.rowForUid(uid), form) && said(model, "question").endsWith(": what it scans."));
+    form["over"] = model.lastSave().value("theirs");
+    expect("saved over it", model.update(model.rowForUid(uid), form));
+    stored = other.stored(uid);
+    expect("the entries, and not the file",
+           stored.value("targetSource") != "csv" && stored.value("entries").toArray().size() == 1);
+    expect("tidy", other.remove(uid) == Status::Ok);
+    SharedLists::instance()->readAgain();
+}
+
+/* What another program changed is told of the list that it changed, and no other card is made anew. */
+void
+test_what_is_told() {
+    OtherProgram other(Store::ScanLists);
+    const QString first = other.add({{"name", "First"}});
+    const QString second = other.add({{"name", "Second"}});
+    SharedLists::instance()->readAgain();
+    const ScanListsModel model;
+    QStringList told;
+    QObject::connect(&model, &ScanListsModel::modelReset, &model, [&told] { told << "all"; });
+    QObject::connect(&model, &ScanListsModel::countChanged, &model, [&told] { told << "count"; });
+    QObject::connect(&model, &ScanListsModel::dataChanged, &model,
+                     [&told](const QModelIndex& from, const QModelIndex& to) {
+                         told << QStringLiteral("%1-%2").arg(from.row()).arg(to.row());
+                     });
+    SharedLists::instance()->readAgain();
+    expect("nothing of what is the same", told.isEmpty());
+    expect("theirs", other.change(second, {{"name", "Theirs"}}) == Status::Ok);
+    SharedLists::instance()->readAgain();
+    expect("the one", told == QStringList{"1-1"} && model.get(1).value("name") == "Theirs");
+    told.clear();
+    // Two next to each other are told as one, and whoever hears of them sees both.
+    QString seen;
+    QObject::connect(&model, &ScanListsModel::dataChanged, &model, [&model, &seen] {
+        seen += model.get(0).value("name").toString() + model.get(1).value("name").toString();
+    });
+    expect("both of them",
+           other.change(first, {{"name", "A"}}) == Status::Ok && other.change(second, {{"name", "B"}}) == Status::Ok);
+    SharedLists::instance()->readAgain();
+    expect("at once", told == QStringList{"0-1"} && seen == "AB");
+    told.clear();
+    {
+        const FailingReads failing;
+        SharedLists::instance()->readAgain();
+        SharedLists::instance()->readAgain();
+        expect("that they cannot be read, once",
+               told == QStringList{"count"} && model.isUnreadable() && model.count() == 2);
+    }
+    told.clear();
+    SharedLists::instance()->readAgain();
+    expect("and that they can be again", told == QStringList{"count"} && !model.isUnreadable());
+    told.clear();
+    expect("gone", other.remove(first) == Status::Ok);
+    SharedLists::instance()->readAgain();
+    expect("all when one is gone", told == QStringList({"all", "count"}) && model.count() == 1);
+    expect("tidy", other.remove(second) == Status::Ok);
+    SharedLists::instance()->readAgain();
 }
 
 void
@@ -379,6 +472,8 @@ void
 check_shared_scan_lists() {
     test_edit();
     test_add_and_remove();
+    test_what_is_told();
+    test_mine_anyway();
     test_uncertain();
     test_uncertain_add_and_another_change();
     test_edit_after_an_uncertain_one();

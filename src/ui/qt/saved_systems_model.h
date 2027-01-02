@@ -353,6 +353,8 @@ class SavedSystemsModel : public QAbstractListModel {
      * follows from what was opened. Only what the edit changes is saved, and the row is what the library has after it:
      * also what another program changed. lastSave() tells a refusal from an answer that nobody knows. After one that
      * nobody knows the next edit finds out first what became of it, and is refused while that cannot be read.
+     * With "over", the "theirs" of the lastSave() of a clash, it goes over what the other program made of the system
+     * (Library::save(), @p seen).
      */
     Q_INVOKABLE bool update(int row, const QVariantMap& system);
     /** @brief update(), if @p check says yes to the library that the edit goes into. On the window's own lists, which no
@@ -756,7 +758,7 @@ class SavedSystemsModel : public QAbstractListModel {
     /** Save @p edited, made of @p was, in the place of row @p row, and take it over; false leaves the rows. On the library
      *  only what the two differ in, if @p check agrees. */
     bool storeRow(int row, const Row& was, const Row& edited, const std::vector<dsd_library::PickedFile>& files,
-                  const dsd_library::Library::Check& check);
+                  const dsd_library::Library::Check& check, const SharedRow& over = nullptr);
     /** Save the rows @p changed of @p next, in which one that another program changed meanwhile is as it was then. Ok,
      *  MaybeSaved, with the lists read again, or another status when nothing was saved. */
     dsd_library::Status storeRows(QList<Row>* next, const QList<int>& changed);
@@ -771,6 +773,8 @@ class SavedSystemsModel : public QAbstractListModel {
     /** Tell that the rows from @p first to @p last changed in @p roles, and with @p sites the sites of a card. On the
      *  library in any role and the sites too, since what another program changed came with it. */
     void tellChanged(int first, int last, const QList<int>& roles, bool sites);
+    /** Shows what another program made of a record, when the last change was refused for it. */
+    void readAfterClash();
     /** SharedLists::settle(), before any change. False, with lastSave(), while it cannot be told what became of the last
      *  one. The rows can be others after it. */
     bool isSettled();
@@ -821,6 +825,8 @@ class SavedSystemsModel : public QAbstractListModel {
     SavedRowCheck m_savedRowCheck;
     ReceiverOptionCheck m_receiverOptionCheck;
     bool m_storeLoaded = true;
+    /* Of the library's systems, as they were shown last. */
+    dsd_library::StoredRows::State m_shownState = dsd_library::StoredRows::State::Whole;
     std::shared_ptr<SharedFilePaths> m_sharedFilePaths;
     /* The site labels worked out since the rows last changed, by uid; any change of the rows (a dataChanged, an
        insertion, a removal, a reset) empties it. */

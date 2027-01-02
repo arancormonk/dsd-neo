@@ -244,6 +244,131 @@ Item {
             compare(stored()[0].groupCsvPath, path, flow.message);
         }
 
+        // Another program changed the same under a form: each answer of the question, for the system and the scan list.
+        function test_clash_data() {
+            return [
+                {tag: "system, keep", form: "WizardScreen.qml", dialog: "wizard", answer: "clashKeep", now: "Theirs", open: true},
+                {tag: "system, theirs", form: "WizardScreen.qml", dialog: "wizard", answer: "clashTheirs", now: "Theirs", open: true},
+                {tag: "system, mine", form: "WizardScreen.qml", dialog: "wizard", answer: "clashMine", now: "Mine", open: false},
+                {tag: "list, keep", form: "ScanListScreen.qml", dialog: "scanList", answer: "clashKeep", now: "Theirs", open: true},
+                {tag: "list, theirs", form: "ScanListScreen.qml", dialog: "scanList", answer: "clashTheirs", now: "Theirs", open: true},
+                {tag: "list, mine", form: "ScanListScreen.qml", dialog: "scanList", answer: "clashMine", now: "Mine", open: false}
+            ];
+        }
+        // The form @p file on the one record that there is, which another program gives @p theirs, or removes for null, and
+        // in which the user types a name and saves. {screen, name(), save(), saved} of it.
+        function clashing(file, theirs) {
+            var screen = form(file);
+            var isList = file === "ScanListScreen.qml";
+            var store = isList ? "library/scan_lists.json" : "library/saved_systems.json";
+            if (isList) {
+                freshList(screen);
+                screen.saveDraft();
+                screen.openFor(0);
+            } else {
+                addSystem();
+                screen.openForEdit(0);
+            }
+            var was = JSON.parse(sharedFolder.read(store));
+            verify(sharedFolder.write(store, JSON.stringify(theirs ? [Object.assign({}, was[0], theirs)] : [])));
+            var spy = createTemporaryQmlObject("import QtTest; SignalSpy {}", root);
+            spy.target = screen;
+            spy.signalName = "saved";
+            if (isList)
+                screen.setDraft("name", "Mine");
+            else
+                screen.nameText = "Mine";
+            var out = {
+                screen: screen,
+                spy: spy,
+                was: was[0],
+                dialog: findChild(screen, isList ? "scanListClashDialog" : "wizardClashDialog"),
+                discard: findChild(screen, isList ? "scanListDiscardDialog" : "wizardDiscardDialog"),
+                name: function () { return isList ? screen.draft.name : screen.nameText; },
+                save: function () { isList ? screen.saveDraft() : screen.commit(); },
+                stored: function () { return JSON.parse(sharedFolder.read(store)); }
+            };
+            out.save();
+            return out;
+        }
+        function test_clash(data) {
+            var it = clashing(data.form, {name: "Theirs", groupCsvPath: "/theirs.csv"});
+            verify(it.dialog.visible, "nothing is asked");
+            compare(findChild(it.dialog, "clashTitle").text, "Another program changed this too: name (now Theirs).");
+            verify(findChild(it.dialog, "clashKeep").activeFocus, "the first answer changes nothing");
+            compare(it.dialog.announced, findChild(it.dialog, "clashTitle").text + "\n" + findChild(it.dialog, "clashMessage").text);
+            findChild(it.dialog, data.answer).clicked();
+            verify(!it.dialog.visible);
+            if (data.answer === "clashTheirs") {
+                verify(it.discard.visible, "what was typed is gone without a word");
+                compare(it.name(), "Mine");
+                findChild(it.discard, "discardDialogDiscard").clicked();
+                compare(it.name(), "Theirs");
+                verify(!it.screen.hasUnsavedDraft());
+            } else {
+                compare(it.name(), "Mine");
+            }
+            compare(it.stored()[0].name, data.now);
+            compare(it.stored()[0].groupCsvPath, "/theirs.csv");
+            compare(it.spy.count, data.open ? 0 : 1);
+            if (data.answer !== "clashKeep")
+                return;
+            // Saved once more it is the same question.
+            it.save();
+            verify(it.dialog.visible);
+            compare(it.dialog.announcements, 2, "it is not read out again");
+            compare(it.stored()[0].name, "Theirs");
+        }
+
+        // Theirs is opened only when it is there, and in the library that the form is from: else what was typed stays.
+        function test_theirs_is_not_to_be_had_data() {
+            var out = [];
+            for (var form of ["WizardScreen.qml", "ScanListScreen.qml"])
+                for (var what of ["removed", "other library", "busy", "busy, and nothing changed"])
+                    out.push({tag: form + ", " + what, form: form, what: what});
+            return out;
+        }
+        function test_theirs_is_not_to_be_had(data) {
+            var it = clashing(data.form, {name: "Theirs"});
+            findChild(it.dialog, "clashTheirs").clicked();
+            verify(it.discard.visible);
+            var store = data.form === "WizardScreen.qml" ? "library/saved_systems.json" : "library/scan_lists.json";
+            var mark = sharedFolder.read("library/mark");
+            var said = "This was removed meanwhile.";
+            if (data.what === "removed") {
+                // Another one is in its row.
+                verify(sharedFolder.write(store, JSON.stringify([Object.assign({}, it.was, {uid: "0a0b0c0d-0000-4000-8000-0000000000bb", name: "Other"})])));
+            } else if (data.what === "other library") {
+                verify(sharedFolder.write("library/mark", "0b0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d"));
+                said = "Your lists were replaced. Nothing was changed. Choose again.";
+            } else {
+                if (data.what === "busy")
+                    verify(sharedFolder.write(store, JSON.stringify([Object.assign({}, it.was, {name: "Theirs again"})])));
+                sharedFolder.setBusy(true);
+                said = "Another program is using your lists right now. Nothing was changed. Try again.";
+            }
+            findChild(it.discard, "discardDialogDiscard").clicked();
+            sharedFolder.setBusy(false);
+            verify(!it.dialog.visible && !it.discard.visible);
+            compare(data.form === "WizardScreen.qml" ? it.screen.saveProblem : it.screen.validationText, said);
+            compare(it.name(), "Mine");
+            verify(sharedFolder.write("library/mark", mark));
+            sharedFolder.lookAgain();
+        }
+
+        // It is not there any more: the form says so and stays with what was typed. There is nothing to choose.
+        function test_removed_under_a_form_data() {
+            return [{tag: "system", form: "WizardScreen.qml"}, {tag: "list", form: "ScanListScreen.qml"}];
+        }
+        function test_removed_under_a_form(data) {
+            var it = clashing(data.form, null);
+            verify(!it.dialog.visible);
+            compare(data.form === "WizardScreen.qml" ? it.screen.saveProblem : it.screen.validationText, "This was removed meanwhile.");
+            compare(it.name(), "Mine");
+            compare(it.stored().length, 0);
+            compare(it.spy.count, 0);
+        }
+
         function storedLists() {
             return JSON.parse(sharedFolder.read("library/scan_lists.json"));
         }

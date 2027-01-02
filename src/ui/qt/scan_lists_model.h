@@ -13,6 +13,7 @@
 #include <QtGlobal>
 #include <array>
 #include <dsd-neo/app_control/session_scan_protocols.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -168,7 +169,7 @@ class ScanListsModel : public QAbstractListModel {
     QVariantMap savedRow(const QVariantMap& otherwise) const;
     /** Save @p edited, made of @p was, into the library and take it over as row @p row. */
     bool storeRow(int row, const QVariantMap& was, const QVariantMap& edited,
-                  const std::vector<dsd_library::PickedFile>& files);
+                  const std::vector<dsd_library::PickedFile>& files, const SharedRow& over);
     bool addShared(const QVariantMap& list);
     bool removeShared(int row, const OpenedRecord& opened);
     /** Take row @p row out, which is saved, with the targets generated for it; @p next are the rows without it. */
@@ -178,6 +179,8 @@ class ScanListsModel : public QAbstractListModel {
 
     SharedLists* m_lists; // null on the window's own lists
     QVariantMap m_lastSave;
+    /* Of the library's lists, as they were shown last. */
+    dsd_library::StoredRows::State m_shownState = dsd_library::StoredRows::State::Whole;
     /* On the library each has the record it was made from as "opened" (shared_lists.h). */
     QList<QVariantMap> m_rows;
     /* scan_protocols_variant(), built once: what protocols gives QML, and the protocol*() lookups' answers. */

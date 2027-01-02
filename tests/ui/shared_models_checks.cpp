@@ -133,11 +133,15 @@ OtherProgram::remove(const QString& uid) {
 }
 
 QString
-OtherProgram::add(const QJsonObject& record) {
+OtherProgram::add(const QJsonObject& record, const QString& picked) {
     (void)m_library.load();
     Row draft{m_library.mark(), to_text(record.value(QLatin1String("uid")).toString()), {}};
     expect("the other's record", dsd_qt::shared_fields(m_store, record, &draft.fields));
-    const Saved saved = m_library.add(m_store, draft);
+    std::vector<dsd_library::PickedFile> files;
+    if (!picked.isEmpty()) {
+        files.push_back(dsd_library::pick_file(to_text(picked)));
+    }
+    const Saved saved = m_library.add(m_store, draft, files);
     return saved.status == Status::Ok ? dsd_qt::to_qstring(saved.uid) : QString();
 }
 
