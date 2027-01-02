@@ -8999,6 +8999,33 @@ if(DSD_ENABLE_QT_UI)
     set_target_properties(dsd-neo_test_ui_qt_backup_model PROPERTIES AUTOMOC ON)
     add_test(NAME UI_QT_BACKUP_MODEL COMMAND dsd-neo_test_ui_qt_backup_model)
 
+    # A backup that is put into the library which the programs share.
+    add_executable(
+        dsd-neo_test_ui_qt_library_restore
+        ui/test_ui_qt_library_restore.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_library_restore
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_library_restore
+        PRIVATE dsd-neo_test_unsynced_library dsd-neo_ui_qt dsd-neo_crypto
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_library_restore
+        PRIVATE QT_NO_KEYWORDS
+    )
+    add_test(
+        NAME UI_QT_LIBRARY_RESTORE
+        COMMAND dsd-neo_test_ui_qt_library_restore
+    )
+    add_test(
+        NAME UI_QT_LIBRARY_RESTORE_NO_LISTS
+        COMMAND dsd-neo_test_ui_qt_library_restore --no-lists
+    )
+    set_tests_properties(UI_QT_LIBRARY_RESTORE PROPERTIES SKIP_RETURN_CODE 77)
+
     # The RadioReference model, driven end to end with the captured API
     # responses through an injected transport: no network, no UI. dsd-neo_runtime
     # is mandatory because it carries the dsd_rr_* objects and the curl/expat
@@ -15822,6 +15849,7 @@ foreach(
     dsd-neo_test_ui_qt_backup_apply
     dsd-neo_test_ui_qt_backup_adding
     dsd-neo_test_ui_qt_backup_model
+    dsd-neo_test_ui_qt_library_restore
     dsd-neo_test_ui_qt_replay_store
     dsd-neo_test_ui_qt_settings_recovery
     dsd-neo_test_ui_qt_store_notices

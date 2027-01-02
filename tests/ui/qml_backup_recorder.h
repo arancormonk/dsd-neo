@@ -15,11 +15,14 @@
 #ifndef DSD_NEO_TESTS_UI_QML_BACKUP_RECORDER_H_
 #define DSD_NEO_TESTS_UI_QML_BACKUP_RECORDER_H_
 
+#include <QDate>
+#include <QDateTime>
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QTime>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
@@ -47,8 +50,11 @@ class BackupRecorder : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool flowActive READ flowActive NOTIFY flowActiveChanged)
+    Q_PROPERTY(bool shared READ shared CONSTANT)
     Q_PROPERTY(bool restoreAllowed READ restoreAllowed NOTIFY restoreAllowedChanged)
+    Q_PROPERTY(bool replaceAllowed READ replaceAllowed NOTIFY replaceAllowedChanged)
     Q_PROPERTY(bool restorePending READ restorePending NOTIFY restorePendingChanged)
+    Q_PROPERTY(qint64 restorePendingSince READ restorePendingSince NOTIFY restorePendingChanged)
     Q_PROPERTY(bool restoreCancellable READ restoreCancellable NOTIFY restoreCancellableChanged)
     Q_PROPERTY(QVariantMap startupOutcome READ startupOutcome NOTIFY startupOutcomeChanged)
     Q_PROPERTY(int minPassphraseLength READ minPassphraseLength CONSTANT)
@@ -68,8 +74,24 @@ class BackupRecorder : public QObject {
     }
 
     bool
+    shared() const {
+        return m_shared;
+    }
+
+    bool
     restoreAllowed() const {
+        return m_shared ? !m_busy : replaceAllowed();
+    }
+
+    bool
+    replaceAllowed() const {
         return !m_busy && (m_host.isNull() || !m_host->sessionActive());
+    }
+
+    /* Noon of a day, where the test runs. */
+    qint64
+    restorePendingSince() const {
+        return m_restore_pending ? QDateTime(QDate(2025, 10, 9), QTime(12, 0)).toMSecsSinceEpoch() : 0;
     }
 
     bool
@@ -137,6 +159,24 @@ class BackupRecorder : public QObject {
     Q_INVOKABLE void
     inspectRestore(const QString& reference, const QString& passphrase) {
         record(QStringLiteral("inspectRestore"), {reference, passphrase});
+        setBusy(true);
+    }
+
+    Q_INVOKABLE void
+    addRestore() {
+        record(QStringLiteral("addRestore"), {});
+        setBusy(true);
+    }
+
+    Q_INVOKABLE void
+    replaceRestore() {
+        record(QStringLiteral("replaceRestore"), {});
+        setBusy(true);
+    }
+
+    Q_INVOKABLE void
+    askRestore() {
+        record(QStringLiteral("askRestore"), {});
         setBusy(true);
     }
 
@@ -210,6 +250,7 @@ class BackupRecorder : public QObject {
         m_replies = {{QStringLiteral("commitRestore"), commit_reply},
                      {QStringLiteral("discardRestore"), discard_reply},
                      {QStringLiteral("discardDeferredRestore"), discard_reply}};
+        setState(QStringLiteral("shared"), false);
         setState(QStringLiteral("busy"), false);
         setState(QStringLiteral("flowActive"), false);
         setState(QStringLiteral("restorePending"), false);
@@ -221,12 +262,18 @@ class BackupRecorder : public QObject {
     /**
      * @brief Set one property by name, announcing a change: busy, flowActive, restorePending (restoreCancellable
      * alike), restoreCancellable, startupOutcome or lastResult; or unreadableFiles, the file names checkExport()
-     * refuses over. False for any other name; restoreAllowed follows busy and the host's session.
+     * refuses over; or shared, before the screens that read it are made. False for any other name; restoreAllowed and
+     * replaceAllowed follow busy and the host's session.
      */
     bool
     setState(const QString& key, const QVariant& value) {
         if (key == QStringLiteral("busy")) {
             setBusy(value.toBool());
+            return true;
+        }
+        if (key == QStringLiteral("shared")) {
+            m_shared = value.toBool();
+            updateRestoreAllowed();
             return true;
         }
         if (key == QStringLiteral("flowActive")) {
@@ -290,6 +337,8 @@ class BackupRecorder : public QObject {
             Q_EMIT exportFinished(result);
         } else if (signal == QStringLiteral("inspectFinished")) {
             Q_EMIT inspectFinished(result);
+        } else if (signal == QStringLiteral("restoreFinished")) {
+            Q_EMIT restoreFinished(result);
         } else {
             return false;
         }
@@ -300,6 +349,7 @@ class BackupRecorder : public QObject {
     void busyChanged();
     void flowActiveChanged();
     void restoreAllowedChanged();
+    void replaceAllowedChanged();
     void restorePendingChanged();
     void restoreCancellableChanged();
     void startupOutcomeChanged();
@@ -307,6 +357,7 @@ class BackupRecorder : public QObject {
     void exportPrepared(const QVariantMap& result);
     void exportFinished(const QVariantMap& result);
     void inspectFinished(const QVariantMap& result);
+    void restoreFinished(const QVariantMap& result);
 
   private:
     void
@@ -326,6 +377,11 @@ class BackupRecorder : public QObject {
         if (allowed != m_restore_allowed) {
             m_restore_allowed = allowed;
             Q_EMIT restoreAllowedChanged();
+        }
+        const bool replaces = replaceAllowed();
+        if (replaces != m_replace_allowed) {
+            m_replace_allowed = replaces;
+            Q_EMIT replaceAllowedChanged();
         }
     }
 
@@ -353,6 +409,8 @@ class BackupRecorder : public QObject {
     bool m_busy = false;
     bool m_flow_active = false;
     /* The last restoreAllowed() announced, so a change is signalled once. */
+    bool m_shared = false;
+    bool m_replace_allowed = true;
     bool m_restore_allowed = true;
     bool m_restore_pending = false;
     bool m_restore_cancellable = false;

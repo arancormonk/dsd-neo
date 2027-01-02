@@ -90,7 +90,7 @@ class SharedLists {
     void whenRead(QObject* owner, std::function<void()> tell);
 
     /** @brief Reads what is shown again and has every model take it over. While another program has the lock nothing new
-     * is known, and the models stay as they are. */
+     * is known, and the models stay as they are: it is tried again each second then, until it was read. */
     void readAgain();
 
     /* A save of which the system says that it failed, and nobody can tell whether that is so, is read at once, and the
@@ -219,6 +219,7 @@ class SharedLists {
     bool m_wasUncertain = false;
     bool m_keyFilesStay = true; // there can be some of an earlier run
     QList<Reader> m_readers;
+    bool m_triesAgain = false;                      /* a readAgain() waits for its second */
     std::array<std::unique_ptr<Attempt>, 4> m_open; // by store
 };
 

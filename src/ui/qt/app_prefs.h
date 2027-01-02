@@ -229,6 +229,9 @@ class AppPrefs : public QObject {
     /** @brief Set every portable key present in @p values, remove every portable key absent from it; ignore other
      *         keys; sync() and return status() == QSettings::NoError. Device-local keys are never touched. */
     static bool replacePortable(const QVariantMap& values);
+    /** @brief replacePortable() for the keys that are the window's own with a library (not shared), while the window is
+     *         open: what reads them is told. */
+    bool adoptOwn(const QVariantMap& values);
     /** @brief Remove both scan-list companion keys (issue #697), as a restore or a repaired list UID must: the UIDs they
      *         name may now be other lists or none. sync() and return status() == QSettings::NoError. */
     static bool forgetScanCompanions();

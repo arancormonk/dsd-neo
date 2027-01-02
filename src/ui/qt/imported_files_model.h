@@ -218,6 +218,15 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     Q_INVOKABLE void watch(QObject* viewer, bool on);
 
+    /** @brief Shared files: other ones are there by now. What is shown is out of date until they are read, which begins
+     * here. Else nothing. */
+    void
+    readAgain() {
+        if (m_shared) {
+            readAfter(true);
+        }
+    }
+
     /**
      * WP-D1: generate an app-owned destination without registering or writing a file. The path stays reserved while
      * its Save talkgroup list request lasts, so no import takes its name: until registerTalkgroupList() hands the name

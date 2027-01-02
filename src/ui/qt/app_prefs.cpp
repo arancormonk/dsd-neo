@@ -1060,6 +1060,33 @@ AppPrefs::readPortable() {
 }
 
 bool
+AppPrefs::adoptOwn(const QVariantMap& values) {
+    Settings settings; // its status is this write's alone, as replacePortable()'s
+    for (const KeySpec& spec : kKeyTable) {
+        const QString name = QLatin1String(spec.name);
+        if (!spec.portable || spec.shared) {
+            continue;
+        }
+        if (values.contains(name)) {
+            settings.setValue(name, values.value(name));
+        } else {
+            settings.remove(name);
+        }
+    }
+    settings.sync();
+    m_settings.sync();
+    Q_EMIT metricUnitsChanged(); // before the distances, which read by it
+    Q_EMIT roamingDistancesChanged();
+    Q_EMIT appearanceChanged();
+    Q_EMIT backgroundListeningChanged();
+    Q_EMIT screenPolicyChanged();
+    Q_EMIT autoStartOnAttachChanged();
+    Q_EMIT searchHistoryRowsChanged();
+    Q_EMIT searchHistoryDaysChanged();
+    return settings.status() == QSettings::NoError;
+}
+
+bool
 AppPrefs::replacePortable(const QVariantMap& values) {
     Settings settings;
     for (const KeySpec& spec : kKeyTable) {

@@ -63,6 +63,7 @@ target_sources(
         input_commit.cpp
         csv_bundle_import.cpp
         json_store.cpp
+        library_restore.cpp
         p25_network_model.cpp # WP-F2
         input_level_readout.cpp
         metrics_model.cpp
