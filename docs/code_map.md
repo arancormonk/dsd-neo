@@ -74,7 +74,9 @@ Generated (do not edit/commit):
     the library has to tell (`library_left.h`) stands right above the first question of the run, the list's or the
     setup's (`dsd_bootstrap_on_first_question()`), and counts as told once somebody typed an answer. Where stderr is no
     terminal nothing of it is said. Without a library the three say why (`lists_said()`), and what was typed goes on as
-    it is; where lists are not to be had in this run (`DSD_APP_LISTS_NONE`) a line on stderr says so. `start_options.*`
+    it is; where lists are not to be had in this run (`DSD_APP_LISTS_NONE`) a line on stderr says so. While a
+    store cannot be read whole nothing starts by its name, since something in there can have the same: an id does.
+    `start_options.*`
     reads the three by the parser's own tables, and what may stand beside them. `start_prompt.*` is the list as text and
     what an answer means; it reads and prints nothing. The session is a `LibrarySession`; the run's start hook
     (`dsd_cli_frontend_on_start()`) tells it that the input is open. `storage_limit.*` keeps the limit of the recordings
@@ -11551,7 +11553,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       terminal as a system, with `system_of_import()` of `terminal_systems.h`, once: not when a system names one of its
       files, or, of an import without files, when there is the same system. What goes in are the very files that were put
       in place. Its receiver is `running_receiver()`, that of the record this session was started from as it was then, with
-      its squelch, else that of config.ini. The wizard's job calls it after the session got the files, or did not get
+      its squelch; else the radio that the session runs on, as a config of it would be saved (the wizard hands it over,
+      not of a replay), with the bias tee of an RTL-SDR on or off as the session has it; else that of config.ini. It is
+      not saved while `receiver_option_conflict()` says that the extra options for all systems choose the receiver, as
+      another one would get the power then. The wizard's job calls it after the session got the files, or did not get
       them: what became of the system is said with the reason. Limit: two programs that import one site at the same
       moment save it twice. Tests: `APP_CONTROL_LIBRARY_IMPORT_SAVED*`, `UI_SHARED_WIZARD_IMPORT_*`.
     - `library_said.cpp`: one sentence for every answer, the same in both programs, with its text in

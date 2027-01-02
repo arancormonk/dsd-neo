@@ -206,6 +206,21 @@ def by_option(place, program):
         out.write("[")
     code, _, err = place.run(program, "--system", "night")
     check("not all of it can be read", code == 1 and "may be one of them" in err and "Nothing in your list" not in err, err)
+    for name in ("county", "County"):  # which the list that cannot be read may have too, and that as it is written
+        code, _, err = place.run(program, "--system", name, *QUIET)
+        check("not by a name: " + name, code == 1 and "may be one of them. --list-systems prints the id of each one" in err
+              and "Decoding only" not in err, err)
+    for name in ("system:" + A, A):
+        code, _, err = place.run(program, "--system", name, *QUIET)
+        check("by its id: " + name, code == 0, err)
+    with open(place.store("saved_systems"), encoding="utf-8") as text:
+        systems = json.load(text)
+    place.save("saved_systems", systems + [None])  # its own list is damaged: then it does not start by its id either
+    code, _, err = place.run(program, "--system", "County", *QUIET)
+    check("no start is promised", code == 1 and "--list-systems prints the id of each one" in err and "starts" not in err, err)
+    code, _, err = place.run(program, "--system", A, *QUIET)
+    check("nor is there one", code == 1 and "Decoding only" not in err, err)
+    place.save("saved_systems", systems)
     place.save("scan_lists", [{"uid": SCAN, "name": "Night", "sourceType": "usb"}])
 
     began = int(time.time())

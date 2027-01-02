@@ -12,6 +12,7 @@
 #include <dsd-neo/app_control/library_pairs.h>
 #include <dsd-neo/app_control/library_session.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/init.h>
@@ -24,6 +25,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,7 @@
 #include "library_checks.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "start_plan.h"
 #include "stored_record_checks.h"
 #include "test_env.h"
 
@@ -89,11 +92,60 @@ const char kChanged[] = "Not in your systems: its files changed meanwhile.";
 
 std::string
 saved_as(const dsd_app_library_pair_result& installed,
-         const dsd_import_record& record = record_of("group", 7, "41", "Site A", 851012500)) {
+         const dsd_import_record& record = record_of("group", 7, "41", "Site A", 851012500),
+         const dsdneoUserConfig* session = nullptr, int bias_tee = 0) {
     char text[256];
-    const int changed = dsd_app_library_pair_save_system(&installed, &record, text, sizeof text);
+    const int changed = dsd_app_library_pair_save_system(&installed, &record, session, bias_tee, text, sizeof text);
     CHECK((changed == 1) == (std::string(text) == kChanged) && (changed == 0 || changed == 1));
     return text;
+}
+
+/* What a session that was started with @p input, as [input] of a config has it, would save as its config. */
+std::unique_ptr<dsdneoUserConfig>
+session_on(const std::string& input) {
+    std::unique_ptr<dsdneoUserConfig> session(new dsdneoUserConfig());
+    const std::string file = at("session.ini");
+    put_text(file, "[input]\n" + input);
+    dsd_user_config_init(session.get());
+    CHECK(dsd_user_config_load(file.c_str(), session.get()) == 0 && dsd_remove_file(file.c_str()) == 0);
+    return session;
+}
+
+/* The same of a running session, on a host whose name is longer than a config can have it. */
+std::unique_ptr<dsdneoUserConfig>
+session_with_long_host() {
+    auto* const opts = static_cast<dsd_opts*>(std::calloc(1, sizeof(dsd_opts)));
+    auto* const state = static_cast<dsd_state*>(std::calloc(1, sizeof(dsd_state)));
+    CHECK(opts != nullptr && state != nullptr);
+    initOpts(opts);
+    initState(state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "rtltcp:%s:1234", std::string(200, 'h').c_str());
+    std::unique_ptr<dsdneoUserConfig> session(new dsdneoUserConfig());
+    dsd_snapshot_opts_to_user_config_as_run(opts, state, session.get());
+    CHECK(session->input_source == DSDCFG_INPUT_RTLTCP && session->rtltcp_host[0] == '\0');
+    freeState(state);
+    std::free(state);
+    freeOpts(opts);
+    std::free(opts);
+    return session;
+}
+
+/* The arguments that the one saved system starts with, a space after each. */
+std::string
+arguments() {
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok && library.rows(Store::Systems).size() == 1);
+    dsd_library::StartPlan plan;
+    std::vector<dsd_session::Text> args;
+    CHECK(dsd_library::plan_start(library, library.rows(Store::Systems).front(), &plan).id
+          == dsd_session::MessageId::None);
+    CHECK(dsd_library::plan_arguments(plan, &args).id == dsd_session::MessageId::None);
+    std::string out;
+    for (const dsd_session::Text& arg : args) {
+        out += narrow(arg) + " ";
+    }
+    return out;
 }
 
 /* The saved systems, each with its receiver. */
@@ -178,6 +230,109 @@ import_saved() {
     put_text(dsd_user_config_default_path(),
              "[input]\nsource = \"rtltcp\"\nrtltcp_host = \"192.0.2.9\"\nrtl_gain = 12\n");
     CHECK(saved_as(other) == name && systems() == "rtltcp,192.0.2.9,12,851.0125,map,list;");
+    end_library();
+    return 0;
+}
+
+/* A session that was started with an input has its import on that, whatever config.ini names. */
+int
+import_saved_on_input() {
+    start_library();
+    put_text(dsd_user_config_default_path(),
+             "[input]\nsource = \"rtltcp\"\nrtltcp_host = \"192.0.2.9\"\nrtl_gain = 12\n");
+    const std::string name = "Saved as \"County \xE2\x80\x94 Site A\".";
+    const dsd_import_record record = record_of("group", 7, "41", "Site A", 851012500);
+    const auto saved_with = [&](const char* stem, const std::string& input) {
+        put_stores("", "", "");
+        return saved_as(pair(stem), record, session_on(input).get());
+    };
+    CHECK(saved_with("A", "source = \"rtltcp\"\nrtltcp_host = \"192.0.2.20\"\nrtl_gain = 30\n") == name);
+    CHECK(systems() == "rtltcp,192.0.2.20,30,851.0125,map,list;");
+    CHECK(saved_with("B", "source = \"rtl\"\nrtl_device = 0\nrtl_gain = 22\n") == name);
+    CHECK(systems() == "usb,,22,851.0125,map,list;");
+    CHECK(saved_with("C", "source = \"rtl\"\nrtl_device = 1\n")
+          == "Not in your systems: this session names its receiver by the number.");
+    CHECK(saved_with("D", "source = \"soapy\"\nsoapy_args = \"driver=none\"\n")
+          == "Not in your systems: a SoapySDR receiver cannot be kept there.");
+    put_stores("", "", "");
+    CHECK(saved_as(pair("F"), record, session_with_long_host().get())
+          == "Not in your systems: the host name of this receiver is too long to keep.");
+    CHECK(systems().empty());
+    /* One that runs on no radio says nothing of one. */
+    CHECK(saved_with("E", "source = \"tcp\"\ntcp_host = \"192.0.2.30\"\ntcp_port = 7355\n") == name);
+    CHECK(systems() == "rtltcp,192.0.2.9,12,851.0125,map,list;");
+    end_library();
+    return 0;
+}
+
+/* The power for the antenna is saved as the session has it, on or off, and not as it is set for all systems. */
+int
+import_saved_antenna_power() {
+    start_library();
+    const dsd_import_record record = record_of("group", 7, "41", "Site A", 851012500);
+    const std::string inputs[] = {"source = \"rtl\"\nrtl_serial = \"00000002\"\n",
+                                  "source = \"rtltcp\"\nrtltcp_host = \"192.0.2.20\"\n"};
+    for (const char* const for_all : {R"({"tuner/biasTee":true})", R"({"tuner/biasTee":false})", "{}"}) {
+        put_text(store_file(Store::Settings), for_all);
+        for (const std::string& input : inputs) {
+            for (const int is_on : {0, 1}) {
+                put_stores("", "", "");
+                CHECK(saved_as(pair("A"), record, session_on(input).get(), is_on).find("Saved as") == 0);
+                CHECK((arguments().find(":bias ") != std::string::npos) == (is_on == 1));
+            }
+        }
+        for (const bool is_on : {false, true}) {
+            put_stores("", "", "");
+            const std::string input =
+                std::string("source = \"airspy\"\nairspy_bias_tee = ") + (is_on ? "true\n" : "false\n");
+            /* What is said of an RTL-SDR is none of its business. */
+            CHECK(saved_as(pair("A"), record, session_on(input).get(), is_on ? 0 : 1).find("Saved as") == 0);
+            const std::string args = arguments();
+            CHECK(args.find(":bias ") == std::string::npos);
+            CHECK(args.find(is_on ? "--airspy-bias-tee 1 " : "--airspy-bias-tee 0 ") != std::string::npos);
+        }
+    }
+    /* Without a receiver of the session nothing says that it is on. */
+    put_stores("", "", "");
+    CHECK(saved_as(pair("A"), record, nullptr, 1).find("Saved as") == 0);
+    CHECK(arguments().find("bias") == std::string::npos);
+    end_library_without_config();
+    return 0;
+}
+
+/* An option for all systems that chooses the receiver would have another one get what is saved for this one. */
+int
+import_saved_receiver_options() {
+    start_library();
+    const dsd_import_record record = record_of("group", 7, "41", "Site A", 851012500);
+    const std::string airspy = "source = \"airspy\"\nairspy_serial = \"1111111111111111\"\nairspy_bias_tee = true\n";
+    const std::string rtl = "source = \"rtl\"\nrtl_serial = \"00000002\"\n";
+    const std::string refused = "Not in your systems: the extra options for all systems choose the receiver.";
+    const auto saved_with = [&](const std::string& input, const char* options) {
+        put_stores("", "", "");
+        put_text(store_file(Store::Settings), std::string(R"({"decode/extraArgs":")") + options + "\"}");
+        return saved_as(pair("A"), record, session_on(input).get());
+    };
+    CHECK(saved_with(airspy, "--airspy-serial 2222222222222222") == refused && systems().empty());
+    CHECK(saved_with(rtl, "-i rtl:1") == refused && systems().empty());
+    /* Nor on the receiver that config.ini names. */
+    put_text(dsd_user_config_default_path(), "[input]\n" + airspy);
+    CHECK(
+        saved_with("source = \"tcp\"\ntcp_host = \"192.0.2.30\"\ntcp_port = 7355\n", "--airspy-serial=2222222222222222")
+        == refused);
+    CHECK(systems().empty());
+    CHECK(saved_with(rtl, "--airspy-serial 2222222222222222").find("Saved as") == 0);
+    CHECK(saved_with(airspy, "-v 1").find("Saved as") == 0);
+    CHECK(arguments().find("--airspy-serial 1111111111111111 ") != std::string::npos);
+    /* While they cannot be read nobody knows: broken, or with more in them than is read. */
+    for (const std::string& unread :
+         {std::string("{"), "{\"a\":" + std::string(40, '[') + std::string(40, ']') + "}"}) {
+        put_stores("", "", "");
+        put_text(store_file(Store::Settings), unread);
+        CHECK(saved_as(pair("A"), record, session_on(airspy).get())
+              == "Not in your systems: your lists cannot be read whole now.");
+        CHECK(systems().empty());
+    }
     end_library();
     return 0;
 }

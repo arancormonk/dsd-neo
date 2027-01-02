@@ -194,13 +194,6 @@ radio_of(const dsdneoUserConfig& config) {
     }
 }
 
-bool
-names_radio(const dsdneoUserConfig& config) {
-    const dsdneoUserInputSource input = config.has_input != 0 ? config.input_source : DSDCFG_INPUT_UNSET;
-    return input == DSDCFG_INPUT_RTL || input == DSDCFG_INPUT_RTLTCP || input == DSDCFG_INPUT_AIRSPY
-           || input == DSDCFG_INPUT_SOAPY;
-}
-
 Receiver
 receiver_of(const dsdneoUserConfig& config) {
     if (!names_radio(config)) {
@@ -405,6 +398,26 @@ system_of_import(const dsd_app_import_entry& first, const dsd_app_import_entry* 
     import.first = &first;
     import.second = second;
     return make_system(import, receiver != nullptr ? receiver_with(*receiver) : read_config(&rest), row, why);
+}
+
+bool
+system_of_import(const dsd_app_import_entry& first, const dsd_app_import_entry* second, const dsdneoUserConfig& session,
+                 bool bias_tee, Row* row, StaysFile* why) {
+    Import import;
+    import.first = &first;
+    import.second = second;
+    Receiver receiver = receiver_of(session);
+    if (session.input_source != DSDCFG_INPUT_AIRSPY) { /* that one has its own among its settings */
+        receiver.fields[u"biasTee"] = whole_json(bias_tee ? 1 : 0);
+    }
+    return make_system(import, receiver, row, why);
+}
+
+bool
+names_radio(const dsdneoUserConfig& config) {
+    const dsdneoUserInputSource input = config.has_input != 0 ? config.input_source : DSDCFG_INPUT_UNSET;
+    return input == DSDCFG_INPUT_RTL || input == DSDCFG_INPUT_RTLTCP || input == DSDCFG_INPUT_AIRSPY
+           || input == DSDCFG_INPUT_SOAPY;
 }
 
 TerminalSystems

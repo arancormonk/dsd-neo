@@ -503,6 +503,10 @@ case_import_becomes_system(void) {
     const dsd_app_library_request request = {
         .config_dir = g_dir, .program = "terminal program", .may_make = may_make_library};
     assert(dsd_app_library_start(&request).lists == DSD_APP_LISTS_LIBRARY);
+    /* The session was started with an input, and runs on that. */
+    DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", "rtltcp:192.0.2.20:1234");
+    g_opts->rtl_gain_value = 30;
+    g_opts->rtl_bias_tee = 1;
     open_system("6673");
     import_it(RR_STEP_SYSTEM);
     expect_status("Imported Johnson Co Simulcast.");
@@ -510,6 +514,42 @@ case_import_becomes_system(void) {
                 "Saved as \"SARA Network \xE2\x80\x94 Johnson Co Simulcast\". "
                 "Select another site to import, or Esc to finish.");
     dsd_runtime_pump_controls(g_opts, g_state);
+    char* saved = whole_text(in_dir("library" SEP "saved_systems.json"));
+    assert(strstr(saved, "\"host\":\"192.0.2.20\"") != NULL && strstr(saved, "\"sourceType\":\"rtltcp\"") != NULL);
+    assert(strstr(saved, "\"gainDb\":30") != NULL && strstr(saved, "\"biasTee\":1") != NULL);
+    free(saved);
+    leave_wizard();
+    end();
+    return 0;
+}
+
+/* A replay runs on no receiver, whatever the config names that it was started with: that is kept for who saves it. */
+static int
+case_import_in_replay_becomes_system(void) {
+    begin();
+    const dsd_app_library_request request = {
+        .config_dir = g_dir, .program = "terminal program", .may_make = may_make_library};
+    assert(dsd_app_library_start(&request).lists == DSD_APP_LISTS_LIBRARY);
+    dsdneoUserConfig* const loaded = (dsdneoUserConfig*)calloc(1U, sizeof *loaded);
+    assert(loaded != NULL);
+    dsd_user_config_init(loaded);
+    loaded->has_input = 1;
+    loaded->input_source = DSDCFG_INPUT_RTLTCP;
+    DSD_SNPRINTF(loaded->rtltcp_host, sizeof loaded->rtltcp_host, "%s", "192.0.2.20");
+    (void)dsd_user_config_retain_input(g_state, loaded);
+    g_opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", "iqreplay:capture.iq.json");
+    g_opts->rtl_bias_tee = 1;
+    dsd_snapshot_opts_to_user_config_as_run(g_opts, g_state, loaded);
+    assert(strcmp(loaded->rtltcp_host, "192.0.2.20") == 0); /* so it would be saved */
+    free(loaded);
+    open_system("6673");
+    import_it(RR_STEP_SYSTEM);
+    dsd_runtime_pump_controls(g_opts, g_state);
+    char* saved = whole_text(in_dir("library" SEP "saved_systems.json"));
+    assert(strstr(saved, "\"sourceType\":\"usb\"") != NULL && strstr(saved, "192.0.2.20") == NULL);
+    assert(strstr(saved, "biasTee") == NULL);
+    free(saved);
     leave_wizard();
     end();
     return 0;
@@ -1853,6 +1893,7 @@ test_cases(void) {
         {"import_answered", case_import_answered},
         {"import_refused", case_import_refused},
         {"import_becomes_system", case_import_becomes_system},
+        {"import_in_replay_becomes_system", case_import_in_replay_becomes_system},
         {"import_without_files", case_import_without_files},
         {"import_without_session_becomes_system", case_import_without_session_becomes_system},
         {"import_changed_before_saved", case_import_changed_before_saved},

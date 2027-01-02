@@ -15,11 +15,14 @@
 #include <dsd-neo/app_control/library_session.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
+#include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/setup_system.h>
 #include <dsd-neo/app_control/start_list.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/log.h>
 #include <exception>
@@ -52,10 +55,14 @@ is_named(const Library& library, const std::vector<dsd_file_object_t>& files) {
 }
 
 const char*
-reason(StaysFile why) {
+reason(StaysFile why, bool of_session) {
     switch (why) {
-        case StaysFile::ReceiverNumber: return "config.ini names the receiver by its number";
-        case StaysFile::ReceiverSerial: return "the receiver's serial in config.ini is not valid";
+        case StaysFile::ReceiverNumber:
+            return of_session ? "this session names its receiver by the number"
+                              : "config.ini names the receiver by its number";
+        case StaysFile::ReceiverSerial:
+            return of_session ? "the serial of this receiver cannot be kept"
+                              : "the receiver's serial in config.ini is not valid";
         case StaysFile::ReceiverSoapy: return "a SoapySDR receiver cannot be kept there";
         case StaysFile::ConfigNotRead: return "config.ini cannot be read";
         case StaysFile::NoRecipe: return "RadioReference does not say how to receive it";
@@ -99,16 +106,54 @@ is_installed(const dsd_app_import_entry& entry, const dsd_app_import_seen& seen)
            && dsd_file_mark_same(&entry.seen.record, &seen.record) == 1;
 }
 
+/* This session's own input, where it was started with one. */
+struct SessionInput {
+    const dsdneoUserConfig* config;
+    bool bias_tee;
+};
+
+/* Whether an option that is set for all systems has the system @p fields start on another receiver than its own. */
+bool
+is_other_receiver(const Library& library, const Fields& fields) {
+    const StoredSystem system = read_system(fields);
+    const StoredSettings settings = read_settings(library.rows(Store::Settings).front().fields);
+    return dsd_session::receiver_option_conflict(system_input(system), system.source, settings.extra_args)
+           != dsd_session::MessageId::None;
+}
+
+/* The record of the import @p entries on the receiver of this session, or else of config.ini; why not, if there is none. */
+std::string
+system_here(const Library& library, const std::vector<dsd_app_import_entry>& entries, const SessionInput& input,
+            Row* row) {
+    const dsdneoUserConfig* const session = input.config;
+    const Fields receiver = running_receiver();
+    const bool of_session = receiver.empty() && session != nullptr && names_radio(*session);
+    const dsd_app_import_entry* const second = entries.size() > 1 ? &entries[1] : nullptr;
+    if (of_session && session->input_source == DSDCFG_INPUT_RTLTCP
+        && (session->input_unholdable & DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST) != 0U) {
+        return not_saved("the host name of this receiver is too long to keep");
+    }
+    StaysFile why = StaysFile::Unreadable;
+    const bool is_one = of_session
+                            ? system_of_import(entries[0], second, *session, input.bias_tee, row, &why)
+                            : system_of_import(entries[0], second, receiver.empty() ? nullptr : &receiver, row, &why);
+    if (!is_one) {
+        return not_saved(reason(why, of_session));
+    }
+    return is_other_receiver(library, row->fields) ? not_saved("the extra options for all systems choose the receiver")
+                                                   : "";
+}
+
 /* Saves it; @return the sentence. Of two programs that import one site at the same moment each puts in files of its own,
    and both are saved. */
 std::string
-save_system(const dsd_app_library_pair_result& installed, const dsd_import_record& record) {
+save_system(const dsd_app_library_pair_result& installed, const dsd_import_record& record, const SessionInput& input) {
     std::vector<Half> halves = {{installed.chan_path, &installed.chan_seen, u"chanCsvPath"},
                                 {installed.group_path, &installed.group_seen, u"groupCsvPath"}};
     halves.erase(std::remove_if(halves.begin(), halves.end(), [](const Half& half) { return half.path[0] == '\0'; }),
                  halves.end());
     Library library;
-    if (library.load() != Status::Ok || !library.is_complete(Store::Systems)) {
+    if (library.load() != Status::Ok || !library.is_complete(Store::Systems) || !library.is_complete(Store::Settings)) {
         return not_saved("your lists cannot be read whole now");
     }
     std::vector<dsd_file_object_t> files;
@@ -127,12 +172,10 @@ save_system(const dsd_app_library_pair_result& installed, const dsd_import_recor
     if (is_named(library, files)) {
         return "";
     }
-    const Fields receiver = running_receiver();
     Row row;
-    StaysFile why = StaysFile::Unreadable;
-    if (!system_of_import(entries[0], entries.size() > 1 ? &entries[1] : nullptr,
-                          receiver.empty() ? nullptr : &receiver, &row, &why)) {
-        return not_saved(reason(why));
+    std::string refusal = system_here(library, entries, input, &row);
+    if (!refusal.empty()) {
+        return refusal;
     }
     row.mark = library.mark();
     std::vector<PickedFile> picked(
@@ -160,14 +203,14 @@ save_system(const dsd_app_library_pair_result& installed, const dsd_import_recor
 
 int
 dsd_app_library_pair_save_system(const dsd_app_library_pair_result* installed, const dsd_import_record* record,
-                                 char* out, size_t out_size) {
+                                 const dsdneoUserConfig* session, int bias_tee, char* out, size_t out_size) {
     DSD_SNPRINTF(out, out_size, "%s", "");
     if (dsd_app_library_source() != DSD_APP_LISTS_LIBRARY || installed->outcome != DSD_APP_LIBRARY_PAIR_DONE
         || installed->not_told != 0) {
         return 0;
     }
     try {
-        const std::string said = dsd_library::save_system(*installed, *record);
+        const std::string said = dsd_library::save_system(*installed, *record, {session, bias_tee != 0});
         DSD_SNPRINTF(out, out_size, "%s", said.c_str());
         return said == dsd_library::kChanged ? 1 : 0;
     } catch (const std::exception& error) {

@@ -17,6 +17,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_pairs.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/import_record.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_refresh.h>
@@ -39,6 +40,8 @@ typedef struct RrSharedImport {
     dsd_import_record group_record;
     dsd_import_record chan_record;
     dsd_app_rr_apply_payload payload; /**< without the files */
+    dsdneoUserConfig* session;        /**< heap: what the session runs on, as it would be saved; NULL when not known */
+    int session_bias_tee;             /**< and whether its RTL-SDR has the bias tee on, which a config does not say */
     RrWizardHooks hooks;              /**< @c apply is called on the job's thread, once the files are held */
     void* hook_user;
 

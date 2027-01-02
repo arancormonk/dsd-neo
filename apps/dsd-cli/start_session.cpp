@@ -277,21 +277,25 @@ ask(const std::vector<StartEntry>& entries, Notices* notices, StartEntry* entry)
     }
 }
 
-/* Says that what was asked for, @p shown, was not found in @p list, which can be less than all there is. */
+/* Says that what was asked for, @p shown, was not found in @p list, which can be less than all there is; with @p is_there
+   something of that name is in it, and something else can be too. */
 void
-say_not_found(const StartList& list, const std::string& shown, bool is_shown) {
+say_not_found(const StartList& list, const std::string& shown, bool is_shown, bool is_there) {
     say_what_is_missing(list);
     if (list.status != dsd_library::Status::Ok) {
         say("Your list cannot be read now, so " + shown + " was not looked for. Try again in a moment.\n");
     } else if (!list.whole) {
-        say("What you asked for, " + shown + ", may be one of them. The others are printed by --list-systems.\n");
+        say("What you asked for, " + shown + ", may be one of them. "
+            + (is_there ? "--list-systems prints the id of each one that is here.\n"
+                        : "The others are printed by --list-systems.\n"));
     } else {
         say("Nothing in your list " + (is_shown ? "is called " + shown : "has " + shown)
             + ". --list-systems prints what is there.\n");
     }
 }
 
-/* The one entry that @p name asks for. */
+/* The one entry that @p name asks for. By its name none is taken while another one can have that: it may be among those
+   that could not be read. */
 bool
 find(const StartList& list, const char* name, dsd_start_session* chosen) {
     const dsd_library::Text asked = dsd_library::text_from_utf8(name);
@@ -299,8 +303,11 @@ find(const StartList& list, const char* name, dsd_start_session* chosen) {
     /* An option that was taken for the name can have a key in it: it is not said back. */
     const bool is_shown = dsd_cli_value_is_printable(name) != 0;
     const std::string shown = is_shown ? "\"" + std::string(name) + "\"" : "that name";
-    if (found.empty()) {
-        say_not_found(list, shown, is_shown);
+    const bool is_by_id = std::any_of(found.begin(), found.end(), [&list, &asked](std::size_t place) {
+        return asked == list.entries[place].id || asked == dsd_library::full_id(list.entries[place]);
+    });
+    if (found.empty() || (!list.whole && !is_by_id)) {
+        say_not_found(list, shown, is_shown, !found.empty());
         return false;
     }
     if (found.size() > 1) {
