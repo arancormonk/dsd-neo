@@ -83,8 +83,9 @@ may_make(void* user, dsd_app_lists_obstacle* obstacle) {
 }
 
 int
-dsd_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, dsd_start_session** chosen,
-                         int* exit_rc) {
+dsd_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, dsd_cli_library library,
+                         dsd_start_session** chosen, int* exit_rc) {
+    (void)library;
     char folder[1024];
     const size_t need = dsd_env_copy("DSD_TEST_CONFIG_DIR", folder, sizeof folder);
     const dsd_app_library_request request = {.config_dir = folder, .program = "terminal program", .may_make = may_make};
@@ -93,5 +94,5 @@ dsd_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, d
         *exit_rc = 99;
         return 1;
     }
-    return real_start_session_choose(argc, argv, facts, chosen, exit_rc);
+    return real_start_session_choose(argc, argv, facts, DSD_CLI_LIBRARY_ON, chosen, exit_rc);
 }

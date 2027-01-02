@@ -16,6 +16,7 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/utf16.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <iterator>
 #include <numeric>
@@ -326,7 +327,9 @@ start_list(Library* library) {
         std::stable_sort(out.entries.begin(), out.entries.end(),
                          [&heard](const StartEntry& a, const StartEntry& b) { return heard(a) > heard(b); });
     }
+    const int hushed = dsd_neo_log_hush(1); /* a start with the config says what is wrong in it */
     const std::vector<ConfigEntry> configs = dsd_session::config_entries();
+    (void)dsd_neo_log_hush(hushed);
     std::transform(configs.begin(), configs.end(), std::back_inserter(out.entries), config_start_entry);
     return out;
 }

@@ -25,7 +25,7 @@ void test_storage_limit_end(dsd_storage_limit* limit, unsigned wait_ms);
 void test_on_start(dsd_cli_started_fn started, void* user);
 
 /* What start_session.cpp calls its dsd_start_session_choose(). */
-int real_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, dsd_start_session** chosen,
-                              int* exit_rc);
+int real_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, dsd_cli_library library,
+                              dsd_start_session** chosen, int* exit_rc);
 
 #endif /* DSD_NEO_TESTS_CLI_ON_A_LIBRARY_H */

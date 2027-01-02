@@ -74,6 +74,10 @@ void dsd_neo_log_capture_forget(void);
  * was before, for the call that ends it. */
 int dsd_neo_log_hush(int on);
 
+/** @brief Whether this thread's log says no line twice from here on, until 0 is given: for a file that is read several
+ * times. Such a time does not hold another one. */
+void dsd_neo_log_once(int on);
+
 /**
  * @brief Write a formatted log message to the active log sink.
  *

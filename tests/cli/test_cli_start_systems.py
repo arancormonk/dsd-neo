@@ -68,11 +68,11 @@ class Place:
                               capture_output=True, timeout=LIMIT, check=False)
         return done.returncode, done.stdout.decode(), done.stderr.decode()
 
-    def run_until(self, program, text):
-        """Without a terminal and without an option, which goes on for ever where no sound comes: it ends once it has said
+    def run_until(self, program, text, *arguments):
+        """Without a terminal and without an input, which goes on for ever where no sound comes: it ends once it has said
         text."""
-        with subprocess.Popen([program], env=self.environment(None), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT) as process:
+        with subprocess.Popen([program] + list(arguments), env=self.environment(None), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             seen = ""
             for line in process.stdout:
                 seen += line.decode("utf-8", "replace")
@@ -81,9 +81,9 @@ class Place:
         return seen
 
     def ask(self, program, answers, *arguments, extra=None, until=None):
-        """On a terminal: each of answers, or what it gives, is typed once the text before it is there. None is the end of
-        the input. Once all are typed, a program that has said until is ended: without that one with the default input
-        goes on for ever where no sound comes."""
+        """On a terminal: each of answers, or what it gives, is typed once the text before it is there, as the last
+        question, and at once after no text. None is the end of the input. Once all are typed, a program that has said
+        until is ended: without that one with the default input goes on for ever where no sound comes."""
         master, slave = pty.openpty()
         process = subprocess.Popen([program] + list(arguments), env=self.environment(extra), stdin=slave, stdout=slave,
                                    stderr=slave, start_new_session=True)
@@ -96,7 +96,7 @@ class Place:
             if until and not waiting and until.encode() in seen:
                 process.terminate()
                 until = None
-            if waiting and waiting[0][0].encode() in seen[new:] and seen.endswith((b": ", b"> ")):  # all of it
+            if waiting and (not waiting[0][0] or (waiting[0][0].encode() in seen[new:] and seen.endswith((b": ", b"> ")))):
                 new = len(seen)
                 text = waiting[0][1]() if callable(waiting[0][1]) else waiting[0][1]
                 os.write(master, b"\x04" if text is None else text.encode() + b"\n")
@@ -131,7 +131,9 @@ class Place:
         return dict({"uid": uid, "name": name, "sourceType": "file", "filePath": self.audio, "decodeFlag": "-fs"}, **more)
 
     def recordings(self):
-        return [os.path.join(folder, name) for folder, _, names in os.walk(self.data) for name in names]
+        """Without the note of whose lists the folder is used with."""
+        return [os.path.join(folder, name) for folder, _, names in os.walk(self.data) for name in names
+                if not name.startswith("shared-with")]
 
 
 def without_a_library(place, program):

@@ -56,19 +56,34 @@ Generated (do not edit/commit):
     POSIX both are one job, so the terminal stops, continues and hangs up both; `dsd-neo` passes on what it is sent, and
     the window takes the same signal twice within `kOneSignalMs` (`quit_signals.h`) for one, since a Ctrl+C reaches it both
     ways and a second one means "close now". On Windows a semaphore says who has the start, the window or Ctrl+C. No Qt is linked into `dsd-neo`, which must start where Qt cannot.
-  - What is saved in the shared library is started without a command line of its own (`start_session.*`, asked right
-    after the window): `--system NAME`, `--systems` with the numbered list, `--list-systems`, and the same list in the
-    place of the setup's questions. Only while `dsd_app_library_source()` is the library; else the three are unknown
-    options and nothing is asked. **Nothing in the program decides that it is, so none of it can be reached yet.**
-    `start_options.*` reads the three by the parser's own tables, and what may stand beside them. `start_prompt.*` is
-    the list as text and what an answer means; it reads and prints nothing. The session is a `LibrarySession`; the run's
-    start hook (`dsd_cli_frontend_on_start()`) tells it that the input is open. `storage_limit.*` keeps the limit of the
-    recordings on a thread of its own, which never holds the end of the program up for longer than was said. A
-    command that leaves another input than the session began with (`dsd_app_command_watch()`) ends the limit for this
-    session: what is played then is not followed. What the setup's questions came to is offered for the list
-    (`system_of_setup()`): the name is asked with them, and it is saved once the input is open, before the terminal's
-    front end takes the screen. Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the program on a
-    library (`cli_on_a_library.c`).
+  - **Whether the program works on the shared library is the build's word** (`DSD_APP_LIBRARY` in `apps/CMakeLists.txt`:
+    0 no, 1 yes, 2 yes but it makes no first one; 0 now). `main.c` alone reads it, and hands it to
+    `dsd_start_session_choose()` as a `dsd_cli_library` and to the help text (`dsd_cli_usage_with_systems()`). With 0
+    nothing of what follows happens, and the three options are unknown ones. The tests have a program of each value
+    (`dsd-neo_test_cli_library_<n>`), so none depends on the number.
+  - Else the start of the library (`dsd_app_library_start_terminal()`) comes right after the window, before the
+    decoder's own command line, but not for a line that is refused or ends by itself: `dsd_runtime_read_start()`
+    (`bootstrap.c`) tells that by the parser's tables, and leaves no trace. **A new option that prints something and
+    ends belongs there too** (`RUNTIME_READ_START`). **Only a plain line makes the first library**: no argument, or
+    nothing but `--systems`, `--interactive-setup`, `-N` and `--frontend terminal` (`dsd_launch_is_plain()`), and where
+    somebody is there. Everything else only joins one: whether a start with an input, a mode, a config or the API comes
+    to a screen shows late in it, and is not foreseen. Who always starts with options gets the library from the window
+    or from one `dsd-neo --systems`.
+  - What is saved in the library is started without a command line of its own (`start_session.*`): `--system NAME`,
+    `--systems` with the numbered list, `--list-systems`, and the same list in the place of the setup's questions. What
+    the library has to tell (`library_left.h`) stands right above the first question of the run, the list's or the
+    setup's (`dsd_bootstrap_on_first_question()`), and counts as told once somebody typed an answer. Where stderr is no
+    terminal nothing of it is said. Without a library the three say why (`lists_said()`), and what was typed goes on as
+    it is; where lists are not to be had in this run (`DSD_APP_LISTS_NONE`) a line on stderr says so. `start_options.*`
+    reads the three by the parser's own tables, and what may stand beside them. `start_prompt.*` is the list as text and
+    what an answer means; it reads and prints nothing. The session is a `LibrarySession`; the run's start hook
+    (`dsd_cli_frontend_on_start()`) tells it that the input is open. `storage_limit.*` keeps the limit of the recordings
+    on a thread of its own, which never holds the end of the program up for longer than was said. A command that leaves
+    another input than the session began with (`dsd_app_command_watch()`) ends the limit for this session: what is
+    played then is not followed. What the setup's questions came to is offered for the list (`system_of_setup()`): the
+    name is asked with them, and it is saved once the input is open, before the terminal's front end takes the screen.
+    Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the program on a library
+    (`cli_on_a_library.c`), `CLI_LIBRARY_START_*` the programs of all three values.
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
@@ -10715,7 +10730,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   access would not link), `HEADERS_PUBLIC_APP_CONTROL_CONFIG_FILES[_CXX]`, `APP_CONTROL_FRONTEND_PUBLIC_BOUNDARY`.
   `include/dsd-neo/app_control/config_entries.h` (C++) and `config_entries.cpp` list the config file, `DSD_NEO_CONFIG`'s
   or the default one, and its profiles as starts for a list: those that set an input or a mode, and those that would be
-  refused, with why. All profiles, however many. Test: `RUNTIME_START_POLICY`.
+  refused, with why. All profiles, however many; what is wrong in the file is logged once, though it is read for each of
+  them (`dsd_neo_log_once()`). Test: `RUNTIME_START_POLICY`.
   `include/dsd-neo/app_control/import_files.h` and `src/app_control/import_files.c` (issue #672, B18) are the imports
   directory's reads and writes the terminal's CSV picker, Imported Systems browser and RadioReference wizard ask for:
   `dsd_app_imports_list()` walks a directory and hands a visitor each `.csv` with a readable provenance sidecar (0
@@ -11318,7 +11334,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       shares only once the library is there, by the start as always: before, it reads the imports with
       `dsd_app_import_list_read_in()` and has `library.lock` by its path (`lock_programs()`) from there until after the
       rename. So nobody sees a shared folder without a library, and a failure leaves a terminal that never shared.
-      `TerminalBrought` has the numbers for the user. **Nothing calls it yet.** Tests:
+      `TerminalBrought` has the numbers for the user. `apps/dsd-cli` calls it, in a build that says so. Tests:
       `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
     - The window's is `make_of_window()` (`<dsd-neo/app_control/library_window.h>`, `library_window.cpp`), with
       `first_library_request()` (`src/ui/qt/first_library.cpp`) for `start()`: it may make one when no restore waits. It
@@ -11457,7 +11473,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       use the same lists is not said then. Who was told is noted in the library that it was said of, or nowhere. A
       notice fits into the 110 bytes of the terminal's line, with a path cut in its middle. `go_on()` is what the
       button does in both programs: read anew, `accept()`, then the folder, and only what the user was shown:
-      `accept_said()`, the question before it, names every other config folder and cuts none.
+      `accept_said()`, the question before it, names every other config folder and cuts none. `lists_said()` is why the
+      terminal has no shared lists in a run.
       `library_left.cpp` (`library_left.h`, C) is the same for the terminal, with the rows of "What was left out" and
       going on without what was lost. Tests: `APP_CONTROL_LIBRARY_NOTICES_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the

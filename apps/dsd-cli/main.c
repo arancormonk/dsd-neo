@@ -25,6 +25,7 @@
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/bootstrap.h>
+#include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/exitflag.h>
 #ifdef USE_RADIO
 #include <dsd-neo/io/rtl_device.h>
@@ -161,8 +162,15 @@ run_command_line(int argc, char** argv, dsd_start_session* chosen) {
     return rc;
 }
 
+/* What this program does about the library that the programs of a user share: a number of dsd_cli_library, by the build.
+   Nobody else reads it. */
+#ifndef DSD_APP_LIBRARY
+#define DSD_APP_LIBRARY 0
+#endif
+
 int
 main(int argc, char** argv) {
+    const dsd_cli_library library = (dsd_cli_library)DSD_APP_LIBRARY;
     char config[32];
     char no_bootstrap[32];
     char api_port[DSD_ENV_PATH_MAX]; // as much as the command line reads of it
@@ -178,8 +186,11 @@ main(int argc, char** argv) {
     if (start_was_the_windows(&facts, argv, &rc)) {
         return rc;
     }
+    if (library != DSD_CLI_LIBRARY_OFF) {
+        dsd_cli_usage_with_systems();
+    }
     dsd_start_session* chosen = NULL;
-    if (dsd_start_session_choose(argc, argv, &facts, &chosen, &rc)) {
+    if (dsd_start_session_choose(argc, argv, &facts, library, &chosen, &rc)) {
         return rc;
     }
     rc = run_command_line(argc, argv, chosen);

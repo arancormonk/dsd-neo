@@ -8,10 +8,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_left.h>
+#include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_session.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/recording_folder.h>
@@ -56,18 +57,73 @@ using dsd_library::StartList;
 using dsd_session::Message;
 using dsd_session::MessageId;
 
+namespace {
+
+/* What the library has to tell in the terminal, once: right above the first question of this run. */
+class Notices {
+  public:
+    Notices() : m_left(dsd_app_left_new(), dsd_app_left_free) {}
+
+    /* A question comes. Nothing is said where no terminal shows it. */
+    void show();
+    /* Somebody typed an answer: what stood above its question is told. What cannot be noted comes once more. */
+    void answered();
+
+  private:
+    std::unique_ptr<dsd_app_left, decltype(&dsd_app_left_free)> m_left;
+    bool m_was_asked = false;
+    bool m_is_seen = false;
+};
+
+/* @p arguments for the command line's own functions, between the program's name and @p last, an option or NULL. */
+std::vector<char*>
+line_of(std::vector<std::string>* arguments, char* last) {
+    static char program[] = "dsd-neo";
+    std::vector<char*> argv = {program};
+    std::transform(arguments->begin(), arguments->end(), std::back_inserter(argv),
+                   [](std::string& argument) { return &argument[0]; });
+    if (last != nullptr) {
+        argv.push_back(last);
+    }
+    argv.push_back(nullptr);
+    return argv;
+}
+
+/* The option that has the setup ask its questions. */
+char*
+setup_option() {
+    static char option[] = "--interactive-setup";
+    return option;
+}
+
+} // namespace
+
 /* What was chosen, and the session on it. */
 struct dsd_start_session {
+    dsd_start_session() = default;
+    dsd_start_session(const dsd_start_session&) = delete;
+    dsd_start_session& operator=(const dsd_start_session&) = delete;
+
+    ~dsd_start_session() {
+        for (std::string& argument : host.args) { /* one of them can be the token of the API */
+            if (!argument.empty()) {
+                DSD_SECURE_ZERO(&argument[0], argument.size());
+            }
+        }
+    }
+
+    Notices notices;
     StartEntry entry;
     /** The library that the entry is from. */
     std::string mark;
+    /** With the options beside that of the list. */
     dsd_library::SessionHost host;
-    /** Nothing of the list, but the setup's questions, with this command line for the bootstrap: the one that was typed,
-     * or one of its own beside an option of the list. */
+    /** Nothing of the list, but a command line for the bootstrap: the one that was typed, or the options beside that of
+     * the list, with the setup's. */
     bool something_new = false;
     int typed_argc = 0;
     char** typed_argv = nullptr;
-    std::vector<std::string> setup_line;
+    char* setup = nullptr;
     /** What the setup came to, to be saved in the library under that name once the input is open. */
     dsd_library::SetupSystem answers;
     dsd_library::Text answers_name;
@@ -110,6 +166,34 @@ say(const Message& message) {
     say(dsd_library::shown_text(dsd_session::message_text(dsd_session::message_source(message.id), message.args))
         + "\n");
 }
+
+} // namespace
+
+void
+Notices::show() {
+    if (m_was_asked || m_left == nullptr) {
+        return;
+    }
+    m_was_asked = true;
+    if (dsd_fd_is_console(DSD_STDERR_FILENO) == 0 || dsd_app_left_read(m_left.get()) == 0) {
+        return; /* nobody would see it, or it cannot be found out now */
+    }
+    dsd_unicode_init_locale();
+    for (std::size_t i = 0; i < dsd_app_left_notice_count(m_left.get()); ++i) {
+        say(dsd_app_left_notice(m_left.get(), i) + std::string("\n"));
+    }
+    m_is_seen = true;
+}
+
+void
+Notices::answered() {
+    for (std::size_t i = 0; m_is_seen && i < dsd_app_left_notice_count(m_left.get()); ++i) {
+        (void)dsd_app_left_told(m_left.get(), i);
+    }
+    m_is_seen = false;
+}
+
+namespace {
 
 /* How many columns the terminal gives @p scalar. */
 int
@@ -163,14 +247,14 @@ passes(const Message& refusal) {
 
 bool
 somebody_is_there() {
-    return dsd_isatty(DSD_STDIN_FILENO) != 0 && dsd_isatty(DSD_STDOUT_FILENO) != 0;
+    return dsd_fd_is_console(DSD_STDIN_FILENO) != 0 && dsd_fd_is_console(DSD_STDOUT_FILENO) != 0;
 }
 
 enum class Answered { Entry, SomethingNew, EndOfInput };
 
 /* Asks until something is chosen; with nothing to choose from it is something new. */
 Answered
-ask(const std::vector<StartEntry>& entries, StartEntry* entry) {
+ask(const std::vector<StartEntry>& entries, Notices* notices, StartEntry* entry) {
     if (entries.empty()) {
         return Answered::SomethingNew;
     }
@@ -178,11 +262,13 @@ ask(const std::vector<StartEntry>& entries, StartEntry* entry) {
     dsd_cli::StartPrompt prompt(entries, std::int64_t{dsd_realtime_time()}, columns_of);
     for (;;) {
         say(prompt.page());
+        notices->show();
         char line[256];
         if (dsd_bootstrap_ask_line("> ", line, static_cast<int>(sizeof line)) == nullptr) {
             say("\n");
             return Answered::EndOfInput;
         }
+        notices->answered();
         switch (prompt.answer(line)) {
             case dsd_cli::Chosen::AskAgain: break;
             case dsd_cli::Chosen::SomethingNew: return Answered::SomethingNew;
@@ -254,12 +340,8 @@ print(const StartList& list) {
 
 /* Whether the command line's own checks take @p options; else it has said why not. */
 bool
-options_are_sound(std::vector<std::string> options, int* exit_rc) {
-    std::string program = "dsd-neo";
-    std::vector<char*> argv = {&program[0]};
-    std::transform(options.begin(), options.end(), std::back_inserter(argv),
-                   [](std::string& option) { return &option[0]; });
-    argv.push_back(nullptr);
+options_are_sound(std::vector<std::string>* options, int* exit_rc) {
+    std::vector<char*> argv = line_of(options, nullptr);
     return dsd_cli_refuse_malformed_argv(static_cast<int>(argv.size()) - 1, argv.data(), exit_rc) == 0;
 }
 
@@ -283,13 +365,6 @@ not_done(const dsd_start_asked& asked, const dsd_launch_facts& facts) {
     return somebody_is_there() ? nullptr : "--systems asks what to start, which takes a terminal. Use --system.";
 }
 
-/* Whether the setup is asked for by its option, which no other option takes for its value. */
-bool
-asks_for_setup(int argc, char** argv) {
-    return std::any_of(argv + std::min(argc, 1), argv + argc,
-                       [](const char* arg) { return std::strcmp(arg, "--interactive-setup") == 0; });
-}
-
 /* Has @p chosen run the setup with the command line that was typed, and what it comes to go where @p list is from. */
 void
 take_setup(int argc, char** argv, const StartList& list, dsd_start_session* chosen) {
@@ -301,64 +376,167 @@ take_setup(int argc, char** argv, const StartList& list, dsd_start_session* chos
     chosen->mark = can_save ? list.mark : std::string();
 }
 
-/* @return Whether that was all, with what to exit with. */
+/* Why there is no list in this run. */
+void
+say_no_lists(const dsd_app_library_started& started) {
+    say(dsd_library::lists_said(started.lists, {started.obstacle.reason, started.obstacle.name}));
+}
+
+/* Something of the list is asked for by an option. @return Whether that was all, with what to exit with. */
 bool
-choose(int argc, char** argv, const dsd_launch_facts& facts, std::unique_ptr<dsd_start_session>* out, int* exit_rc) {
-    std::vector<char*> host(static_cast<std::size_t>(argc) + 1);
-    const dsd_start_asked asked = dsd_start_read_options(argc, argv, host.data());
-    const bool by_option = asked.question != DSD_START_ASKS_NOTHING;
-    const bool is_bare = dsd_launch_asks(&facts) != 0;
-    if (!by_option && (!(is_bare || asks_for_setup(argc, argv)) || !somebody_is_there())) {
-        return false;
-    }
-    if (!by_option && !is_bare) {
-        out->reset(new dsd_start_session());
-        take_setup(argc, argv, dsd_library::start_list(&(*out)->library), out->get());
-        return false;
-    }
-    *exit_rc = 1;
-    const char* const reason = not_done(asked, facts);
-    if (reason != nullptr) {
-        say(std::string(reason) + "\n");
-        return true;
-    }
-    std::unique_ptr<dsd_start_session> chosen(new dsd_start_session());
-    chosen->host.args.assign(host.data(), host.data() + asked.host_argc);
-    if (!options_are_sound(chosen->host.args, exit_rc)) {
-        return true;
-    }
-    const StartList list = dsd_library::start_list(&chosen->library);
-    chosen->mark = list.mark;
+choose_by_option(const dsd_start_asked& asked, const StartList& list, dsd_start_session* chosen, int* exit_rc) {
     if (asked.question == DSD_START_ASKS_PRINT) {
         *exit_rc = print(list);
         return true;
     }
-    if (asked.question == DSD_START_ASKS_ONE) {
-        if (!find(list, asked.name, chosen.get())) {
-            return true;
-        }
-        add_front_end(asked, chosen.get());
-        *out = std::move(chosen);
-        return false;
+    if (!find(list, asked.name, chosen)) {
+        return true;
     }
+    add_front_end(asked, chosen);
+    return false;
+}
+
+/* Something of the list is chosen by its number. @return As choose_by_option(). */
+bool
+choose_by_number(int argc, char** argv, const dsd_start_asked& asked, const StartList& list, dsd_start_session* chosen,
+                 int* exit_rc) {
     say_what_is_missing(list);
-    const Answered answer = ask(list.entries, &chosen->entry);
+    const Answered answer = ask(list.entries, &chosen->notices, &chosen->entry);
     if (answer == Answered::EndOfInput) {
         *exit_rc = 0;
         return true;
     }
     if (answer != Answered::SomethingNew) {
-        add_front_end(asked, chosen.get());
+        add_front_end(asked, chosen);
     } else {
-        take_setup(argc, argv, list, chosen.get());
-        if (by_option) { /* the option of the setup in the place of that of the list */
-            chosen->setup_line = chosen->host.args;
-            chosen->setup_line.insert(chosen->setup_line.begin(), "dsd-neo");
-            chosen->setup_line.emplace_back("--interactive-setup");
+        take_setup(argc, argv, list, chosen);
+        if (asked.question != DSD_START_ASKS_NOTHING) { /* the option of the setup in the place of that of the list */
+            chosen->typed_argv = nullptr;
+            chosen->setup = setup_option();
         }
     }
-    *out = std::move(chosen);
     return false;
+}
+
+/* What the line has to do with the list. */
+struct Line {
+    int argc = 0;
+    char** argv = nullptr;
+    dsd_start_asked asked = {};
+    /* The first library can come of it, if somebody is there: then a screen is sure to come, as far as anything is. */
+    bool is_plain = false;
+    /* This program makes one. */
+    bool makes_first = false;
+};
+
+enum class Begun {
+    /* On the library, for something of the list. */
+    List,
+    /* The line goes on as it was typed. */
+    Typed,
+    /* What stands beside the option of the list ends by itself, and is all that is done. */
+    Alone,
+    /* That was all, and why was said. */
+    Over
+};
+
+/* Starts the library. The screen is the full-screen display where the line names it, else the list or the setup's
+   questions, which @p asks says come. */
+dsd_app_library_started
+start_library(const Line& line, bool asks) {
+    const bool has_screen = line.asked.names_frontend != 0 ? DSD_CLI_HAS_TERMINAL_UI != 0 : asks;
+    return dsd_app_library_start_terminal(has_screen && line.is_plain && somebody_is_there() ? 1 : 0,
+                                          line.makes_first ? 1 : 0);
+}
+
+/* Starts the library for an option of the list, with @p options beside it. */
+Begun
+begin_for_option(const Line& line, const dsd_launch_facts& facts, std::vector<std::string>* options, int* exit_rc) {
+    *exit_rc = 1;
+    const char* const reason = not_done(line.asked, facts);
+    if (reason != nullptr) {
+        say(std::string(reason) + "\n");
+        return Begun::Over;
+    }
+    if (!options_are_sound(options, exit_rc)) {
+        return Begun::Over;
+    }
+    const bool is_list = line.asked.question == DSD_START_ASKS_LIST;
+    if (line.asked.question != DSD_START_ASKS_PRINT) {
+        dsd_start_outlook outlook = {};
+        std::vector<char*> argv = line_of(options, nullptr);
+        (void)dsd_runtime_read_start(static_cast<int>(argv.size()) - 1, argv.data(), &outlook);
+        if (outlook.ends_by_itself != 0) {
+            return Begun::Alone;
+        }
+    }
+    const dsd_app_library_started started = start_library(line, is_list);
+    if (started.lists == DSD_APP_LISTS_LIBRARY) {
+        return Begun::List;
+    }
+    say_no_lists(started);
+    if (!is_list && line.makes_first && started.lists == DSD_APP_LISTS_OLD
+        && started.obstacle.reason == DSD_APP_LISTS_NO_REASON) {
+        say("\"dsd-neo --systems\" begins one.\n");
+    }
+    return Begun::Over;
+}
+
+/* Starts the library for a line without one, but for one of which no session comes. */
+Begun
+begin_for_typed(const Line& line, const dsd_launch_facts& facts) {
+    dsd_start_outlook outlook;
+    if (dsd_runtime_read_start(line.argc, line.argv, &outlook) != 0 || outlook.ends_by_itself != 0) {
+        return Begun::Typed;
+    }
+    const bool asks = outlook.asks_setup != 0 || dsd_launch_asks(&facts) != 0;
+    const dsd_app_library_started started = start_library(line, asks);
+    if (started.lists == DSD_APP_LISTS_NONE) {
+        say_no_lists(started);
+    }
+    return started.lists == DSD_APP_LISTS_LIBRARY && asks && somebody_is_there() ? Begun::List : Begun::Typed;
+}
+
+/* @return Whether that was all, with what to exit with. */
+bool
+choose(int argc, char** argv, const dsd_launch_facts& facts, bool makes_first, std::unique_ptr<dsd_start_session>* out,
+       int* exit_rc) {
+    std::vector<char*> host(static_cast<std::size_t>(argc) + 1);
+    const Line line = {argc, argv, dsd_start_read_options(argc, argv, host.data()),
+                       dsd_launch_is_plain(&facts, argc, argv) != 0, makes_first};
+    const bool by_option = line.asked.question != DSD_START_ASKS_NOTHING;
+    std::unique_ptr<dsd_start_session> chosen(new dsd_start_session());
+    if (by_option) {
+        /* With room for -N (add_front_end()), so that none is left behind in an older place. */
+        chosen->host.args.reserve(static_cast<std::size_t>(line.asked.host_argc) + 1);
+        for (int i = 0; i < line.asked.host_argc; ++i) { /* each is wiped, also when there is no memory for the next */
+            chosen->host.args.emplace_back(host[static_cast<std::size_t>(i)]);
+        }
+    }
+    const Begun begun =
+        by_option ? begin_for_option(line, facts, &chosen->host.args, exit_rc) : begin_for_typed(line, facts);
+    if (begun == Begun::Alone) {
+        chosen->something_new = true;
+        *out = std::move(chosen);
+        return false;
+    }
+    if (begun != Begun::List) {
+        return begun == Begun::Over;
+    }
+    const StartList list = dsd_library::start_list(&chosen->library);
+    chosen->mark = list.mark;
+    bool is_over = false;
+    if (!by_option && argc > 1) {
+        take_setup(argc, argv, list, chosen.get());
+    } else if (by_option && line.asked.question != DSD_START_ASKS_LIST) {
+        is_over = choose_by_option(line.asked, list, chosen.get(), exit_rc);
+    } else {
+        is_over = choose_by_number(argc, argv, line.asked, list, chosen.get(), exit_rc);
+    }
+    if (!is_over) {
+        *out = std::move(chosen);
+    }
+    return is_over;
 }
 
 /* ---- The session ---- */
@@ -403,16 +581,27 @@ ask_name(dsd_start_session* chosen, const dsd_opts& opts, const dsd_state& state
     }
 }
 
+/* dsd_bootstrap_first_question */
+void
+question_comes(void* user) {
+    static_cast<Notices*>(user)->show();
+}
+
+void
+question_answered(void* user) {
+    static_cast<Notices*>(user)->answered();
+}
+
 /* The setup's questions, beside the options that were typed. */
 int
 bootstrap_setup(dsd_start_session* chosen, dsd_opts* opts, dsd_state* state, int* exit_rc) {
-    std::vector<char*> argv;
-    std::transform(chosen->setup_line.begin(), chosen->setup_line.end(), std::back_inserter(argv),
-                   [](std::string& option) { return &option[0]; });
-    argv.push_back(nullptr);
-    const bool is_typed = chosen->setup_line.empty();
-    const int rc = dsd_runtime_bootstrap(is_typed ? chosen->typed_argc : static_cast<int>(argv.size()) - 1,
-                                         is_typed ? chosen->typed_argv : argv.data(), opts, state, nullptr, exit_rc);
+    std::vector<char*> own = line_of(&chosen->host.args, chosen->setup);
+    const bool is_typed = chosen->typed_argv != nullptr;
+    const dsd_bootstrap_first_question first = {question_comes, question_answered, &chosen->notices};
+    dsd_bootstrap_on_first_question(&first);
+    const int rc = dsd_runtime_bootstrap(is_typed ? chosen->typed_argc : static_cast<int>(own.size()) - 1,
+                                         is_typed ? chosen->typed_argv : own.data(), opts, state, nullptr, exit_rc);
+    dsd_bootstrap_on_first_question(nullptr);
     if (rc == DSD_BOOTSTRAP_CONTINUE) {
         try {
             ask_name(chosen, *opts, *state);
@@ -500,15 +689,15 @@ started(const dsd_opts* opts, void* user) {
 } // namespace
 
 int
-dsd_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, dsd_start_session** chosen,
-                         int* exit_rc) {
+dsd_start_session_choose(int argc, char** argv, const dsd_launch_facts* facts, dsd_cli_library library,
+                         dsd_start_session** chosen, int* exit_rc) {
     *chosen = nullptr;
-    if (dsd_app_library_source() != DSD_APP_LISTS_LIBRARY) {
+    if (library == DSD_CLI_LIBRARY_OFF) {
         return 0;
     }
     try {
         std::unique_ptr<dsd_start_session> one;
-        const bool over = choose(argc, argv, *facts, &one, exit_rc);
+        const bool over = choose(argc, argv, *facts, library == DSD_CLI_LIBRARY_ON, &one, exit_rc);
         *chosen = over ? nullptr : one.release();
         return over ? 1 : 0;
     } catch (const std::exception& error) {

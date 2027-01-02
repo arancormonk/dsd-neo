@@ -11,6 +11,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/log.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -110,11 +111,22 @@ struct NextStartPaths {
     NextStartPaths& operator=(const NextStartPaths&) = delete;
 };
 
+/* While it lives a complaint about the file, which is read for each of its profiles, is logged once. */
+struct EachOnce {
+    EachOnce() { dsd_neo_log_once(1); }
+
+    ~EachOnce() { dsd_neo_log_once(0); }
+
+    EachOnce(const EachOnce&) = delete;
+    EachOnce& operator=(const EachOnce&) = delete;
+};
+
 } // namespace
 
 std::vector<ConfigEntry>
 config_entries() {
     const NextStartPaths paths;
+    const EachOnce complaints;
     std::vector<ConfigEntry> all;
     const std::string named = named_file();
     const char* const usual = dsd_user_config_default_path();

@@ -40,6 +40,7 @@
 #include "../session/text_rules.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "library_made.h"
 #include "start_plan.h"
 #include "stored_json.h"
 
@@ -342,16 +343,16 @@ unknown_input(const dsd_opts& opts) {
 std::string
 compare_with(const dsd_session::SystemInput& system, const dsd_session::StartPrefs& prefs, const dsd_opts& setup,
              const dsd_state& state) {
-    const dsd_session::StartArgs start = dsd_session::build_start(system, prefs);
+    const dsd_session::StartArgs line = dsd_session::build_start(system, prefs);
     const OptsPtr opts = new_opts();
     const StatePtr spare(static_cast<dsd_state*>(std::calloc(1, sizeof(dsd_state))));
     if (spare == nullptr) {
         throw std::bad_alloc();
     }
-    if (start.refusal.error == dsd_session::SessionArgsError::TetraRate) {
+    if (line.refusal.error == dsd_session::SessionArgsError::TetraRate) {
         return "TETRA at this DSP bandwidth";
     }
-    if (start.refusal.error != dsd_session::SessionArgsError::None || !parse(start.args, opts.get(), spare.get())) {
+    if (line.refusal.error != dsd_session::SessionArgsError::None || !parse(line.args, opts.get(), spare.get())) {
         return "what was set";
     }
     const std::string other = setup_difference(setup, *read_spec(*opts));
@@ -378,8 +379,8 @@ compare(const Fields& fields, const StoredSettings& settings, const dsd_opts& se
                : "what was set, since other options are set for all systems,";
 }
 
-/* @p settings without what the window keeps there for itself and no start reads: it can change at any time, and the
-   RadioReference key is among it. */
+/* @p settings without what the window keeps there for itself and what was told of the library: no start reads that, it can
+   change at any time, and the RadioReference key is among it. */
 Fields
 start_settings(Fields settings) {
     static const Text kOthers[] = {u"explore/", u"listen/", u"rr/", u"search/"};
@@ -387,7 +388,7 @@ start_settings(Fields settings) {
         const bool is_other = std::any_of(std::begin(kOthers), std::end(kOthers), [&field](const Text& group) {
             return field->first.compare(0, group.size(), group) == 0;
         });
-        field = is_other ? settings.erase(field) : std::next(field);
+        field = is_other || is_of_making(field->first) ? settings.erase(field) : std::next(field);
     }
     return settings;
 }

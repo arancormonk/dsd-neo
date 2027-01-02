@@ -205,6 +205,8 @@ struct StartRequest {
     /** What find_owner() said, for a program that has made its folders since: one that it made is its own. The start goes
      * by it, and looks itself when nobody was asked. */
     FolderOwner owner;
+    /** The caller says why there is no list; the log has it for who looks for an error (LOG_DEBUG()). */
+    bool is_said = false;
     std::function<Obstacle()> may_make;
     std::function<Obstacle()> make;
 };

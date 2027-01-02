@@ -55,6 +55,16 @@ keep_log(dsd_neo_log_level_t /*level*/, const char* text, void* /*ctx*/) {
     g_log += text;
 }
 
+/* How often the log has @p text. */
+int
+times_logged(const std::string& text) {
+    int count = 0;
+    for (std::size_t at = g_log.find(text); at != std::string::npos; at = g_log.find(text, at + 1)) {
+        ++count;
+    }
+    return count;
+}
+
 std::string
 at(const std::string& name) {
     char path[DSD_TEST_PATH_MAX] = {};
@@ -464,6 +474,16 @@ check_entries() {
     /* An input without what it takes to open one is none. */
     put(named, "[input]\nsource = \"rtltcp\"\n[profile.car]\nmode.decode = \"dmr\"\n");
     CHECK(shown(dsd_session::config_entries()) == of("car", DSDCFG_INPUT_UNSET, DSDCFG_MODE_DMR));
+
+    /* What is wrong in the file is logged once, however often it is read, and so is what one profile has alone; the next
+       list says it again. */
+    put(named, "[analog]\nnfm_bandwidth_hz = \"wide\"\n[profile.a]\nmode.decode = \"dmr\"\n[profile.b]\nmode.decode = "
+               "\"dmr\"\n[profile.c]\nanalog.nfm_bandwidth_hz = \"narrow\"\nmode.decode = \"dmr\"\n");
+    for (int i = 0; i < 2; ++i) {
+        g_log.clear();
+        CHECK(dsd_session::config_entries().size() == 3);
+        CHECK(times_logged("\"wide\"") == 1 && times_logged("\"narrow\"") == 1);
+    }
 
     /* Paths are expanded as the next start does, not as this session has set something, which stays for it. */
     put(named, "include = \"$START_POLICY_PART.ini\"\n");

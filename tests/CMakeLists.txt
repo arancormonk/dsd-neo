@@ -5713,6 +5713,7 @@ foreach(
         notices_fit
         notices_go_on
         notices_of_owners
+        notices_of_no_lists
         notices_in_c
         sentences
         session_started
@@ -14194,12 +14195,34 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND
                 ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_start_systems.py
-                $<TARGET_FILE:dsd-neo>
+                $<TARGET_FILE:dsd-neo_test_cli_library_0>
                 $<TARGET_FILE:dsd-neo_test_cli_on_a_library> ${_case}
                 $<BOOL:${DSD_ENABLE_TERMINAL_UI}>
         )
         set_tests_properties(
             CLI_START_SYSTEMS_${_case_upper}
+            PROPERTIES TIMEOUT 300
+        )
+    endforeach()
+    # When dsd-neo starts that library itself, by each value of DSD_APP_LIBRARY (apps/CMakeLists.txt).
+    foreach(
+        _case
+        IN
+        ITEMS ends screen no_screen no_lists notices off
+    )
+        string(TOUPPER ${_case} _case_upper)
+        add_test(
+            NAME CLI_LIBRARY_START_${_case_upper}
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_library_start.py
+                $<TARGET_FILE:dsd-neo_test_cli_library_0>
+                $<TARGET_FILE:dsd-neo_test_cli_library_1>
+                $<TARGET_FILE:dsd-neo_test_cli_library_2>
+                $<BOOL:${DSD_ENABLE_TERMINAL_UI}> ${_case}
+        )
+        set_tests_properties(
+            CLI_LIBRARY_START_${_case_upper}
             PROPERTIES TIMEOUT 300
         )
     endforeach()

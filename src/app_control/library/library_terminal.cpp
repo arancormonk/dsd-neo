@@ -223,6 +223,7 @@ dsd_app_library_start_terminal(int has_screen, int makes_first) {
         asked.data_dir = asked.data_dir_untold ? "" : dsd_library::without_dots(data_dir.data());
         asked.program = "terminal program";
         asked.only_joins = has_screen == 0;
+        asked.is_said = true;
         if (makes_first != 0) {
             const std::string config_dir = asked.config_dir;
             const std::string window_dir = asked.data_dir;

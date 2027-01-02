@@ -316,6 +316,9 @@ LibrarySession::end() {
         g_protected.store(nullptr);
     }
     dsd_app_recording_hold_release(&m_recording);
+    for (Argument& argument : m_arguments) { /* one of them can be a key */
+        DSD_SECURE_ZERO(argument.data(), argument.size());
+    }
     m_arguments.clear();
     m_used.clear();
     if (m_stage == Stage::Started) {
