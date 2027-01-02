@@ -130,6 +130,7 @@ target_sources(
         talkgroup_list_model.cpp
         ui_controller.cpp
         unit_activity_model.cpp
+        welcome.cpp
         position_model.cpp # Issue #800
         position_tap.cpp # Issue #800
 )

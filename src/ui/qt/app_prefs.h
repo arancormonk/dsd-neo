@@ -85,6 +85,8 @@ class AppPrefs : public QObject {
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY appearanceChanged)
     Q_PROPERTY(bool metricUnits READ metricUnits WRITE setMetricUnits NOTIFY metricUnitsChanged)
     Q_PROPERTY(bool onboardingDone READ onboardingDone WRITE setOnboardingDone NOTIFY onboardingDoneChanged)
+    /* Whether the welcome pages are behind the user: onboardingDone, or this run has no need of them. */
+    Q_PROPERTY(bool welcomeDone READ welcomeDone NOTIFY onboardingDoneChanged)
     Q_PROPERTY(bool notificationExplained READ notificationExplained WRITE setNotificationExplained NOTIFY
                    notificationExplainedChanged)
     Q_PROPERTY(bool backgroundListening READ backgroundListening WRITE setBackgroundListening NOTIFY
@@ -358,6 +360,10 @@ class AppPrefs : public QObject {
 
     bool onboardingDone() const;
     void setOnboardingDone(bool done);
+    bool welcomeDone() const;
+    /** @brief No welcome pages in this run, for somebody who has something to start (has_something_to_start()). Nothing
+     *  is stored: the next run asks anew. */
+    void passWelcome();
 
     bool notificationExplained() const;
     void setNotificationExplained(bool value);
@@ -702,6 +708,7 @@ class AppPrefs : public QObject {
     mutable Settings m_settings;
     SharedSettings m_shared;
     QVariantMap m_lastSave;
+    bool m_welcomePassed = false;
     bool m_companionsForgotten = false;
     QString m_firstSection = QStringLiteral("systems");
     /* The map view not yet written (issue #800): its stored text ("" removes the key), while m_viewportHeld. */

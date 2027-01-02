@@ -90,6 +90,7 @@
 #include "text_order.h"
 #include "ui_controller.h"
 #include "unit_activity_model.h"
+#include "welcome.h"
 
 namespace dsd_qt {
 
@@ -146,8 +147,7 @@ wire_attachment(DecoderHost* host, UiController* controller, const AppPrefs* pre
         const QVariantMap target = session_args_apply_app_receiver(stored, startPrefs.appReceiver);
         const QString targetSerial = receiver.value(QStringLiteral("serial")).toString();
         // Issue #697: a scan session's other lists start with its own, as the bundle it was last started as.
-        controller->requestAutoStart(prefs->autoStartOnAttach(), prefs->onboardingDone(), kind, uid, target,
-                                     attachedKind,
+        controller->requestAutoStart(prefs->autoStartOnAttach(), prefs->welcomeDone(), kind, uid, target, attachedKind,
                                      kind == QStringLiteral("scan") ? prefs->lastStartedCompanions() : QStringList(),
                                      targetSerial, host->attachedDeviceSerial());
     });
@@ -619,6 +619,28 @@ make_restart_closer(DecoderHost* host, const ImportService* imports, const Backu
         host, [imports] { return imports->busy(); }, [backupModel] { return backupModel->busy(); }, owner);
 }
 
+/* The settings, and with them whether this run has the welcome pages. */
+static AppPrefs*
+make_prefs(QObject* owner) {
+    auto* prefs = new AppPrefs(owner);
+    if (!prefs->onboardingDone() && has_something_to_start()) {
+        prefs->passWelcome();
+    }
+    if (has_scan_lists_alone()) {
+        prefs->openListenOn(QStringLiteral("scanLists"));
+    }
+    return prefs;
+}
+
+static ScanListsModel*
+load_scan_lists(AppPrefs* prefs, QObject* owner) {
+    auto* scanLists = new ScanListsModel(owner);
+    if (scanLists->uidsRepaired()) {
+        prefs->forgetCompanionsNow(); // also where they have to stay stored
+    }
+    return scanLists;
+}
+
 bool
 ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     const backup::ApplyResult restoreOutcome = recover_settings_and_apply_restore(host);
@@ -629,7 +651,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     auto* network = new P25NetworkModel(&engine); // WP-F2
     auto* commands = make_command_bridge(engine, metrics);
     auto* diagnostics = make_diagnostics(engine);
-    auto* prefs = new AppPrefs(&engine);
+    auto* prefs = make_prefs(&engine);
     // #831: the restore reads its document on the import worker; the save writes through a transport of its own.
     auto* backupModel = new BackupModel(host, imports, host->importTransport(), restoreOutcome, &engine);
     auto* restartCloser = make_restart_closer(host, imports, backupModel, &engine);
@@ -640,7 +662,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     wire_saved_systems(sessionArgs, systems);
 
     // WP-S1: persisted lists and the pre-start validation facade.
-    auto* scanLists = new ScanListsModel(&engine);
+    auto* scanLists = load_scan_lists(prefs, &engine);
     auto* scanListStarter = new ScanListStarter(prefs, systems, &engine);
     auto* importedFiles = new ImportedFilesModel(host, imports, &engine);
     wire_target_files(scanListStarter, scanLists, importedFiles);

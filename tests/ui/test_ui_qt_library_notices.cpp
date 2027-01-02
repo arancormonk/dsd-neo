@@ -3,8 +3,9 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* What the window says once about the lists that the programs share, and going on without what was lost of them. In a
-   library that the window made of two systems of the terminal and its own lists. */
+/* What the window says once about the lists that the programs share, going on without what was lost of them, and whether
+   there is something to start, which passes over the welcome pages. In a library that the window made of two systems of
+   the terminal and its own lists. */
 
 #include <QByteArray>
 #include <QByteArrayView>
@@ -19,6 +20,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QList>
+#include <QSignalSpy>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -30,8 +32,12 @@
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_lock.h>
+#include <qtenvironmentvariables.h>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "app_prefs.h"
 #include "json_store.h"
 #include "library_made.h"
 #include "library_notices.h"
@@ -39,6 +45,7 @@
 #include "qt_test_paths.h"
 #include "session_input_qt.h"
 #include "shared_lists.h"
+#include "welcome.h"
 
 using dsd_qt::LibraryNotices;
 using dsd_qt::SharedLists;
@@ -89,6 +96,34 @@ settings_of_making() {
     return out + '}';
 }
 
+void
+check_something_to_start(const QString& config) {
+    expect("an empty library has nothing", !dsd_qt::has_something_to_start());
+    expect("a config is written", write(config, "[input]\nsource = \"pulse\"\n"));
+    expect("an entry of the config is something", dsd_qt::has_something_to_start());
+    expect("it is removed", QFile::remove(config));
+    put("saved_systems.json", "[{\"uid\":\"0a0b0c0d-0000-4000-8000-000000000001\",\"name\":\"Here\"}]");
+    expect("a draft is something", dsd_qt::has_something_to_start() && !dsd_qt::has_scan_lists_alone());
+    put("saved_systems.json", "[]");
+    put("scan_lists.json", "[{\"uid\":\"0a0b0c0d-0000-4000-8000-000000000002\",\"name\":\"Two\"}]");
+    expect("a scan list is something", dsd_qt::has_something_to_start());
+    expect("they are all there is", dsd_qt::has_scan_lists_alone());
+    put("scan_lists.json", "[7]");
+    expect("nobody can tell what was in a damaged one", dsd_qt::has_something_to_start());
+    put("scan_lists.json", "[]");
+    dsd_qt::AppPrefs prefs;
+    QSignalSpy told(&prefs, &dsd_qt::AppPrefs::onboardingDoneChanged);
+    expect("the welcome pages come first", !prefs.welcomeDone());
+    prefs.passWelcome();
+    expect("Listen opens on the systems", prefs.listenSection() == "systems");
+    prefs.openListenOn("scanLists");
+    expect("or on the scan lists, unless one was chosen",
+           prefs.listenSection() == "scanLists" && dsd_qt::AppPrefs().listenSection() == "systems");
+    prefs.setListenSection("systems");
+    expect("which counts", prefs.listenSection() == "systems");
+    expect("passed over in this run alone", prefs.welcomeDone() && !prefs.onboardingDone() && told.size() == 1);
+}
+
 /* Another program has the lists as the window starts: nothing is known of them yet. */
 void
 check_unread() {
@@ -99,6 +134,7 @@ check_unread() {
     expect("it is on the library all the same", notices.shared());
     expect("nothing is said", notices.notices().isEmpty() && notices.leftOut().isEmpty() && notices.paused().isEmpty());
     expect("nor asked", notices.question().isEmpty() && !notices.goOn(notices.asked()));
+    expect("there may be something to start", dsd_qt::has_something_to_start());
     dsd_file_lock_release(theirs);
     put("settings.json", settings_of_making());
     expect("then it is known", notices.notices().size() == 4);
@@ -256,12 +292,15 @@ main(int argc, char** argv) {
     const QTemporaryDir folder;
     const QString home = QFileInfo(folder.path()).canonicalFilePath();
     const QString shared = home + QStringLiteral("/config");
+    const QString config = home + QStringLiteral("/other.ini");
+    qputenv("DSD_NEO_CONFIG", QFile::encodeName(config));
     expect("set up", folder.isValid() && QDir().mkpath(shared) && QDir().mkpath(dsd_qt::json_store_root()));
     const int ended = dsd_test_library_or_end(home, shared);
     if (ended >= 0) {
         return ended;
     }
     check_unread();
+    check_something_to_start(config);
     check_notices();
     check_what_is_not_so_any_more();
     check_gone();

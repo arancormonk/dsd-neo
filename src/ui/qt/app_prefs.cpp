@@ -1226,6 +1226,19 @@ AppPrefs::setOnboardingDone(bool done) {
 }
 
 bool
+AppPrefs::welcomeDone() const {
+    return m_welcomePassed || onboardingDone();
+}
+
+void
+AppPrefs::passWelcome() {
+    if (!m_welcomePassed) {
+        m_welcomePassed = true;
+        Q_EMIT onboardingDoneChanged();
+    }
+}
+
+bool
 AppPrefs::notificationExplained() const {
     return stored_flag(m_settings.value(key_name(kNotificationExplained)), false);
 }

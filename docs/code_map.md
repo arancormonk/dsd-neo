@@ -28799,6 +28799,12 @@ Qt Quick frontend (`src/ui/qt`):
     `LibraryRestoreSheet.qml`. On the window's own lists it is empty. Tests: `UI_QT_LIBRARY_NOTICES`,
     `tst_home_library_notice.qml`. Settings has the lists' folder and the command that lists them in a terminal beside
     the backup, only there. Tests: `tst_shared_left_out.qml`.
+  - The welcome pages are passed over for a run on the library that has something to start
+    (`has_something_to_start()`): a saved system, a draft too, a scan list, an entry of config.ini that can start, or
+    lists that could not be read whole. `ui_load()` asks once, and `AppPrefs::passWelcome()` stores nothing, so the next
+    start asks anew. QML and the automatic start go by `prefs.welcomeDone`. On the window's own lists that is
+    `onboardingDone`. With scan lists and no saved system Listen opens on them (`has_scan_lists_alone()`), unless the
+    user has chosen a tab before. Tests: `UI_QT_LIBRARY_NOTICES`, `GUI_WELCOME_*`.
   - A save that the system says failed while nobody can tell whether it did (`Status::MaybeSaved`) has one place,
     `SharedLists`. `saves()` is only to be read, and `add()`, `edit()`, `remove()`, `heard()` and `change()` are all
     that writes. Each reads the store again right after such an answer, and what is stored makes it a plain one. A store

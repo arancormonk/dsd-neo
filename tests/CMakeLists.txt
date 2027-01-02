@@ -38884,6 +38884,34 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 TIMEOUT 240
         )
     endif()
+    # What the window opens on where the programs share their lists.
+    add_executable(
+        dsd-neo_test_gui_welcome
+        gui/test_gui_welcome.cpp
+        ui/shared_imports_probe.c
+    )
+    target_include_directories(
+        dsd-neo_test_gui_welcome
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_welcome
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    foreach(_case IN ITEMS nothing systems scan_lists damaged)
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME GUI_WELCOME_${_case_upper}
+            COMMAND dsd-neo_test_gui_welcome ${_case}
+        )
+        set_tests_properties(
+            GUI_WELCOME_${_case_upper}
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
+                SKIP_RETURN_CODE 77
+        )
+    endforeach()
     add_executable(dsd-neo_test_gui_quit gui/test_gui_quit.cpp)
     target_include_directories(
         dsd-neo_test_gui_quit

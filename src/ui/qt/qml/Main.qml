@@ -1467,7 +1467,7 @@ Window {
     // Licenses, Call recordings, Spectrum, Talkgroups, the session's History
     // and Settings) may stay beneath; routing closes them.
     readonly property bool intakeFree: !!decoderHost && decoderHost.sessionStateKnown === true && Navigation.modals.length === 0 && !incomingDocument.busy
-        && !wizardOpen && (prefs.onboardingDone || monitorMode) && !scanListOpen && !exploreSetupOpen && !signalSearchOpen && !radioReferenceOpen && !radioReferenceAccountOpen
+        && !wizardOpen && (prefs.welcomeDone || monitorMode) && !scanListOpen && !exploreSetupOpen && !signalSearchOpen && !radioReferenceOpen && !radioReferenceAccountOpen
         && !backup.flowActive && !backup.busy && !importedFiles.importing && !importsScreen.importActive && !radioReference.busy && !replayFiles.copying
         && decoderHost.recordingTransferActive !== true && !importsScreen.mapApplyActive && !monitor.keyApplyActive && decoderHost.documentRequestPending !== true
         && !awaitingUsbAccess && decoderHost.localDeviceRequestPending !== true && !restartInFlight
@@ -1660,7 +1660,7 @@ Window {
     Binding {
         target: Navigation
         property: "rootSurfaces"
-        value: mainRoot.signalSearchOpen && mainRoot.sessionActive() ? [signalSearchScreen] : mainRoot.monitorMode ? [monitor] : !prefs.onboardingDone ? [onboarding] : [nav, mainRoot.currentTab === 0 ? homeScreen : mainRoot.currentTab === 1 ? historyRoot : settingsRoot]
+        value: mainRoot.signalSearchOpen && mainRoot.sessionActive() ? [signalSearchScreen] : mainRoot.monitorMode ? [monitor] : !prefs.welcomeDone ? [onboarding] : [nav, mainRoot.currentTab === 0 ? homeScreen : mainRoot.currentTab === 1 ? historyRoot : settingsRoot]
     }
     NavigationLayer {
         surface: wizard
@@ -3368,7 +3368,7 @@ Window {
         id: shell
 
         anchors.fill: safeArea
-        opacity: (mainRoot.monitorMode || mainRoot.wizardOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.scanListOpen || mainRoot.sessionDestination.length > 0 || !prefs.onboardingDone) ? 0.0 : 1.0
+        opacity: (mainRoot.monitorMode || mainRoot.wizardOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.scanListOpen || mainRoot.sessionDestination.length > 0 || !prefs.welcomeDone) ? 0.0 : 1.0
         visible: opacity > 0.0
         enabled: opacity > 0.9 && !siteChooser.visible
 
@@ -4482,8 +4482,9 @@ Window {
     // ---- First-run onboarding ----
     OnboardingScreen {
         id: onboarding
+        objectName: "onboardingScreen"
         anchors.fill: safeArea
-        opacity: !prefs.onboardingDone && !mainRoot.monitorMode ? 1.0 : 0.0
+        opacity: !prefs.welcomeDone && !mainRoot.monitorMode ? 1.0 : 0.0
         visible: opacity > 0.0
         enabled: opacity > 0.9
 

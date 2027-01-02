@@ -8824,6 +8824,7 @@ class Setup : public QObject {
         prefs[QStringLiteral("appearance")] = 2;
         prefs[QStringLiteral("metricUnits")] = false;
         prefs[QStringLiteral("onboardingDone")] = true;
+        prefs[QStringLiteral("welcomeDone")] = true;
         prefs[QStringLiteral("backgroundListening")] = false;
         prefs[QStringLiteral("notificationExplained")] = true;
         /* Issue #574: AppPrefs' defaults, System default and 30 s. */
@@ -9538,7 +9539,7 @@ class Setup : public QObject {
                         dsd_qt::autoStartKindMatches(source, attachedKind)
                         && dsd_qt::autoStartSerialMatches(source, receiver.value(QStringLiteral("serial")).toString(),
                                                           attachmentHost->attachedDeviceSerial());
-                    if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->onboardingDone(),
+                    if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->welcomeDone(),
                                                  attachmentHost->sessionState(), controller->autoStartBlocked,
                                                  !stored.isEmpty(), receiverMatches)) {
                         controller->requestAutoStart(kind, uid,
