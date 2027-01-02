@@ -43,7 +43,6 @@
 #include "managed_folder.h"
 #include "managed_host.h"
 #include "menu_prompts.h"
-#include "rr_browse.h"
 #include "rr_panel.h"
 #include "rr_shared_library.h"
 #include "second_process.h"
@@ -1469,18 +1468,26 @@ case_end_with_job(void) {
     return 0;
 }
 
-/* Where files cannot be locked nothing is shared either: the browser and the picker are those of before. */
+/* Where files cannot be locked the lists of a library are read, and nothing of them is changed. */
 static int
 case_no_locks(void) {
     put_metro();
+    make_library();
     assert(dsd_test_isolate_env(g_marks) == 0);
     g_no_locks = 1;
     session_open();
     assert(dsd_managed_share(g_dir, "terminal program") == DSD_MANAGED_NO_LOCKS);
-    rr_panel_open_library(g_opts, g_state);
-    assert(!ui_job_active() && rr_shared_browse_live_contexts_for_test() == 0);
-    ui_csv_import_picker_open("group", "A list", NULL, 1024, take_answer, NULL);
-    assert(!ui_job_active() && ui_csv_shared_picker_live_contexts_for_test() == 0);
+    open_browser();
+    assert(ui_chooser_active() && ui_chooser_test_snapshot().count == 1);
+    pick(0);
+    let_it_finish();
+    expect_chooser("Metro - North", k_actions);
+    pick_delete();
+    let_it_finish();
+    pick(1);
+    let_it_finish();
+    expect_status("Nothing was deleted: the files cannot be changed here. See the log.");
+    assert(is_there(import_path("Metro - North group.csv")) && is_there(import_path("Metro - North chan.csv")));
     rr_panel_shutdown();
     ui_overlays_shutdown();
     session_close();

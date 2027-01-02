@@ -5634,7 +5634,8 @@ suite runs under this compiler.
       a link, a change's folder has its `keep` from the start, since another config folder's programs can clean there: a
       program that is stopped then leaves it for good.
     - Who has a way of its own for shared files asks `dsd_managed_current_mode()` for `DSD_MANAGED_SHARED`, not
-      `dsd_managed_is_shared()`, which is also true without a lock that works.
+      `dsd_managed_is_shared()`, which is also true without a lock that works. The terminal's menus ask neither, but
+      which lists the program works on (`dsd_app_library_source()`).
     - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
       list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
@@ -23714,10 +23715,10 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `rr_panel_tick()` looks for the result each frame and shows its sentence, says once after 3 s that the request is
     pending, and takes no second one meanwhile; it never deletes anything itself. Both are tested
     headless against a scratch directory (`UI_RR_LIBRARY`, `UI_CSV_PICKER`)
-  - The same with files that are shared between programs (`dsd_managed_current_mode() == DSD_MANAGED_SHARED`; everybody
-    else keeps the above, `NO_LOCKS` too): `rr_panel_open_library()` and `ui_csv_import_picker_open()` hand over to
-    `rr_shared_browse.c` (`rr_browse.h` has what both browsers use) and `csv_shared_picker.c`, over the model and the
-    sentences in `rr_shared_library.{h,c}`.
+  - The same on the shared library (`dsd_app_library_source()`; on old lists it is the above, and with no lists the
+    browser and the picker say so, while a path that is typed goes all the same): `rr_panel_open_library()` and
+    `ui_csv_import_picker_open()` hand over to `rr_shared_browse.c` (`rr_browse.h` has what both browsers use) and
+    `csv_shared_picker.c`, over the model and the sentences in `rr_shared_library.{h,c}`.
     - They list what `dsd_app_import_list_read()` gives, without a limit: whichever program imported it, and what cannot
       be read as "cannot be read". A list that cannot be read is an error with its sentence, never an empty list; the
       picker shows it above its path row. Two files are one row when `dsd_app_import_pairs()` says so. Rows that are the

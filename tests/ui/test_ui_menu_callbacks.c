@@ -13,6 +13,7 @@
 #include <assert.h>
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_files.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
@@ -165,12 +166,12 @@ dsd_app_command_set_string(int cmd_id, const char* value) {
     return capture_command(cmd_id, value, value ? strlen(value) + 1U : 0U);
 }
 
-static dsd_managed_mode g_managed_mode = DSD_MANAGED_UNSHARED;
+static dsd_app_lists g_lists = DSD_APP_LISTS_OLD;
 static const char* g_managed_refusal = "";
 
-dsd_managed_mode
-dsd_managed_current_mode(void) {
-    return g_managed_mode;
+dsd_app_lists
+dsd_app_library_source(void) {
+    return g_lists;
 }
 
 const char*
@@ -642,7 +643,7 @@ test_path_and_file_callbacks(void) {
         g_submit_result = DSD_APP_COMMAND_SUBMIT_REJECTED;
         importers[i](&ctx, "list.csv");
         rc |= expect_str("refused import, not shared", g_status, importing[i]);
-        g_managed_mode = DSD_MANAGED_SHARED;
+        g_lists = DSD_APP_LISTS_LIBRARY;
         g_managed_refusal = "in use by the desktop window";
         importers[i](&ctx, "list.csv");
         rc |= expect_str("refused import", g_status, "Nothing was imported: the file is in use by the desktop window.");
@@ -657,7 +658,7 @@ test_path_and_file_callbacks(void) {
         g_submit_result = DSD_APP_COMMAND_SUBMIT_QUEUED;
         importers[i](&ctx, "list.csv");
         rc |= expect_str("shared import", g_status, importing[i]);
-        g_managed_mode = DSD_MANAGED_UNSHARED;
+        g_lists = DSD_APP_LISTS_OLD;
     }
 
     reset_capture();

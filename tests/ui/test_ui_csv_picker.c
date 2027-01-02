@@ -13,15 +13,18 @@
  */
 
 #include <curses.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/radioreference_import.h>
+#include <dsd-neo/ui/ui_prims.h>
 
 #include "dsd-neo/platform/platform.h"
 
@@ -39,10 +42,7 @@
 #endif
 
 /* menu_prompts.c's seams outside the widgets: no window (the render path then cancels), no toast. */
-WINDOW* ui_make_window(int h, int w, int y, int x);  // NOLINT(misc-use-internal-linkage)
-void ui_statusf(const char* fmt, ...);               // NOLINT(misc-use-internal-linkage)
-int ui_status_peek(char* buf, size_t n, time_t now); // NOLINT(misc-use-internal-linkage)
-void ui_status_clear_if_expired(time_t now);         // NOLINT(misc-use-internal-linkage)
+WINDOW* ui_make_window(int h, int w, int y, int x); // NOLINT(misc-use-internal-linkage)
 
 WINDOW*
 ui_make_window(int h, int w, int y, int x) { // NOLINT(misc-use-internal-linkage)
@@ -53,9 +53,14 @@ ui_make_window(int h, int w, int y, int x) { // NOLINT(misc-use-internal-linkage
     return NULL;
 }
 
+static char g_status[128];
+
 void
 ui_statusf(const char* fmt, ...) { // NOLINT(misc-use-internal-linkage)
-    (void)fmt;
+    va_list ap;
+    va_start(ap, fmt);
+    (void)DSD_VSNPRINTF(g_status, sizeof g_status, fmt, ap);
+    va_end(ap);
 }
 
 int
@@ -69,6 +74,13 @@ ui_status_peek(char* buf, size_t n, time_t now) { // NOLINT(misc-use-internal-li
 void
 ui_status_clear_if_expired(time_t now) { // NOLINT(misc-use-internal-linkage)
     (void)now;
+}
+
+static dsd_app_lists g_lists = DSD_APP_LISTS_OLD;
+
+dsd_app_lists
+dsd_app_library_source(void) {
+    return g_lists;
 }
 
 static int g_failures = 0;
@@ -339,6 +351,20 @@ test_prefill(void) {
     expect_answered("path row prompt starts at the prefill", 0, "/home/u/groups.csx");
 }
 
+/* While the saved lists are unavailable none is shown, but a file that is typed goes all the same. */
+static void
+test_without_lists(void) {
+    g_lists = DSD_APP_LISTS_NONE;
+    g_status[0] = '\0';
+    reset_done();
+    ui_csv_import_picker_open("chan", "Channel map CSV", "a.csv", 64, caller_done, &g_caller_token);
+    expect("no list without lists", ui_chooser_active() == 0 && ui_prompt_active() == 1);
+    expect("why there is none", strcmp(g_status, "Saved lists are unavailable. Start DSD-neo again.") == 0);
+    expect("submit", ui_prompt_handle_key('\n') == 1);
+    expect_answered("a typed path without lists", 0, "a.csv");
+    g_lists = DSD_APP_LISTS_OLD;
+}
+
 /* The imports directory is resolved from XDG_CONFIG_HOME (APPDATA on Windows), here a scratch directory. */
 static void
 test_flow_through_the_widgets(void) {
@@ -362,6 +388,7 @@ test_flow_through_the_widgets(void) {
 
     test_flow(chan_b);
     test_prefill();
+    test_without_lists();
 
     rm_with_sidecar(chan_a);
     rm_with_sidecar(chan_b);

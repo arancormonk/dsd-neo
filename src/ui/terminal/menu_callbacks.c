@@ -11,6 +11,7 @@
 #include "menu_callbacks.h"
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_files.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/gain_setting.h>
 #include <dsd-neo/core/managed_share.h>
@@ -189,11 +190,12 @@ cb_dsp_out(void* v, const char* name) {
     }
 }
 
-/* Send the import of the file @p path. When the files are shared the command has to protect it first, which can be
-   refused: then nothing is imported, and the reason is said. */
+/* Send the import of the file @p path. On the shared library the command has to protect it first, which can be refused:
+   then nothing is imported, and the reason is said. */
 static void
 ui_import_send(int cmd_id, const char* path, const char* saying) {
-    if (dsd_app_command_set_string(cmd_id, path) > 0 || dsd_managed_current_mode() != DSD_MANAGED_SHARED) {
+    const int is_shared = dsd_app_library_source() == DSD_APP_LISTS_LIBRARY;
+    if (dsd_app_command_set_string(cmd_id, path) > 0 || !is_shared) {
         ui_statusf("%s", saying);
         return;
     }

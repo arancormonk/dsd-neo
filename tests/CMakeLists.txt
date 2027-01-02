@@ -37907,6 +37907,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         import_without_session_becomes_system
         import_changed_before_saved
         no_locks
+        no_lists
         refresh
         refresh_reloads
         refresh_reloads_unshared
@@ -38005,6 +38006,7 @@ if(DSD_ENABLE_TERMINAL_UI)
             PRIVATE
                 DSD_NEO_TEST_HOOKS
                 dsd_managed_reserve=test_managed_reserve
+                dsd_app_library_source=test_library_source
                 "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
         )
         target_include_directories(

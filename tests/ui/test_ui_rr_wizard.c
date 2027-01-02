@@ -17,6 +17,7 @@
 
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/opts.h>
@@ -52,6 +53,14 @@ LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state) {
  * so one that did would not link. The backing
  * dsd_opts stays file-static: an automatic one would be 41 KB of stack and an ERROR-level
  * dsd-neo.no-automatic-full-decoder-state hit. */
+/* The wizard is that of a program on its own lists, or on none. */
+static dsd_app_lists g_lists = DSD_APP_LISTS_OLD;
+
+dsd_app_lists
+dsd_app_library_source(void) {
+    return g_lists;
+}
+
 static dsd_opts g_stub_opts;
 static int g_stub_opts_published = 0;
 
@@ -2806,6 +2815,27 @@ test_import_with_no_files_says_so(void) {
     nofile_case_close(&nc);
 }
 
+static const char*
+refuse_every_change(void) {
+    return "saved lists are unavailable";
+}
+
+/* A program without lists may change no import, and one that saves no file goes to the session all the same. */
+static void
+test_no_file_import_needs_no_lists(void) {
+    static nofile_case nc;
+    if (!nofile_case_open(&nc, 1)) {
+        return;
+    }
+    g_lists = DSD_APP_LISTS_NONE;
+    dsd_app_imports_set_guard(refuse_every_change);
+    expect("no files, no lists: import queued", rr_wizard_core_import_now(nc.c.core) == 0);
+    expect_ll("no files, no lists: apply posted", g_hook_apply_count, 1);
+    dsd_app_imports_set_guard(NULL);
+    g_lists = DSD_APP_LISTS_OLD;
+    nofile_case_close(&nc);
+}
+
 /*
  * The one apply failure the wizard sees (the command queue said no) for an
  * import that saved nothing: the message must not say it "was written", and
@@ -4532,6 +4562,7 @@ main(void) {
     test_tetra_receiver_blocks_the_plan();
     test_browser_gates();
     test_import_with_no_files_says_so();
+    test_no_file_import_needs_no_lists();
     test_no_file_import_rejected_says_nothing_was_saved();
     test_no_file_import_needs_no_name();
     test_import_now_unwinds_a_failed_write();

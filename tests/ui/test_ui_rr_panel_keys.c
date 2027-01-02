@@ -31,6 +31,7 @@
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -285,6 +286,12 @@ ui_make_window(int h, int w, int y, int x) {
 }
 
 static char g_status[256];
+static dsd_app_lists g_lists = DSD_APP_LISTS_OLD;
+
+dsd_app_lists
+dsd_app_library_source(void) {
+    return g_lists;
+}
 
 void
 ui_statusf(const char* fmt, ...) {
@@ -529,6 +536,16 @@ browser_reset(void) {
 static dsd_opts g_frame_opts;
 static dsd_state g_frame_state;
 
+/* While the saved lists are unavailable the browser says so and stays closed. */
+static void
+browse_without_lists(void) {
+    g_lists = DSD_APP_LISTS_NONE;
+    rr_panel_open_library(&g_frame_opts, &g_frame_state);
+    assert(ui_chooser_active() == 0 && rr_panel_browse_live_contexts_for_test() == 0);
+    assert(strcmp(g_status, "Saved lists are unavailable. Start DSD-neo again.") == 0);
+    g_lists = DSD_APP_LISTS_OLD;
+}
+
 /* Open the browser on the frame's pair, pick its only system, then its first action, whose label must be
    @p want_action, through the real chooser's keys. */
 static void
@@ -553,6 +570,7 @@ test_use_this_system_is_checked_for_its_kind(void) {
 
     browser_reset();
     g_apply_gate_blocks = 1;
+    browse_without_lists();
     browse_first_action("Use this system");
     assert(g_apply_gate_calls == 1);
     assert(g_gate_opts == &g_frame_opts && g_gate_state == &g_frame_state);
