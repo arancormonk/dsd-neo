@@ -1042,8 +1042,9 @@ function Assert-ToolsetRedistributable {
 
 # Runs a program in a fresh process, from a new empty working directory, with PATH
 # set to $PathValue and the variables that would point SoapySDR, Qt or dsd-neo elsewhere
-# removed. Returns the exit code and both streams as check text; throws when the
-# program outlives the timeout.
+# removed. APPDATA names a folder in that directory: dsd-neo has its config file there,
+# and the saved lists of whoever runs the check. Returns the exit code and both streams
+# as check text; throws when the program outlives the timeout.
 function Invoke-IsolatedProcess {
     param(
         [Parameter(Mandatory = $true)]
@@ -1078,6 +1079,7 @@ function Invoke-IsolatedProcess {
         $info.WorkingDirectory = $workDir
         # Case-insensitive on Windows, so this replaces "Path" as well.
         $info.Environment['PATH'] = $PathValue
+        $info.Environment['APPDATA'] = Join-Path $workDir 'appdata'
         foreach ($name in $RemoveVariables) {
             [void]$info.Environment.Remove($name)
         }

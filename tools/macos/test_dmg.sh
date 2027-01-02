@@ -4,6 +4,9 @@
 # Use the macOS DMG as a user does, on this Mac's desktop: mount it, check what is on it, copy the folder to a place whose
 # path has spaces, run the terminal program and the window there, then the window's app moved away from the folder.
 # The Qt kit is out of the way meanwhile.
+#
+# One part opens the window as its user does, and macOS gives it that user's own folders: it makes the shared lists
+# there if there are none. So that part runs on a runner of GitHub alone, or with DSD_NEO_DMG_USES_MY_LISTS=1.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -85,31 +88,40 @@ draws() {
 draws "$folder/DSD-neo.app"
 
 # dsd-neo without arguments opens the window, and passes the request to end on to it.
-"${login[@]}" "$folder/bin/dsd-neo" < /dev/null > "$work/start.log" 2>&1 &
-terminal=$!
-for ((tries = 0; tries < 60; tries++)); do
-  window=$(pgrep -P "$terminal" || true)
-  [[ -n "$window" && "$(osascript -l JavaScript "$tools/windows_of.js" "$window")" -gt 0 ]] && break
-  sleep 1
-done
-if [[ "$tries" -eq 60 ]]; then
-  cat "$work/start.log" >&2
-  fail "dsd-neo without arguments opened no window"
+opens_and_ends() {
+  local tries
+  local code=0
+  "${login[@]}" "$folder/bin/dsd-neo" < /dev/null > "$work/start.log" 2>&1 &
+  terminal=$!
+  for ((tries = 0; tries < 60; tries++)); do
+    window=$(pgrep -P "$terminal" || true)
+    [[ -n "$window" && "$(osascript -l JavaScript "$tools/windows_of.js" "$window")" -gt 0 ]] && break
+    sleep 1
+  done
+  if [[ "$tries" -eq 60 ]]; then
+    cat "$work/start.log" >&2
+    fail "dsd-neo without arguments opened no window"
+  fi
+  kill -TERM "$terminal"
+  for ((tries = 0; tries < 60; tries++)); do
+    kill -0 "$terminal" 2> /dev/null || break
+    sleep 1
+  done
+  [[ "$tries" -lt 60 ]] || fail "the window did not close when dsd-neo was asked to end"
+  wait "$terminal" || code=$?
+  terminal=0
+  if [[ "$code" -ne 0 ]] || grep -q 'in the terminal instead' "$work/start.log"; then
+    cat "$work/start.log" >&2
+    fail "the start of the window ended with $code"
+  fi
+  echo "dsd-neo without arguments opened the window and ended it."
+}
+if [[ "${GITHUB_ACTIONS:-}" == true || "${DSD_NEO_DMG_USES_MY_LISTS:-}" == 1 ]]; then
+  opens_and_ends
+else
+  echo "SKIPPED: dsd-neo without arguments, which would open the window on your own lists. To run it too, set" \
+    "DSD_NEO_DMG_USES_MY_LISTS=1."
 fi
-kill -TERM "$terminal"
-for ((tries = 0; tries < 60; tries++)); do
-  kill -0 "$terminal" 2> /dev/null || break
-  sleep 1
-done
-[[ "$tries" -lt 60 ]] || fail "the window did not close when dsd-neo was asked to end"
-code=0
-wait "$terminal" || code=$?
-terminal=0
-if [[ "$code" -ne 0 ]] || grep -q 'in the terminal instead' "$work/start.log"; then
-  cat "$work/start.log" >&2
-  fail "the start of the window ended with $code"
-fi
-echo "dsd-neo without arguments opened the window and ended it."
 
 # The app alone, in another place; the folder then has a terminal program and says where its window went.
 mv "$folder/DSD-neo.app" "$work/Other applications/"
