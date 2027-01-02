@@ -401,6 +401,15 @@ append_keys(Args* options, const Target& target) {
     return nothing();
 }
 
+/* Why a row whose protocol takes keys cannot have the decryption profile of @p system; None for none. */
+MessageId
+profile_error(const SystemInput& system) {
+    if (!profile_compatible(system)) {
+        return MessageId::TargetProfileProtocol;
+    }
+    return system.profile.mode == u"vendor" ? MessageId::TargetVendorProfile : MessageId::None;
+}
+
 /* Appends the options a digital row has before its squelch. A profile of another protocol is named as that, not by a
    switch it happens to have. */
 Message
@@ -415,13 +424,8 @@ append_decoding(Args* options, const Target& target) {
         append_file_option(options, u"-G", target.system.group_csv);
         return nothing();
     }
-    if (!profile_compatible(target.system)) {
-        return {MessageId::TargetProfileProtocol, {}};
-    }
-    if (target.system.profile.mode == u"vendor") {
-        return {MessageId::TargetVendorProfile, {}};
-    }
-    Message refused = refused_switch(target);
+    const MessageId profile = profile_error(target.system);
+    Message refused = profile != MessageId::None ? Message{profile, {}} : refused_switch(target);
     return refused.id != MessageId::None ? refused : append_keys(options, target);
 }
 
@@ -663,6 +667,21 @@ scan_list_error(const ScanTargetsInput& list) {
         return MessageId::TargetTiming;
     }
     return scan_path_fits(list.group_csv) && scan_path_fits(list.source_csv) ? MessageId::None : MessageId::TargetPath;
+}
+
+ScanNote
+scan_profile_refusal(const ScanTargetsInput& list) {
+    for (const ScanEntryInput& entry : list.entries) {
+        if (!entry.enabled || entry.kind != ScanEntryKind::Target
+            || !scan_protocol_takes_keys(scan_protocol_for_flag(simplify(entry.system.decode_flag.text)))) {
+            continue;
+        }
+        const MessageId error = profile_error(entry.system);
+        if (error != MessageId::None) {
+            return {{error, {}}, note_name(entry.system)};
+        }
+    }
+    return {};
 }
 
 BuiltScanTargets

@@ -47,6 +47,9 @@ struct ScanListTargets {
 /** @brief The target CSV for @p list's entries over saved @p systems, with Qt's types: dsd_session::build_scan_targets()
  * makes it and says why it cannot. */
 ScanListTargets scan_list_targets(const QVariantMap& list, const QVariantList& systems);
+/** Why the decryption profile of an entry of @p list that is on cannot go into a target, with the entry's name, or null
+ * (dsd_session::scan_profile_refusal()). @p list and @p systems have what the profiles give, as scan_list_targets(). */
+QString scan_list_profile_error(const QVariantMap& list, const QVariantList& systems);
 /** Why no scan can run with the settings of @p list, an imported target file's included, or null
  * (dsd_session::scan_list_error()). */
 QString scan_list_settings_error(const QVariantMap& list);

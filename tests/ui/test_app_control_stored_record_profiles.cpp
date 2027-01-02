@@ -200,6 +200,9 @@ check_vendor() {
                                            R"("decryptionVendorArgs":["-5","0A0A0A0A0B0B0B0B 0C0C0C0C0D0D0D0D"])"));
     CHECK(vendor.refusal == ProfileRefusal::None && vendor.live.vendor);
     CHECK(vendor.system.profile.mode == u"vendor");
+    /* It is one as well when only its arguments or only the record say so. */
+    CHECK(use(profile("", R"(,"decryptionVendorArgs":["-5","0A"])")).live.vendor);
+    CHECK(use(profile(R"("mode":"vendor",)", "")).live.vendor && !use(profile("", "")).live.vendor);
     CHECK(vendor.system.profile.vendor_args == std::vector<Text>({u"-5", u"0A0A0A0A0B0B0B0B 0C0C0C0C0D0D0D0D"}));
     /* It takes the place of another profile's. */
     SystemInput before;

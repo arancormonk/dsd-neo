@@ -33,17 +33,21 @@
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
-#include <cstddef>
+#include <cstdio>
+#include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/dmr_key_map.h>
 #include <dsd-neo/core/keyring.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/crypto/vendor_key_grammar.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/log.h>
 #include <iterator>
+#include <memory>
 #include <vector>
 
 namespace dsd_qt {
@@ -75,13 +79,13 @@ scanEntryTakesKeys(const QVariantMap& entry, const SavedSystemsModel* systems) {
 }
 
 /**
- * Whether @p path lies below <data root>/decryption with no symlink or junction among its existing components from the
- * data root down, the path itself included. Key files are written in the clear, so a planted link there (a restored
- * setup keeps what it does not own under decryption/, issue #580) must never steer them anywhere else.
+ * Whether @p path lies below <root>/decryption with no symlink or junction among its existing components from @p
+ * folder, the root, down, the path itself included. Key files are written in the clear, so a planted link there (a
+ * restored setup keeps what it does not own under decryption/, issue #580) must never steer them anywhere else.
  */
 bool
-reachedThroughNoLink(const QString& path) {
-    const QString root = QDir::cleanPath(json_store_root());
+reachedThroughNoLink(const QString& folder, const QString& path) {
+    const QString root = QDir::cleanPath(folder);
     if (root.size() < 2 || !QDir::isAbsolutePath(root) || QDir::cleanPath(path) != path
         || !path.startsWith(root + QStringLiteral("/decryption/"))) {
         return false;
@@ -100,18 +104,28 @@ reachedThroughNoLink(const QString& path) {
     return true;
 }
 
+/* Makes the folder for the key files of the profile @p uid in the library @p root, which has to be there. Each is the
+   user's alone, on Windows too, and no link: a file in it is as private. */
+bool
+privateFolders(const QString& root, const QString& uid) {
+    const QByteArray library = root.toUtf8();
+    const QByteArray all = library + "/decryption";
+    return dsd_managed_private_dir_there(library.constData()) == 0 && dsd_managed_private_dir(all.constData()) == 0
+           && dsd_managed_private_dir((all + '/' + uid.toUtf8()).constData()) == 0;
+}
+
 /**
  * Write a key file privately (owner-only, through QSaveFile). Refused, with nothing written, unless the file and its
- * directories lie inside <data root>/decryption, reached through no link, before and after its directories are made.
+ * directories lie inside @p root/decryption, reached through no link, before and after its directories are made.
  */
 bool
-privateWrite(const QString& path, const QByteArray& bytes) {
+privateWrite(const QString& root, const QString& path, const QByteArray& bytes) {
     const QString directory = QFileInfo(path).absolutePath();
-    if (!reachedThroughNoLink(path) || !QDir().mkpath(directory) || !reachedThroughNoLink(path)) {
+    if (!reachedThroughNoLink(root, path) || !QDir().mkpath(directory) || !reachedThroughNoLink(root, path)) {
         return false;
     }
-    const QString inside = QFileInfo(json_store_path(QStringLiteral("decryption"))).canonicalFilePath();
-    const QString canonicalRoot = QFileInfo(json_store_root()).canonicalFilePath();
+    const QString inside = QFileInfo(root + QStringLiteral("/decryption")).canonicalFilePath();
+    const QString canonicalRoot = QFileInfo(root).canonicalFilePath();
     const QString canonicalDirectory = QFileInfo(directory).canonicalFilePath();
     if (canonicalRoot.isEmpty() || inside != canonicalRoot + QStringLiteral("/decryption")
         || !canonicalDirectory.startsWith(inside + QLatin1Char('/'))) {
@@ -220,10 +234,30 @@ fieldsOf(const dsd_session::SystemInput& system) {
 }
 
 void
-removeFiles(const QStringList& paths) {
-    for (const auto& path : paths) {
-        QFile::remove(path);
+removeFiles(const std::vector<dsd_library::PickedFile>& files) {
+    for (const auto& file : files) {
+        QFile::remove(to_qstring(file.path));
     }
+}
+
+/* Takes the mark of the key file @p path, just written, from the open file, and says whether @p bytes are in it. */
+bool
+markWritten(const QString& path, const QByteArray& bytes, dsd_file_mark_t* mark) {
+    FILE* const file = dsd_fopen_existing_regular_file(path.toUtf8().constData(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    QByteArray found(bytes.size() + 1, '\0');
+    const std::size_t size = std::fread(found.data(), 1, static_cast<std::size_t>(found.size()), file);
+    const bool same = dsd_file_stream_mark(file, mark) == 0 && found.left(static_cast<qsizetype>(size)) == bytes;
+    DSD_SECURE_ZERO(found.data(), static_cast<std::size_t>(found.size()));
+    (void)std::fclose(file);
+    return same;
+}
+
+QVariantMap
+mapOf(const dsd_library::Row& record) {
+    return shared_objects(dsd_library::Store::Profiles, {record}).at(0).toObject().toVariantMap();
 }
 } // namespace
 
@@ -232,7 +266,15 @@ DecryptionProfilesModel::validUid(const QString& uid) {
     return validId(uid);
 }
 
-DecryptionProfilesModel::DecryptionProfilesModel(QObject* parent) : QAbstractListModel(parent) {
+DecryptionProfilesModel::DecryptionProfilesModel(QObject* parent)
+    : QAbstractListModel(parent), m_lists(SharedLists::instance()) {
+    if (m_lists != nullptr) {
+        m_lists->setRemovesKeyFiles(&dsd_library::Library::remove_made_files,
+                                    &dsd_library::Library::remove_left_key_files);
+        m_lists->whenRead(this, [this] { showShared(); }); // first: what is shown can be saved, and read again
+        showShared();
+        return;
+    }
     QSet<QString> ids;
     for (const auto& value : json_store_load_array(QStringLiteral("decryption_profiles.json"))) {
         const auto row = value.toObject().toVariantMap();
@@ -243,6 +285,78 @@ DecryptionProfilesModel::DecryptionProfilesModel(QObject* parent) : QAbstractLis
         }
     }
     compileLoadedRows();
+}
+
+QString
+DecryptionProfilesModel::keyRoot() const {
+    return m_lists != nullptr
+               ? QDir::fromNativeSeparators(QString::fromUtf8(dsd_managed_config_dir())) + QStringLiteral("/library")
+               : json_store_root();
+}
+
+/* One without an id that can name its folder, and a second one with an id, are not shown, as on the window's own
+   lists. */
+void
+DecryptionProfilesModel::showShared() {
+    showRows(m_lists->shown());
+    if (m_read) {
+        compileShared();
+    }
+    m_lists->removeLeftKeyFiles(); // it says itself why it cannot
+}
+
+void
+DecryptionProfilesModel::showRows(const dsd_library::Library& library) {
+    m_read = library.state(dsd_library::Store::Profiles) == dsd_library::StoredRows::State::Whole;
+    QList<QVariantMap> rows;
+    QHash<QString, SharedRow> records;
+    for (const dsd_library::Row& record : library.rows(dsd_library::Store::Profiles)) {
+        const QString uid = to_qstring(record.uid);
+        if (validId(uid) && !records.contains(uid)) {
+            rows.append(mapOf(record));
+            records.insert(uid, std::make_shared<const dsd_library::Row>(record));
+        }
+    }
+    m_records = std::move(records);
+    if (m_rows == rows) {
+        m_rows = std::move(rows); // a number there is equal to its digits here
+        return;
+    }
+    beginResetModel();
+    m_rows = std::move(rows);
+    endResetModel();
+    Q_EMIT countChanged();
+}
+
+/* compileLoadedRows() in the library: each profile is a save of its own, so that one that another program changes does
+   not keep the others from it. One that cannot be compiled or saved now is tried with the next reading. */
+void
+DecryptionProfilesModel::compileShared() {
+    if (m_compiling) {
+        return; // a save read the lists again
+    }
+    m_compiling = true;
+    KeyFileAdmissions admissions;
+    QStringList ids;
+    for (const QVariantMap& row : std::as_const(m_rows)) {
+        if (!hasCompiled(row)) {
+            ids.append(row.value("uid").toString());
+        }
+    }
+    for (const QString& uid : std::as_const(ids)) {
+        const bool ready = readyToSave() == dsd_library::Status::Ok; // for each: it can show others by now
+        QVariantMap row = m_rows.value(rowForUid(uid));
+        KeyFiles staged;
+        if (!ready || row.isEmpty() || hasCompiled(row) || !compileLoaded(&row, &staged, &admissions)) {
+            continue;
+        }
+        const QVariantMap answer = shareProfile(open_record(m_records.value(uid)), row, staged, {});
+        if (!answer.value("ok").toBool()) {
+            LOG_WARN("Decryption profile %s compiled at load could not be saved: %s\n", qUtf8Printable(uid),
+                     qUtf8Printable(answer.value("error").toString()));
+        }
+    }
+    m_compiling = false;
 }
 
 /* Issue #580: a restored store carries profile definitions only, never a compiled form, so a row stored without one is
@@ -256,30 +370,14 @@ DecryptionProfilesModel::DecryptionProfilesModel(QObject* parent) : QAbstractLis
 void
 DecryptionProfilesModel::compileLoadedRows() {
     auto next = m_rows;
-    QStringList staged;
+    KeyFiles staged;
     KeyFileAdmissions admissions;
     bool compiled = false;
     for (auto& row : next) {
-        if (hasCompiled(row)) {
-            continue;
-        }
-        auto candidate = row;
-        /* Only a row stored without one gets a fresh reference; a supplied one, "" included, is judged as stored. */
-        if (!candidate.contains("runtimeRef")) {
-            candidate.insert("runtimeRef", uuid());
-        }
-        /* A stored reference that is no reference is never compiled: only a user save replaces it. */
-        QString error =
-            validReference(candidate.value("runtimeRef").toString()) ? QString() : tr("Invalid profile reference.");
-        QStringList files;
-        if (error.isEmpty() && compile(candidate, &error, &files, &admissions)) {
-            row = std::move(candidate);
-            staged << files;
+        KeyFiles files;
+        if (!hasCompiled(row) && compileLoaded(&row, &files, &admissions)) {
+            staged.insert(staged.end(), files.cbegin(), files.cend());
             compiled = true;
-        } else {
-            removeFiles(files);
-            LOG_WARN("Decryption profile %s could not be compiled at load: %s\n",
-                     qUtf8Printable(row.value("uid").toString()), qUtf8Printable(error));
         }
     }
     if (!compiled) {
@@ -292,6 +390,26 @@ DecryptionProfilesModel::compileLoadedRows() {
         return;
     }
     m_rows = std::move(next);
+}
+
+bool
+DecryptionProfilesModel::compileLoaded(QVariantMap* row, KeyFiles* staged, KeyFileAdmissions* admissions) const {
+    auto candidate = *row;
+    /* Only a row stored without one gets a fresh reference; a supplied one, "" included, is judged as stored. */
+    if (!candidate.contains("runtimeRef")) {
+        candidate.insert("runtimeRef", uuid());
+    }
+    /* A stored reference that is no reference is never compiled: only a user save replaces it. */
+    QString error =
+        validReference(candidate.value("runtimeRef").toString()) ? QString() : tr("Invalid profile reference.");
+    if (error.isEmpty() && compile(candidate, &error, staged, admissions)) {
+        *row = std::move(candidate);
+        return true;
+    }
+    removeFiles(*staged);
+    LOG_WARN("Decryption profile %s could not be compiled at load: %s\n", qUtf8Printable(row->value("uid").toString()),
+             qUtf8Printable(error));
+    return false;
 }
 
 int
@@ -361,7 +479,17 @@ DecryptionProfilesModel::get(const QString& uid) const {
     }
     auto result = metadata(m_rows[i]);
     result.insert("useCount", useCount(uid));
+    if (m_lists != nullptr) {
+        result.insert("opened", QVariant::fromValue(open_record(m_records.value(uid))));
+    }
     return result;
+}
+
+QVariantMap
+DecryptionProfilesModel::startRecord(const QString& uid) const {
+    return m_lists == nullptr || rowForUid(uid) < 0
+               ? QVariantMap()
+               : QVariantMap{{"uid", uid}, {"opened", QVariant::fromValue(open_record(m_records.value(uid)))}};
 }
 
 QVariantMap
@@ -538,8 +666,12 @@ DecryptionProfilesModel::keyFileAdmissionsForTest() {
    start (issue #1037 S6). Judging it reads the whole file, so a batch (the definitions compiled at load, a legacy
    migration) judges each file and format once: @p admissions, when given, keeps what it found. */
 static bool
-keyFileAdmitted(const QString& path, bool hex, QHash<QString, bool>* admissions) {
-    const QString key = (hex ? QStringLiteral("hex:") : QStringLiteral("dec:")) + path;
+keyFileAdmitted(const QString& path, bool hex, QHash<QString, bool>* admissions, bool marked) {
+    QString key = (hex ? QStringLiteral("hex:") : QStringLiteral("dec:")) + path;
+    if (marked) { // the library is told which file it was: the verdict is for no other one
+        const dsd_library::PickedFile file = dsd_library::pick_file(to_text(path));
+        key += QLatin1Char(':') + file_mark_text(file.mark, file.record);
+    }
     if (admissions) {
         const auto known = admissions->constFind(key);
         if (known != admissions->cend()) {
@@ -961,17 +1093,19 @@ appendManagedKey(ManagedCollection& collection, const QVariantMap& key, const QS
 
 struct ProfileCompiler {
     const QVariantMap& row;
-    QString protocol, mode, prefix;
+    QString protocol, mode, root, prefix;
     QVariantMap compiled;
     QString* error;
-    QStringList* staged;
+    std::vector<dsd_library::PickedFile>* staged;
     QHash<QString, bool>* admissions; // the batch's judged key CSVs, or null
+    bool marked;                      // whether the library is told which files these are
 
-    ProfileCompiler(const QVariantMap& input, QString* why, QStringList* files, QHash<QString, bool>* judged)
+    ProfileCompiler(const QVariantMap& input, const QString& folder, QString* why,
+                    std::vector<dsd_library::PickedFile>* files, QHash<QString, bool>* judged, bool shared)
         : row(input), protocol(input.value("protocol", "mixed").toString()),
-          mode(input.value("mode", "automatic").toString()),
-          prefix(json_store_path("decryption/" + input.value("uid").toString() + "/" + uuid())), error(why),
-          staged(files), admissions(judged) {}
+          mode(input.value("mode", "automatic").toString()), root(folder),
+          prefix(root + "/decryption/" + input.value("uid").toString() + "/" + uuid()), error(why), staged(files),
+          admissions(judged), marked(shared) {}
 
     bool
     fail(const QString& message) {
@@ -981,10 +1115,16 @@ struct ProfileCompiler {
     bool
     store(const QString& suffix, const QByteArray& bytes, const QString& field) {
         const QString path = prefix + suffix;
-        if (!privateWrite(path, bytes)) {
-            return fail(QObject::tr("Could not store the key collection or overrides."));
+        const QString problem = QObject::tr("Could not store the key collection or overrides.");
+        if ((marked && !privateFolders(root, row.value("uid").toString())) || !privateWrite(root, path, bytes)) {
+            return fail(problem);
         }
-        staged->append(path);
+        staged->emplace_back();
+        staged->back().path = to_text(path);
+        staged->back().key = u"compiled";
+        if (marked && !markWritten(path, bytes, &staged->back().mark)) {
+            return fail(problem);
+        }
         compiled.insert(field, path);
         return true;
     }
@@ -1024,7 +1164,7 @@ struct ProfileCompiler {
             }
             // A file the key loader refuses (data rows none of which loads, issue #1037 S6) would fail the start.
             const bool hex = row.value("legacyCsvHex").toBool();
-            if (!keyFileAdmitted(legacy, hex, admissions)) {
+            if (!keyFileAdmitted(legacy, hex, admissions, marked)) {
                 return fail(QObject::tr("The attached key CSV is not a valid key file. Replace it in Imported files."));
             }
             compiled.insert(hex ? "keysHexCsvPath" : "keysDecCsvPath", legacy);
@@ -1121,9 +1261,9 @@ validProfileForce(int force) {
 }
 
 bool
-DecryptionProfilesModel::compile(QVariantMap& row, QString* error, QStringList* staged,
+DecryptionProfilesModel::compile(QVariantMap& row, QString* error, KeyFiles* staged,
                                  KeyFileAdmissions* admissions) const {
-    ProfileCompiler builder(row, error, staged, admissions);
+    ProfileCompiler builder(row, keyRoot(), error, staged, admissions, m_lists != nullptr);
     const auto& protocol = builder.protocol;
     const auto& mode = builder.mode;
     int force = 0;
@@ -1229,21 +1369,104 @@ mergeProfileKeys(QVariantMap& row, const QVariantMap& draft) {
     return {};
 }
 
+/* Gives @p row a new reference; sessions that began with the old one still know it by that. With @p compiled also by the
+   one that it was compiled with, which they are told and which another program can have left as it was. */
+static void
+renewReference(QVariantMap* row, bool compiled) {
+    QStringList past = row->value("pastRuntimeRefs").toStringList();
+    const QString told = row->value("compiled").toMap().value("decryptionProfileRef").toString();
+    if (compiled && !told.isEmpty() && told != row->value("runtimeRef").toString() && !past.contains(told)) {
+        past.append(told);
+    }
+    if (!row->value("runtimeRef").toString().isEmpty()) {
+        past.append(row->value("runtimeRef").toString());
+    }
+    row->insert("pastRuntimeRefs", past);
+    row->insert("runtimeRef", uuid());
+}
+
+/* Of each file that the mode of @p row does not use: the library takes a record only with every file in it as it was
+   picked, and one that was picked and then left is nobody's. So its pick is taken out of @p files, and @p row has what
+   @p before has, with its format. One that @p draft cleared stays cleared. */
+static void
+leaveUnusedFiles(const QVariantMap& before, const QVariantMap& draft, QVariantMap* row,
+                 std::vector<dsd_library::PickedFile>* files) {
+    const QString mode = row->value("mode").toString();
+    const bool automatic = mode == QStringLiteral("automatic");
+
+    const struct {
+        const char* field;
+        const char* format;
+        bool used;
+    } all[] = {{"legacyCsvPath", "legacyCsvHex",
+                automatic && row->value("keySource", "csv").toString() == QStringLiteral("csv")},
+               {"mappingCsvPath", nullptr, automatic && row->value("protocol").toString() == QStringLiteral("dmr")},
+               {"vendorCsvPath", nullptr,
+                mode == QStringLiteral("vendor") && row->value("vendorType").toString() == QStringLiteral("vertex")}};
+
+    for (const auto& file : all) {
+        if (file.used) {
+            continue;
+        }
+        const QString field = QLatin1String(file.field);
+        files->erase(std::remove_if(files->begin(), files->end(),
+                                    [&field](const dsd_library::PickedFile& one) { return one.key == to_text(field); }),
+                     files->end());
+        if (draft.contains(field) && draft.value(field).toString().isEmpty()) {
+            continue;
+        }
+        for (const char* const name : {file.field, file.format}) {
+            const QString key = QLatin1String(name);
+            if (before.contains(key)) {
+                row->insert(key, before.value(key));
+            } else {
+                row->remove(key);
+            }
+        }
+    }
+}
+
 QVariantMap
 DecryptionProfilesModel::saveProfile(const QVariantMap& draft) {
     return saveDraft(draft, nullptr);
 }
 
+/* The profile @p uid of the window's own list; empty for none, and for one of the library. */
 QVariantMap
-DecryptionProfilesModel::saveDraft(const QVariantMap& draft, KeyFileAdmissions* admissions) {
+DecryptionProfilesModel::ownRow(const QString& uid) const {
+    const int at = m_lists == nullptr ? rowForUid(uid) : -1;
+    return at >= 0 ? m_rows[at] : QVariantMap();
+}
+
+QVariantMap
+DecryptionProfilesModel::saveDraft(const QVariantMap& value, KeyFileAdmissions* admissions) {
+    QVariantMap draft = value;
+    std::vector<dsd_library::PickedFile> files = take_picked(&draft);
+    OpenedRecord form = take_opened(&draft);
+    form = form ? form : draft.take("form").value<OpenedRecord>();
+    if (m_lists != nullptr) {
+        dsd_library::Saved ready;
+        ready.status = readyToSave(); // before any file is made for it
+        if (ready.status != dsd_library::Status::Ok) {
+            return answerOf(ready, draft.value("uid").toString(), draft.value("label").toString());
+        }
+    }
+    const SharedRow opened = opened_row(form);
+    if (opened) {
+        draft.insert("uid", to_qstring(opened->uid)); // also a new one that this form has saved
+    }
     const QString uid = draft.value("uid").toString().isEmpty() ? uuid() : draft.value("uid").toString();
     if (!validId(uid)) {
         return failure(tr("Invalid profile reference."));
     }
-    const int at = rowForUid(uid);
-    QVariantMap row =
-        at >= 0 ? m_rows[at] : QVariantMap{{"uid", uid}, {"protocol", "mixed"}, {"mode", "automatic"}, {"force", 0}};
-    const QString draftError = mergeProfileDraft(row, draft, at >= 0);
+    draft.insert("uid", uid);
+    QVariantMap row = opened ? mapOf(*opened) : ownRow(uid);
+    const bool existing = !row.isEmpty();
+    if (!existing) {
+        row = {{"uid", uid}, {"protocol", "mixed"}, {"mode", "automatic"}, {"force", 0}};
+    }
+    const QVariantMap before = row;
+    const QString draftError = mergeProfileDraft(row, draft, existing);
     if (!draftError.isEmpty()) {
         return failure(draftError);
     }
@@ -1251,18 +1474,27 @@ DecryptionProfilesModel::saveDraft(const QVariantMap& draft, KeyFileAdmissions* 
     if (!keysError.isEmpty()) {
         return failure(keysError);
     }
-    QString error;
-    QStringList past = row.value("pastRuntimeRefs").toStringList();
-    if (!row.value("runtimeRef").toString().isEmpty()) {
-        past.append(row.value("runtimeRef").toString());
+    if (m_lists != nullptr) {
+        leaveUnusedFiles(before, draft, &row, &files);
     }
-    row.insert("pastRuntimeRefs", past);
-    row.insert("runtimeRef", uuid());
-    QStringList staged;
+    QString error;
+    renewReference(&row, m_lists != nullptr);
+    KeyFiles staged;
     if (!compile(row, &error, &staged, admissions)) {
         removeFiles(staged);
         return failure(error);
     }
+    if (m_lists == nullptr) {
+        return storeProfile(std::move(row), staged);
+    }
+    return shareProfile(form, row, staged, std::move(files));
+}
+
+/* Stores @p row in the window's own list. */
+QVariantMap
+DecryptionProfilesModel::storeProfile(QVariantMap row, const KeyFiles& staged) {
+    const QString uid = row.value("uid").toString();
+    const int at = rowForUid(uid);
     auto next = m_rows;
     if (at < 0) {
         next.append(std::move(row));
@@ -1284,6 +1516,88 @@ DecryptionProfilesModel::saveDraft(const QVariantMap& draft, KeyFileAdmissions* 
     }
     Q_EMIT countChanged();
     return {{"ok", true}, {"uid", uid}, {"error", ""}};
+}
+
+/* Whether a profile can be saved, as far as that can be told before its files are made. What became of an open save is
+   found out first, and what is shown is what is stored then. */
+dsd_library::Status
+DecryptionProfilesModel::readyToSave() {
+    if (!m_lists->settle(dsd_library::Store::Profiles)) {
+        return dsd_library::Status::Busy;
+    }
+    m_lists->readIfUnread(dsd_library::Store::Profiles); // a new profile is for the library that is there
+    return m_lists->isUnread(dsd_library::Store::Profiles) ? dsd_library::Status::CannotRead : m_lists->canChange();
+}
+
+QVariant
+DecryptionProfilesModel::newForm() const {
+    return m_lists != nullptr ? QVariant::fromValue(open_record(nullptr)) : QVariant();
+}
+
+/* Shows the profile @p uid as the last save left it. */
+void
+DecryptionProfilesModel::takeSaved(const QString& uid) {
+    if (const SharedRow now = m_lists->saved(dsd_library::Store::Profiles, uid)) {
+        m_records.insert(uid, now);
+        putRow(mapOf(*now));
+    }
+}
+
+QVariantMap
+DecryptionProfilesModel::answerOf(const dsd_library::Saved& saved, const QString& uid, const QString& label) const {
+    QVariantMap answer = shared_answer(saved, label);
+    answer.insert("uid", uid);
+    answer.insert("error", saved.status == dsd_library::Status::Ok ? QString() : answer.value("text").toString());
+    return answer;
+}
+
+void
+DecryptionProfilesModel::putRow(const QVariantMap& row) {
+    const int at = rowForUid(row.value("uid").toString());
+    if (at < 0) {
+        beginInsertRows({}, count(), count());
+        m_rows.append(row);
+        endInsertRows();
+    } else {
+        m_rows[at] = row;
+        Q_EMIT dataChanged(index(at), index(at));
+    }
+    Q_EMIT countChanged();
+}
+
+/* Saves @p row as the change of what @p form opened, or as a new profile. The files in @p staged were made for it, and go
+   here when it was refused: no record mentions them then. After an uncertain save they are for SharedLists. */
+QVariantMap
+DecryptionProfilesModel::shareProfile(const OpenedRecord& form, const QVariantMap& row, const KeyFiles& staged,
+                                      std::vector<dsd_library::PickedFile> files) {
+    using dsd_library::Status;
+    using dsd_library::Store;
+    const QString uid = row.value("uid").toString();
+    const std::size_t picked = files.size();
+    for (std::size_t i = 0; i < picked; ++i) { // what was compiled names it too
+        files.push_back(files[i]);
+        files.back().key = u"compiled";
+    }
+    files.insert(files.end(), staged.cbegin(), staged.cend());
+    const QJsonObject next = QJsonObject::fromVariantMap(row);
+    dsd_library::Saved saved;
+    dsd_library::Row draft{m_lists->shown().mark(), to_text(uid), {}};
+    const SharedRow opened = opened_row(form);
+    const bool tried = shared_fields(Store::Profiles, next, &draft.fields);
+    if (tried && opened) {
+        saved = m_lists->edit(Store::Profiles, form, QJsonObject::fromVariantMap(mapOf(*opened)), next, files, nullptr);
+    } else if (tried) {
+        saved = m_lists->add(Store::Profiles, form, {std::move(draft)}, files, nullptr);
+    }
+    if (saved.status == Status::Ok) {
+        takeSaved(uid);
+    } else if (!tried || !m_lists->wasUncertain()) {
+        removeFiles(staged);
+    }
+    if (saved.status == Status::Clash) {
+        m_lists->readAgain(); // the form has what it was opened on; who opens another one sees what is there now
+    }
+    return answerOf(saved, uid, row.value("label").toString());
 }
 
 QVariantMap
@@ -1332,6 +1646,9 @@ DecryptionProfilesModel::removeProfile(const QString& uid) {
     if (useCount(uid)) {
         return failure(tr("Reassign the systems and scan entries using this profile before removing it."));
     }
+    if (m_lists != nullptr) {
+        return removeShared(uid);
+    }
     auto next = m_rows;
     next.removeAt(at);
     if (!persist(next)) {
@@ -1341,11 +1658,38 @@ DecryptionProfilesModel::removeProfile(const QString& uid) {
     m_rows = std::move(next);
     endRemoveRows();
     const QString keyFiles = json_store_path("decryption/" + uid);
-    if (reachedThroughNoLink(keyFiles)) {
+    if (reachedThroughNoLink(json_store_root(), keyFiles)) {
         json_store_remove_tree(keyFiles);
     }
     Q_EMIT countChanged();
     return {{"ok", true}};
+}
+
+QVariantMap
+DecryptionProfilesModel::removeShared(const QString& uid) {
+    using dsd_library::Status;
+    const SharedRow record = m_records.value(uid); // as the user saw it, whatever is read by settle()
+    const QString label = m_rows.value(rowForUid(uid)).value("label").toString();
+    dsd_library::Saved saved;
+    saved.status = m_lists->settle(dsd_library::Store::Profiles) ? Status::Ok : Status::Busy;
+    if (saved.status == Status::Ok && record) {
+        saved = m_lists->remove(dsd_library::Store::Profiles, *record);
+        saved.status = saved.status == Status::Deleted ? Status::Ok : saved.status; // as by an open removal
+    }
+    if (saved.status == Status::Clash) {
+        m_lists->readAgain(); // the next question is about what is there now
+    }
+    const int at = rowForUid(uid);
+    if (saved.status == Status::Ok && at >= 0) {
+        beginRemoveRows({}, at, at);
+        m_rows.removeAt(at);
+        m_records.remove(uid);
+        endRemoveRows();
+        Q_EMIT countChanged();
+    }
+    QVariantMap answer = shared_answer(saved, label);
+    answer.insert("error", saved.status == Status::Ok ? QString() : answer.value("text").toString());
+    return answer;
 }
 
 QVariantList
@@ -1529,6 +1873,99 @@ DecryptionProfilesModel::migratedProfile(const QString& uid, const QVariantMap& 
     }
 }
 
+/* Has @p system, as the keys in @p draft were read from it, use the profile @p profile and let go of its own key. In
+   the library only while the profile is there and holds those keys, looked at in the same save, and while nobody
+   changed the system: another program can have done either. */
+bool
+DecryptionProfilesModel::moveLegacyKeys(const QVariantMap& system, const QVariantMap& draft,
+                                        const QString& profile) const {
+    QVariantMap edit{{"decryptionProfileUid", profile}, {"encKeyValue", ""}};
+    dsd_library::Library::Check holds;
+    if (m_lists != nullptr) {
+        edit.insert("opened", system.value("opened"));
+        holds = [id = to_text(profile), draft](const dsd_library::Library& now) {
+            const dsd_library::Row* const record = now.find(dsd_library::Store::Profiles, id);
+            return record != nullptr && holdsLegacyKeysOf(mapOf(*record), draft);
+        };
+    }
+    return m_systems->updateIf(m_systems->rowForUid(system.value("uid").toString()), edit, holds);
+}
+
+/* Whether all profiles are shown that there are. */
+bool
+DecryptionProfilesModel::knowsProfiles() {
+    if (m_lists == nullptr) {
+        return true;
+    }
+    m_lists->readIfUnread(dsd_library::Store::Profiles);
+    return m_read;
+}
+
+/* The profile of the legacy keys of @p system, whose direct key is @p value. */
+static QVariantMap
+legacyDraft(const QVariantMap& system, const QString& value) {
+    const QString type = system.value("encKeyType").toString();
+    const int oldForce = system.value("encForceKey").toInt();
+    return {{"label", system.value("name")},
+            {"protocol", protocolFor(system.value("decodeFlag").toString())},
+            {"legacy", true},
+            {"mode", type.isEmpty() ? "automatic" : "direct"},
+            {"directType", type},
+            {"directValue", value},
+            {"keySource", "csv"},
+            {"legacyCsvPath", system.value("keyCsvPath").toString()},
+            {"legacyCsvHex", system.value("keyCsvHex")},
+            {"force", oldForce == 2   ? 0x21
+                      : oldForce == 1 ? 1
+                                      : -1}};
+}
+
+/* Has the system @p uid use a decryption profile in the place of its own keys, if it has any; false when it keeps them. */
+bool
+DecryptionProfilesModel::migrateLegacySystem(const QString& uid, KeyFileAdmissions* admissions) {
+    const auto system = m_systems->getByUid(uid);
+    if (!system.value("decryptionProfileUid").toString().isEmpty()) {
+        return true;
+    }
+    const QString type = system.value("encKeyType").toString();
+    const QString csv = system.value("keyCsvPath").toString();
+    if (type.isEmpty() && csv.isEmpty()) {
+        return true;
+    }
+    QVariantMap draft = legacyDraft(system, m_systems->keyValueForUid(uid));
+    if (m_lists != nullptr && !csv.isEmpty()) {
+        const dsd_library::PickedFile file = dsd_library::pick_file(to_text(csv)); // before it is read for the profile
+        const QVariantMap picked{{"path", csv}, {"mark", file_mark_text(file.mark, file.record)}};
+        draft.insert("pickedFiles", QVariantMap{{"legacyCsvPath", picked}});
+    }
+    if (m_lists != nullptr && !type.isEmpty() && !csv.isEmpty()) {
+        // A profile has one of the two, and the system would lose the other.
+        LOG_WARN("Saved system %s keeps its legacy keys; they could not be moved to a decryption profile: it has a "
+                 "key and a key file\n",
+                 qUtf8Printable(uid));
+        return false;
+    }
+    bool made = false;
+    const QString profile = migratedProfile(uid, draft, &made);
+    draft.insert("uid", profile);
+    if (!made) {
+        const auto result = saveDraft(draft, admissions);
+        if (!result.value("ok").toBool()) {
+            LOG_WARN("Saved system %s keeps its legacy keys; they could not be moved to a decryption profile: %s\n",
+                     qUtf8Printable(uid), qUtf8Printable(result.value("error").toString()));
+            return false;
+        }
+    }
+    if (!moveLegacyKeys(system, draft, profile)) {
+        const QString said = m_systems->lastSave().value("text").toString();
+        const QByteArray why = said.isEmpty() ? QByteArray("it still uses its own keys") : said.toUtf8();
+        LOG_WARN("The decryption profile of saved system %s is saved. Of the system: %s\n", qUtf8Printable(uid),
+                 why.constData());
+        return false;
+    }
+    return true;
+}
+
 /* A system whose material cannot make a profile (an attached key CSV the loader refuses, say) keeps its legacy fields
    and is logged by reference and reason, never material; the others migrate all the same. It is tried again on the
    next start, so a file replaced meanwhile migrates then. */
@@ -1537,47 +1974,17 @@ DecryptionProfilesModel::migrateLegacySystems() {
     if (!m_systems) {
         return true;
     }
+    if (!knowsProfiles()) {
+        return false; // one that is not shown can be there all the same, made by an earlier start
+    }
     bool migrated = true;
     KeyFileAdmissions admissions;
+    QStringList ids; // their rows can be others once one was saved
     for (int i = 0; i < m_systems->count(); ++i) {
-        const auto system = m_systems->get(i);
-        if (!system.value("decryptionProfileUid").toString().isEmpty()) {
-            continue;
-        }
-        const QString type = system.value("encKeyType").toString();
-        const QString csv = system.value("keyCsvPath").toString();
-        if (type.isEmpty() && csv.isEmpty()) {
-            continue;
-        }
-        const QString uid = system.value("uid").toString();
-        const int oldForce = system.value("encForceKey").toInt();
-        QVariantMap draft{{"label", system.value("name")},
-                          {"protocol", protocolFor(system.value("decodeFlag").toString())},
-                          {"legacy", true},
-                          {"mode", type.isEmpty() ? "automatic" : "direct"},
-                          {"directType", type},
-                          {"directValue", m_systems->keyValueForUid(uid)},
-                          {"keySource", "csv"},
-                          {"legacyCsvPath", csv},
-                          {"legacyCsvHex", system.value("keyCsvHex")},
-                          {"force", oldForce == 2   ? 0x21
-                                    : oldForce == 1 ? 1
-                                                    : -1}};
-        bool made = false;
-        const QString profile = migratedProfile(uid, draft, &made);
-        draft.insert("uid", profile);
-        if (!made) {
-            const auto result = saveDraft(draft, &admissions);
-            if (!result.value("ok").toBool()) {
-                LOG_WARN("Saved system %s keeps its legacy keys; they could not be moved to a decryption profile: %s\n",
-                         qUtf8Printable(uid), qUtf8Printable(result.value("error").toString()));
-                migrated = false;
-                continue;
-            }
-        }
-        if (!m_systems->update(i, {{"decryptionProfileUid", profile}, {"encKeyValue", ""}})) {
-            migrated = false;
-        }
+        ids.append(m_systems->data(m_systems->index(i), SavedSystemsModel::UidRole).toString());
+    }
+    for (const QString& id : std::as_const(ids)) {
+        migrated = migrateLegacySystem(id, &admissions) && migrated;
     }
     return migrated;
 }

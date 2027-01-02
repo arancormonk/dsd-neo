@@ -544,16 +544,36 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     return result;
 }
 
+namespace {
+
+/* @p profiles, which can be null, for SharedStart. */
+SharedStart::RecordOf
+record_of(const DecryptionProfileProvider* profiles) {
+    return profiles == nullptr ? SharedStart::RecordOf()
+                               : [profiles](const QString& uid) { return profiles->startRecord(uid); };
+}
+
+} // namespace
+
+std::unique_ptr<SharedStart>
+SessionArgsBuilder::recordsOfLists(const QVariantList& lists, const SavedSystemsModel* systems,
+                                   const DecryptionProfileProvider* profiles) {
+    SharedStart::RecordOf system;
+    if (systems != nullptr) {
+        system = [systems](const QString& uid) { return systems->getByUid(uid); };
+    }
+    return SharedStart::ofLists(lists, system, record_of(profiles));
+}
+
 std::unique_ptr<SharedStart>
 SessionArgsBuilder::recordsOf(const QVariantMap& map, const QString& kind, const QVariantList& companions) const {
     if (kind == QLatin1String("scan")) {
-        std::function<QVariantMap(const QString&)> system_of;
-        if (m_systems != nullptr) {
-            system_of = [this](const QString& uid) { return m_systems->getByUid(uid); };
-        }
-        return SharedStart::ofLists(QVariantList{map} + companions, system_of);
+        return recordsOfLists(QVariantList{map} + companions, m_systems, m_profiles);
     }
-    return kind == QLatin1String("saved") ? SharedStart::ofSystem(map) : std::make_unique<SharedStart>();
+    auto shared = kind == QLatin1String("saved") ? SharedStart::ofSystem(map) : std::make_unique<SharedStart>();
+    shared->useNamed(dsd_library::Store::Profiles, map.value(QStringLiteral("decryptionProfileUid")).toString(),
+                     record_of(m_profiles), map.value(QStringLiteral("uid")).toString());
+    return shared;
 }
 
 std::unique_ptr<SharedStart>

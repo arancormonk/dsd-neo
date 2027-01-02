@@ -207,6 +207,9 @@ class ScanListStarter : public QObject {
        warnings, each named by its list, go to @p warnings. */
     /* The sentence for an entry of @p list that is on and whose system is gone; else empty. */
     QString missingSystemError(const QVariantMap& list) const;
+    /* Why an entry of @p list that is on has a decryption profile that cannot be used, at all or for its target, or keys
+       that cannot be told, as its start says it; else empty. */
+    QString entryProfileError(const QVariantMap& list) const;
     /* preflightBundle()'s in-memory checks of one resolved list (gate r2 R20): {message, category}, or {}. */
     QVariantMap bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const;
     /* Issue #1044: preflightBundle()'s last check, the decoder's own of the whole session's argv in memory (every list,

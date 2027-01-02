@@ -12,6 +12,7 @@
 #include <QString>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/platform/file_lock.h>
+#include <functional>
 
 class QByteArray;
 
@@ -55,6 +56,8 @@ class UncertainSaves {
     /** @param happen Whether the store is in place all the same.
      *  @param reads_fail Whether nothing can be read any more after that look either. */
     explicit UncertainSaves(bool happen, bool reads_fail = false);
+    /** @param meanwhile What another program does right after the save, which fails, and before anybody looks. */
+    explicit UncertainSaves(std::function<void()> meanwhile);
     ~UncertainSaves();
     UncertainSaves(const UncertainSaves&) = delete;
     UncertainSaves& operator=(const UncertainSaves&) = delete;
@@ -72,8 +75,17 @@ class HeldLock {
     dsd_file_lock* m_lock = nullptr;
 };
 
+/** While there is one, the library waits for no lock. */
+class NoPatience {
+  public:
+    NoPatience();
+    ~NoPatience();
+    NoPatience(const NoPatience&) = delete;
+    NoPatience& operator=(const NoPatience&) = delete;
+};
+
 /** While there is one, another program takes the lock once the next save has let go of it and before anybody asks for it
- * again, so that the lists are not read after that save. For a save of UncertainSaves. */
+ * again, so that the lists are not read after that save. Also for a save of UncertainSaves, made after it. */
 class LockAfterSave {
   public:
     LockAfterSave();

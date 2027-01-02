@@ -937,7 +937,7 @@ main(int argc, char** argv) {
     check_key_format();
     expect_known("the format of a key file", "cadafa502d2bbac7");
     check_generated(files);
-    expect_known("generated profiles", "3fe2dd3e7d7332d4");
+    expect_known("generated profiles", "2733ef341b61face");
     check_odd_records();
     EXPECT(QDir::setCurrent(started_in), "the working folder again"); // or the other one cannot be removed on Windows
     return failures() + known_answers::failures() == 0 ? 0 : 1;

@@ -88,6 +88,10 @@ struct BuiltScanTargets {
  */
 BuiltScanTargets build_scan_targets(const ScanTargetsInput& list);
 
+/** @brief The first entry of @p list that is switched on and whose decryption profile build_scan_targets() would refuse:
+ * it is a vendor's, or made for another protocol. Without a message when there is none. */
+ScanNote scan_profile_refusal(const ScanTargetsInput& list);
+
 /** @brief Why no scan can run with the settings of @p list, whatever its targets, those of an imported file included:
  * ScanListSource, TargetTiming, TargetPath or None. */
 MessageId scan_list_error(const ScanTargetsInput& list);

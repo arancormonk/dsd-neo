@@ -12,14 +12,15 @@
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_scan_protocols.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
-#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "decoder_host.h"
+#include "scan_protocol_catalog.h"
 #include "session_input_qt.h"
 #include "shared_lists.h"
 
@@ -43,6 +44,22 @@ key_of(Store store, const QString& uid) {
 QString
 uid_of(const QVariantMap& record) {
     return record.value(QStringLiteral("uid")).toString();
+}
+
+/* The decryption profile that the enabled @p entry of a list is scanned with, by its id: its own, or that of its
+   @p system. Empty for none. */
+QString
+used_profile(const QVariantMap& entry, const QVariantMap& system) {
+    const bool is_system = entry.value(QStringLiteral("kind")).toString() == QLatin1String("system");
+    const dsd_session::ScanProtocol* const protocol =
+        is_system ? scan_protocol_for_flag(system.value(QStringLiteral("decodeFlag")).toString())
+                  : scan_protocol_by_id(entry.value(QStringLiteral("protocol")).toString());
+    const QString mode = entry.value(QStringLiteral("decryptionMode"), QStringLiteral("inherit")).toString();
+    const dsd_session::EntryDecryption with = dsd_session::entry_decryption(to_text(mode), protocol);
+    const QVariantMap& from = with == dsd_session::EntryDecryption::AsSaved ? system : entry;
+    return with == dsd_session::EntryDecryption::AsSaved || with == dsd_session::EntryDecryption::OwnProfile
+               ? from.value(QStringLiteral("decryptionProfileUid")).toString()
+               : QString();
 }
 
 #ifdef DSD_NEO_TEST_HOOKS
@@ -81,7 +98,7 @@ SharedStart::ofSystem(const QVariantMap& record) {
 }
 
 std::unique_ptr<SharedStart>
-SharedStart::ofLists(const QVariantList& lists, const std::function<QVariantMap(const QString& uid)>& system_of) {
+SharedStart::ofLists(const QVariantList& lists, const RecordOf& system_of, const RecordOf& profile_of) {
     auto start = std::make_unique<SharedStart>();
     if (SharedLists::instance() == nullptr) {
         return start;
@@ -93,18 +110,16 @@ SharedStart::ofLists(const QVariantList& lists, const std::function<QVariantMap(
         start->use(Store::ScanLists, list, owner);
         for (const QVariant& item : list.value(QStringLiteral("entries")).toList()) {
             const QVariantMap entry = item.toMap();
-            const QString uid = entry.value(QStringLiteral("systemUid")).toString();
-            if (!system_of || entry.value(QStringLiteral("kind")).toString() != QLatin1String("system")
-                || !entry.value(QStringLiteral("enabled"), true).toBool()
-                || start->m_owners.contains(key_of(Store::Systems, uid))) {
+            if (!entry.value(QStringLiteral("enabled"), true).toBool()) {
                 continue;
             }
-            const QVariantMap record = system_of(uid);
-            if (!record.isEmpty()) {
-                start->use(Store::Systems, record, owner);
-            } else if (start->isNew(Store::Systems, uid, owner)) {
-                start->m_missing.append(uid);
+            QVariantMap record;
+            if (system_of && entry.value(QStringLiteral("kind")).toString() == QLatin1String("system")) {
+                const QString uid = entry.value(QStringLiteral("systemUid")).toString();
+                record = system_of(uid);
+                start->useNamed(Store::Systems, uid, [&record](const QString& /*uid*/) { return record; }, owner);
             }
+            start->useNamed(Store::Profiles, used_profile(entry, record), profile_of, owner);
         }
     }
     return start;
@@ -139,6 +154,25 @@ SharedStart::use(Store store, const QVariantMap& record, const QString& owner) {
     m_used.push_back(std::move(used));
 }
 
+void
+SharedStart::useNamed(Store store, const QString& uid, const RecordOf& record, const QString& owner) {
+    SharedLists* const lists = SharedLists::instance();
+    if (lists == nullptr || uid.isEmpty() || !record) {
+        return;
+    }
+    if (store == Store::Profiles && !m_hasRead
+        && lists->shown().state(store) != dsd_library::StoredRows::State::Whole) {
+        m_hasRead = true;
+        lists->readAgain(); // those that were kept then are compiled only once all can be read
+    }
+    const QVariantMap named = record(uid);
+    if (!named.isEmpty()) {
+        use(store, named, owner);
+    } else if (isNew(store, uid, owner)) {
+        m_missing.emplace_back(store, uid);
+    }
+}
+
 bool
 SharedStart::begin(DecoderHost* host, StartRefusal* refusal) {
     *refusal = {};
@@ -153,7 +187,7 @@ SharedStart::begin(DecoderHost* host, StartRefusal* refusal) {
     if (!host->takesStart()) {
         return false;
     }
-    if (m_used.empty()) {
+    if (m_used.empty() && m_missing.empty()) {
         return true;
     }
     m_begun = dsd_managed_session_try_begin(kWaitNs) == 0;
@@ -183,12 +217,13 @@ dsd_library::Saved
 SharedStart::lookAtRecords() const {
     dsd_library::Library library; // what the window saves through is changed by SharedLists alone
     dsd_library::Saved now = library.start_holds(m_used);
-    for (auto uid = m_missing.cbegin(); now.status == Status::Ok && uid != m_missing.cend(); ++uid) {
-        // One that is not there either is for the list's own check to say.
-        now.uid = to_text(*uid);
-        if (library.state(Store::Systems) != dsd_library::StoredRows::State::Whole) {
+    for (auto missing = m_missing.cbegin(); now.status == Status::Ok && missing != m_missing.cend(); ++missing) {
+        // One that is not there either is for the start's own checks to say.
+        now.uid = to_text(missing->second);
+        now.store = missing->first;
+        if (library.state(missing->first) != dsd_library::StoredRows::State::Whole) {
             now.status = Status::CannotRead;
-        } else if (library.find(Store::Systems, now.uid) != nullptr) {
+        } else if (library.find(missing->first, now.uid) != nullptr) {
             now.status = Status::Clash;
             now.message.id = dsd_session::MessageId::LibraryStartChanged;
         }
@@ -199,7 +234,7 @@ SharedStart::lookAtRecords() const {
 StartRefusal
 SharedStart::look() const {
     SharedLists* const lists = SharedLists::instance();
-    if (lists == nullptr || m_used.empty()) {
+    if (lists == nullptr || (m_used.empty() && m_missing.empty())) {
         return {};
     }
     const dsd_library::Saved now = lookAtRecords();
@@ -209,11 +244,11 @@ SharedStart::look() const {
     if (now.status != Status::Busy) {
         lists->readAgain(); // the next start is made from what is there now
     }
-    StartRefusal refusal{session_sentence(dsd_library::library_start_said(now)), {}};
-    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
-        const QString owner = m_owners.value(key_of(store, to_qstring(now.uid)));
-        refusal.uid = refusal.uid.isEmpty() ? owner : refusal.uid;
-    }
+    StartRefusal refusal;
+    refusal.text = session_sentence(dsd_library::library_start_said(now));
+    refusal.changed =
+        now.status == Status::Clash || now.status == Status::Deleted || now.status == Status::OtherLibrary;
+    refusal.uid = m_owners.value(key_of(now.store, to_qstring(now.uid)));
     return refusal;
 }
 

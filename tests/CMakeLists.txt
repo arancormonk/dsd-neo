@@ -8232,6 +8232,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_shared_profiles
         ui/shared_models_checks.cpp
         ui/test_ui_qt_shared_profiles.cpp
+        ui/test_ui_qt_shared_profile_saves.cpp
         ui/test_ui_qt_shared_ranges.cpp
         ui/test_ui_qt_shared_settings.cpp
         ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
@@ -15810,6 +15811,7 @@ foreach(
     dsd-neo_test_ui_qt_imported_files_model
     dsd-neo_test_ui_qt_shared_imports
     dsd-neo_test_ui_qt_shared_profiles
+    dsd-neo_test_ui_qt_decryption_profiles
     dsd-neo_test_ui_qt_radio_reference_model
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards

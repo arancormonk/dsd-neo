@@ -46,6 +46,11 @@ scan_list_targets(const QVariantMap& list, const QVariantList& systems) {
 }
 
 QString
+scan_list_profile_error(const QVariantMap& list, const QVariantList& systems) {
+    return noteText(dsd_session::scan_profile_refusal(scan_targets_input(list, systems)));
+}
+
+QString
 scan_list_settings_error(const QVariantMap& list) {
     return session_sentence({dsd_session::scan_list_error(scan_targets_input(list, {})), {}});
 }

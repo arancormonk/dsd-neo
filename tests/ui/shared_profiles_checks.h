@@ -10,5 +10,6 @@
 
 void check_shared_settings();
 void check_shared_ranges();
+void check_shared_profiles();
 
 #endif

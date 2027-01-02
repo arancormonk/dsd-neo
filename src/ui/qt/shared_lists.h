@@ -131,7 +131,31 @@ class SharedLists {
                             const QJsonObject& edited, const std::vector<dsd_library::PickedFile>& files,
                             const dsd_library::Library::Check& check, bool insists = false);
 
-    /** @brief Library::remove(). */
+    /** @brief Who saves profiles makes files for them, and gives Library::remove_made_files() and remove_left_key_files()
+     * here: they need all that reads imports, which nobody else who has these lists does. */
+    void
+    setRemovesKeyFiles(dsd_library::Saved (dsd_library::Library::*made)(const dsd_library::Row& removed),
+                       dsd_library::Saved (dsd_library::Library::*left)()) {
+        m_removesMade = made;
+        m_removesLeft = left;
+    }
+
+    /** @brief Whether the last save was uncertain at first, whatever came of it. */
+    bool
+    wasUncertain() const {
+        return m_wasUncertain;
+    }
+
+    /** @brief Library::remove_left_key_files(), once for a run of this program, and again when files of a profile could not
+     * go with it. Until that was done it is for each reading of the lists. */
+    void removeLeftKeyFiles();
+
+    /** @brief Library::may_change(), or NotShared where nothing is saved. A refusal for want of a slot is asked anew. */
+    dsd_library::Status canChange();
+
+    /** @brief Library::remove(). The key files that were made for a profile go with it (Library::remove_made_files()). So they
+     * do after an uncertain save that turned out not to be in: a session can use them, which began while it was. After any
+     * other refusal of a save they are for who made them (wasUncertain()). */
     dsd_library::Saved remove(dsd_library::Store store, const dsd_library::Row& opened,
                               const std::vector<dsd_session::Text>& agreed = {});
 
@@ -174,6 +198,8 @@ class SharedLists {
     dsd_library::Saved carryOut(dsd_library::Store store, Attempt attempt, const Change& call);
     /** Reads the store of an open save, and what became of it; Busy while it cannot be read. */
     dsd_library::Saved lookAtOpen(dsd_library::Store store);
+    /** Removes the files that were made for the profiles @p rows, which are not in the library like that. */
+    void removeMadeFor(dsd_library::Store store, std::vector<dsd_library::Row> rows);
     /** What the store, read since, tells of @p attempt: Ok when it arrived, Failed when not, MaybeSaved when it had nothing
      * to change there. */
     dsd_library::Status whatBecameOf(dsd_library::Store store, const Attempt& attempt) const;
@@ -188,6 +214,10 @@ class SharedLists {
 
     dsd_library::Library m_shown;
     dsd_library::Library m_saves;
+    dsd_library::Saved (dsd_library::Library::*m_removesMade)(const dsd_library::Row&) = nullptr;
+    dsd_library::Saved (dsd_library::Library::*m_removesLeft)() = nullptr;
+    bool m_wasUncertain = false;
+    bool m_keyFilesStay = true; // there can be some of an earlier run
     QList<Reader> m_readers;
     std::array<std::unique_ptr<Attempt>, 4> m_open; // by store
 };

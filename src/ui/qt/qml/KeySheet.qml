@@ -407,11 +407,7 @@ ModalSheet {
         text: sheet.profileScope === 1 ? qsTr("Apply profile to this target") : qsTr("Apply profile to session defaults")
         Accessible.description: !navigationAllowed || !visible || !targetLeftNote.visible ? "" : targetLeftNote.text
         onClicked: {
-            if (typeof decryptionProfiles !== "undefined" && decryptionProfiles.get(sheet.selectedProfileUid).mode === "vendor") {
-                sheet.notice = qsTr("Vendor keystream profiles require Stop and a new standalone session.");
-                return;
-            }
-            // A profile that cannot be used queues nothing and says why.
+            // A profile that cannot be used, or not in a session that runs, queues nothing and says why.
             var applied = commands.applyDecryptionProfile(sheet.selectedProfileUid, sheet.profileScope, sheet.context);
             applyFlow.begin(applied.requestId || "", sheet.context, applied.error || "");
             sheet.notice = applyFlow.message;

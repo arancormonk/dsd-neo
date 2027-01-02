@@ -510,6 +510,7 @@ Library::start_holds(const std::vector<UsedRecord>& used) {
         for (auto record = used.begin(); out.status == Status::Ok && record != used.end(); ++record) {
             const Row* const now = find(record->store, record->row.uid);
             out.uid = record->row.uid;
+            out.store = record->store;
             if (record->row.mark != mark()) {
                 out.status = Status::OtherLibrary;
             } else if (state(record->store) != StoredRows::State::Whole) {

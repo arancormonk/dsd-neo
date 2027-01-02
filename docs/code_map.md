@@ -28815,23 +28815,30 @@ Qt Quick frontend (`src/ui/qt`):
     (`dsd_managed_session_try_begin()`, a quarter of a second at most), and `start_holds()` says whether each record is
     as it was given ("opened"), whatever the same form saved since (`Opened::first`). `startSession()` and
     `ScanListStarter::startLists()` go on from that one (`SharedStart::take()`) when it is for the same, by the ids of
-    what is started, or begin it themselves. A start without a record asks the host alone. `start_holds()` is asked
-    once more before the recording folder is made, which is the last thing that a start makes. Refused, nothing is left
-    of it: no file in use, no recording folder, no channels file or scan list copy, and no "last started", which a
-    session writes once it runs. The refusal names the list that it is about, for a system the list that has it, and
-    the lists are read again, so the next press goes by what is there. A switch while a session runs asks
-    `changedStart()`, and when a row that is shown refuses a start, `changedLists()` says whether it is an old one;
-    lists that could not be read are read again for it. The menu of Listen is made anew then
-    (`checkedListenActions()`), and an entry that is gone or off cannot be chosen (`listTargetRefusal()`). While a
-    session has not ended, or another start of the window is under way, a start comes to nothing as one that the host
-    does not take, and neither the host nor the library is asked any more. What a start plays, its receiver's file and
-    that of a typed `-i` (`session_args_played_files()`), is held for as long as the session runs
-    (`RecordingSessions::holdInput()`), whatever becomes of the record. When the session never ran it is let go with
-    its end, but not where a start can still reach the decoder later, as on Android (`DecoderHost::startsComeLate()`).
-    `EngineRun` gives the files back when it ends before the bootstrap. The records are the systems and the scan lists
-    with the systems in them; the settings and the decryption profiles are not among them yet. Limit: in a library
-    folder that can be read and not written, a record without an id gets another one at each reading, so a list with
-    such a record does not start. Tests: `UI_QT_SHARED_START`, `GUI_ENGINE_RUN`, `tst_shared_forms.qml`.
+    what is started, or begin it themselves. A start without a record asks the host alone. `start_holds()` is asked once
+    more before the recording folder is made, which is the last thing that a start makes. Refused, nothing is left of
+    it: no file in use, no recording folder, no channels file or scan list copy, and no "last started", which a session
+    writes once it runs. The refusal names the list that it is about, for a system the list that has it, and the lists
+    are read again, so the next press goes by what is there. A switch while a session runs asks `changedStart()`, and
+    when a row that is shown refuses a start, `changedLists()` says whether it is an old one; lists that could not be
+    read are read again for it. The menu of Listen is made anew then (`checkedListenActions()`), and an entry that is
+    gone or off cannot be chosen (`listTargetRefusal()`). While a session has not ended, or another start of the window
+    is under way, a start comes to nothing as one that the host does not take, and neither the host nor the library is
+    asked any more. What a start plays, its receiver's file and that of a typed `-i` (`session_args_played_files()`), is
+    held for as long as the session runs (`RecordingSessions::holdInput()`), whatever becomes of the record. When the
+    session never ran it is let go with its end, but not where a start can still reach the decoder later, as on Android
+    (`DecoderHost::startsComeLate()`). `EngineRun` gives the files back when it ends before the bootstrap. The records
+    are the systems, the scan lists with the systems in them, and the decryption profiles that are used for a system or
+    an entry (`SharedStart::useNamed()`); the settings are not among them yet. A profile that a running session is given
+    is looked at in the same way (`CommandBridge::applyDecryptionProfile()`), and what the key sheet shows of it decides
+    nothing. A profile that is a vendor's by its record, by its compiled form or by its arguments is refused there
+    (`LiveProfile::vendor`). On every kind of list `preflightBundle()` names an entry whose system is gone
+    (`missingSystemError()`) or whose profile cannot be used (`entryProfileError()`: at all, or for its target, a
+    vendor's or one for another protocol, by `dsd_session::scan_profile_refusal()`) before a running session is stopped.
+    A start that names a profile reads the lists again first when not all profiles could be read before. Limit: in a
+    library folder that can be read and not written, a record without an id gets another one at each reading, so a list
+    with such a record does not start. Tests: `UI_QT_SHARED_START`, `UI_QT_SHARED_PROFILES`, `GUI_ENGINE_RUN`,
+    `tst_shared_forms.qml`.
 - The library's settings in the window (`shared_settings.{h,cpp}`): `AppPrefs` has the keys of `sharedKeys()` and
   `listen/lastStartedCompanions` from there and saves them there, and has them in its own file while the window works on
   its own lists. A setter saves its one key. What belongs together is one save: the receiver with the bias tee
@@ -29788,6 +29795,33 @@ Qt Quick frontend (`src/ui/qt`):
     the editor briefly (documented limit; no worker thread). `migrateLegacySystems()` takes a profile that is there only when it holds the system's own keys (`migratedProfile()`): one
     with the system's id can come from elsewhere, and the system gets a new one beside it then. It leaves a system whose profile cannot be made (such a CSV) as it was, logs its
     reference and the reason, migrates the others and returns false; the next start tries it again.
+  - In the library that the programs share (`m_lists`): a save is `SharedLists::add()` for a new profile and `edit()`
+    for one that the form opened (`get()` gives it the record as "opened", `newForm()` what a new one begins with as
+    "form"), with the files that were picked and those that `compile()` just made, below `<config
+    folder>/library/decryption/<uid>/`, each with the mark of the open file. `readyToSave()` comes before any file is
+    made: an open save is found out about, and the library can be read and changed (`Library::may_change()`, asked anew
+    when this program only had no slot), or its sentence is the answer. A file that the mode does not use now stays as
+    it is stored, with its format, unless the user took it out, and its pick is not handed on. A new profile is never an
+    edit of one that has its id by now. Whether a save is in that nobody could tell the end of says the `runtimeRef`
+    that it gave the profile, or its `compiled` when it only compiled what is stored: another program can have saved the
+    same otherwise. The files that were made for a save which is refused go at once (`shareProfile()`), since no record
+    can mention them. Those of an uncertain one that turned out not to be in (`SharedLists::wasUncertain()`), and those
+    of a profile that is removed, go in `SharedLists` by `Library::remove_made_files()`: a session can have them. While
+    nobody can tell what became of the save they stay. They also stay, which is logged, when another program has the
+    library right then. Key files that no record mentions, those of earlier saves among them, go by
+    `Library::remove_left_key_files()` once in each run, as the lists are first read, and with the next reading after
+    such a removal (`SharedLists::removeLeftKeyFiles()`). After a clash the lists are read again: the open form keeps
+    what was typed and what it was opened on. A removal is of the record that was shown, whatever was read since. A save
+    gives the profile a new reference and keeps the one before, and also the one that it was compiled with, among the
+    past ones: sessions are known by them. A start, and a session that runs, get a profile only while it is stored as it
+    is shown, and only from profiles that could all be read (`SharedStart::useNamed()` with `startRecord()`). One
+    without a usable id, or a second one with an id, is not shown, and none of two with one id is removed. Profiles
+    without a compiled form are compiled when the library is read, each with a save of its own, and the next reading
+    tries those again for which that did not work. Whether an attached key file can be used is judged once for each
+    batch and file, and for another file at that path anew. `migrateLegacySystems()` has a system let go of its own key
+    only while the profile is in the library as it was made, looked at in the same save
+    (`SavedSystemsModel::updateIf()`); a system with a key and a key file keeps both, since a profile has one of them.
+    Tests: `test_ui_qt_shared_profile_saves.cpp`, `tst_shared_profiles.qml`.
   - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `dsd_session::profile_compatible()` and the
     legacy migration's `protocolFor()`.
   - A profile that cannot be used says why with `configuration()`'s own sentence (a key file gone, the profile gone,

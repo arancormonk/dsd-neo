@@ -13,12 +13,14 @@
 
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace dsd_library {
@@ -36,6 +38,8 @@ struct StartRefusal {
     QString text;
     /** The system, or the list, that it is about: for a system in a list, that list. Empty when it is about all. */
     QString uid;
+    /** One of the records is another one now, or is gone: nothing is wrong with the lists. */
+    bool changed = false;
 
     /** @brief The text for a start of @p lists: with the name of the one that it is about when there are several. */
     QString saidOf(const QVariantList& lists) const;
@@ -63,10 +67,12 @@ class SharedStart {
     /** @brief A start of the saved system @p record, as its model gave it ("opened"). One without that is refused, for
      * nobody can tell whether it is still so; one without an id is no record. */
     static std::unique_ptr<SharedStart> ofSystem(const QVariantMap& record);
-    /** @brief A start of @p lists with the systems in them that are switched on, each once. @p system_of gives the one with
-     * an id as its model has it, empty for none; without it they are left out. */
-    static std::unique_ptr<SharedStart> ofLists(const QVariantList& lists,
-                                                const std::function<QVariantMap(const QString& uid)>& system_of);
+    /** One that gives the record with an id as its model has it, empty for none. */
+    using RecordOf = std::function<QVariantMap(const QString& uid)>;
+    /** @brief A start of @p lists with what their entries name that are switched on, each once: the systems, and the
+     * decryption profiles that are used for them. What there is no @p system_of or @p profile_of for is left out. */
+    static std::unique_ptr<SharedStart> ofLists(const QVariantList& lists, const RecordOf& system_of,
+                                                const RecordOf& profile_of);
 
     /**
      * @brief The start is made from @p record of @p store too, which another one of them names: @p owner is
@@ -76,6 +82,9 @@ class SharedStart {
      * is to be decided by it before. holds() looks at it with the others.
      */
     void use(dsd_library::Store store, const QVariantMap& record, const QString& owner);
+    /** @brief use() of the one with the id @p uid, empty for none. @p record gives it; when its model has none, the start
+     * is refused if the library has one. The lists are read again first when not all profiles could be read before. */
+    void useNamed(dsd_library::Store store, const QString& uid, const RecordOf& record, const QString& owner);
 
     /**
      * @brief Once the host takes a start, every shared file counts as used by the session from here on, and the records are
@@ -110,12 +119,13 @@ class SharedStart {
 
     QStringList m_subject; /* the ids of the system or the lists that it starts */
     std::vector<dsd_library::UsedRecord> m_used;
-    /* By the store and the id of a record, StartRefusal::uid for it: of the systems that a list names and the window does
-       not show too. */
+    /* By the store and the id of a record, StartRefusal::uid for it: of those that are named and the window does not show
+       too. */
     QHash<QString, QString> m_owners;
-    QStringList m_missing;   /* those systems */
-    bool m_underWay = false; /* this is the start that others wait for */
-    bool m_begun = false;    /* and it has the files */
+    std::vector<std::pair<dsd_library::Store, QString>> m_missing; /* those */
+    bool m_hasRead = false;                                        /* the lists, for the profiles */
+    bool m_underWay = false;                                       /* this is the start that others wait for */
+    bool m_begun = false;                                          /* and it has the files */
 };
 
 #ifdef DSD_NEO_TEST_HOOKS

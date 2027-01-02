@@ -129,6 +129,8 @@ struct Saved {
     std::vector<ListUser> users;
     /** The name in the library folder under which the damaged file that this replaced is kept; mostly empty. */
     std::string kept_as;
+    /** Of start_holds(): the store that @c uid is from. */
+    Store store = Store::Systems;
 };
 
 /** One of the changes of Library::save_all(): the saved system as it was opened, and the fields that become others. */

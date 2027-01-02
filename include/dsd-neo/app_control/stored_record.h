@@ -278,7 +278,8 @@ dsd_session::Message profile_refused(ProfileRefusal refusal);
 
 /** What a running session is asked for a profile, beyond the key fields and the profile of a SystemInput. */
 struct LiveProfile {
-    /** Its keystream is a vendor's, which only a start can take: a running session refuses it. */
+    /** Its keystream is a vendor's, by its record or by what was compiled, or it has arguments of one: only a start can
+        take it, and a running session refuses it. */
     bool vendor = false;
     /** DSD_APP_KEY_SOURCE_NONE, _COLLECTION or _DIRECT of commands.h. */
     int source = 0;

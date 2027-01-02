@@ -686,6 +686,16 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
         check(missing.value("message").toString().endsWith("A saved system in this list no longer exists.")
               && missing.value("uid") == "bundle-o");
         check(!starter.validate(orphan).value("ok").toBool());
+        // So it says of a decryption profile that cannot be used: this starter has none to ask.
+        QVariantMap keyed = first;
+        keyed.insert("uid", "bundle-o");
+        QVariantMap digital = freqEntry("o1", "851.5");
+        digital.insert("decryptionMode", "profile");
+        digital.insert("decryptionProfileUid", "gone");
+        keyed.insert("entries", QVariantList{digital});
+        lists.insert("bundle-o", keyed);
+        const QString why = starter.validate(keyed).value("error").toString();
+        check(!why.isEmpty() && starter.preflightBundle("bundle-o", {}).value("message").toString().endsWith(why));
         lists.remove("bundle-o");
         clearAppReceiver();
     }
