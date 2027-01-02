@@ -101,10 +101,14 @@ Generated (do not edit/commit):
     leave the event loop. After 10 s the UI offers to close at once; a second signal does: what the
     UI has is saved and the process ends within 3 s. After the event loop the teardown has 10 s. A logout that is announced
     only saves; one that comes about waits 2 s for the session and 1 s for the saves.
+  - `end_process.*`: that end, and the one of a teardown that takes longer. On Windows by `TerminateProcess()`: `_Exit()`
+    has the libraries clean up there after the other threads were stopped wherever they were.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
     another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
     folders and look at a lock that appears meanwhile, which Qt on Windows answers wrongly without the care taken there.
+    A lock left by a crash is taken over, also when the new process has the number of the one that crashed on this
+    machine.
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
   - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
     command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
@@ -117,7 +121,7 @@ Generated (do not edit/commit):
     message. `main()` asks for it before the lock is taken. Dialogs and hidden windows are left alone.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
-    stores are its own and are removed.
+    stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
   (`Desktop.text(phone, computer)`), the receivers offered (`opens()`, `firstKind()`, `hasReceiver`) and how wide a page's column grows.
   `ui_words.h` does the words for the UI's C++; `main.cpp` turns it to a computer's.

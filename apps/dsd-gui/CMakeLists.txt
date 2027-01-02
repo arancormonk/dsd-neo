@@ -17,6 +17,7 @@ target_sources(
         console_capture.cpp
         decoder_host_desktop.cpp
         decoder_host_folders.cpp
+        end_process.cpp
         engine_run.cpp
         launch_word.cpp
         notice_folder.cpp

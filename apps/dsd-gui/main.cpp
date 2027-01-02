@@ -9,6 +9,7 @@
  */
 
 #include <QCoreApplication>
+#include <QEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
@@ -19,18 +20,14 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
-#include <QThread>
 #include <QWindow>
 #include <Qt>
-#include <cstdlib>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <memory>
 #include <signal.h>
-#include <system_error>
-#include <thread>
 
 #include "app_prefs.h"
 #include "backup_model.h"
@@ -41,6 +38,7 @@
 #include "console_capture.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
+#include "end_process.h"
 #include "heard_talkgroup_store.h"
 #include "import_service.h"
 #include "json_store.h"
@@ -98,19 +96,6 @@ owned_folders() {
             QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
 }
 
-/* The process ends after @p ms, unless it has by then: the last resort for a disk or a reader that never answers. */
-void
-end_within(int ms, int code) {
-    try {
-        std::thread([ms, code] {
-            QThread::msleep(static_cast<unsigned long>(ms));
-            std::_Exit(code);
-        }).detach();
-    } catch (const std::system_error&) {
-        LOG_WARN("No thread to end the app with, should it hang.\n"); // it closes as it would have
-    }
-}
-
 dsd_gui::QuitSteps
 quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engine, int code) {
     dsd_gui::QuitSteps steps;
@@ -143,10 +128,10 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     steps.filesBusy = [&engine, &host] { return files_busy(engine, host); };
     // exit(), not quit(): that one asks the window first, which asks the coordinator.
     steps.quit = [code] { QCoreApplication::exit(code); };
-    steps.endWithin = [code](int ms) { end_within(ms, code); };
+    steps.endWithin = [code](int ms) { dsd_gui::end_within(ms, code); };
     steps.endNow = [code] {
         dsd_qt::DiagnosticsLog::flushAtQuit(); // bounded
-        std::_Exit(code);
+        dsd_gui::end_process(code);
     };
     return steps;
 }
@@ -270,9 +255,17 @@ main(int argc, char* argv[]) {
     std::unique_ptr<dsd_gui::WindowPlaceKeeper> place;
     const int rc = run_window(app, *engine, *host, instance, selfTest, place);
     host->refuseStarts();
-    end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
-    place.reset();               // it can have the window's last place to write
-    engine.reset();              // the models save what they hold as they go, before the host they read
+    // What is left waits for disks and threads, and nobody is asked any more.
+    if (selfTest.asked) {
+        dsd_gui::self_test_closes_within(kTeardownMs);
+    } else {
+        dsd_gui::end_within(kTeardownMs, rc);
+    }
+    place.reset();  // it can have the window's last place to write
+    engine.reset(); // the models save what they hold as they go, before the host they read
+    // What the UI left to be deleted later, such as the pictures of its canvases: no event loop comes to it any more, and
+    // it needs Qt's libraries as they are now.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     host.reset();
     dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns
     // The decoder's last lines, once nothing prints any more.

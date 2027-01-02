@@ -38569,6 +38569,16 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_WINDOW_PLACE COMMAND dsd-neo_test_gui_window_place)
+    add_executable(dsd-neo_test_gui_end_process gui/test_gui_end_process.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_end_process
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_end_process
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_END_PROCESS COMMAND dsd-neo_test_gui_end_process)
     add_executable(
         dsd-neo_test_gui_notice_folder
         gui/test_gui_notice_folder.cpp
@@ -38595,6 +38605,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         GUI_CONSOLE_CAPTURE
         GUI_DECODER_HOST
         GUI_DECODER_HOST_LIBRARY
+        GUI_END_PROCESS
         GUI_QUIT
         GUI_SELF_TEST
         GUI_SINGLE_INSTANCE

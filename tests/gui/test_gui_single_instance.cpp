@@ -20,6 +20,7 @@
 #include <QIODevice>
 #include <QList>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -341,6 +342,38 @@ test_an_empty_lock(const QString& root) {
     check("empty: an old one is nobody's", instance.claim(5000) == Claim::Owner);
 }
 
+/* A window that crashed leaves its lock, and the system can give its number to the next one. */
+void
+test_a_lock_with_our_number(const QString& root) {
+    check("number: set up", QDir().mkpath(root));
+    const QString path = root + QStringLiteral("/window.lock");
+    QByteArray text;
+    {
+        QLockFile lock(path);
+        QFile file(path);
+        check("number: locked", lock.tryLock(0) && file.open(QIODevice::ReadOnly));
+        text = file.readAll();
+        file.close();
+        SingleInstance beside({root}, "here");
+        check("number: one that is held stays so", beside.claim(700) == Claim::Elsewhere); // after several tries
+    }
+    {
+        QByteArrayList lines = text.split('\n');
+        check("number: has the machine", lines.size() > 2 && !lines.at(2).isEmpty());
+        lines[2] = "another-machine";
+        QFile theirs(path);
+        check("number: another machine's", theirs.open(QIODevice::WriteOnly) && theirs.write(lines.join('\n')) > 0);
+        theirs.close();
+        SingleInstance beside({root}, "here");
+        check("number: that one is not ours to take", beside.claim(700) == Claim::Elsewhere);
+    }
+    QFile left(path);
+    check("number: left", !text.isEmpty() && left.open(QIODevice::WriteOnly) && left.write(text) == text.size());
+    left.close();
+    SingleInstance instance({root}, "here");
+    check("number: taken over", instance.claim(5000) == Claim::Owner);
+}
+
 /* A folder that cannot be made. */
 void
 test_no_stores(const QString& root) {
@@ -378,6 +411,7 @@ main(int argc, char** argv) {
     test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
     test_silent_peers(dir.filePath("h"));
     test_an_empty_lock(dir.filePath("i"));
+    test_a_lock_with_our_number(dir.filePath("number"));
     test_no_stores(dir.path());
     for (const QString& root : {QStringLiteral("D\u00e9v #1 50%/data"), QStringLiteral("b"), QStringLiteral("race0"),
                                 QStringLiteral("race1"), QStringLiteral("race2"), QStringLiteral("c"),
