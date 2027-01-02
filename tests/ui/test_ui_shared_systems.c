@@ -30,6 +30,7 @@
 #include "second_process.h"
 #include "shared_imports_host.h"
 #include "systems_menu.h"
+#include "test_support.h"
 #include "ui_job.h"
 #include "ui_keys.h"
 #include "ui_text.h"
@@ -113,12 +114,22 @@ static void
 expect_closed(void) {
     expect_nothing_open();
     assert(ui_systems_live_contexts_for_test() == 0 && ui_systems_live_forms_for_test() == 0);
+    assert(ui_systems_live_left_for_test() == 0);
 }
 
 static void
 begin(void) {
     make_library();
     terminal_begin();
+}
+
+/* terminal_end(), and the data folder goes. */
+static void
+systems_end(void) {
+    char data[DSD_TEST_PATH_MAX];
+    assert(test_user_data_dir(data, sizeof data) == 0);
+    (void)dsd_remove_tree(data);
+    terminal_end();
 }
 
 static int finish(void);
@@ -137,7 +148,7 @@ static int
 finish(void) {
     press(27);
     expect_closed();
-    terminal_end();
+    systems_end();
     return 0;
 }
 
@@ -204,7 +215,8 @@ case_list(void) {
     put_store("saved_systems.json", "{");
     open_list();
     expect_status("The store of the saved systems is damaged. What could be read of it is listed.");
-    expect_chooser("Systems", no_systems);
+    static const char* const lost_systems[] = {"For all systems...", "What was left out...", NULL};
+    expect_chooser("Systems", lost_systems);
     press(27);
     expect_closed();
     assert(dsd_remove_file(store_path("saved_systems.json")) == 0);
@@ -289,6 +301,85 @@ case_list_told_apart(void) {
         assert(0);
     }
     press(27);
+    return finish();
+}
+
+/* What the library lost, or shares with others, is in the last row until the user goes on with what is here. */
+static int
+case_left(void) {
+    static const char k_row[] = "What was left out...";
+    static const char k_go_on[] = "Go on with what is here...";
+    static const char k_kept[] =
+        "Saved systems: could not be read; the file is kept as saved_systems.json.unreadable-1";
+    static const char* const answers[] = {"Cancel", "Go on", NULL};
+    static const char k_cleaned[] =
+        "Old recordings, copies and talkgroups of systems that are not here will be cleaned up again.";
+    static const char* const close[] = {"Close", NULL};
+    char asked[512];
+    begin();
+    put_systems(0);
+    open_list();
+    assert(ui_chooser_test_snapshot().count == 4);
+    press(27);
+    put_store("incomplete", "{\"id\":\"1\",\"lost\":[{\"id\":\"2\",\"kept\":\"saved_systems.json.unreadable-1\","
+                            "\"store\":\"systems\",\"why\":\"damaged\"}]}");
+    open_list();
+    assert(ui_chooser_test_snapshot().count == 5);
+    pick_field(k_row);
+    expect_text(ui_chooser_test_title(), "What was left out");
+    assert(ui_chooser_test_snapshot().count == 2);
+    expect_text(ui_chooser_test_item(1), k_go_on);
+    pick_row(0); /* the row can be cut: all of it */
+    expect_chooser(k_kept, close);
+    press('\n');
+    pick_field(k_go_on);
+    (void)DSD_SNPRINTF(asked, sizeof asked, "%s\n%s", k_kept, k_cleaned);
+    expect_chooser(asked, answers);
+    /* It has to be read whole: no answer before it was drawn, or where it has no room. */
+    assert(ui_chooser_handle_key(KEY_DOWN) == 1 && ui_chooser_handle_key('\n') == 1);
+    expect_chooser(asked, answers);
+    assert(ui_chooser_handle_key(KEY_UP) == 1);
+    press('\n'); /* Cancel */
+    expect_text(ui_chooser_test_title(), "What was left out");
+    /* Something else was lost while the user read the question: nothing is agreed to, and the list has both. */
+    pick_field(k_go_on);
+    put_store("incomplete", "{\"id\":\"3\",\"lost\":[{\"id\":\"2\",\"store\":\"systems\",\"why\":\"gone\"},"
+                            "{\"id\":\"4\",\"store\":\"profiles\",\"why\":\"gone\"}]}");
+    pick_row(1);
+    expect_text(ui_chooser_test_title(), "What was left out");
+    assert(ui_chooser_test_snapshot().count == 3 && g_status[0] != '\0');
+    /* Back in the list the bar is on the row that it came from. */
+    press(27);
+    assert(ui_chooser_test_snapshot().count == 5 && ui_chooser_test_snapshot().sel == 4);
+    /* What the decoder says while the list is read stays. */
+    ui_chooser_test_drawn();
+    assert(ui_chooser_handle_key('\n') == 1);
+    ui_statusf("Imported");
+    let_it_finish();
+    expect_text(ui_chooser_test_title(), "What was left out");
+    expect_status("Imported");
+    pick_field(k_go_on);
+    (void)DSD_SNPRINTF(asked, sizeof asked,
+                       "Saved systems: could not be found\nDecryption profiles: could not be found\n%s", k_cleaned);
+    expect_text(ui_chooser_test_title(), asked);
+    pick_row(1);
+    expect_status("Your lists are settled.");
+    expect_text(ui_chooser_test_title(), "Systems");
+    assert(ui_chooser_test_snapshot().count == 4);
+    press(27);
+    /* Other lists use the folder with the recordings too: the question names them. */
+    char note[DSD_TEST_PATH_MAX];
+    assert(test_user_data_dir(note, sizeof note) == 0);
+    DSD_SNPRINTF(note + strlen(note), sizeof note - strlen(note), "%s", "/shared-with");
+    FILE* const fp = dsd_fopen_private(note, "wb");
+    assert(fp != NULL && fputs("{\"folders\":[\"/else/dsd-neo\"]}", fp) >= 0 && fclose(fp) == 0);
+    open_list();
+    pick_field(k_row);
+    pick_field(k_go_on);
+    assert(strstr(ui_chooser_test_title(), "no more for those in /else/dsd-neo.") != NULL);
+    pick_row(1);
+    expect_status("Your lists are settled.");
+    assert(ui_chooser_test_snapshot().count == 4);
     return finish();
 }
 
@@ -566,7 +657,7 @@ case_remove(void) {
     press(27);
     expect_closed();
     expect_text(g_last_line, ""); /* that one is gone as well */
-    terminal_end();
+    systems_end();
     return 0;
 }
 
@@ -2256,7 +2347,7 @@ field_case(const SavedField* field) {
     assert(in_store(SYSTEMS, field->saved) && in_store(SYSTEMS, "\"unknown\":{\"a\":[1]}"));
     press(27);
     if (field->theirs == NULL) {
-        terminal_end();
+        systems_end();
         return 0;
     }
     /* Another program changes it between the form and the save. */
@@ -2320,7 +2411,7 @@ case_end(void) {
     open_list();
     expect_status("Out of memory");
     expect_closed();
-    terminal_end();
+    systems_end();
     return 0;
 }
 
@@ -2329,6 +2420,7 @@ test_cases(void) {
     static const named_case k_cases[] = {
         {"list", case_list},
         {"list_told_apart", case_list_told_apart},
+        {"left", case_left},
         {"modes", case_modes},
         {"receivers", case_receivers},
         {"names_alike", case_names_alike},

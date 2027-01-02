@@ -88,17 +88,23 @@ list(dsd_app_left* left) {
     left->notices.clear();
     std::transform(left->owed.begin(), left->owed.end(), std::back_inserter(left->notices),
                    [](const Owed& one) { return sentence(one.said); });
-    left->rows.clear();
+    left->rows.clear(); /* the losses first: the files can be many */
+    std::transform(left->damage.all.begin(), left->damage.all.end(), std::back_inserter(left->rows), row_of);
     const dsd_library::LeftOut out = left->library.left_out();
     for (const auto& import : out.imports) {
         left->rows.push_back(import.name + ": " + dsd_library::left_out_reason(import.why));
     }
     left->rows.insert(left->rows.end(), out.window_files.begin(), out.window_files.end());
-    std::transform(left->damage.all.begin(), left->damage.all.end(), std::back_inserter(left->rows), row_of);
     left->question.clear();
     if (!left->damage.empty() || left->data.is != Pairing::Is::Ours) {
+        /* All that it is about stands in it, whatever a list has shown. */
+        for (const Damage::One& one : left->damage.all) {
+            left->question += row_of(one) + "\n";
+        }
+        const char* space = "";
         for (const dsd_session::Message& message : dsd_library::accept_said(left->damage, left->data)) {
-            left->question += (left->question.empty() ? "" : " ") + sentence(message);
+            left->question += space + sentence(message);
+            space = " ";
         }
     }
 }

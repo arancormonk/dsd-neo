@@ -37928,6 +37928,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     set(_shared_systems_cases
         list
         list_told_apart
+        left
         modes
         receivers
         names_alike
@@ -37991,6 +37992,8 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${_shared_target}
             ui/test_ui_shared_${_shared}.c
             $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_editor.c>
+            $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_left.c>
+            $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/app_control/library/library_left.cpp>
             $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_menu.c>
             test_support/second_process.c
             ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c

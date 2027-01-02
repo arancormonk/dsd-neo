@@ -1900,6 +1900,17 @@ ui_chooser_draw_text(WINDOW* win, int y, int x, const char* text, int budget) {
     ui_text_draw_fit(win, y, x, g_chooser.unicode, text, budget);
 }
 
+/* The same for what is left of a title, whose line breaks are blanks where it has to do with one row. */
+static void
+ui_chooser_draw_rest(WINDOW* win, int y, const char* text, int budget) {
+    char line[UI_CHOOSER_TEXT_MAX];
+    (void)DSD_SNPRINTF(line, sizeof line, "%s", text);
+    for (char* end = strchr(line, '\n'); end != NULL; end = strchr(end, '\n')) {
+        *end = ' ';
+    }
+    ui_chooser_draw_text(win, y, 2, line, budget);
+}
+
 static void
 ui_chooser_draw_title(WINDOW* win, const char* title, int body_w, int page_rows) {
     if (!win || !title) {
@@ -1929,7 +1940,7 @@ ui_chooser_draw_title(WINDOW* win, const char* title, int body_w, int page_rows)
         ui_chooser_draw_text(win, 1, 2, title_line, body_w);
         return;
     }
-    ui_chooser_draw_text(win, 1, 2, title, body_w);
+    ui_chooser_draw_rest(win, 1, title, body_w);
 }
 
 /* Draw the wrapped title in @p rows rows. What is left for the last one is cut there with the marker. */
@@ -1942,9 +1953,9 @@ ui_chooser_draw_title_rows(WINDOW* win, const char* title, int body_w, int rows)
         DSD_SNPRINTF(line, sizeof line, "%.*s", (int)take, rest);
         ui_chooser_draw_text(win, row, 2, line, body_w);
         rest += take;
-        rest += strspn(rest, " ");
+        rest += strspn(rest, UI_TEXT_ROW_ENDS);
     }
-    ui_chooser_draw_text(win, rows, 2, rest, body_w);
+    ui_chooser_draw_rest(win, rows, rest, body_w);
 }
 
 static void

@@ -61,9 +61,15 @@ size_t ui_text_fit(int unicode, const char* text, size_t len, int budget, const 
 
 /*
  * The bytes at the start of @p text that a row of @p width cells takes when it is wrapped: up to the last blank that
- * fits, or as much as fits where there is none. The blanks before the next row are the caller's to skip.
+ * fits, or as much as fits where there is none, and no more than can be drawn at once (UI_TEXT_ROW_MAX). A line break
+ * ends the row. That and the blanks before the next row are the caller's to skip (UI_TEXT_ROW_ENDS).
  */
 size_t ui_text_row_take(int unicode, const char* text, int width);
+
+#define UI_TEXT_ROW_ENDS " \n"
+
+/* The bytes of one row, without its end: as ui_text_draw_fit() draws it. */
+enum { UI_TEXT_ROW_MAX = 767 };
 
 /* How many rows of @p width cells @p text takes, wrapped so; 1 for an empty text. */
 int ui_text_rows(int unicode, const char* text, int width);

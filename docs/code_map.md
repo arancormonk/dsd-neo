@@ -23769,7 +23769,10 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     the last row, "For all systems...", are the form (`systems_editor.c`) over `library_editor.h`: one context goes from
     the form to a prompt, a chooser, the import picker or the save and back, and looking at its files and the save are
     jobs. The picker hands over the import as it was listed (`UiCsvPickerRequest::on_entry`), so that the save notices
-    another file, and holds nothing for the session. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second
+    another file, and holds nothing for the session. "What was left out...", behind it while there is something, is
+    `systems_left.c` over `library_left.h`: a row is shown whole when it is picked, and going on with what is here asks
+    first. **All that it is about stands in that question**, each loss and every folder, and without room for all of it
+    there is no answer but Esc. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second
     program of `UI_SHARED_IMPORTS_*`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend

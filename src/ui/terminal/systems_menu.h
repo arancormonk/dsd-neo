@@ -23,7 +23,9 @@ bool systems_offered(const void* ctx);
 void act_systems(void* v);
 
 /** The row behind the systems, with what is set for all of them. */
-#define SYSTEMS_FOR_ALL ((size_t)-1)
+#define SYSTEMS_FOR_ALL  ((size_t)-1)
+/** The row behind that, with what was left out of the library, while there is something. */
+#define SYSTEMS_LEFT_OUT ((size_t)-2)
 
 /** @brief Back to the list, which is read again, on the system @p uid, or on row @p row where that is gone. @p answered:
  * the status line says what the user's answer came to, which stays. */
@@ -41,9 +43,16 @@ void systems_put_cells(const char* text, int width, int fill, char* out, size_t 
  * @p index, the form of what is set for all. It copies what it needs, and ends with systems_reopen(). */
 void systems_edit(const dsd_app_systems* systems, size_t index, const char* name);
 
+/** @brief Whether something was left out of the library, or it lost something. On a job's thread. */
+int systems_left_is_there(void);
+
+/** @brief Open "What was left out"; it ends with systems_reopen(). */
+void systems_left_open(void);
+
 #ifdef DSD_NEO_TEST_HOOKS
-/** @brief How many contexts of the list, and of the form, were not freed yet. */
+/** @brief How many contexts of the list, of what was left out, and of the form, were not freed yet. */
 int ui_systems_live_contexts_for_test(void);
+int ui_systems_live_left_for_test(void);
 int ui_systems_live_forms_for_test(void);
 #endif
 

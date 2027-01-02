@@ -11,13 +11,14 @@
 #define DSD_NEO_SRC_UI_TERMINAL_UI_TEXT_DRAW_H_
 
 #include <curses.h>
+#include "ui_text.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Bytes of one text the helper draws; text past it is dropped (a line this long is cut on any terminal). */
-enum { UI_TEXT_DRAW_MAX = 768 };
+enum { UI_TEXT_DRAW_MAX = UI_TEXT_ROW_MAX + 1 };
 
 /*
  * Draw @p text (NULL draws nothing) at (@p y, @p x) of @p win in at most @p budget cells: sanitized, measured and cut

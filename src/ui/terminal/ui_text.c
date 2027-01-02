@@ -243,8 +243,14 @@ ui_text_fit(int unicode, const char* text, size_t len, int budget, const char** 
 
 size_t
 ui_text_row_take(int unicode, const char* text, int width) {
-    const size_t len = strlen(text);
-    const size_t fits = ui_text_cut(unicode, text, len, width);
+    const size_t len = strcspn(text, "\n");
+    size_t fits = ui_text_cut(unicode, text, len, width);
+    if (fits > UI_TEXT_ROW_MAX) {
+        fits = UI_TEXT_ROW_MAX;
+        while (fits > 0U && ((unsigned char)text[fits] & 0xC0U) == 0x80U) { /* between two characters */
+            fits--;
+        }
+    }
     if (fits == len || text[fits] == ' ') {
         return fits;
     }
@@ -262,7 +268,7 @@ ui_text_rows(int unicode, const char* text, int width) {
     size_t take = ui_text_row_take(unicode, rest, width);
     while (take > 0U && rest[take] != '\0') {
         rest += take;
-        rest += strspn(rest, " ");
+        rest += strspn(rest, UI_TEXT_ROW_ENDS);
         if (*rest == '\0') {
             break;
         }

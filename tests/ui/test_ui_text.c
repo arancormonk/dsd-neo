@@ -179,6 +179,24 @@ test_unicode_output(int have_utf8) {
 #endif
 }
 
+/* A wrapped text: a line break ends a row, and no row is longer than what is drawn at once. */
+static void
+test_rows(void) {
+    static char text[1201];
+    assert(ui_text_row_take(0, "one\ntwo", 40) == 3U && ui_text_rows(0, "one\ntwo three", 40) == 2);
+    assert(ui_text_rows(0, "one\ntwo three", 5) == 3 && ui_text_rows(0, "one\n", 40) == 1);
+    DSD_MEMSET(text, 'a', sizeof text - 1U);
+    assert(ui_text_row_take(0, text, 2000) == UI_TEXT_ROW_MAX && ui_text_rows(0, text, 2000) == 2);
+    text[700] = ' ';
+    assert(ui_text_row_take(0, text, 2000) == 701U);
+    /* Between two characters. */
+    for (size_t i = 0; i + 1U < sizeof text; i += 2U) {
+        text[i] = '\xC3';
+        text[i + 1U] = '\xA9';
+    }
+    assert(ui_text_row_take(0, text, 2000) == UI_TEXT_ROW_MAX - 1U);
+}
+
 int
 main(void) {
     const int have_utf8 = use_utf8_locale();
@@ -194,6 +212,7 @@ main(void) {
 #endif
     (void)setlocale(LC_CTYPE, "C");
     test_ascii_model();
+    test_rows();
     test_unicode_output(have_utf8);
     printf("UI_TEXT: OK\n");
     return 0;
