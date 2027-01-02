@@ -312,4 +312,14 @@ dsd_private_dir_there(const char* path) {
     return dsd_private_dir_answer(path, 0);
 }
 
+int
+dsd_path_is_own(const char* path) {
+    if (!path || path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    dsd_file_object_t there;
+    return dsd_path_object(path, &there) == 0 ? 1 : -1;
+}
+
 #endif /* DSD_PLATFORM_WIN_NATIVE */

@@ -39,6 +39,8 @@ extern "C" int test_user_data_dir(char* out, std::size_t out_size);
 
 namespace library_checks {
 
+const char* g_user_data_dir = nullptr;
+
 namespace {
 
 using dsd_library::Damage;
@@ -54,9 +56,6 @@ ours() {
     out.is = Pairing::Is::Ours;
     return out;
 }
-
-/* What library_left.cpp takes for the data folder; null for none. */
-const char* g_data_dir = nullptr;
 
 std::string
 sentence(const dsd_session::Message& message) {
@@ -471,7 +470,7 @@ notices_in_c() {
     const std::string data = in_temporary("data");
     const std::unique_ptr<dsd_app_left, void (*)(dsd_app_left*)> left(dsd_app_left_new(), dsd_app_left_free);
     dsd_app_left* const all = left.get();
-    g_data_dir = data.c_str();
+    g_user_data_dir = data.c_str();
     make_library();
     CHECK(all != nullptr && dsd_app_left_read(all) == 0 && dsd_app_left_said(all)[0] != '\0');
     share();
@@ -518,7 +517,7 @@ notices_in_c() {
     CHECK(dsd_app_left_accept(all) == 1 && dsd_app_left_read(all) == 1);
     CHECK(dsd_app_left_notice_count(all) == 0 && dsd_app_left_question(all)[0] == '\0');
     /* Nobody can tell where it is. */
-    g_data_dir = nullptr;
+    g_user_data_dir = nullptr;
     CHECK(dsd_app_left_read(all) == 1 && dsd_app_left_question(all)[0] != '\0');
     CHECK(dsd_app_left_accept(all) == 0 && dsd_app_left_said(all)[0] != '\0');
     return 0;
@@ -528,10 +527,10 @@ notices_in_c() {
 
 extern "C" int
 test_user_data_dir(char* out, std::size_t out_size) {
-    if (library_checks::g_data_dir == nullptr) {
+    if (library_checks::g_user_data_dir == nullptr) {
         errno = ENOENT;
         return -1;
     }
-    DSD_SNPRINTF(out, out_size, "%s", library_checks::g_data_dir);
+    DSD_SNPRINTF(out, out_size, "%s", library_checks::g_user_data_dir);
     return 0;
 }

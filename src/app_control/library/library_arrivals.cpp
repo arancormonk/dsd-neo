@@ -53,10 +53,8 @@ namespace {
 constexpr std::uint64_t kPauseNs = 250000000;
 
 #ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
 constexpr const char* kSeparator = "\\";
 #else
-constexpr const char* kSeparators = "/";
 constexpr const char* kSeparator = "/";
 #endif
 

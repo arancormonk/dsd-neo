@@ -90,6 +90,17 @@ main(void) {
     dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
     DSD_SNPRINTF(want, sizeof want, "%s", "/data" NAMES);
 #endif
+    /* Where the window has its settings by the system's word. */
+    char settings[DSD_TEST_PATH_MAX + 64];
+#if DSD_PLATFORM_WIN_NATIVE || defined(__APPLE__)
+    assert(dsd_user_settings_dir(settings, sizeof settings) == 0);
+    const size_t names = strlen("/dsd-neo");
+    assert(strlen(settings) > names && strcmp(settings + strlen(settings) - names, "/dsd-neo") == 0);
+    assert(strncmp(settings, want, 2) == 0 && strchr(settings, '\\') == NULL);
+#else
+    assert(dsd_user_settings_dir(settings, sizeof settings) == -1 && errno == ENOTSUP && settings[0] == '\0');
+#endif
+    assert(dsd_user_settings_dir(NULL, sizeof settings) == -1 && errno == EINVAL);
     /* Whole or not at all. */
     char small[DSD_TEST_PATH_MAX + 64];
     DSD_MEMSET(small, 'x', sizeof small);

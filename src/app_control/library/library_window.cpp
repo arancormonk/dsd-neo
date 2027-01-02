@@ -33,7 +33,9 @@
 #include "library_arrivals.h"
 #include "library_commit.h"
 #include "library_files.h"
+#include "library_losses.h"
 #include "library_made.h"
+#include "library_pairing.h"
 #include "library_whole.h"
 #include "terminal_systems.h"
 #include "window_lists.h"
@@ -118,6 +120,22 @@ stage(Arrivals* arrivals, const std::string& config_dir) {
                                     : Obstacle{DSD_APP_LISTS_NO_RIGHT, beside(config_dir, "imports")};
 }
 
+/* What may be missing of the settings: mended now, or at an earlier start that came to no library. */
+void
+add_lost_settings(const WindowSource& lists, std::vector<Damage::One>* lost) {
+    if (lists.settings_mended) {
+        add_loss(Store::Settings, Damage::Why::SettingsMended, std::string(), lost);
+        return;
+    }
+    const std::size_t end = lists.settings_file.find_last_of(kSeparators);
+    if (end != std::string::npos) {
+        const std::string dir = lists.settings_file.substr(0, end);
+        for (const std::string& kept : kept_copies(dir, lists.settings_file.c_str() + end + 1)) {
+            add_loss(Store::Settings, Damage::Why::KeptBefore, kept, lost);
+        }
+    }
+}
+
 using ManagedLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)>;
 
 } // namespace
@@ -125,7 +143,14 @@ using ManagedLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_relea
 Obstacle
 make_of_window(const std::string& config_dir, const std::string& program, const WindowSource& lists,
                WindowBrought* brought) {
-    WindowLists window = window_lists(lists.data_dir, lists.settings);
+    FolderMaker folder(lists.data_dir, config_dir,
+                       kLockWaitNs); /* its lock comes before the one between the programs */
+    const FolderBefore before = folder.before();
+    if (before == FolderBefore::Untold) {
+        return folder.obstacle();
+    }
+    /* Else what is there is another library's, or was left on purpose. */
+    WindowLists window = window_lists(before == FolderBefore::Free ? lists.data_dir : std::string(), lists.settings);
     if (window.obstacle.reason != DSD_APP_LISTS_NO_REASON) {
         return std::move(window.obstacle);
     }
@@ -154,6 +179,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
         return failed;
     }
     std::vector<Damage::One> lost = window.lost;
+    add_lost_settings(lists, &lost);
     std::vector<Change::Write> stores = first_stores(
         window, terminal, &lost, [&](const ImportPlace& place) { return path_here(sources, here, arrivals, place); });
     WindowBrought out;
@@ -172,12 +198,16 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     made.left = {terminal.left, out.staying};
     note_made(made, &stores.back().rows.front().fields);
     ManagedLock lock(nullptr, dsd_file_lock_release); /* from before the files go in until the library is in place */
-    failed = make_whole(config_dir, stores, lost, [&]() {
+    failed = make_whole(config_dir, stores, lost, [&](const Json& mark) {
         dsd_file_lock* taken = nullptr;
         const dsd_managed_status locked = dsd_managed_lock(0, dsd_realtime_mono_ns() + kLockWaitNs, &taken);
         lock.reset(taken);
         if (locked != DSD_MANAGED_OK || !here.is_as_seen(sources.relied_on)) {
             return Obstacle{DSD_APP_LISTS_OTHERS_RUN, ""};
+        }
+        Obstacle noted = folder.note(mark);
+        if (noted.reason != DSD_APP_LISTS_NO_REASON) {
+            return noted;
         }
         dsd_app_import_left left = {};
         return arrivals.commit(&left) == DSD_APP_IMPORT_CHANGE_DONE
@@ -186,6 +216,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = std::move(out);
+        folder.made();
     }
     return failed;
 }

@@ -261,7 +261,8 @@ WentOn
 go_on(Library* library, const Damage& shown, const Pairing& data) {
     WentOn out;
     const Status read = library->load();
-    out.data = pair_folder(data.data_dir, dsd_managed_config_dir());
+    out.data =
+        pair_folder(data.data_dir, dsd_managed_config_dir(), read == Status::Ok ? WasLoaded::Yes : WasLoaded::No);
     Saved saved;
     saved.status = read;
     if (read == Status::Ok) {

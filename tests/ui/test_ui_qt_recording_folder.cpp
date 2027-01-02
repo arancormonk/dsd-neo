@@ -39,6 +39,13 @@
 #include "platform_path.h"
 #include "recording_store.h"
 
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+#include <QSettings>
+
+#include "app_prefs.h"
+#include "settings_path.h"
+#endif
+
 using dsd_qt::platform_path;
 using dsd_qt::RecordingStore;
 
@@ -188,6 +195,27 @@ test_data_folder(const QString& dir) {
     CHECK(!QFile::exists(dir + QStringLiteral("/not there")) && QDir(dir).isEmpty());
 }
 
+/* Where the system puts the window's settings when no variable says otherwise. Nothing of them is read. */
+void
+test_settings_folder() {
+    char got[DSD_ENV_PATH_MAX];
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    CHECK(dsd_user_settings_dir(got, sizeof got) == 0);
+    const QString file = dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
+                                                    dsd_qt::AppPrefs::settingsApplication());
+    const QString by_variable = QDir::homePath() + QStringLiteral("/.config/dsd-neo");
+#if defined(Q_OS_MACOS)
+    if (!qEnvironmentVariableIsEmpty("XDG_CONFIG_HOME") || from_native(got) != by_variable) {
+        return; /* this test was started with another home folder */
+    }
+#endif
+    CHECK(file.endsWith(QStringLiteral("/dsd-neo-app.ini")) && !by_variable.isEmpty());
+    CHECK(QDir::cleanPath(from_native(got)) == QDir::cleanPath(QFileInfo(file).path()));
+#else
+    CHECK(dsd_user_settings_dir(got, sizeof got) != 0);
+#endif
+}
+
 /* ---- The recording folders ---- */
 
 void
@@ -315,6 +343,7 @@ main(int argc, char** argv) {
     QTemporaryDir empty;
     QTemporaryDir dir;
     CHECK(empty.isValid() && dir.isValid());
+    test_settings_folder(); /* first: Qt keeps the path that it finds then */
     test_names(dir.path());
     test_both_ways(dir.path());
     test_lock_file(dir.path());

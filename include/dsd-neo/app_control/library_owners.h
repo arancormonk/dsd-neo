@@ -72,6 +72,10 @@ struct Pairing {
     dsd_file_object_t object = {};
 };
 
+/** Whether the caller of pair_folder() has loaded the library. Only then it is noted that old lists in the data folder
+ * were not brought into it; else, with such lists and no note, it is Untold. */
+enum class WasLoaded { No, Yes };
+
 /** How long the answer may take when another program is writing it down. */
 constexpr std::uint64_t kPairingWaitNs = 1000000000;
 
@@ -83,12 +87,29 @@ constexpr std::uint64_t kPairingWaitNs = 1000000000;
  * is not told in this run, and when the user has given the folder to other lists this library stays one of several.
  * What could not be noted is tried again each time, for the other programs.
  */
-Pairing pair_folder(const std::string& data_dir, const std::string& config_dir, std::uint64_t wait_ns = kPairingWaitNs);
+Pairing pair_folder(const std::string& data_dir, const std::string& config_dir, WasLoaded loaded = WasLoaded::No,
+                    std::uint64_t wait_ns = kPairingWaitNs);
 
 /** @brief The user says that the lists in @p config_dir are those that count for the data folder of @p shown, as it was
  * shown to them. Somebody who has come there meanwhile is not put out, nor is another folder taken that is there by now:
  * then the answer says how it is, for the user to be asked again. */
 Pairing take_folder(const Pairing& shown, const std::string& config_dir);
+
+/** What folder_before() tells. */
+enum class FolderBefore {
+    /** Nobody's yet, or this config folder's: what is in it can be brought along. */
+    Free,
+    /** Another config folder is noted: its library has what was there. */
+    Others,
+    /** Its old lists were left as they are, for a library that was there already. */
+    NotBrought,
+    /** It cannot be told now. */
+    Untold
+};
+
+/** @brief Whose @p data_dir is, for one who is to make the first library in @p config_dir, by a look without the lock:
+ * nothing is noted or made, unlike with pair_folder(). */
+FolderBefore folder_before(const std::string& data_dir, const std::string& config_dir);
 
 /** Gives a lock back, for std::unique_ptr. */
 struct LockRelease {

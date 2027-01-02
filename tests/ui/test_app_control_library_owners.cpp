@@ -16,6 +16,7 @@
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_owners.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
@@ -664,7 +665,9 @@ folder_shared_with() {
     const std::string config = library_folder_config();
     const std::string other = in_temporary("other");
     const std::string note = data + "/shared-with";
-    const auto pair = [&](const std::string& dir) { return dsd_library::pair_folder(data, dir); };
+    const auto pair = [&](const std::string& dir) {
+        return dsd_library::pair_folder(data, dir, dsd_library::WasLoaded::Yes);
+    };
     const auto pair_anew = [&](const std::string& dir) { /* as the next run does */
                                                          dsd_library::pair_forget_for_test();
                                                          return pair(dir);
@@ -879,6 +882,46 @@ folder_names() {
     CHECK(dsd_mkdir(odd.c_str(), 0700) == 0);
     CHECK(pair_anew(odd).is == Pairing::Is::Untold && text_at(note) == alone);
     CHECK(take(data, odd).is == Pairing::Is::Several && text_at(note) == alone);
+    CHECK(dsd_rmdir(odd.c_str()) == 0);
+#endif
+    return 0;
+}
+
+/* Whose the folder is can be looked at before there is a library, and nothing comes of that. */
+int
+folder_looked_at() {
+    using dsd_library::FolderBefore;
+    const std::string data = in_temporary("data");
+    const std::string config = library_folder_config();
+    const std::string note = data + "/shared-with";
+    const auto look = [&]() { return dsd_library::folder_before(data, config); };
+    CHECK(look() == FolderBefore::Free && !is_there(data));
+    CHECK(dsd_mkdir(data.c_str(), 0700) == 0);
+    put_text(data + "/saved_systems.json", "[]");
+    CHECK(look() == FolderBefore::Free && !is_there(note) && !is_there(note + ".lock"));
+    for (const char* const text : {R"({"folders":["/else/dsd-neo"]})", R"({"notBrought":true})", "{", ""}) {
+        put_text(note, text);
+        CHECK(look()
+              == (std::strstr(text, "else") != nullptr         ? FolderBefore::Others
+                  : std::strstr(text, "notBrought") != nullptr ? FolderBefore::NotBrought
+                                                               : FolderBefore::Untold));
+        CHECK(text_at(note) == text);
+    }
+    CHECK(dsd_remove_file(note.c_str()) == 0 && dsd_remove_file((data + "/saved_systems.json").c_str()) == 0);
+    CHECK(dsd_library::pair_folder(data, config).is == Pairing::Is::Ours && look() == FolderBefore::Free);
+    /* A config folder that cannot be told now is not another one. */
+    CHECK(dsd_library::folder_before(data, config + "/nowhere") == FolderBefore::Untold);
+#if !defined(_WIN32) && !defined(__APPLE__)
+    /* One whose name is no text cannot be noted, whatever the note says. */
+    const std::string odd = in_temporary("odd-\xff");
+    CHECK(dsd_mkdir(odd.c_str(), 0700) == 0);
+    const std::string mark = kMark;
+    for (const char* const text : {R"({"notBrought":true})", R"({"folders":["/else/dsd-neo"]})"}) {
+        put_text(note, text);
+        const dsd_library::FolderMaker maker(data, odd, 0);
+        CHECK(maker.note(dsd_library::Json(mark.begin(), mark.end())).reason == DSD_APP_LISTS_NO_RIGHT);
+        CHECK(text_at(note) == text);
+    }
     CHECK(dsd_rmdir(odd.c_str()) == 0);
 #endif
     return 0;

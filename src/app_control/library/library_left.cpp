@@ -112,7 +112,7 @@ read(dsd_app_left* left) {
         left->said = sentence(status);
         return false;
     }
-    left->data = dsd_library::pair_folder(left->data_dir, dsd_managed_config_dir());
+    left->data = dsd_library::pair_folder(left->data_dir, dsd_managed_config_dir(), dsd_library::WasLoaded::Yes);
     list(left);
     return true;
 }

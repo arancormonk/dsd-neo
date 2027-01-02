@@ -383,11 +383,28 @@ case_there(void) {
     return 0;
 }
 
+/* Nobody works as another user in the same console here: all that is there is this user's. */
+static int
+case_own(void) {
+    assert(dsd_path_is_own(g_home) == -1 && errno == ENOENT);
+    assert(dsd_path_is_own("") == -1 && errno == EINVAL && dsd_path_is_own(NULL) == -1 && errno == EINVAL);
+    assert(CreateDirectoryA(g_home, NULL));
+    assert(dsd_path_is_own(g_home) == 1 && dsd_path_is_own("C:\\") == 1);
+    char link_name[DSD_TEST_PATH_MAX];
+    assert(dsd_test_path_join(link_name, sizeof link_name, g_dir, "link") == 0);
+    if (dsd_test_make_link(g_home, link_name, 1)) { /* the link counts for what it leads to */
+        assert(dsd_path_is_own(link_name) == 1 && dsd_test_rmdir(g_home) == 0);
+        assert(dsd_path_is_own(link_name) == -1 && RemoveDirectoryA(link_name));
+    }
+    return 0;
+}
+
 static const dir_case k_cases[] = {
     {"new_folder", 1, case_new_folder},
     {"open_folder", 1, case_open_folder},
     {"other_lists", 1, case_other_lists},
     {"there", 1, case_there},
+    {"own", 0, case_own},
     {"contents_untouched", 1, case_contents_untouched},
     {"link", 1, case_link},
     {"other_computer", 0, case_other_computer},

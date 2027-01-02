@@ -163,6 +163,32 @@ test_path_exists(const char* path) {
     return gives == 1 ? dsd_path_exists_nofollow(path) : gives;
 }
 
+static char g_given_away[1024];
+
+void
+library_folder_give_away(const char* path) {
+    DSD_SNPRINTF(g_given_away, sizeof g_given_away, "%s", path);
+}
+
+static char g_owner_hidden[1024];
+
+void
+library_folder_hide_owner(const char* path) {
+    DSD_SNPRINTF(g_owner_hidden, sizeof g_owner_hidden, "%s", path);
+}
+
+int
+test_path_is_own(const char* path) {
+    const int own = dsd_path_is_own(path);
+    const size_t hidden = strlen(g_owner_hidden);
+    if (own >= 0 && hidden > 0U && strncmp(path, g_owner_hidden, hidden) == 0) {
+        errno = EIO;
+        return -1;
+    }
+    const size_t len = strlen(g_given_away);
+    return own == 1 && len > 0U && strncmp(path, g_given_away, len) == 0 ? 0 : own;
+}
+
 int
 test_path_type(const char* path, dsd_path_type* out_type) {
     const int gives = look_gives(path);
@@ -405,6 +431,11 @@ library_folder_in(const char* temporary) {
 void
 library_folder_leave(void) {
     managed_folder_leave();
+}
+
+void
+library_folder_leave_by(const char* library_lock) {
+    managed_folder_leave_by(library_lock);
 }
 
 void

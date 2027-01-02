@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <functional>
 #include <memory>
@@ -26,6 +27,17 @@ namespace dsd_library {
 
 /** @brief The path of @p name in the config folder @p config_dir. */
 std::string beside(const std::string& config_dir, const char* name);
+
+/** @brief @p path without its steps ".". Those ".." stay. */
+std::string without_dots(const std::string& path);
+
+/** @brief Whether @p path counts as the config or the data folder: the file system's own absolute path ("/..." or, on
+ * Windows, one with a drive or of a share) without a step "..". Any other can be another folder for the next one who
+ * opens it, or once a missing step is made. */
+bool is_plain_path(const std::string& path);
+
+/** @brief Whether @p path is "/", a drive or a share, all of it. */
+bool is_root(const std::string& path);
 
 /** @brief Whether @p path, in which nothing was found, is or lies behind a link that leads nowhere now, or nobody can
  * tell. */
@@ -78,11 +90,14 @@ Obstacle build_new(const std::string& config_dir, const std::vector<Change::Writ
 /** @brief Renames `library.sessions/new` to `library`, if nothing is there. When it cannot, that stays. */
 Obstacle put_new(const std::string& config_dir);
 
+/** Asked right before the library with the mark @p mark gets its place; null for no question. */
+using MakerLook = std::function<Obstacle(const Json& mark)>;
+
 /** @brief build_new() and then put_new(), if @p last_look, asked right before that, names no obstacle; null for no
  * look. Unless it comes to a library `library.sessions/new` is removed, also when something is thrown. What cannot be
  * removed then, as a file that somebody holds open on Windows, goes when a library is made the next time. */
 Obstacle make_whole(const std::string& config_dir, const std::vector<Change::Write>& stores,
-                    const std::vector<Damage::One>& lost, const std::function<Obstacle()>& last_look);
+                    const std::vector<Damage::One>& lost, const MakerLook& last_look);
 
 /** @brief Makes an empty library in the place of one that is gone, and notes that all of it was lost. */
 Obstacle make_anew(const std::string& config_dir);

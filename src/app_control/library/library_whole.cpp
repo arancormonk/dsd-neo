@@ -20,7 +20,6 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
-#include <functional>
 #include <iterator>
 #include <new>
 #include <random>
@@ -32,19 +31,16 @@
 #include "library_files.h"
 #include "library_losses.h"
 
+#ifdef _WIN32
+#include <dsd-neo/runtime/path_policy.h>
+#endif
+
 namespace dsd_library {
 
 namespace {
 
 constexpr std::uint64_t kSecondNs = 1000000000;
 constexpr std::uint64_t kPauseNs = 10000000;
-
-/* What stands between two folders of a path. */
-#ifdef _WIN32
-constexpr const char* kSeparators = "/\\";
-#else
-constexpr const char* kSeparators = "/";
-#endif
 
 constexpr const char* kNew = "library.sessions/new";
 constexpr const char* kBefore = "library.sessions/before";
@@ -272,6 +268,61 @@ has_old_lists(const std::string& data_dir) {
     });
 }
 
+std::string
+without_dots(const std::string& path) {
+    std::string out;
+    for (std::size_t from = 0; from < path.size();) {
+        const std::size_t end = std::min(path.find_first_of(kSeparators, from), path.size());
+        if (path.compare(from, end - from, ".") != 0) {
+            out.append(path, from, end - from + 1);
+        }
+        from = end + 1;
+    }
+    return out;
+}
+
+namespace {
+
+/* Where the path after the root of @p path begins: that of the system, or on Windows of a drive or a share. npos for a
+   path without one. */
+std::size_t
+after_root(const std::string& path) {
+#ifdef _WIN32
+    if (path.find_first_of(kSeparators) != 0) {
+        return dsd_path_is_absolute(path.c_str()) != 0 ? 3 : std::string::npos;
+    }
+    const std::size_t server = path.find_first_not_of(kSeparators);
+    const std::size_t server_end = path.find_first_of(kSeparators, server);
+    const std::size_t share = path.find_first_not_of(kSeparators, server_end);
+    if (server != 2 || share == std::string::npos) {
+        return std::string::npos; /* relative to the drive, or no share is named */
+    }
+    return std::min(path.find_first_of(kSeparators, share), path.size());
+#else
+    return path.compare(0, 1, "/") == 0 ? 1 : std::string::npos;
+#endif
+}
+
+} // namespace
+
+bool
+is_root(const std::string& path) {
+    const std::size_t after = after_root(path + "/"); /* a drive is named without one too */
+    return after != std::string::npos && path.find_first_not_of(kSeparators, after) == std::string::npos;
+}
+
+bool
+is_plain_path(const std::string& path) {
+    for (std::size_t from = 0; from < path.size();) {
+        const std::size_t end = std::min(path.find_first_of(kSeparators, from), path.size());
+        if (path.compare(from, end - from, "..") == 0) {
+            return false;
+        }
+        from = end + 1;
+    }
+    return after_root(path) != std::string::npos;
+}
+
 bool
 is_out_of_reach(std::string path) {
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
@@ -282,6 +333,9 @@ is_out_of_reach(std::string path) {
             return false;
         }
         path.resize(end);
+        if (is_root(path)) {
+            return false; /* the system can have an error for a share itself; what is in it was asked for */
+        }
         there = dsd_path_type_nofollow(path.c_str(), &type);
     }
     dsd_file_object_t target;
@@ -365,14 +419,18 @@ put_new(const std::string& config_dir) {
 
 Obstacle
 make_whole(const std::string& config_dir, const std::vector<Change::Write>& stores,
-           const std::vector<Damage::One>& lost, const std::function<Obstacle()>& last_look) {
+           const std::vector<Damage::One>& lost, const MakerLook& last_look) {
     std::string dir = beside(config_dir, kNew);
     Obstacle failed = build_new(config_dir, stores, lost);
     if (failed.reason != DSD_APP_LISTS_NO_REASON) {
         return failed;
     }
     Unfinished made(std::move(dir)); /* before anything that can throw */
-    failed = last_look ? last_look() : Obstacle();
+    if (last_look) {
+        const std::string name = beside(beside(config_dir, kNew), "mark");
+        const FileText mark = read_file(name);
+        failed = mark.state == FileText::State::Read ? last_look(mark.text) : Obstacle{DSD_APP_LISTS_UNREADABLE, name};
+    }
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         failed = put_new(config_dir);
     }

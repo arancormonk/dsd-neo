@@ -21,10 +21,15 @@
  * on sharing, so who wants to know the lists asks dsd_app_library_source(), not dsd_managed_is_shared().
  *
  * A program never works on old lists while a library can appear. What it cannot find out it does not take for absent:
- * it works on no lists then. Limits:
+ * it works on no lists then. Nor does it where a library is or was, whatever stands in the way: the old lists are those
+ * of the day on which that was made.
+ *
+ * Old lists without the lock, for which nothing is made and nobody is asked: no config folder or one that is no absolute
+ * path; a config or data folder of another user, as with `sudo`; and a run that only joins (nobody is there to see what
+ * it makes), when there is no library. Somebody else can make one meanwhile. Limits:
  * - Where the lock file cannot be made because there is no right, no such locks or no room, a program works on old
- *   lists without the lock. Nobody can make a library there; but when a full disk gets room again somebody can, and
- *   what such a program saves later stays in the old lists.
+ *   lists without the lock. Nobody can make a library there; but when a full disk gets room again somebody can, so such
+ *   a program asks before each change (dsd_app_old_lists_may_change()).
  * - The lock files belong to the programs. One that is removed or linked to the other by hand while programs run no
  *   longer keeps them apart (<dsd-neo/platform/file_lock.h>).
  * - When the config folder cannot be resolved at the very moment in which sharing begins, the library cannot be read in
@@ -60,6 +65,9 @@ typedef enum {
                                     its place, any other failure */
     DSD_APP_LISTS_TOO_MANY,      /**< more imported files than can be brought along at once */
     DSD_APP_LISTS_TOO_LARGE,     /**< the store @c name would be too large */
+    DSD_APP_LISTS_OTHER_OWNER,   /**< the folder @c name is another user's */
+    DSD_APP_LISTS_GONE,          /**< without lists: the library that was here was removed, and this run only joins */
+    DSD_APP_LISTS_THERE_NOW,     /**< a library is or was there by now, or nobody can tell: for the next start */
 } dsd_app_lists_reason;
 
 /** Room for a name, terminator included; a longer one is cut between two letters. */
@@ -84,7 +92,12 @@ typedef void (*dsd_app_lists_step)(void* user, dsd_app_lists_obstacle* obstacle)
 /** What dsd_app_library_start() is given. */
 typedef struct {
     const char* config_dir; /**< the folder of config.ini, which is made if it is missing */
+    const char* data_dir;   /**< the window's data folder (dsd_user_data_dir()); "" when that cannot be told, which is
+                               old lists and no library; NULL to leave it out.
+                               A start on the library notes there whose it is (pair_folder()) */
     const char* program;    /**< as for dsd_managed_share(): "terminal program" */
+    int only_joins;         /**< it uses a library that is there, and makes none, not even in the place of one that was
+                               removed: for a run without a screen */
     /** Whether this program may make the first library: a reason why not, or none. Asked once at most, while no library
         can appear. NULL: it may not, and says no reason. An empty one in the place of one that was removed by hand
         everybody may make, so this is not asked then. */
@@ -104,7 +117,7 @@ typedef struct {
 } dsd_app_library_started;
 
 /**
- * @brief Decide which lists this run works on. Before the program starts threads and before it reads a list.
+ * @brief Decide which lists this run works on. Before any thread of the program reads a list.
  *
  * With a library dsd_managed_share() is called; else it is not. The answer holds until the program ends, and to ask
  * again gives it again, but for DSD_APP_LISTS_NONE.
@@ -116,8 +129,33 @@ typedef struct {
  */
 dsd_app_library_started dsd_app_library_start(const dsd_app_library_request* request);
 
+/**
+ * @brief dsd_app_library_start() for the terminal program, with its own folders (dsd_user_config_default_path(),
+ * dsd_user_data_dir()).
+ *
+ * The first library is made of its imports and config.ini, and only where nothing says that the window was used here:
+ * that one brings its lists along itself. On the library the records of imports whose files are gone are removed.
+ * @param has_screen Whether somebody is there to see it; 0 only joins (dsd_app_library_request::only_joins).
+ * @param makes_first Whether a first library may be made.
+ */
+dsd_app_library_started dsd_app_library_start_terminal(int has_screen, int makes_first);
+
 /** @brief What the start decided, on any thread. */
 dsd_app_lists dsd_app_library_source(void);
+
+/**
+ * @brief Whether the old lists may be changed now. To be asked right before each change, on any thread. It does not
+ * wait.
+ *
+ * Yes before a start was decided, with the lock, without it where there can be none or none was asked for, and where
+ * there is no right to have it. A run that did not get the lock for another reason asks for it again here: once it has
+ * it and there still is no library, it keeps it and goes on. Else somebody can make a library of the old lists as they
+ * are, and a change would stay behind.
+ * @param why Receives why not: DSD_APP_LISTS_NO_ROOM ("free some space"), DSD_APP_LISTS_OTHERS_RUN for one who is
+ *            making a library right now, DSD_APP_LISTS_THERE_NOW ("start again"). May be NULL.
+ * @return 1 or 0. 0 on the library and on no lists, with DSD_APP_LISTS_THERE_NOW.
+ */
+int dsd_app_old_lists_may_change(dsd_app_lists_reason* why);
 
 #ifdef __cplusplus
 }
@@ -138,7 +176,11 @@ struct Obstacle {
 /** dsd_app_library_request. What a step throws is an obstacle. */
 struct StartRequest {
     std::string config_dir;
+    std::string data_dir;
+    /** It could not be looked up, which is not the same as none: nothing is made or shared then. */
+    bool data_dir_untold = false;
     std::string program;
+    bool only_joins = false;
     std::function<Obstacle()> may_make;
     std::function<Obstacle()> make;
 };
@@ -157,6 +199,28 @@ struct Started {
 Started start(const StartRequest& request, Library* library);
 
 Source source();
+
+/** What probe() finds. */
+enum class Present {
+    Nothing,
+    Library,
+    /** One that the next start brings back (`library.sessions/before`). */
+    Before,
+    /** There was one (`library.made`). */
+    Made,
+    /** It cannot be told now. */
+    Untold
+};
+
+/** @brief What is there of a library in @p config_dir, by looks alone: nothing is made, locked or changed. Only with
+ * Nothing can a start make the first one. Untold as well for a path that is not absolute, has ".." in it or leads
+ * over a link to nothing. Whose the folder is does not count here (is_other_users()). */
+Present probe(const std::string& config_dir);
+
+/** @brief Whether @p folder, or while it is missing the nearest one above it that is there, is another user's, or nobody
+ * can tell: also for a path that is not absolute, has ".." in it or leads over a link to nothing. A start makes
+ * nothing there: whoever makes folders before it asks first, for they would be its own then. */
+bool is_other_users(const std::string& folder);
 
 /** @brief Makes a library without records in @p config_dir, where none is: for a StartRequest::make. */
 Obstacle make_empty(const std::string& config_dir);

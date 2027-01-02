@@ -453,7 +453,7 @@ enum class Step {
 /* Whose the recordings are, which is noted for the other programs too. */
 Pairing
 pairing_of(const dsd_app_tidy_request& request) {
-    return pair_folder(request.data_dir != nullptr ? request.data_dir : "", dsd_managed_config_dir(),
+    return pair_folder(request.data_dir != nullptr ? request.data_dir : "", dsd_managed_config_dir(), WasLoaded::No,
                        std::uint64_t{Library::kWaitMs} * 1000000);
 }
 

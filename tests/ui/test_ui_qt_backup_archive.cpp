@@ -54,6 +54,7 @@
 #include <stdio.h>
 #include <string>
 #include <utility>
+#include <vector>
 #include "../test_support/qt_library_import.h"
 #include "../test_support/qt_test_paths.h"
 #ifndef _WIN32
@@ -2708,11 +2709,15 @@ test_host_document_copies() {
     expect("opaque document fails", !host.copyFileToDocument(source, "content://x/y"));
 }
 
-/** The terminal program knows each store and a waiting restore by its name, and makes no first library beside one. */
+/** The terminal program knows each store and a waiting restore by its name, and makes no first library beside one. What
+ *  the user of this computer has does not count. */
 void
 test_terminal_leaves_old_lists_to_the_window() {
     const QTemporaryDir dir;
-    const auto asked = [&dir]() { return dsd_library::terminal_may_make(dir.path().toStdString()).reason; };
+    const auto asked = [&dir]() {
+        const std::string config = dir.filePath(QStringLiteral("config")).toStdString();
+        return dsd_library::sign_of_window(dir.path().toStdString(), config, {config}).reason;
+    };
     expect("the terminal may make the first library beside no store", asked() == DSD_APP_LISTS_NO_REASON);
     for (const QString& store : dsd_qt::backup::backup_store_names()) {
         QFile file(dir.filePath(store));

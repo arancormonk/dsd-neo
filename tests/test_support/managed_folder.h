@@ -95,16 +95,24 @@ managed_folder_empty(const char* path) {
 /* A program that shares keeps its slot's lock until it ends, and on Windows a file that is open cannot be removed: let
    the slot go, as a session's end does when the lock between the programs is busy. */
 static inline void
-managed_folder_leave(void) {
+managed_folder_leave_by(const char* library_lock) {
 #ifdef _WIN32
     if (dsd_managed_is_shared()) {
         dsd_file_lock* lock = NULL;
-        assert(dsd_file_lock_take(in_dir("library.lock"), 0, 0U, &lock) == DSD_FILE_LOCK_OK || lock == NULL);
+        assert(dsd_file_lock_take(library_lock, 0, 0U, &lock) == DSD_FILE_LOCK_OK || lock == NULL);
         dsd_managed_session_begin();
         dsd_managed_session_end();
         dsd_file_lock_release(lock);
     }
+#else
+    (void)library_lock;
 #endif
+}
+
+/* The same for the folder that the tests have. */
+static inline void
+managed_folder_leave(void) {
+    managed_folder_leave_by(in_dir("library.lock"));
 }
 
 /* Remove all of it, whatever a test left in the managed folders. */

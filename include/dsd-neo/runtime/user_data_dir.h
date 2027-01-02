@@ -37,6 +37,17 @@ extern "C" {
  */
 int dsd_user_data_dir(char* out, size_t out_size);
 
+/**
+ * @brief The folder with the desktop window's settings file as the system names it, whatever the environment says:
+ * where a window has them that was not started from the same console.
+ *
+ * Windows: `dsd-neo` in the user's roaming application data, which APPDATA does not move. macOS: `~/.config/dsd-neo` in
+ * the home folder of the user's account, where a program that was started in the Finder looks. Elsewhere both programs
+ * go by the same variables, so it is the folder of config.ini (ENOTSUP).
+ * @return As dsd_user_data_dir().
+ */
+int dsd_user_settings_dir(char* out, size_t out_size);
+
 #ifdef __cplusplus
 }
 #endif

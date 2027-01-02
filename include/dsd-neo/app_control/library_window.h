@@ -63,6 +63,10 @@ struct WindowSource {
     std::string data_dir;
     /** What the programs share of its settings, by the names of read_settings(). */
     Fields settings;
+    /** They were damaged at this start and mended: some can be missing. */
+    bool settings_mended = false;
+    /** The file they are in. A kept copy of it, `<file>.unreadable-N`, says that it was damaged at an earlier start. */
+    std::string settings_file;
 };
 
 /** What went into the library, to be told to the user once start() says DSD_APP_LISTS_MADE. */

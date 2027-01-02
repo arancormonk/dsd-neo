@@ -46,6 +46,15 @@ int dsd_private_dir(const char* path);
  * there is not made (-1, ENOENT). */
 int dsd_private_dir_there(const char* path);
 
+/**
+ * @brief Whether what @p path names, following a link at it, is this user's.
+ *
+ * POSIX: its owner is the user as whom this process works, so with `sudo` the folders of the one who called it are
+ * another user's. Windows has no such change of user in a console: there all that is there counts as this user's.
+ * @return 1 or 0; -1 with errno set when it cannot be looked at (ENOENT for nothing there).
+ */
+int dsd_path_is_own(const char* path);
+
 #ifdef __cplusplus
 }
 #endif
