@@ -14281,6 +14281,24 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             PROPERTIES TIMEOUT 300
         )
     endforeach()
+    # The first start on it with the files of an older version (tests/fixtures/first_start), and the one after it.
+    foreach(_case IN ITEMS terminal_user nobody left_out old_version_runs)
+        string(TOUPPER ${_case} _case_upper)
+        add_test(
+            NAME CLI_FIRST_START_${_case_upper}
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_first_start.py
+                $<TARGET_FILE:dsd-neo_test_cli_library_0>
+                $<TARGET_FILE:dsd-neo_test_cli_library_1>
+                $<BOOL:${DSD_ENABLE_TERMINAL_UI}> $<BOOL:${DSD_HAS_RADIO}>
+                ${_case}
+        )
+        set_tests_properties(
+            CLI_FIRST_START_${_case_upper}
+            PROPERTIES TIMEOUT 300
+        )
+    endforeach()
 endif()
 
 # Issue #1023: the errors the terminal UI hid while stderr pointed at the null device (a short run's start failures, an

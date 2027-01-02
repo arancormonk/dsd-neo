@@ -5417,6 +5417,19 @@ test's) and runs nothing when it fails; a CMake script or Python test that start
 every `DSD_NEO_*` variable from the child's environment and points those three at its work folder
 (`tests/cli_terminal_start_failure_check.cmake`, `tests/cli_terminal_hidden_errors_check.py`).
 
+### The first start with an older version's files
+
+`CLI_FIRST_START_*` (`tests/cli/test_cli_first_start.py`, on Linux) start whole programs with the files that a user of an
+older version has: what is listed, all that is told and when, that each system is received on its own frequency, and that
+each old file stays as it was. All programs of a case have one set of folders, given by the environment and kept across
+their starts. At the end every name below it has to be known to the test (`KNOWN`), so **a new file of the library or of
+a session is added there**. On a runner of GitHub (`GITHUB_ACTIONS`) the names and times in the runner's own folders are
+compared too, to find a program that goes past the environment; elsewhere these folders are not looked at. A build
+without radios checks the lists and leaves the receiver out.
+
+The files are in `tests/fixtures/first_start`, a folder for each version, **made by that version's own code and never by
+hand or by today's**. Its README says how.
+
 ### Temporary files and directories
 
 A test must remove every temporary file and directory it creates, on its failure

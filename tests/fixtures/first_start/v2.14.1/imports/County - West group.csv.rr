@@ -1,0 +1,14 @@
+# dsd-neo RadioReference provenance. Regenerated on refresh; do not edit.
+kind = group
+sid = 8
+site_ids = 52
+partial_enc_as_de = 1
+system_name = County
+site_label = West
+imported_at = 1790000000
+protocol = p25
+tune_hz = 851012500
+trunking = 1
+scan_list = 0
+simulcast = 1
+esk = 0
