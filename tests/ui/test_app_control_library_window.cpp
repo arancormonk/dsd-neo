@@ -20,6 +20,8 @@
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
+#include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
@@ -42,6 +44,7 @@
 #include "library_start_steps.h"
 #include "library_terminal.h"
 #include "second_process.h"
+#include "start_plan.h"
 #include "stored_json.h"
 #include "stored_record_checks.h"
 #include "test_env.h"
@@ -170,15 +173,15 @@ is_shared(const std::string& path) {
 }
 
 StartRequest
-request(WindowBrought* brought) {
+request(WindowBrought* brought, const std::string& settings = "{\"tuner/ppm\":3}") {
     StartRequest out;
     out.config_dir = library_folder_config();
     out.program = "desktop window";
     out.may_make = []() { return Obstacle(); };
-    out.make = [brought]() {
+    out.make = [brought, settings]() {
         dsd_library::WindowSource source;
         source.data_dir = window_folder();
-        source.settings = fields("{\"tuner/ppm\":3}");
+        source.settings = fields(settings);
         return dsd_library::make_of_window(library_folder_config(), "desktop window", source, brought);
     };
     return out;
@@ -230,9 +233,10 @@ constexpr std::size_t kAllFiles = 13;
 
 /* A start of the window that has to make the library, or else, with @p why, may not. */
 Started
-start_now(WindowBrought* brought, dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON) {
+start_now(WindowBrought* brought, dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON,
+          const std::string& settings = "{\"tuner/ppm\":3}") {
     const Files before = files_in(window_folder());
-    const Started started = dsd_library::start(request(brought), nullptr);
+    const Started started = dsd_library::start(request(brought, settings), nullptr);
     CHECK(files_in(window_folder()) == before && started.obstacle.reason == why);
     CHECK(started.source == (why == DSD_APP_LISTS_NO_REASON ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_OLD));
     CHECK(is_there(at("library")) == (why == DSD_APP_LISTS_NO_REASON));
@@ -563,6 +567,64 @@ window_again() {
         CHECK(files_in(at("imports")).size() == kAllFiles + (what.empty() ? 0 : what == kOwn ? 2 : 4));
         CHECK(count_of("changed by the user") == (what.empty() ? 0 : 1));
         CHECK(what.empty() || text_at(edited) == "changed by the user");
+    }
+    return 0;
+}
+
+/* The system that an import becomes starts with the antenna power that it had in the terminal: an RTL-SDR with none, also
+   where the window has it on for all systems, and an Airspy as config.ini says, but for where the window's extra options
+   choose the receiver, which can be another one. */
+int
+window_antenna_power() {
+    find_config_there();
+
+    struct Case {
+        std::string input; /* in config.ini */
+        std::string settings;
+        bool has_power;
+    };
+
+    const std::string airspy = "source = \"airspy\"\nairspy_serial = \"1111111111111111\"\nairspy_bias_tee = true\n";
+    const std::string rtl = "source = \"rtl\"\nrtl_serial = \"00000002\"\n";
+    const std::string rtltcp = "source = \"rtltcp\"\nrtltcp_host = \"192.0.2.9\"\n";
+    const std::string is_on = R"({"tuner/biasTee":true})";
+    const std::vector<Case> cases = {
+        {airspy, R"({"decode/extraArgs":"--airspy-serial 2222222222222222"})", false},
+        {airspy, R"({"decode/extraArgs":"-i airspy:851M"})", false},
+        {airspy, R"({"decode/extraArgs":"-v 1"})", true},
+        {airspy, is_on, true},
+        {airspy, "{}", true},
+        {rtl, is_on, false},
+        {rtl, R"({"tuner/biasTee":false})", false},
+        {rtltcp, is_on, false},
+        {rtltcp, "{}", false},
+    };
+    for (const Case& one : cases) {
+        begin_window();
+        put_new(at("dsd-neo") + kSeparator + "config.ini", "[input]\n" + one.input);
+        WindowBrought brought;
+        CHECK(start_now(&brought, DSD_APP_LISTS_NO_REASON, one.settings).made == DSD_APP_LISTS_MADE);
+        CHECK(brought.terminal_systems == 1);
+        dsd_library::Library library;
+        CHECK(library.load() == Status::Ok && library.rows(Store::Systems).size() == 3);
+        const Row& added = library.rows(Store::Systems).back();
+        dsd_library::StartPlan plan;
+        std::vector<dsd_library::Text> args;
+        CHECK(dsd_library::plan_start(library, added, &plan).id == dsd_session::MessageId::None);
+        CHECK(dsd_library::plan_arguments(plan, &args).id == dsd_session::MessageId::None);
+        const auto value_of = [&args](const Text& option) {
+            const auto at = std::find(args.begin(), args.end(), option);
+            CHECK(at != args.end() && at + 1 != args.end());
+            return *(at + 1);
+        };
+        if (one.input == airspy) {
+            CHECK(value_of(u"--airspy-bias-tee") == (one.has_power ? u"1" : u"0"));
+            CHECK(value_of(u"--airspy-serial") == u"1111111111111111"); /* all else is as config.ini has it */
+        } else {
+            CHECK((value_of(u"-i").find(u":bias") != Text::npos) == one.has_power);
+            CHECK((added.fields.count(u"biasTee") != 0) == (one.settings == is_on)); /* else it stays unsaid */
+        }
+        dsd_library::start_forget_for_test();
     }
     return 0;
 }

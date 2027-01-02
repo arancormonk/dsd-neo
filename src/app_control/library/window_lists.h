@@ -80,8 +80,9 @@ WindowLists window_lists(const std::string& data_dir, Fields settings);
 
 /**
  * @brief The four stores of the first library: @p window, and after it the systems of @p terminal, but for one
- * that names a file which a system of the window names then too. Of the settings in
- * config.ini those that the window has none for, or an empty one.
+ * that names a file which a system of the window names then too. Those of @p terminal start with the antenna power that
+ * they had there, whatever the window has set for all systems, and with none where its extra options choose the receiver.
+ * Of the settings in config.ini those that the window has none for, or an empty one.
  *
  * Systems, scan lists and their entries without an id, or with one that came before, get a new one; that a record had one
  * is added to @p lost.

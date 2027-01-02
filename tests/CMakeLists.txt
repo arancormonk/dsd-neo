@@ -5819,6 +5819,7 @@ foreach(
         window_making
         window_nothing
         window_again
+        window_antenna_power
         window_same_imports
         window_reasons
         window_memory
