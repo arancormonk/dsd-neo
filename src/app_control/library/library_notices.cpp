@@ -12,6 +12,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_owners.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
@@ -306,6 +307,21 @@ accept_said(const Damage& damage, const Pairing& data) {
         out.push_back({MessageId::LibraryAcceptLimit, {}});
     }
     return out;
+}
+
+Message
+unavailable_said(const Obstacle& why) {
+    const auto about = [&why](MessageId id) {
+        return why.name.empty() ? Message() : Message{id, {from_c_text(why.name)}};
+    };
+    switch (why.reason) {
+        case DSD_APP_LISTS_OTHERS_RUN: return {MessageId::LibraryNowBusy, {}};
+        case DSD_APP_LISTS_UNREADABLE: return about(MessageId::LibraryNowUnreadable);
+        case DSD_APP_LISTS_NO_ROOM: return {MessageId::LibraryNowNoRoom, {}};
+        case DSD_APP_LISTS_NO_RIGHT: return about(MessageId::LibraryNowNoUse);
+        case DSD_APP_LISTS_GONE: return {MessageId::LibraryNowRemoved, {}};
+        default: return {};
+    }
 }
 
 bool

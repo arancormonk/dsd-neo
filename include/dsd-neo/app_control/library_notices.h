@@ -25,6 +25,7 @@
 namespace dsd_library {
 
 class Library;
+struct Obstacle;
 
 enum class Program { Terminal, Window };
 
@@ -77,6 +78,10 @@ dsd_session::Message owners_said(Owners owners, const Pairing& data);
 /** @brief What the user agrees to by going on with what is here (go_on()), a sentence each. Every other folder that
  * @p data is used with is named, however long that is: nobody is put out whom the user was not shown. */
 std::vector<dsd_session::Message> accept_said(const Damage& damage, const Pairing& data);
+
+/** @brief Why there are no lists now, and what the user can do about it before trying again; none where the log alone can
+ * tell. @p why is what the start said with DSD_APP_LISTS_NONE. */
+dsd_session::Message unavailable_said(const Obstacle& why);
 
 /** What came of going on with what is here. */
 struct WentOn {

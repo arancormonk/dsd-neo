@@ -173,6 +173,27 @@ struct Obstacle {
     std::string name;
 };
 
+/** Whose the two folders of a program are, the first that is not this user's. */
+struct FolderOwner {
+    enum class Is {
+        /** Nobody has looked. */
+        NotAsked,
+        Ours,
+        Others,
+        /** It cannot be told now. So it is for a path that is not absolute, has ".." in it or leads over a link to
+         * nothing. */
+        Untold
+    };
+
+    Is is = Is::NotAsked;
+    /** The one that is not ours, or of which it cannot be told. */
+    std::string folder;
+};
+
+/** @brief Whose @p config_dir and @p data_dir ("" for none) are, by looks alone. Of one that is missing it is the
+ * nearest folder above it that is there. */
+FolderOwner find_owner(const std::string& config_dir, const std::string& data_dir);
+
 /** dsd_app_library_request. What a step throws is an obstacle. */
 struct StartRequest {
     std::string config_dir;
@@ -181,6 +202,9 @@ struct StartRequest {
     bool data_dir_untold = false;
     std::string program;
     bool only_joins = false;
+    /** What find_owner() said, for a program that has made its folders since: one that it made is its own. The start goes
+     * by it, and looks itself when nobody was asked. */
+    FolderOwner owner;
     std::function<Obstacle()> may_make;
     std::function<Obstacle()> make;
 };

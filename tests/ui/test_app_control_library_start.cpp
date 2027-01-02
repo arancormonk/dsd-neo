@@ -1199,6 +1199,40 @@ start_dots() {
     return 0;
 }
 
+/* Who made its folders since has asked before that whose they are, and the start goes by it, not by what it would see
+   itself. */
+int
+start_owner_told() {
+    using Is = dsd_library::FolderOwner::Is;
+    const std::string config = library_folder_config();
+    const std::string data = in_temporary("data");
+    StartRequest asked = request();
+    asked.data_dir = data;
+    begin_anew();
+    remove_file(at("library.takeover.lock"));
+    CHECK(dsd_library::find_owner(config, data).is == Is::Ours && dsd_library::find_owner(config, "").is == Is::Ours);
+    library_folder_give_away(data.c_str());
+    CHECK(dsd_mkdir(data.c_str(), 0700) == 0);
+    asked.owner = dsd_library::find_owner(config, data);
+    CHECK(asked.owner.is == Is::Others && asked.owner.folder == data);
+    library_folder_give_away("");
+    dsd_library::start_forget_for_test();
+    Started started = dsd_library::start(asked, nullptr);
+    CHECK(started.source == DSD_APP_LISTS_OLD && started.obstacle.reason == DSD_APP_LISTS_OTHER_OWNER);
+    CHECK(started.obstacle.name == data && g_asked == 0 && g_makers == 0 && !is_there(at("library.takeover.lock")));
+    asked.owner = dsd_library::find_owner("not there", data);
+    CHECK(asked.owner.is == Is::Untold && asked.owner.folder == "not there");
+    put_library();
+    dsd_library::start_forget_for_test();
+    started = dsd_library::start(asked, nullptr);
+    CHECK(started.source == DSD_APP_LISTS_NONE && started.obstacle.reason == DSD_APP_LISTS_UNREADABLE);
+    CHECK(started.obstacle.name == "not there" && !is_there(data + "/shared-with"));
+    asked.owner = dsd_library::FolderOwner();
+    dsd_library::start_forget_for_test();
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_LIBRARY);
+    return 0;
+}
+
 /* Whose a folder is cannot be told: nothing is made there. The old lists are for where no library is or was, and only
    as long as none comes. */
 int

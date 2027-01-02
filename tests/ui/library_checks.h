@@ -330,6 +330,7 @@ int start_busy();
 int start_waits();
 int start_deleted();
 int start_stays_out();
+int start_owner_told();
 int start_owner_untold();
 int start_dots();
 int start_stray_file();

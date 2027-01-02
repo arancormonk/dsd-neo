@@ -8,25 +8,31 @@
  * @brief The desktop window's entry point.
  */
 
+#include <QChar>
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QQmlApplicationEngine>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QWindow>
 #include <Qt>
+#include <dsd-neo/app_control/library_notices.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <signal.h>
 
 #include "app_prefs.h"
@@ -43,6 +49,7 @@
 #include "import_service.h"
 #include "json_store.h"
 #include "launch_word.h"
+#include "lists_start.h"
 #include "map_tile_worker.h"
 #include "qml_gc_policy.h"
 #include "qt_ui.h"
@@ -50,13 +57,21 @@
 #include "quit_signals.h"
 #include "recording_store.h"
 #include "self_test.h"
+#include "session_input_qt.h"
 #include "settings_path.h"
+#include "settings_recovery.h"
 #include "signal_search_model.h"
 #include "single_instance.h"
 #include "startup_message.h"
 #include "ui_controller.h"
 #include "ui_words.h"
 #include "window_place.h"
+
+/* What the window does with a library that the programs share: 0 nothing, as if it knew of none; 1 works on it, and makes the
+   first one; 2 works on one that is there, and makes none. */
+#ifndef DSD_APP_LIBRARY
+#define DSD_APP_LIBRARY 0
+#endif
 
 namespace {
 
@@ -146,6 +161,46 @@ cannot_open(bool selfTest, const QString& why) {
     return 1;
 }
 
+/* Why there are no lists now, where that tells the user something, and that they are as they were. */
+QString
+why_no_lists(const dsd_library::Obstacle& why) {
+    const QString reason = dsd_qt::session_sentence(dsd_library::unavailable_said(why));
+    const QString unchanged = QCoreApplication::translate("main", "Nothing in them was changed.");
+    const bool isGone = why.reason == DSD_APP_LISTS_GONE;
+    return isGone ? reason : reason.isEmpty() ? unchanged : reason + QLatin1Char(' ') + unchanged;
+}
+
+/* The start on the library of the programs, as it is before the folders are this process's; none where the window knows of no
+   library. A self-test has folders of its own, and no library. */
+std::unique_ptr<dsd_gui::ListsStart>
+lists_start(bool selfTest) {
+    if (DSD_APP_LIBRARY == 0 || selfTest) {
+        return nullptr;
+    }
+    auto lists = std::make_unique<dsd_gui::ListsStart>(DSD_APP_LIBRARY == 1);
+    lists->askOwner();
+    return lists;
+}
+
+/* Which lists the window works on, before anything reads one. Whether the program goes on. */
+bool
+decide_on_lists(dsd_gui::ListsStart& lists) {
+    const bool mended = dsd_qt::recover_settings_files();
+    const int appearance = dsd_qt::AppPrefs::readPortable().value(QStringLiteral("ui/appearance")).toInt();
+    std::unique_ptr<dsd_gui::StillWindow> still;
+    dsd_gui::ListsStartWindows windows;
+    windows.showStill = [&still, appearance] {
+        still = std::make_unique<dsd_gui::StillWindow>(
+            QCoreApplication::translate("main", "Getting your lists ready\u2026"), appearance);
+    };
+    windows.hideStill = [&still] { still.reset(); };
+    windows.askAgain = [appearance](const dsd_library::Obstacle& why) {
+        return dsd_gui::ask_to_try_again(QCoreApplication::translate("main", "Saved lists are unavailable."),
+                                         why_no_lists(why), appearance);
+    };
+    return lists.decide(mended, windows);
+}
+
 /* Load the UI and run it until it quits. The program's exit code. */
 int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
@@ -188,6 +243,31 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
     return rc;
 }
 
+/* Makes the folders this process's, and says to a dsd-neo that waits for it how that went. Else the exit code: another window
+   has them, and came forward, or the user was told why there is none here. */
+std::optional<int>
+claim_the_folders(dsd_gui::SingleInstance& instance, dsd_gui::LaunchWord& launched, bool selfTest) {
+    QString why;
+    switch (instance.claim()) {
+        case dsd_gui::SingleInstance::Claim::Owner: return launched.open() ? std::nullopt : std::optional<int>(1);
+        case dsd_gui::SingleInstance::Claim::Raised: (void)launched.say("raised"); return 0;
+        case dsd_gui::SingleInstance::Claim::Elsewhere:
+            why = QCoreApplication::translate("main",
+                                              "DSD-neo is already open on another desktop or with other settings. "
+                                              "Close it there, then open it here.");
+            break;
+        case dsd_gui::SingleInstance::Claim::Starting:
+            why = QCoreApplication::translate("main", "DSD-neo is still starting. Its window opens in a moment.");
+            break;
+        case dsd_gui::SingleInstance::Claim::NoStores:
+            why = QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
+                      .arg(owned_folders().join(QStringLiteral(", ")));
+            break;
+    }
+    (void)launched.say("busy");
+    return cannot_open(selfTest, why);
+}
+
 } // namespace
 
 int
@@ -220,31 +300,27 @@ main(int argc, char* argv[]) {
         return 1;
     }
 
+    const std::unique_ptr<dsd_gui::ListsStart> lists = lists_start(selfTest.asked);
+
     // Before the first store is read: they have one writer.
     dsd_gui::SingleInstance instance(owned_folders(), dsd_gui::place_of_start());
     dsd_gui::come_forward_when_asked(instance); // from the first window on, be it only a message
-    switch (instance.claim()) {
-        case dsd_gui::SingleInstance::Claim::Owner:
-            if (!launched.open()) {
-                return 1;
-            }
-            break;
-        case dsd_gui::SingleInstance::Claim::Raised: (void)launched.say("raised"); return 0;
-        case dsd_gui::SingleInstance::Claim::Elsewhere:
-            (void)launched.say("busy");
-            return cannot_open(selfTest.asked,
-                               QCoreApplication::translate("main", "DSD-neo is already open on another desktop "
-                                                                   "or with other settings. Close it there, then "
-                                                                   "open it here."));
-        case dsd_gui::SingleInstance::Claim::NoStores:
-            (void)launched.say("busy");
-            return cannot_open(selfTest.asked,
-                               QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
-                                   .arg(owned_folders().join(QStringLiteral(", "))));
+    if (const std::optional<int> ended = claim_the_folders(instance, launched, selfTest.asked)) {
+        return *ended;
     }
 
     // The signals are the window's, not a session's: it closes on them as it does from its own button.
     (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_NO_SIGNAL_HANDLERS", "1");
+
+    if (lists) {
+        dsd_qt::DiagnosticsLog::holdRecords(); // without a thread or a file, until the lists are there
+        if (!decide_on_lists(*lists)) {
+            (void)dsd_qt::DiagnosticsLog::instance(); // what was held is in it now
+            dsd_qt::DiagnosticsLog::flushAtQuit();
+            dsd_qt::DiagnosticsLog::closeFiles();
+            return 1;
+        }
+    }
 
     // What the decoder prints; the log's messages reach Diagnostics by its own tap, which ui_load() installs.
     dsd_qt::DiagnosticsLog::StreamCapture records(dsd_qt::DiagnosticsLog::instance(), QStringLiteral("stderr"));

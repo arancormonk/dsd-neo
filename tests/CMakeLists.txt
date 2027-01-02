@@ -5776,6 +5776,7 @@ foreach(
         start_busy
         start_deleted
         start_stays_out
+        start_owner_told
         start_owner_untold
         start_dots
         start_stray_file
@@ -38716,6 +38717,118 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_COME_FORWARD COMMAND dsd-neo_test_gui_come_forward)
+    add_executable(
+        dsd-neo_test_gui_startup_windows
+        gui/test_gui_startup_windows.cpp
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_startup_windows
+        PRIVATE dsd-neo_gui dsd-neo_test_support Qt6::Test
+    )
+    add_test(NAME GUI_STARTUP_WINDOWS COMMAND dsd-neo_test_gui_startup_windows)
+    # Compiles the start with its look at the folders going through the test.
+    add_executable(
+        dsd-neo_test_gui_lists_start
+        gui/test_gui_lists_start.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/library/library_start.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_gui_lists_start
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_lists_start
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_gui_lists_start
+        PRIVATE DSD_NEO_TEST_HOOKS
+    )
+    foreach(
+        _case
+        IN
+        ITEMS
+            made
+            many_files
+            there
+            restore_waits
+            restore_not_brought
+            restore_untold
+            makes_none
+            makes_none_removed
+            other_user
+            untold_alone
+            untold_clears
+            untold_given_up
+    )
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME GUI_LISTS_START_${_case_upper}
+            COMMAND dsd-neo_test_gui_lists_start ${_case}
+        )
+        set_tests_properties(
+            GUI_LISTS_START_${_case_upper}
+            PROPERTIES ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1" TIMEOUT 120
+        )
+    endforeach()
+    # The program itself, but that it works on the library of the programs.
+    add_executable(
+        dsd-neo_test_gui_library_window
+        ${PROJECT_SOURCE_DIR}/apps/dsd-gui/main.cpp
+    )
+    target_compile_definitions(
+        dsd-neo_test_gui_library_window
+        PRIVATE DSD_APP_LIBRARY=1
+    )
+    target_include_directories(
+        dsd-neo_test_gui_library_window
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_library_window
+        PRIVATE
+            dsd-neo_warnings
+            dsd-neo_gui
+            dsd-neo_engine
+            dsd-neo_app_control
+            dsd-neo_feature_rtlsdr
+            dsd-neo_feature_codec2
+            ${LIBS}
+    )
+    add_executable(dsd-neo_test_gui_on_library gui/test_gui_on_library.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_on_library
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(dsd-neo_test_gui_on_library PRIVATE Qt6::Core)
+    add_dependencies(
+        dsd-neo_test_gui_on_library
+        dsd-neo_test_gui_library_window
+    )
+    set(_on_library_cases self_test)
+    # Only there can another program ask it to end, and give it all its folders by the environment.
+    if(UNIX AND NOT APPLE)
+        list(APPEND _on_library_cases start)
+    endif()
+    foreach(_case IN LISTS _on_library_cases)
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME GUI_ON_LIBRARY_${_case_upper}
+            COMMAND
+                dsd-neo_test_gui_on_library
+                $<TARGET_FILE:dsd-neo_test_gui_library_window> ${_case}
+        )
+        set_tests_properties(
+            GUI_ON_LIBRARY_${_case_upper}
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
+                TIMEOUT 180
+        )
+    endforeach()
     add_executable(dsd-neo_test_gui_window_place gui/test_gui_window_place.cpp)
     target_link_libraries(
         dsd-neo_test_gui_window_place
@@ -38762,6 +38875,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         GUI_QUIT
         GUI_SELF_TEST
         GUI_SINGLE_INSTANCE
+        GUI_STARTUP_WINDOWS
         GUI_WINDOW_PLACE
         PROPERTIES
             # On Windows Qt's messages, with which these say what failed, go to a debugger otherwise.

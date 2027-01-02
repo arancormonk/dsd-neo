@@ -38,8 +38,10 @@ class SingleInstance : public QObject {
     enum class Claim {
         Owner,     /**< this process has the stores */
         Raised,    /**< another has them, and its window comes forward */
-        Elsewhere, /**< another has them, on another desktop session, with other settings, or without an answer */
-        NoStores,  /**< the folder cannot be made or locked */
+        Elsewhere, /**< another has them, on another desktop session or with other settings, or nobody can be asked */
+        Starting, /**< another has them and can be asked, but did not answer in all that time: it is busy, as with a start
+                        that takes long */
+        NoStores, /**< the folder cannot be made or locked */
     };
 
     /**
@@ -89,7 +91,7 @@ class SingleInstance : public QObject {
     const Place* takeAll();
     void listen(Place& place);
     void answer(QLocalSocket* socket);
-    QByteArray ask(const QString& name) const;
+    QByteArray ask(const QString& name, bool* reached) const;
 
     QStringList m_folders;
     QByteArray m_setting;

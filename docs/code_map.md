@@ -105,7 +105,8 @@ Generated (do not edit/commit):
     has the libraries clean up there after the other threads were stopped wherever they were.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
-    another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
+    another desktop session, or with another `DSD_NEO_CONFIG`, is told so. So is one that reached the holder and got no answer in 15 s: that is
+    busy, as in a start that has a library to make. Several first starts at once make the same
     folders and look at a lock that appears meanwhile, which Qt on Windows answers wrongly without the care taken there.
     A lock left by a crash is taken over, also when the new process has the number of the one that crashed on this
     machine.
@@ -119,7 +120,17 @@ Generated (do not edit/commit):
     plays; a session whose input has ended reads as running while its last calls are uploaded, and Stop drops those.
   - `come_forward.*`: a second start brings forward whichever window there is then, `Main.qml`'s or the small one of a
     message. `main()` asks for it before the lock is taken. Dialogs and hidden windows are left alone.
-  - `startup_message.*`: why no window opens, in a small one of its own.
+  - `startup_message.*`: the small windows before the program's own: why no window opens, a question whether to try again,
+    and a still one while the main thread works, which has nothing to press. Light or dark as the user has chosen, or as the
+    desktop is. That the last of them goes does not end the program. `dsd-neo_test_gui_startup_windows <folder>` takes
+    pictures of them.
+  - `lists_start.*`: which lists the window works on (`dsd_library::start()`), only in a program built with `DSD_APP_LIBRARY`
+    other than 0 (`main.cpp`; 1 makes the first library, 2 uses one that is there, or begins it anew where it
+    was removed, and makes no first one). `askOwner()` comes before the lock of `single_instance.*`, which makes missing
+    folders, and only looks whose the folders are (`dsd_library::find_owner()`). `decide()` comes after the settings were
+    mended and before anything reads a list. It starts the library by that answer and by what `probe()` and
+    `folder_before()` say, and without lists it asks the user until there are some; the reasons are those of
+    `unavailable_said()`. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` run the whole window built with 1.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
@@ -11255,7 +11266,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     - **Who was on a library never gets the old lists again**, whatever stands in the way: every way out of the start
       that would end with them asks `probe()` first, and with `library`, `library.sessions/before` or `library.made`
       there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
-      do `is_other_users()`, for whoever makes a folder before the start, and `folder_before()` (`library_owners.h`),
+      do `is_other_users()` and `find_owner()`, whose answer whoever makes a folder before the start hands to it
+      (`StartRequest::owner`), and `folder_before()` (`library_owners.h`),
       which tells whose the data folder is.
     - Old lists on purpose, without a lock and with nothing made or shared: no config folder; a data folder that could
       not be looked up (`StartRequest::data_dir_untold`); one of the two whose path is not the file system's own

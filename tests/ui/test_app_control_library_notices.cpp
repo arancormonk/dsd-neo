@@ -16,6 +16,7 @@
 #include <dsd-neo/app_control/library_left.h>
 #include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_owners.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -454,6 +455,17 @@ notices_of_owners() {
     CHECK(why(Owners::OtherFolder, several) == "Nothing is cleaned up: this folder is used with other lists too.");
     CHECK(why(Owners::OtherFolder, Pairing()) == "Nothing is cleaned up: it cannot be told whose files these are.");
     CHECK(why(Owners::Lost, ours()) == "Nothing is cleaned up until you have seen what was lost.");
+    const auto unavailable = [](dsd_app_lists_reason reason, const char* name) {
+        return sentence(dsd_library::unavailable_said({reason, name}));
+    };
+    CHECK(unavailable(DSD_APP_LISTS_OTHERS_RUN, "") == "Another DSD-neo is busy with the lists.");
+    CHECK(unavailable(DSD_APP_LISTS_UNREADABLE, "/c/library") == "/c/library cannot be read now.");
+    CHECK(unavailable(DSD_APP_LISTS_NO_ROOM, "") == "There is no room left on the disk. Make some, then try again.");
+    CHECK(unavailable(DSD_APP_LISTS_NO_RIGHT, "/c")
+          == "DSD-neo cannot use /c. Look whether it may write there, then try again.");
+    CHECK(unavailable(DSD_APP_LISTS_GONE, "/c/library")
+          == "Your saved lists were removed. Close DSD-neo and open it again to begin new ones.");
+    CHECK(unavailable(DSD_APP_LISTS_NO_RIGHT, "").empty() && unavailable(DSD_APP_LISTS_THERE_NOW, "").empty());
     Damage lost;
     CHECK(dsd_library::accept_said(lost, ours()).size() == 1);
     lost.unsets_limit = true;
