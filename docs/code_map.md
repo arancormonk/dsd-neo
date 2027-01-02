@@ -74,7 +74,9 @@ Generated (do not edit/commit):
     the library has to tell (`library_left.h`) stands right above the first question of the run, the list's or the
     setup's (`dsd_bootstrap_on_first_question()`), and counts as told once somebody typed an answer. Where stderr is no
     terminal nothing of it is said. Without a library the three say why (`lists_said()`), and what was typed goes on as
-    it is; where lists are not to be had in this run (`DSD_APP_LISTS_NONE`) a line on stderr says so. `start_options.*`
+    it is; where lists are not to be had in this run (`DSD_APP_LISTS_NONE`) a line on stderr says so. While a
+    store cannot be read whole nothing starts by its name, since something in there can have the same: an id does.
+    `start_options.*`
     reads the three by the parser's own tables, and what may stand beside them. `start_prompt.*` is the list as text and
     what an answer means; it reads and prints nothing. The session is a `LibrarySession`; the run's start hook
     (`dsd_cli_frontend_on_start()`) tells it that the input is open. `storage_limit.*` keeps the limit of the recordings
