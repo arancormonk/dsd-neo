@@ -782,6 +782,46 @@ expect_not_a_file(const char* root, const char* leaf, int fifo) {
     assert(dsd_test_remove_temp_dir(p.dir, files) == 0);
 }
 
+/* The whole avoid list as one change, which is told as written only once it is in the file. */
+static void
+avoids_replaced_cases(const char* root) {
+    static const uint32_t first[] = {462900000, 462925000, 462900000}, zero[] = {462900000, 0}, second[] = {463000000};
+    static uint32_t many[DSD_SEARCH_MAX_AVOIDS + 1];
+    for (uint32_t i = 0; i <= DSD_SEARCH_MAX_AVOIDS; i++) {
+        many[i] = 462900000 + i;
+    }
+    store_paths p;
+    store_dir(&p, root, "replaced");
+    assert(dsd_app_signal_search_avoids_replace(first, 3) == 1); // none is open
+    open_loaded(p.journal);
+    uint32_t avoids[4];
+    assert(dsd_app_signal_search_avoids_get(avoids, 4) == 0);
+    assert(dsd_app_signal_search_avoids_replace(first, 3) == 0);
+    assert(file_is(p.avoids, "[462900000,462925000]\n", 22) && runtime_permanent(avoids, 4) == 2);
+    assert(dsd_app_signal_search_avoids_replace(zero, 2) == -1 && dsd_app_signal_search_avoids_replace(NULL, 1) == -1);
+    assert(dsd_app_signal_search_avoids_replace(many, DSD_SEARCH_MAX_AVOIDS + 1) == -1);
+    assert(dsd_app_signal_search_avoids_get(avoids, 4) == 2);
+    // It cannot be written: the list is the new one and stays owed, and the same list again is another try.
+    assert(remove(p.avoids) == 0 && dsd_mkdir(p.avoids, 0700) == 0);
+    assert(dsd_app_signal_search_avoids_replace(second, 1) == 1 && write_owed(DSD_APP_SEARCH_STORE_AVOIDS));
+    assert(dsd_app_signal_search_avoids_get(avoids, 4) == 1 && avoids[0] == 463000000);
+    assert(dsd_app_signal_search_avoids_replace(second, 1) == 1);
+    assert(dsd_test_rmdir(p.avoids) == 0);
+    assert(dsd_app_signal_search_avoids_replace(second, 1) == 0 && file_is(p.avoids, "[463000000]\n", 12));
+    assert(dsd_app_signal_search_avoids_replace(NULL, 0) == 0 && file_is(p.avoids, "[]\n", 3));
+    dsd_app_signal_search_store_close();
+    // One that could not be read is shown as empty, and its frequencies would be back once it can: an empty list is
+    // written over it too, and it is kept beside that.
+    write_bytes(p.avoids, "[x]", 3);
+    open_loaded(p.journal);
+    assert(state_is(DSD_APP_SEARCH_STORE_AVOIDS, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
+    assert(dsd_app_signal_search_avoids_replace(NULL, 0) == 0 && file_is(p.avoids, "[]\n", 3));
+    dsd_app_signal_search_store_close();
+    static const char* const files[] = {"history", "history.v2", "history.avoids.json",
+                                        "history.avoids.json.unreadable-1", NULL};
+    assert(dsd_test_remove_temp_dir(p.dir, files) == 0);
+}
+
 /* The sweep lists the folder the store's files are in: a root keeps its separator, since a drive letter alone ("C:")
    names that drive's current folder. */
 static int
@@ -1030,6 +1070,7 @@ posix_cases(const char* root) {
 static void
 unreadable_cases(const char* root) {
     history_kept_cases(root);
+    avoids_replaced_cases(root);
     avoids_kept_cases(root);
     expect_retry_after_aside(root);
     v1_gate_cases(root);

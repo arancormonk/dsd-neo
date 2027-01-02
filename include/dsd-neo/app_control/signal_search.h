@@ -124,6 +124,17 @@ typedef enum {
  * history row; DSD_SEARCH_ACTION_AVOID_PERMANENT runs it on the decoder thread for the hit being visited, after
  * validating the hit and before the coordinator leaves it. */
 int dsd_app_signal_search_permanent_avoid(uint32_t frequency);
+
+/**
+ * @brief Make @p frequencies the permanent avoids, in this order and each once, as one change: no list in between is
+ * ever saved or read by a search. Waits until it was written, and for the load of the history; not for the decoder's
+ * thread or one that draws.
+ *
+ * @return 0 once it is in the file. 1 when it is not: with the store open the list is this one and its write stays owed,
+ * as after any write that failed; with none open nothing changed. -1 for more than DSD_SEARCH_MAX_AVOIDS or a frequency 0:
+ * nothing changed.
+ */
+int dsd_app_signal_search_avoids_replace(const uint32_t* frequencies, size_t count);
 #ifdef __cplusplus
 }
 #endif

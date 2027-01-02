@@ -9447,7 +9447,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     session is shown, `status_set_locked()`) plus the runtime session revision. The
     session avoid actions (`AVOID`, `AVOID_FREQUENCY`, `UNAVOID`) go to the coordinator
     alone, which validates them on the decoder thread. `dsd_app_signal_search_permanent_avoid()`
-    returns `DSD_APP_SEARCH_AVOID_ADDED`/`DUPLICATE`/`FULL`/`INVALID`. `AVOID_PERMANENT`
+    returns `DSD_APP_SEARCH_AVOID_ADDED`/`DUPLICATE`/`FULL`/`INVALID`.
+    `dsd_app_signal_search_avoids_replace()` sets the whole permanent list as one change and returns 0 only
+    once it is in the file. `AVOID_PERMANENT`
     (the Now panel, hit-tied; a hit ID 0 is refused) is permanent-first: validate the hit
     with `dsd_engine_signal_search_target()` (never an older published hit; a stale
     session or hit changes nothing), save (a full list refuses with a notice and no skip),
