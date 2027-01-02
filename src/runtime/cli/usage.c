@@ -14,6 +14,27 @@
 
 #include <stdio.h>
 
+static int g_with_systems;
+
+void
+dsd_cli_usage_with_systems(void) {
+    g_with_systems = 1;
+}
+
+/* The options of a program that starts what is saved in the library. */
+static void
+dsd_cli_usage_section_systems(void) {
+    if (!g_with_systems) {
+        return;
+    }
+    printf("Saved Systems:\n");
+    printf("      --systems              Choose one of your saved systems to start\n");
+    printf("      --system <name>        Start a saved system by its name or id\n");
+    printf("      --list-systems         Print them, one a line: kind, id, name\n");
+    printf("                             Beside the first two go only -N, --frontend, -o and the API's options\n");
+    printf("\n");
+}
+
 static void
 dsd_cli_usage_section_intro(void) {
     printf("\n");
@@ -41,6 +62,7 @@ dsd_cli_usage_section_intro(void) {
     printf("                             config: no PATH, or the config path as written)\n");
     printf("      --strict-config        Treat --validate-config warnings as errors\n");
     printf("\n");
+    dsd_cli_usage_section_systems();
     printf("Display Options:\n");
     printf("      --frontend <none|terminal|gui|native>  Select frontend implementation\n");
     printf("                 none decodes without a display; terminal is the full-screen terminal UI\n");

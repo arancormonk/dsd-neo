@@ -99,6 +99,26 @@ int dsd_runtime_bootstrap_as(const dsd_start_policy* policy, int argc, char** ar
  */
 int dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size);
 
+/** @brief What a typed start will come to, as far as its command line tells before it begins. */
+typedef struct {
+    int ends_by_itself; /**< it prints or works something out and is over, without a session: help, the lists of devices
+                           and profiles, the checks and prints of a config, --iq-info and the LCN calculator, also when
+                           DSD_NEO_DMR_T3_CALC_CSV asks for that */
+    int asks_setup;     /**< --interactive-setup */
+} dsd_start_outlook;
+
+/**
+ * @brief Look at a typed start before it begins, for who has to decide something by it.
+ *
+ * It reads the line as the bootstrap and the parser do. Nothing is logged, printed, made or set, so the start can come
+ * after it as if it had not been. That it is not refused here does not say that a session comes of it: the parser can
+ * refuse what it finds in a value, and a config or a file that is named can be wrong.
+ *
+ * @param out [out] Zero-filled for a line that is refused.
+ * @return 0, or 1 when the line is refused (dsd_runtime_check_start_argv()): no session comes of it then.
+ */
+int dsd_runtime_read_start(int argc, char** argv, dsd_start_outlook* out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -52,6 +52,12 @@ dsd_isatty(int fd) {
 }
 
 int
+dsd_fd_is_console(int fd) {
+    DWORD mode = 0;
+    return dsd_isatty(fd) != 0 && GetConsoleMode((HANDLE)_get_osfhandle(fd), &mode) != 0;
+}
+
+int
 dsd_set_binary_mode(int fd) {
     if (dsd_fd_is_negative(fd)) {
         return -1;
