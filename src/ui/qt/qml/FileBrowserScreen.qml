@@ -822,7 +822,7 @@ Item {
             lines.push(qsTr("The scan list you're adding is dropped."));
         else if (scanList === "edit")
             lines.push(qsTr("Your changes to this scan list are dropped."));
-        if (backup.restorePending === true)
+        if (backup.restorePending === true && !backup.shared)
             lines.push(qsTr("Your backup is restored when DSD-neo opens again."));
         lines.push(qsTr("Then open DSD-neo again."));
         return lines.join("\n");

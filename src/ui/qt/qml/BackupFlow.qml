@@ -17,8 +17,14 @@ Item {
     objectName: "backupFlow"
 
     // "" when idle, else one of: exportPassphrase, encrypting, exportPicker,
-    // saving, restorePicker, unlock, checking, confirm, closing.
+    // saving, restorePicker, unlock, checking, confirm, closing. On the library
+    // that the programs share the restore goes on after checking with
+    // libraryQuestion and libraryWorking (LibraryRestoreSheet), and nothing closes.
     property string step: ""
+    // An export that was asked for from there: its end is a line in that sheet.
+    property bool backingUpFirst: false
+    // The session on screen plays a recording (LibraryRestoreSheet).
+    property bool replaying: false
     readonly property bool active: step.length > 0
     // The last result, shown on the Settings card under the row of the action
     // it reports on: "export" or "restore" (issue #828: an export refusal
@@ -52,11 +58,27 @@ Item {
             return;
         }
         start("exportPassphrase");
+        askPassphrase();
+    }
+
+    function askPassphrase() {
+        step = "exportPassphrase";
         passphraseField.text = "";
         confirmField.text = "";
+        exportError.text = "";
         showPassphrases.checked = false;
         passphraseSheet.open();
         Qt.callLater(focusField, passphraseField);
+    }
+
+    // What an export shows, with the passphrase that was typed.
+    function closeExport() {
+        closeSheet(passphraseSheet);
+        closeSheet(savingSheet);
+        if (savePicker.visible)
+            savePicker.close();
+        passphraseField.text = "";
+        confirmField.text = "";
     }
 
     function beginRestore() {
@@ -83,9 +105,11 @@ Item {
     function cancelPendingRestore() {
         if (active)
             return;
-        var result = backup.discardRestore();
+        var result = backup.shared ? backup.discardDeferredRestore() : backup.discardRestore();
         if (result.ok)
-            setNotice(qsTr("Restore cancelled."), false, "restore");
+            setNotice(backup.shared ? qsTr("The old restore was discarded.") : qsTr("Restore cancelled."), false, "restore");
+        else if (backup.shared && !result.discarded)
+            setNotice(qsTr("Couldn't discard the old restore. Try again."), true, "restore");
         else if (result.discarded)
             setNotice(qsTr("Restore cancelled. Its leftover files are removed the next time DSD-neo opens."), false, "restore");
         else
@@ -101,7 +125,7 @@ Item {
     }
 
     function restoreOpen() {
-        return !active && backup.restoreAllowed && !backup.restorePending;
+        return !active && backup.restoreAllowed && (backup.shared || !backup.restorePending);
     }
 
     function start(first) {
@@ -124,17 +148,17 @@ Item {
 
     // The end of every path but the closing one: whatever the flow shows goes.
     function finish(text, problem) {
+        if (backingUpFirst) {
+            backedUpFirst(text, problem);
+            return;
+        }
         step = "";
-        closeSheet(passphraseSheet);
+        closeSheet(librarySheet);
+        closeExport();
         closeSheet(unlockSheet);
-        closeSheet(savingSheet);
         closeSheet(confirmRestore);
-        if (savePicker.visible)
-            savePicker.close();
         if (openPicker.visible)
             openPicker.close();
-        passphraseField.text = "";
-        confirmField.text = "";
         unlockField.text = "";
         reference = "";
         notIncluded = [];
@@ -197,6 +221,9 @@ Item {
             else
                 lists.push(Util.storeLabel(file));
         }
+        // The library as a whole, a store of it, or its imports: nothing the user saves here makes them readable.
+        if ((files || []).some(function (file) { return /^(library|imports)(\/|$)/.test(String(file)); }))
+            return qsTr("Your lists can't be read now, so no backup was made. Try again.");
         var text = qsTr("%1 can't be read, so no backup was made.").arg(names.length ? Util.andList(names) : qsTr("Some files"));
         var step = "";
         if (lists.length === 1)
@@ -464,7 +491,7 @@ Item {
                 focusField(unlockField);
                 return;
             }
-            unlockError.text = errorText(result.error, "inspect");
+            unlockError.text = result.error === "Library" ? result.text : errorText(result.error, "inspect");
             announce(unlockError.text);
             // Errors about the file itself: no passphrase opens it.
             fileProblem = ["NotBackup", "NewerVersion", "TooLarge", "Damaged", "Io"].indexOf(result.error) >= 0;
@@ -474,12 +501,157 @@ Item {
                 focusField(unlockField);
             return;
         }
+        if (backup.shared) {
+            step = "libraryQuestion";
+            closeSheet(unlockSheet);
+            unlockField.text = "";
+            librarySheet.summary = result.summary || ({});
+            librarySheet.returnsTo = "add";
+            librarySheet.ask(result.question);
+            return;
+        }
         step = "confirm";
         closeSheet(unlockSheet);
         unlockField.text = "";
         confirmRestore.error = "";
         confirmRestore.message = restoreQuestion(result.summary || ({}));
         confirmRestore.open();
+    }
+
+    // ---- restore into the library that the programs share ----
+
+    // What is said over the next question: why there is a new one. And the sheet was left while it was made.
+    property string askedWhy: ""
+    property bool askedWhyIsProblem: false
+    property bool libraryLeft: false
+
+    // @p what: "add", "replace", or "ask" for a new question with @p why over it.
+    function putIn(what, why, problem) {
+        if (step !== "libraryQuestion")
+            return;
+        step = "libraryWorking";
+        askedWhy = why || "";
+        askedWhyIsProblem = problem !== false;
+        librarySheet.work(what, askedWhy, askedWhyIsProblem);
+        if (what === "replace")
+            backup.replaceRestore();
+        else if (what === "add")
+            backup.addRestore();
+        else
+            backup.askRestore();
+    }
+
+    function putInFinished(result) {
+        if (step !== "libraryWorking")
+            return;
+        if (result.action === "ask" || !result.ok) {
+            step = "libraryQuestion";
+            if (libraryLeft) {
+                declineLibrary();
+                return;
+            }
+            var why = result.ok ? "" : putInError(result);
+            if (result.error === "SessionActive") {
+                putIn("ask", why); // it was refused before anybody looked
+                return;
+            }
+            // The one that was answered is not shown again: this is a new one, or none could be made.
+            librarySheet.ask(result.question || null, [askedWhy, why].filter(function (part) { return part.length > 0; }).join(" "), why.length > 0 || askedWhyIsProblem);
+            return;
+        }
+        if (result.action === "add") {
+            finish(qsTr("Added %1.").arg(librarySheet.countText(result["in"])), false);
+            return;
+        }
+        var text = qsTr("Your lists are the backup's now.");
+        if (!result.settingsSaved)
+            text += " " + qsTr("Some settings of this window couldn't be saved. Look through Settings.");
+        finish(text, !result.settingsSaved);
+    }
+
+    // Why a backup did not come in whole, and what of it did.
+    function putInError(result) {
+        var text = putInReason(result);
+        if (result.leftFiles > 0)
+            text += " " + (result.leftFiles === 1 ? qsTr("1 file couldn't be put back as it was. The log names it.") : qsTr("%1 files couldn't be put back as they were. The log names them.").arg(result.leftFiles));
+        return text;
+    }
+
+    function putInReason(result) {
+        switch (result.error) {
+        case "Changed":
+            return qsTr("Something changed meanwhile. Look at it again.");
+        case "InUse":
+            return inUseText(String(result.usedBy || ""));
+        case "Partly":
+        case "Uncertain":
+            return whatCameIn(result);
+        case "NotReplaced":
+            return result.text + " " + qsTr("Imported files of this backup can be here now.");
+        case "Library":
+            return result.text;
+        }
+        return errorText(result.error, "commit");
+    }
+
+    // What is known to have come in of a backup, and what is still to add: by the new question alone, for only a plan that
+    // was made since knows more than the system did.
+    function whatCameIn(result) {
+        var added = librarySheet.countText(result["in"] || ({}));
+        var plan = result.question && !result.question.addText ? result.question.adds : null;
+        var left = plan ? librarySheet.total(plan) : -1;
+        if (left === 0)
+            return qsTr("All saved lists and files of this backup are here now.");
+        var text = added.length ? [qsTr("Added %1.").arg(added)] : result.error === "Partly" || left > 0 ? [qsTr("Nothing was added yet.")] : [];
+        if (left > 0)
+            text.push((left === 1 ? qsTr("%1 is still to add.") : qsTr("%1 are still to add.")).arg(librarySheet.countText(plan)));
+        else
+            text.push(result.error === "Uncertain" ? qsTr("The system reported an error, and it can't be told whether the rest was added.") : qsTr("The rest is still to add."));
+        text.push(qsTr("Try again to add the rest."));
+        return text.join(" ");
+    }
+
+    // @p usedBy: "in use by the terminal program" and the like.
+    function inUseText(usedBy) {
+        if (usedBy.indexOf("which is starting") >= 0)
+            return qsTr("Another DSD-neo is starting. Try again in a moment.");
+        if (usedBy.indexOf("terminal") >= 0)
+            return qsTr("The terminal program is running a session. Stop it there, then try again.");
+        return qsTr("Another DSD-neo is running a session. Stop it there, then try again.");
+    }
+
+    // The staged backup waits meanwhile. A new question comes after it: what goes can be more by then.
+    function backUpFirst() {
+        if (step !== "libraryQuestion")
+            return;
+        var check = backup.checkExport();
+        if (!check.ok) {
+            putIn("ask", errorText(check.error, "prepare", check.unreadable));
+            return;
+        }
+        backingUpFirst = true;
+        closeSheet(librarySheet);
+        askPassphrase();
+    }
+
+    function backedUpFirst(text, problem) {
+        backingUpFirst = false;
+        step = "libraryQuestion";
+        closeExport();
+        putIn("ask", text, problem);
+    }
+
+    function declineLibrary() {
+        if (step === "libraryWorking" && librarySheet.asking) {
+            libraryLeft = true; // the look at the lists is not stopped; it is over with that
+            closeSheet(librarySheet);
+            return;
+        }
+        if (step !== "libraryQuestion")
+            return;
+        libraryLeft = false;
+        backup.discardRestore();
+        finish("", false);
     }
 
     function count(value) {
@@ -570,6 +742,9 @@ Item {
         }
         function onInspectFinished(result) {
             flow.inspected(result);
+        }
+        function onRestoreFinished(result) {
+            flow.putInFinished(result);
         }
     }
 
@@ -839,6 +1014,16 @@ Item {
         closeOnConfirm: false
         onConfirmed: flow.commit()
         onCancelled: flow.declineRestore()
+    }
+
+    LibraryRestoreSheet {
+        id: librarySheet
+        replaying: flow.replaying
+        onAddRequested: flow.putIn("add")
+        onReplaceRequested: flow.putIn("replace")
+        onAskRequested: flow.putIn("ask")
+        onBackUpRequested: flow.backUpFirst()
+        onDeclined: flow.declineLibrary()
     }
 
     // The restore is committed and DSD-neo is on its way out: nothing to undo here.

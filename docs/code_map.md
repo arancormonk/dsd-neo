@@ -11630,8 +11630,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       there (`g_named`), so a new option that only one of the two sets has to be named or set by both. Test:
       `APP_CONTROL_TERMINAL_SYSTEMS`.
     - A backup (`include/dsd-neo/app_control/library_backup.h`, C++ only): `read_backup()` reads what a restore has
-      staged, `Library::plan_add()` says what adding it comes to and `Library::add_all()` does it. **No program calls
-      it yet.**
+      staged, `Library::plan_add()` says what adding it comes to and `Library::add_all()` does it. The desktop
+      window calls it (`LibraryRestore`, below), once it works on the library.
       - `backup_content.cpp` (`SameContent`): a record or an import of the backup is here when one here has the same
         content now. `content_of()` leaves out what no backup brings; the references are taken out of both records,
         `differing_fields()` compares the rest, and then each pair of references has to lead to the same: file to file,
@@ -28728,8 +28728,9 @@ Qt Quick frontend (`src/ui/qt`):
 - The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
   null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
   that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
-  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. The systems and
-  the scan lists that were shown stay while they cannot be read; nothing starts and nothing goes by them. A row of a model
+  asked with `whenRead()` take it over. While another program has the lock it leaves them as they are and tries again
+  each second. The systems and the scan lists that were shown stay while they cannot be read; nothing starts and nothing
+  goes by them. A row of a model
   keeps the library's record it was made from (`SharedRow`). Each form that opens gets an `OpenedRecord` of its own from
   it as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked with the marks they
   had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with their sentence. All of
@@ -29579,7 +29580,7 @@ Qt Quick frontend (`src/ui/qt`):
     changed starts it over, three times at most, then `SourceChanged`. A lock that another program holds counts as a
     change. `Snapshot::unreadable` names `library/<store>` for each store that is not whole or that Qt cannot read (a
     number beyond a double), `library` for all of it (also when this run has no lists), and `imports`, also for a bundle
-    folder in which not every name can be told, which only the export finds; the sheet has no words for these yet.
+    folder in which not every name can be told, which only the export finds; the sheet has one sentence for all three.
     Tests: `UI_QT_BACKUP_LIBRARY_*`, and `UI_QT_BACKUP_ARCHIVE` for the bytes of a backup of the window's own lists.
   - Envelope verdicts (`backup_archive.{h,cpp}`): `backup_open()` judges the header with `dsd_backup_check_header()`, so
     its status tells a file without the magic (`ERR_NOT_BACKUP`) from a damaged backup (`ERR_FORMAT`), and
@@ -29605,10 +29606,11 @@ Qt Quick frontend (`src/ui/qt`):
     name each other's files, so a library still losing rows on its third pass (a crafted chain) is refused as `Damaged`,
     at most three dry runs a row. `promote_staging()` renames it to `restore-pending/`, and `commit_pending()` writes
     `COMMITTED` (the manifest's sha256); every check reads only a regular `COMMITTED` file as the marker, as the apply
-    does. `ui_load()` calls `apply_pending_restore()` right after the settings recovery, before any model reads a
-    store, so restored stores go through the loaders and migrations like any start's; its `engineBusy` is
-    `DecoderHost::engineBusy()`. The apply writes an undo journal (`restore-pending/journal/`, `COMPLETE` last) of the
-    old managed set: the five stores and the avoid file, the files under `imports/` a store's `File` value names (never
+    does. `ui_load()` calls `apply_pending_restore()` right after the settings recovery, in a window on its own lists
+    alone (`recover_settings_and_apply_restore()`), before any model reads a store, so restored stores go through the
+    loaders and migrations like any start's; its `engineBusy` is `DecoderHost::engineBusy()`. The apply writes an undo
+    journal (`restore-pending/journal/`, `COMPLETE` last) of the old managed set: the five stores and the avoid file,
+    the files under `imports/` a store's `File` value names (never
     one a `Recording` names), the owned bundle directories library rows claim (the first claim of a folded name), and
     the files the app generates under `decryption/` (`<uid>/<uuid>.(hex|dec|map).csv`) and `scan_lists/`
     (`<uid>/<name>.csv`, issue #697, and the older `<uid>.csv`; the rule is the layout, so any CSV in a uid-shaped
@@ -29671,6 +29673,37 @@ Qt Quick frontend (`src/ui/qt`):
     has parsed (`backup_error_from_open_status()`), a staging or promotion that failed.
     `startupOutcome` is this start's `ApplyResult`, else the result file until acknowledged, and carries the restored
     backup's `notIncluded` lines. Production seals with `dsd_backup_kdf_params_default()`.
+  - Restoring into the library (`library_restore.{h,cpp}`, `BackupModel::shared()`): an inspection stages as ever, and
+    nothing is promoted or waits for a start: the staged backup is the model's until `discardRestore()`, the next
+    inspection or its end. `LibraryRestore` belongs to the worker. Its `ask()` reads the backup and has both plans
+    (`plan_add()`, `plan_replace()`) from one reading of the library (`Library::revision()`), which the result of the
+    inspection carries as `question`: counts, the names of cut off lists and sentences, never a setting. `addRestore()`
+    and `replaceRestore()` do what that says and report `restoreFinished`. A question is never shown a second time:
+    every answer but a success has a new `question`, or none when no plan could be made, and `askRestore()` makes both
+    anew. None of them is cancelled; a model that goes waits for it as for a save.
+    - The window's own part (its settings, which are the portable keys that are not shared, and the avoid list) is read
+      and checked at the inspection and kept in `LibraryRestore`. Without it `replace()` touches nothing
+      (`settingsUnread`). After a replacement the worker sets the avoid list as one change
+      (`dsd_app_signal_search_avoids_replace()`), and `take_over_restore()` the settings (`AppPrefs::adoptOwn()`);
+      `settingsSaved` is true only when both are in their files by this very write, which a scratch copy of the settings
+      file is not.
+    - `take_over_restore()` has the window show the library and the files anew, whatever came of it. The profiles that
+      came in are made ready for use with that reading.
+    - A session refuses `replaceRestore()` alone.
+    - A committed `restore-pending/` is one from before the library. `recover_settings_and_apply_restore()` applies it
+      only in a window on its own lists, and leaves it where it is on the library and while nobody can tell which lists
+      there are. On the library it refuses nothing, and `discardDeferredRestore()` removes it also when its apply had
+      started. While nobody can tell, nothing is said of it and it cannot be discarded: what had started can be all that
+      puts the old lists right. The saved outcome of one that is still there is not told. A stage without the marker is
+      removed at the start, but only when it is certain that the marker is not there (`backup::discard_unconfirmed()`).
+    - QML: `LibraryRestoreSheet.qml`, one sheet with the question to add, the question to replace, the wait, and "Try
+      again" while one of the two could not be worked out. Whenever a question appears or changes the focus is on Cancel
+      or Back. No button but Stop takes the repeat of a held key (`repeats`), or a press before all of them stood where
+      they are for half a second or a double click's time, the longer of the two (`standing`, `settled`, `pressKey`).
+      What keeps everything from being replaced is read out with the question and when it changes. "Back up first…" runs
+      the export (`BackupFlow::backingUpFirst`); after it, and after a start of a session refused the replacement, the
+      sheet says "Looking at your lists…" until the new question is there, and can only be left.
+    - Tests: `UI_QT_LIBRARY_RESTORE`, `UI_QT_LIBRARY_RESTORE_NO_LISTS`, `tst_library_restore.qml`.
   - QML: one `BackupFlow.qml` in `Main.qml` (z 22, above the scan layers) serves both Settings instances through
     `exportBackupRequested()`, `restoreBackupRequested()` and `cancelRestoreRequested()`. `backup.flowActive` (set for
     the flow's whole length, kept while the app closes) joins `autoStartBlocked`, a USB grant that lands while it is set

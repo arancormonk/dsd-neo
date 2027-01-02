@@ -26,6 +26,8 @@ Rectangle {
     // Issue #909: what a tap acts on (GatedTapHandler.pressKey): a tap whose
     // press began on another key is dropped.
     property var pressKey: null
+    // Whether a key that is held acts again and again. False for what is to be decided once.
+    property bool repeats: true
     // Issue #718: the part of the gate that depends on typed input, kept apart
     // from `enabled` (busy, permission and other real guards). While a field
     // holds the keyboard's composing word the button stays live, so a tap can
@@ -116,7 +118,7 @@ Rectangle {
         clicked();
     }
     Keys.onPressed: function (event) {
-        if (Navigation.activationPress(event, Window.activeFocusItem))
+        if (Navigation.activationPress(event, Window.activeFocusItem) && (repeats || !event.isAutoRepeat))
             activate();
     }
     Keys.onReleased: function (event) {

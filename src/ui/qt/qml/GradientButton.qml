@@ -14,6 +14,9 @@ Item {
     signal clicked
 
     property string accessibleName: text
+    // As OutlineButton's: what a tap acts on, and whether a held key repeats.
+    property var pressKey: null
+    property bool repeats: true
     // Issue #718: the part of the gate that depends on typed input, kept apart
     // from `enabled` (busy, permission and other real guards). While a field
     // holds the keyboard's composing word the button stays live, so a tap can
@@ -49,7 +52,7 @@ Item {
             clicked();
     }
     Keys.onPressed: function (event) {
-        if (Navigation.activationPress(event, Window.activeFocusItem))
+        if (Navigation.activationPress(event, Window.activeFocusItem) && (repeats || !event.isAutoRepeat))
             activate();
     }
     Keys.onReleased: function (event) {
@@ -114,6 +117,7 @@ Item {
     GatedTapHandler {
         id: tap
         enabled: control.enabled
+        pressKey: control.pressKey
         onAllowedTap: control.activate()
     }
 }
