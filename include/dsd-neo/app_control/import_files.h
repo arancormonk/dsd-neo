@@ -77,6 +77,19 @@ int dsd_app_import_half_of(const char* csv_path, const dsd_rr_provenance* prov, 
  */
 int dsd_app_imports_dir_create(void);
 
+/** @brief Asked on the changing thread before each change of an import here: NULL when it may go on, else what the user
+ * can do, or why there is nothing to do: "free some space and try again". It does not wait. */
+typedef const char* (*dsd_app_imports_guard_fn)(void);
+
+/** @brief Has every change here ask @p guard first, before the program has other threads; NULL for none. That is for a
+ * program on its own lists, which others can make a library of meanwhile (<dsd-neo/app_control/library_start.h>). */
+void dsd_app_imports_set_guard(dsd_app_imports_guard_fn guard);
+
+/** @brief Whether nothing at @p path, a file or a folder, may be changed now whoever uses it: the guard says so, or
+ * there is no lock between the programs. To be asked before a folder is made for an import. dsd_managed_refusal() says
+ * why, to follow "the folder is". */
+int dsd_app_imports_held(const char* path);
+
 /** @brief What dsd_app_import_remove() did. */
 typedef enum {
     DSD_APP_IMPORT_ORPHAN_LEFT = -2, /**< there was no CSV, and the sidecar left without one could not be removed */
@@ -135,8 +148,9 @@ typedef struct {
     const dsd_app_import_marks* stays;
 } dsd_app_import_file;
 
-/** @brief Nothing was changed: another program uses the file or holds the lock. dsd_managed_refusal()
- * (<dsd-neo/core/managed_share.h>) says which, to follow "the file is". Only once files are shared between programs. */
+/** @brief Nothing was changed: another program uses the file or holds the lock, or the guard says no
+ * (dsd_app_imports_set_guard()). dsd_managed_refusal() (<dsd-neo/core/managed_share.h>) says which, to follow "the file
+ * is". */
 #define DSD_APP_IMPORT_NOT_NOW     (-5)
 
 /** @brief Most files one dsd_app_import_install() takes: an import's group list and its channel map. */

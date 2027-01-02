@@ -5617,12 +5617,12 @@ suite runs under this compiler.
     - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
       asks no lease. Without a lock that works, reading goes without and changing is refused, for the imports as for the
       library: where the file system has no locks or this user may not write (`DSD_MANAGED_NO_LOCKS`) the programs read
-      all of it and change nothing, a learned name included (`dsd_managed_forbids()`, which the terminal's import and
-      refresh ask before they make a folder or a file); after any other failure of the lock (`DSD_MANAGED_BROKEN`) no
-      session uses a managed file either. `dsd_managed_in_use()` asks
-      all leases, this program's own included (`dsd_managed_refused_by_own()` tells it from another program of that
-      name), for one who holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()`
-      removes the half-written stores of a stopped program when no other one runs.
+      all of it and change nothing, a learned name included (`dsd_managed_forbids()`, by `dsd_app_imports_held()`, which
+      the terminal's import and refresh ask before they make or fetch anything); after any other failure of the lock
+      (`DSD_MANAGED_BROKEN`) no session uses a managed file either. `dsd_managed_in_use()` asks all leases, this
+      program's own included (`dsd_managed_refused_by_own()` tells it from another program of that name), for one who
+      holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()` removes the
+      half-written stores of a stopped program when no other one runs.
     - A change of the imports has its temporary files in a folder of its own, `imports/.staging/<slot>-<random>/`
       (`dsd_managed_staging_dir()`), and nothing temporary lies anywhere else: imports can have any name, so a file is
       never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot, no other
@@ -11280,7 +11280,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       program is alone for too long. Where there is no right, are no such locks or is no room, old lists need no lock,
       since nobody can make a library there. A full disk can get room again, so whoever changes old lists asks
       `dsd_app_old_lists_may_change()` right before it: a run that did not get the lock asks for it again there, keeps
-      it when there still is no library, and else may not change them, for the change would stay behind.
+      it when there still is no library, and else may not change them, for the change would stay behind. A run that
+      only joined asks there for the first time. For the imports
+      `import_files.c` does that itself (`imports_guard()`, which the start installs with
+      `dsd_app_imports_set_guard()`): **a new writer of an import that does not go through that file has to ask
+      itself.**
     - **Who was on a library never gets the old lists again**, whatever stands in the way: every way out of the start
       that would end with them asks `probe()` first, and with `library`, `library.sessions/before` or `library.made`
       there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
@@ -11291,9 +11295,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       not be looked up (`StartRequest::data_dir_untold`); one of the two whose path is not the file system's own
       absolute one or has ".." in it (`is_plain_path()`), for that can be another folder once a step of it was made,
       while "." is taken out (`without_dots()`), as Qt does; one of another user, as with `sudo`, for which the nearest
-      folder that is there is asked, before one is made; and `only_joins`, a run without a screen, where no library is.
-      Such a run goes by `probe()`, so it changes nothing where it makes nothing. It uses a library that is there or
-      comes meanwhile, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
+      folder that is there is asked, before one is made; and until its first change `only_joins`, a run that makes no
+      library, where none is. Such a run goes by `probe()`, so it changes nothing where it makes nothing. It uses a
+      library that is there or comes meanwhile, also one that is brought back, and begins none anew
+      (`DSD_APP_LISTS_GONE`).
     - Whose a folder is can also be untold, behind a link that leads nowhere too. Nothing is made or shared then. The
       old lists are for where no library is or was for certain, as without the lock: each change asks for it again.
     - Every start that could read its library notes it in the window's data folder (`StartRequest::data_dir`,

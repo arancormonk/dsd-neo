@@ -143,6 +143,12 @@ dsd_managed_refusal(void) {
     return t_refusal;
 }
 
+void
+dsd_managed_refuse_with(const char* why) {
+    managed_refusal_forget();
+    DSD_SNPRINTF(t_refusal, sizeof t_refusal, "%s", why);
+}
+
 int
 dsd_managed_refused_by_own(void) {
     return t_refused_by_own;
@@ -555,7 +561,9 @@ dsd_managed_has_slot(void) {
     }
     dsd_mutex_lock(&s_mu);
     const int has_slot = s_slot != NULL;
-    if (!has_slot) {
+    if (!has_slot && (s_mode == DSD_MANAGED_NO_LOCKS || s_mode == DSD_MANAGED_BROKEN)) {
+        (void)managed_refuse(DSD_MANAGED_REFUSED); /* nobody has one there */
+    } else if (!has_slot) {
         DSD_SNPRINTF(t_refusal, sizeof t_refusal, "not protected: %s", s_no_slot);
     }
     dsd_mutex_unlock(&s_mu);

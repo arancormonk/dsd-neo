@@ -172,6 +172,9 @@ dsd_managed_place dsd_managed_import_name(const char* path, char* name, size_t s
  * it did not. */
 const char* dsd_managed_refusal(void);
 
+/** @brief Has dsd_managed_refusal() say @p why on this thread, for who says no in the place of a call here. */
+void dsd_managed_refuse_with(const char* why);
+
 /** @brief After dsd_managed_in_use(), also as a step of a change: whether that refusal is about this program's own
  * session. The name in it does not tell, since two of one program can run. */
 int dsd_managed_refused_by_own(void);

@@ -126,29 +126,41 @@ dsd_app_imports_dir_create(void) {
     return dsd_user_imports_dir_create() == 0 ? 0 : -1;
 }
 
-/* Remove @p path: 0 once nothing is there, -1 while something is or may be. A removal can work and be reported as failed
-   (a network folder), so the name is looked up before that is believed. */
+/* Remove @p path: 0 once nothing is there, -1 while something is or may be. A removal can work and be reported as
+   failed (a network folder), so the name is looked up before that is believed. */
 static int
 import_file_remove(const char* path) {
     return (dsd_remove_file(path) == 0 || dsd_path_exists_nofollow(path) == 0) ? 0 : -1;
 }
 
-/* Ask to change the CSVs @p paths (dsd_managed_claim()). A sidecar goes with its CSV: no session uses one by itself. 0,
-   or -1 with the log saying why not. */
-static int
-import_claim(const char* const* paths, size_t count, dsd_file_lock** claim) {
-    if (dsd_managed_claim(paths, count, claim) == DSD_MANAGED_OK) {
-        return 0;
-    }
-    LOG_ERROR("Imports: %s%s is %s\n", paths[0], (count > 1U) ? " or the file that goes with it" : "",
-              dsd_managed_refusal());
-    return -1;
+static dsd_app_imports_guard_fn g_guard;
+
+void
+dsd_app_imports_set_guard(dsd_app_imports_guard_fn guard) {
+    g_guard = guard;
 }
 
-/* Whether nobody may change one of @p paths, however the leases are (dsd_managed_forbids()), with the log saying why: asked
-   before anything is written beside them. */
+/* Why the imports may not be changed now, as the guard has it, with the log and dsd_managed_refusal() saying it too;
+   NULL when they may. */
+static const char*
+import_guarded(const char* path) {
+    const char* why = g_guard != NULL ? g_guard() : NULL;
+    if (why != NULL) {
+        char refusal[160];
+        (void)DSD_SNPRINTF(refusal, sizeof refusal, "not to be changed now: %s", why);
+        dsd_managed_refuse_with(refusal);
+        LOG_ERROR("Imports: %s is %s\n", path, refusal);
+    }
+    return why;
+}
+
+/* Whether no file may be changed now, or nobody may change one of @p paths however the leases are
+   (dsd_managed_forbids()), with the log saying why: asked before anything is written beside them. */
 static int
 import_forbidden(const char* const* paths, size_t count) {
+    if (import_guarded(paths[0]) != NULL) {
+        return 1;
+    }
     size_t i = 0;
     while (i < count && !dsd_managed_forbids(paths[i])) {
         i++;
@@ -157,6 +169,26 @@ import_forbidden(const char* const* paths, size_t count) {
         LOG_ERROR("Imports: %s is %s\n", paths[i], dsd_managed_refusal());
     }
     return i < count;
+}
+
+int
+dsd_app_imports_held(const char* path) {
+    return import_forbidden(&path, 1U);
+}
+
+/* Ask to change the CSVs @p paths (dsd_managed_claim()). A sidecar goes with its CSV: no session uses one by itself. 0,
+   or -1 with the log saying why not. */
+static int
+import_claim(const char* const* paths, size_t count, dsd_file_lock** claim) {
+    if (import_guarded(paths[0]) != NULL) {
+        return -1;
+    }
+    if (dsd_managed_claim(paths, count, claim) == DSD_MANAGED_OK) {
+        return 0;
+    }
+    LOG_ERROR("Imports: %s%s is %s\n", paths[0], (count > 1U) ? " or the file that goes with it" : "",
+              dsd_managed_refusal());
+    return -1;
 }
 
 /* dsd_app_import_remove() of a path that is one, claimed. */
@@ -264,6 +296,11 @@ dsd_app_import_delete(const dsd_app_import_delete_payload* import, char* text, s
             removal[i] = DSD_APP_IMPORT_KEPT;
             paths[count++] = halves[i]->path;
         }
+    }
+    const char* const held = count > 0U ? import_guarded(paths[0]) : NULL;
+    if (held != NULL) { /* what to do has to fit the narrowest menu, so the name is left out */
+        (void)DSD_SNPRINTF(text, text_size, "Not deleted: %s.", held);
+        return -1;
     }
     dsd_file_lock* claim = NULL;
     int changed = 0;
@@ -570,8 +607,8 @@ import_slot_link_aside(import_slot* slot) {
 }
 
 /* Keep what @p slot's path holds aside, before anything is moved over it. The path keeps its file meanwhile, so a crash
-   leaves it a whole one, old or new. 0 also when nothing is there; -1 for anything but a regular file, a link that names
-   nothing included, since it could not be put back. */
+   leaves it a whole one, old or new. 0 also when nothing is there; -1 for anything but a regular file, a link that
+   names nothing included, since it could not be put back. */
 static int
 import_slot_back_up(import_slot* slot) {
     if (slot->stays) {
@@ -747,8 +784,8 @@ import_slot_unchanged(import_slot* slot) {
     return 0;
 }
 
-/* Move @p slot's staged file to its path. Where nothing was, nothing may be: a file another program put there since is not
-   replaced, as nothing of it was kept. Nor is one saved over since it was kept. */
+/* Move @p slot's staged file to its path. Where nothing was, nothing may be: a file another program put there since is
+   not replaced, as nothing of it was kept. Nor is one saved over since it was kept. */
 static int
 import_slot_move_in(import_slot* slot) {
     if (slot->stays) {
@@ -796,9 +833,9 @@ import_slots_move_in(import_slot* slots, size_t count) {
     return 0;
 }
 
-/* Move every staged file in, all or none, with the managed-file lock held (<dsd-neo/core/managed_file.h>): a path may be
-   a session's group list, which the decoder checks and rewrites under the same lock. A bare rename() fails on Windows
-   whenever the destination exists, which is every re-import. */
+/* Move every staged file in, all or none, with the managed-file lock held (<dsd-neo/core/managed_file.h>): a path may
+   be a session's group list, which the decoder checks and rewrites under the same lock. A bare rename() fails on
+   Windows whenever the destination exists, which is every re-import. */
 static int
 import_slots_install(const dsd_app_import_file* files, import_slot* slots, size_t count, dsd_app_import_left* left) {
     for (size_t i = 0; i < count; i++) {
@@ -932,7 +969,8 @@ dsd_app_import_identity_read(const char* path, dsd_app_import_identity* out) {
     return rc;
 }
 
-/* Whether @p path still holds what @p expected saw, with the managed-file lock held; always, when nothing is expected. */
+/* Whether @p path still holds what @p expected saw, with the managed-file lock held; always, when nothing is expected.
+   */
 static int
 import_identity_holds(const char* path, const dsd_app_import_identity* expected) {
     dsd_app_import_identity now;
@@ -949,8 +987,8 @@ import_identity_holds(const char* path, const dsd_app_import_identity* expected)
            && now.mtime_s == expected->mtime_s && now.mtime_ns == expected->mtime_ns && now.digest == expected->digest;
 }
 
-/* Swap the staged @p tmp in for @p path, still what @p expected saw: dsd_app_import_replace_checked()'s last step, and its
-   answer. @p staged is the staged file, whose bytes are the @p len of @p text. */
+/* Swap the staged @p tmp in for @p path, still what @p expected saw: dsd_app_import_replace_checked()'s last step, and
+   its answer. @p staged is the staged file, whose bytes are the @p len of @p text. */
 static int
 import_swap_in(const char* tmp, const char* path, const char* text, size_t len, import_seen* staged,
                const dsd_app_import_identity* expected) {
@@ -1027,7 +1065,7 @@ dsd_app_import_provenance_write(const char* csv_path, const dsd_rr_provenance* p
     if (csv_path == NULL || prov == NULL) {
         return -1;
     }
-    return dsd_rr_provenance_write(csv_path, prov);
+    return import_guarded(csv_path) != NULL ? -1 : dsd_rr_provenance_write(csv_path, prov);
 }
 
 /* Same system AND same sites: a re-import of this very file, which overwrites in place so a config reference keeps
