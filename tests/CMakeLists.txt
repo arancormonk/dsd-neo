@@ -39066,21 +39066,33 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 ${LIBS}
         )
     endforeach()
-    # Who holds a whole program at a step of its start on the library.
+    # Who holds a whole program at a step of its start on the library. Its code alone is compiled with the hooks:
+    # with them the window's main.cpp would see other classes than the library that it is linked with.
+    add_library(
+        dsd-neo_test_first_start_hand_code
+        OBJECT
+        gui/first_start_hand.cpp
+    )
+    target_compile_definitions(
+        dsd-neo_test_first_start_hand_code
+        PRIVATE DSD_NEO_TEST_HOOKS
+    )
+    target_include_directories(
+        dsd-neo_test_first_start_hand_code
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+    )
+    target_link_libraries(
+        dsd-neo_test_first_start_hand_code
+        PRIVATE dsd-neo_platform dsd-neo_app_control dsd-neo_warnings
+    )
     add_library(dsd-neo_test_first_start_hand INTERFACE)
     target_sources(
         dsd-neo_test_first_start_hand
         INTERFACE
-            ${CMAKE_CURRENT_SOURCE_DIR}/gui/first_start_hand.cpp
+            $<TARGET_OBJECTS:dsd-neo_test_first_start_hand_code>
             $<TARGET_OBJECTS:dsd-neo_library_steps>
-    )
-    target_compile_definitions(
-        dsd-neo_test_first_start_hand
-        INTERFACE DSD_NEO_TEST_HOOKS
-    )
-    target_include_directories(
-        dsd-neo_test_first_start_hand
-        INTERFACE ${PROJECT_SOURCE_DIR}/src/app_control/library
     )
     target_link_libraries(
         dsd-neo_test_gui_library_window_1
