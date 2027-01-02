@@ -37,7 +37,10 @@
 #include "import_service.h"
 #include "iq_capture_name.h"
 #include "json_store.h"
+#include "platform_path.h"
+#include "recording_store.h"
 #include "saved_systems_model.h"
+#include "shared_owners.h"
 
 namespace dsd_qt {
 
@@ -533,6 +536,61 @@ ReplayStore::release(const QString& path) {
     return set_state(path, false);
 }
 
+namespace {
+
+/* What the saved systems play. On the library that the programs share, it says so, and not the rows, which can show
+   what was. */
+class PlayedFiles {
+  public:
+    explicit PlayedFiles(const SavedSystemsModel& systems) : m_library(shared_recording_limit()) {
+        if (m_library) {
+            m_known = m_library->read() && m_library->look(&m_files);
+        } else {
+            m_named = systems.filePaths();
+        }
+    }
+
+    bool
+    known() const {
+        return m_known;
+    }
+
+    /* Whether the copy at @p path is one of them. */
+    bool
+    have(const QString& path) const {
+        dsd_file_object_t copy = {};
+        if (!m_library) {
+            return ReplayStore::names(m_named, path);
+        }
+        if (dsd_path_object(platform_path(path).constData(), &copy) != 0) {
+            return errno != ENOENT && errno != ENOTDIR;
+        }
+        return m_library->keepsName(path) || std::any_of(m_files.cbegin(), m_files.cend(), [&copy](const auto& file) {
+                   return dsd_file_object_same(&file, &copy) == 1;
+               });
+    }
+
+    /* Removes the copy at @p path, if none of them became another one. @return False when neither this nor any other
+       copy may go now. */
+    bool
+    removeOther(const QString& path, bool* gone) const {
+        const std::shared_ptr<void> hold = m_library ? m_library->hold() : nullptr;
+        if (m_library && !hold) {
+            return false;
+        }
+        *gone = delete_copy(path);
+        return true;
+    }
+
+  private:
+    std::unique_ptr<RecordingLimitOwner> m_library; /* null on the window's own lists */
+    QList<dsd_file_object_t> m_files;
+    QStringList m_named;
+    bool m_known = true;
+};
+
+} // namespace
+
 void
 ReplayStore::reclaim(const SavedSystemsModel& systems, bool systemsLoaded) {
     QList<ManifestEntry> entries;
@@ -548,10 +606,18 @@ ReplayStore::reclaim(const SavedSystemsModel& systems, bool systemsLoaded) {
     if (!systemsLoaded || (m_host != nullptr && m_host->engineBusy())) {
         return;
     }
-    const QStringList named = systems.filePaths();
+    const PlayedFiles played(systems);
+    if (!played.known()) {
+        return;
+    }
     QList<ManifestEntry> left;
+    bool go = true;
     for (const ManifestEntry& entry : entries) {
-        if (entry.kept || names(named, entry.path) || !delete_copy(entry.path)) {
+        bool gone = false;
+        if (go && !entry.kept && !played.have(entry.path)) {
+            go = played.removeOther(entry.path, &gone);
+        }
+        if (!gone) {
             left.append(entry);
         }
     }

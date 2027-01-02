@@ -5614,7 +5614,9 @@ suite runs under this compiler.
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
       `dsd_managed_use_profile()` does it for a decryption profile's reference where a session takes its keys.
     - Session: `dsd_runtime_bootstrap()` begins it (the lease reads `*`, every file; `dsd_managed_session_begin()` says
-      whether that stands, and a start made from the shared lists must not go on without), narrows it to the files used
+      whether that stands, and a start made from the shared lists must not go on without;
+      `dsd_managed_session_try_begin()` is for a screen: it waits as long as it is told, and begins nothing when that is
+      not enough), narrows it to the files used
       once the options are loaded and before the setup's questions (a start that cannot is refused), and ends it when it
       starts no session; `engine_cleanup()` and `dsd_engine_release_outputs()` end it otherwise. While
       `dsd_managed_session_running()` is on (from the lifecycle start to the clean-up), whatever the session's thread
@@ -11453,7 +11455,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       made, and `UI_QT_SCAN_START_KNOWN` runs each of its lists through `plan_scan()` too.
     - `recording_protection()` has what the storage limit needs: the limit, what saved systems play, and each file that
       a typed `-i` opens, read from a system's options and those for all as a start reads them (`typed_input_files()`).
-      One that is not absolute keeps every recording of its file name (`note_loose()` in `recording_tidy.cpp`).
+      One that is not absolute keeps every recording of its file name (`loose_names()`). A MB is 1,000,000 bytes, as the
+      window counts.
       `protection_holds()` gives the shared lock with its yes, so that no program saves until the recording is removed.
       It does not wait, and with a lock that is broken for this program both say no.
     - `include/dsd-neo/app_control/library_session.h` (`library_session.cpp`): a start of a saved system or of a scan
@@ -25976,6 +25979,8 @@ Qt Quick frontend (`src/ui/qt`):
     a symlink between them could exploit; the roots are app-private storage, so only the app can make that swap. The
     store assumes one app process per set of roots while the programs share nothing: another live instance's temp files
     carry another token and would read as unfinished.
+  - Another one can say the limit and what stays (`RecordingLimitOwner`, `setLimitOwner()`): the library that the
+    programs share. Then `limitMb` only says that a limit applies, and a removal it does not let go is `Stale`.
   - Limit (D2): `limitMb` (decimal MB, 0 none) applies only once the app has set it (`setLimitMb()`; a first pass
     never applies the 1000 MB default to someone who chose more), then after each publish, at start and on a change,
     and only with the index settled as the refusals have it (`storageReadLocked()`: no pass asked for, no folder on
@@ -28708,7 +28713,8 @@ Qt Quick frontend (`src/ui/qt`):
 - The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
   null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
   that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
-  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. A row of a model
+  asked with `whenRead()` take it over, or leaves them as they are while another program has the lock. The systems and
+  the scan lists that were shown stay while they cannot be read; nothing starts and nothing goes by them. A row of a model
   keeps the library's record it was made from (`SharedRow`). Each form that opens gets an `OpenedRecord` of its own from
   it as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked with the marks they
   had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with their sentence. All of
@@ -28775,6 +28781,44 @@ Qt Quick frontend (`src/ui/qt`):
     save is open. A refresh from RadioReference that nobody can tell the end of is told as failed. Tests:
     `UI_QT_SHARED_MODELS` beside another program, and `UI_QT_PERSISTENCE_LIBRARY`, the cases of `UI_QT_PERSISTENCE` on
     the library.
+  - What the window removes by itself (`shared_owners.{h,cpp}`): `SharedOwners` is for one pass on its thread, over
+    what was heard of systems that are gone (`heard_talkgroups_follow_systems()`). It asks `owners()` before it is
+    worked out what goes, by the records that are shown, and `owners_hold()` for each removal; one that is refused ends
+    the pass, and so does a system that the records which are held have after all. What was heard of a system that the
+    window removes goes by the records as the last save left them (`afterRemoval()`), or else with a later pass. Whose
+    the data folder is (`pair_folder()`) is asked anew for each pass. What systems play, typed `-i` included, is
+    `recording_protection()` alone, and not what the window shows: `shared_recording_limit()` reads it with a `Library`
+    of its own, for `ReplayStore::reclaim()` over the replay copies, and on another thread for the recordings' storage
+    limit (`recording_store_follow_systems()`). There it is the `RecordingLimitOwner` of the store, which asks it for
+    the limit and for what systems play as it counts, and for its hold right before each removal; when it says no,
+    nothing more goes in that pass. A change of the library is a reason for a pass. A file that is played and cannot be
+    looked at keeps everything from going, which the log says once in a run. On the window's own lists and on Android
+    nothing of this is asked. Limit: a replay copy that is marked kept stays when the terminal removes the last system
+    that plays it, since a restore keeps such copies too (`replay_store.h`). Tests: `UI_QT_SHARED_OWNERS` and
+    `UI_QT_SHARED_OWNERS_LIBRARY`, the same folder on either.
+  - A start from records (`SharedStart`, `shared_start.{h,cpp}`) has one way in. `Main.qml`'s `startWithMap()` calls
+    `SessionArgsBuilder::beginStart()` before anything else of the start is read or decided: the host is asked first
+    whether it takes one (`DecoderHost::takesStart()`), the session of the shared files begins
+    (`dsd_managed_session_try_begin()`, a quarter of a second at most), and `start_holds()` says whether each record is
+    as it was given ("opened"), whatever the same form saved since (`Opened::first`). `startSession()` and
+    `ScanListStarter::startLists()` go on from that one (`SharedStart::take()`) when it is for the same, by the ids of
+    what is started, or begin it themselves. A start without a record asks the host alone. `start_holds()` is asked
+    once more before the recording folder is made, which is the last thing that a start makes. Refused, nothing is left
+    of it: no file in use, no recording folder, no channels file or scan list copy, and no "last started", which a
+    session writes once it runs. The refusal names the list that it is about, for a system the list that has it, and
+    the lists are read again, so the next press goes by what is there. A switch while a session runs asks
+    `changedStart()`, and when a row that is shown refuses a start, `changedLists()` says whether it is an old one;
+    lists that could not be read are read again for it. The menu of Listen is made anew then
+    (`checkedListenActions()`), and an entry that is gone or off cannot be chosen (`listTargetRefusal()`). While a
+    session has not ended, or another start of the window is under way, a start comes to nothing as one that the host
+    does not take, and neither the host nor the library is asked any more. What a start plays, its receiver's file and
+    that of a typed `-i` (`session_args_played_files()`), is held for as long as the session runs
+    (`RecordingSessions::holdInput()`), whatever becomes of the record. When the session never ran it is let go with
+    its end, but not where a start can still reach the decoder later, as on Android (`DecoderHost::startsComeLate()`).
+    `EngineRun` gives the files back when it ends before the bootstrap. The records are the systems and the scan lists
+    with the systems in them; the settings and the decryption profiles are not among them yet. Limit: in a library
+    folder that can be read and not written, a record without an id gets another one at each reading, so a list with
+    such a record does not start. Tests: `UI_QT_SHARED_START`, `GUI_ENGINE_RUN`, `tst_shared_forms.qml`.
 - The library's settings in the window (`shared_settings.{h,cpp}`): `AppPrefs` has the keys of `sharedKeys()` and
   `listen/lastStartedCompanions` from there and saves them there, and has them in its own file while the window works on
   its own lists. A setter saves its one key. What belongs together is one save: the receiver with the bias tee

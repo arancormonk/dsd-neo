@@ -60,6 +60,7 @@
 #include "import_kinds.h"
 #include "imported_files_model.h"
 #include "json_store.h"
+#include "platform_path.h"
 #include "realtime_clock.h"
 #include "shared_lists.h"
 #include "teardown_trace.h"
@@ -1279,7 +1280,7 @@ shared_import_key(const QString& path) {
         || dsd_managed_import_name(opened, name, sizeof name) != DSD_MANAGED_IMPORT) {
         return {};
     }
-    return QString::fromUtf8(name);
+    return composed_path(QString::fromUtf8(name));
 }
 
 SharedImportRef

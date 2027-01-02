@@ -9,6 +9,7 @@
 #include <array>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -173,6 +174,11 @@ EngineRun::listenForErrors() {
 
 void
 EngineRun::execute(std::vector<std::string> args, const RunSource& source) {
+    /* The start can have begun the use of the shared files for this session, which can end before the bootstrap. */
+    struct GiveFilesBack {
+        ~GiveFilesBack() { dsd_managed_session_end(); }
+    } const giveFilesBack;
+
     struct StopListening {
         ~StopListening() { dsd_neo_log_capture_error(nullptr, 0); }
     } const stopListening;

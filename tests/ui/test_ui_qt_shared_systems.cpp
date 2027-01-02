@@ -97,18 +97,20 @@ void
 test_changes_of_an_unread_list() {
     OtherProgram other(Store::Systems);
     const QString uid = other.add(site());
-    SavedSystemsModel model;
     const auto fail = [] {
         const FailingReads failing;
         SharedLists::instance()->readAgain();
     };
     fail();
+    SavedSystemsModel model;
     expect("unreadable", model.isUnreadable() && model.count() == 0);
     expect("no row to remove", !model.remove(model.rowForUid(uid)) && !said(model, "text").isEmpty());
     expect("now there is", !model.isUnreadable() && model.count() == 1 && model.remove(model.rowForUid(uid)));
     expect("a row that is not there says nothing", !model.remove(0) && model.lastSave().isEmpty());
     (void)other.add(site());
+    SharedLists::instance()->readAgain();
     fail();
+    expect("what was shown stays", model.isUnreadable() && model.count() == 1);
     expect("added beside it", model.add({{"name", "Mine"}}) && model.count() == 2 && other.count() == 2);
     while (model.count() != 0 && model.remove(0)) {}
 }
@@ -238,7 +240,7 @@ test_picked_files() {
     (void)other.remove(uid);
 }
 
-/* Nothing can be read right after an uncertain save: a list without rows is no removed system. */
+/* Nothing can be read right after an uncertain save: what was shown stays, and is no proof of anything. */
 void
 test_uncertain_and_unreadable() {
     OtherProgram other(Store::Systems);
@@ -250,7 +252,7 @@ test_uncertain_and_unreadable() {
     {
         const UncertainSaves uncertain(true, true);
         expect("uncertain", !model.update(0, form) && model.lastSave().value("uncertain").toBool());
-        expect("nothing is known", model.count() == 0 && !model.storeLoaded());
+        expect("nothing new is known", model.count() == 1 && !model.storeLoaded());
         expect("not removed",
                !model.update(0, form) && said(model, "reason").isEmpty() && !said(model, "text").isEmpty());
     }

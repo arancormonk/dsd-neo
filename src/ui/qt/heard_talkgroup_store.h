@@ -150,8 +150,11 @@ class HeardTalkgroupStore : public QObject, public HeardTalkgroupSink {
      * @brief Remove every owner not in @p liveUids, and write at once.
      *
      * Call it only after the saved systems loaded successfully: @p liveUids is then every saved system there is.
+     * @param may Runs the removal of one owner it is given, or says false: then nothing more is removed. None runs each.
      */
-    void purgeMissingOwners(const QSet<QString>& liveUids);
+    void
+    purgeMissingOwners(const QSet<QString>& liveUids,
+                       const std::function<bool(const QString& uid, const std::function<void()>& removal)>& may = {});
 
     /** @brief Queue a write when one is owed and kFlushIntervalMs has passed since the last one this started. */
     void flushIfDue(qint64 realtimeMonoMs);

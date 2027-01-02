@@ -13,8 +13,12 @@
 #include "recording_sessions.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
+#include "session_input_qt.h"
+#include "shared_lists.h"
+#include "shared_start.h"
 
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -29,8 +33,10 @@
 #include <QVariant>
 #include <QtGlobal>
 
+#include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_plan.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/runtime/log.h>
@@ -338,40 +344,59 @@ SessionArgsBuilder::prepareDmrChannels(QVariantMap* input) const {
     return uid;
 }
 
-QStringList
-SessionArgsBuilder::buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
-                                  const QString& kind, SessionArgsError* error, bool* recording, QString* channelsUid,
-                                  QString* profileError, SessionArgsFault* fault) const {
-    QStringList args = buildArgs(system, *prefs, error, profileError, fault);
+struct SessionArgsBuilder::StartBuild {
+    QVariantMap input; /* given its channels */
+    QStringList args;
+    SessionArgsError error = SessionArgsError::None;
+    SessionArgsFault fault;
+    QString profileError; /* the last build's (buildArgs()) */
+    QString channelsUid;  /* prepareDmrChannels()' answer for a saved system's start, else empty */
+    bool recording = false;
+    RecordingHold hold; /* of the recording folder: the start's until the host has the argv */
+};
+
+QVariantMap
+SessionArgsBuilder::buildForStart(const QVariantMap& input, SessionArgPrefs* prefs, const DecoderHost* host,
+                                  const QString& kind, const CaptureStart* capture, const SharedStart& shared,
+                                  StartBuild* out) const {
+    out->input = input;
+    out->args = buildArgs(input, *prefs, &out->error, &out->profileError, &out->fault);
     // Discussion #900 F3: a saved system starts with its own Tier III channels; Explore and a search with none.
-    QVariantMap input = system;
-    channelsUid->clear();
-    if (*error == SessionArgsError::None && kind == QLatin1String("saved")) {
-        *channelsUid = prepareDmrChannels(&input);
-        args = buildArgs(input, *prefs, error, profileError, fault);
+    if (out->error == SessionArgsError::None && kind == QLatin1String("saved")) {
+        out->channelsUid = prepareDmrChannels(&out->input);
+        out->args = buildArgs(out->input, *prefs, &out->error, &out->profileError, &out->fault);
     }
-    *recording = *error == SessionArgsError::None && host != nullptr && m_recordingSessions != nullptr;
-    if (*recording) {
-        // A saved system records into its own folder; Explore and Signal search share one, whatever uid the map
-        // carries. The folder goes into the argv, so the system is built again with it once it is known valid.
-        const QString uid = system.value(QStringLiteral("uid")).toString();
-        const bool saved = kind == QLatin1String("saved") && !uid.isEmpty();
-        // A replay's file can be one of the recordings the store manages.
-        const QString played = session_args_receiver_of_map(input).value(QStringLiteral("filePath")).toString();
-        if (!played.isEmpty()) {
-            m_recordingSessions->holdInput(played);
-        }
-        const QString folder =
-            m_recordingSessions->beginSession(saved ? QStringLiteral("saved") : QStringLiteral("explore"), uid,
-                                              system.value(QStringLiteral("name")).toString());
-        // Built again either way: with no folder, an extra -P would record outside the app's storage and is refused.
-        // Gate r4 K3: the prefs the final build ran with, so the verdict names who fixes a refusal of them (an
-        // extra -P with no storage is the app's own extra options').
-        prefs->recordingFolder = folder;
-        prefs->recordingUnavailable = folder.isEmpty();
-        args = buildArgs(input, *prefs, error, profileError, fault);
+    QVariantMap refused = lastLook(*out, shared);
+    if (!refused.isEmpty()) {
+        return refused;
     }
-    return args;
+    out->recording = out->error == SessionArgsError::None && host != nullptr && m_recordingSessions != nullptr;
+    if (out->recording) {
+        buildForRecording(prefs, kind, out);
+    }
+    return out->error == SessionArgsError::None ? admitCapture(capture, out->recording, host) : QVariantMap();
+}
+
+void
+SessionArgsBuilder::buildForRecording(SessionArgPrefs* prefs, const QString& kind, StartBuild* out) const {
+    // A saved system records into its own folder; Explore and Signal search share one, whatever uid the map carries.
+    // The folder goes into the argv, so the system is built again with it once it is known valid.
+    const QString uid = out->input.value(QStringLiteral("uid")).toString();
+    const bool saved = kind == QLatin1String("saved") && !uid.isEmpty();
+    // What it plays can be one of the recordings the store manages.
+    for (const QString& played : session_args_played_files(out->input, *prefs)) {
+        m_recordingSessions->holdInput(played);
+    }
+    const QString folder =
+        m_recordingSessions->beginSession(saved ? QStringLiteral("saved") : QStringLiteral("explore"), uid,
+                                          out->input.value(QStringLiteral("name")).toString());
+    out->hold = m_recordingSessions->takeSessionHold();
+    // Built again either way: with no folder, an extra -P would record outside the app's storage and is refused.
+    // Gate r4 K3: the prefs the final build ran with, so the verdict names who fixes a refusal of them (an
+    // extra -P with no storage is the app's own extra options').
+    prefs->recordingFolder = folder;
+    prefs->recordingUnavailable = folder.isEmpty();
+    out->args = buildArgs(out->input, *prefs, &out->error, &out->profileError, &out->fault);
 }
 
 void
@@ -466,50 +491,50 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
         // in the foreground" could start while the app is hidden.
         return start_refused(QStringLiteral("stop-generation"), DecoderHost::stopGenerationUnreadableText());
     }
-    SessionArgsError error = SessionArgsError::None;
-    bool recording = false;
-    QString channelsUid;
-    QString profileError;
-    SessionArgsFault fault;
+    QVariantMap refused;
+    const std::unique_ptr<SharedStart> shared = beginShared(system, kind, host, &refused);
+    if (!shared) {
+        return refused;
+    }
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
     // Issue #940: startRecording()'s capture rides this start only; its route is checked before any build begins a
     // recording.
-    QVariantMap refused = takeCapture(input, capture, &prefs);
+    refused = takeCapture(input, capture, &prefs);
     if (!refused.isEmpty()) {
         return refused;
     }
-    const QStringList args =
-        buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);
-    // The start's from here on: it goes to the host with the argv, and back at every other way out of this function.
-    RecordingHold hold = recording ? m_recordingSessions->takeSessionHold() : RecordingHold();
-    auto result = dsd_qt::verdict(error, input, prefs, profileError, fault);
-    refused = admitCapture(capture, error == SessionArgsError::None, recording, host);
+    // What it holds is the start's: it goes to the host with the argv, and back at every other way out of here.
+    StartBuild ready;
+    refused = buildForStart(input, &prefs, host, kind, capture, *shared, &ready);
     if (!refused.isEmpty()) {
         return refused;
     }
+    auto result = dsd_qt::verdict(ready.error, input, prefs, ready.profileError, ready.fault);
     // Noted only for a start that goes to the host: the build with the folder can still refuse it, as a scan list's can.
-    const bool asked = error == SessionArgsError::None && host != nullptr;
-    if (!args.isEmpty()) {
+    const bool asked = ready.error == SessionArgsError::None && host != nullptr;
+    if (!ready.args.isEmpty()) {
         result.insert(QStringLiteral("receiver"), session_args_receiver_of_map(input));
     }
     if (asked) {
         host->noteStartAttempt(input.value(QStringLiteral("sourceType")).toString());
         // The argv that goes to the host passes the saved channels (or has none to pass): a failure before is over.
-        note_dmr_channels_passed(channelsUid);
-        host->offerSessionHold(std::move(hold));
+        note_dmr_channels_passed(ready.channelsUid);
+        host->offerSessionHold(std::move(ready.hold));
     }
     const QPointer<DecoderHost> there(host);
-    bool started = asked
-                   && (expects ? host->startWithStopExpectation(args, expectedStopGeneration, expectedForegroundEpoch)
-                               : host->start(args));
+    bool started =
+        asked
+        && (expects ? host->startWithStopExpectation(ready.args, expectedStopGeneration, expectedForegroundEpoch)
+                    : host->start(ready.args));
+    shared->end(started);
     if (there.isNull()) {
         started = false; // what heard of the start deleted it, and nothing is asked of it any more
     } else {
         there->offerSessionHold({});
     }
-    endUnstartedRecording(recording, started, there);
+    endUnstartedRecording(ready.recording, started, there);
     result.insert(QStringLiteral("started"), started);
     if (expects) {
         // Only the host's answer to this start: a flag left from an earlier one says nothing of a build error.
@@ -517,6 +542,109 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     }
     retainProfile(system, started, there);
     return result;
+}
+
+std::unique_ptr<SharedStart>
+SessionArgsBuilder::recordsOf(const QVariantMap& map, const QString& kind, const QVariantList& companions) const {
+    if (kind == QLatin1String("scan")) {
+        std::function<QVariantMap(const QString&)> system_of;
+        if (m_systems != nullptr) {
+            system_of = [this](const QString& uid) { return m_systems->getByUid(uid); };
+        }
+        return SharedStart::ofLists(QVariantList{map} + companions, system_of);
+    }
+    return kind == QLatin1String("saved") ? SharedStart::ofSystem(map) : std::make_unique<SharedStart>();
+}
+
+std::unique_ptr<SharedStart>
+SessionArgsBuilder::beginShared(const QVariantMap& system, const QString& kind, DecoderHost* host,
+                                QVariantMap* refusal) const {
+    std::unique_ptr<SharedStart> shared = recordsOf(system, kind, {});
+    if (std::unique_ptr<SharedStart> begun = SharedStart::take(*shared)) {
+        return begun;
+    }
+    StartRefusal why;
+    if (shared->begin(host, &why)) {
+        return shared;
+    }
+    *refusal = start_refused(QStringLiteral("library"), why.text);
+    if (why.text.isEmpty()) { // busy: nothing is wrong with the start, and it is told as one that the host did not take
+        refusal->insert(QStringLiteral("ok"), true);
+        refusal->insert(QStringLiteral("error"), QString());
+    }
+    return nullptr;
+}
+
+namespace {
+
+/* @p refusal of a start of @p lists, or of a system for an empty list, as beginStart() gives it. */
+QVariantMap
+records_refusal(const StartRefusal& refusal, const QVariantList& lists) {
+    const QString text = refusal.saidOf(lists);
+    return {{QStringLiteral("error"), lists.isEmpty() ? QStringLiteral("library") : text},
+            {QStringLiteral("errorText"), text},
+            {QStringLiteral("uid"), refusal.uid},
+            {QStringLiteral("category"), QStringLiteral("item")}};
+}
+
+} // namespace
+
+QVariantMap
+SessionArgsBuilder::beginStart(const QVariantMap& map, const QString& kind, const QVariantList& companions,
+                               DecoderHost* host) const {
+    if (SharedLists::instance() == nullptr) {
+        return {};
+    }
+    std::unique_ptr<SharedStart> shared = recordsOf(map, kind, companions);
+    StartRefusal why;
+    if (shared->begin(host, &why)) {
+        SharedStart::keep(std::move(shared));
+        return {{QStringLiteral("began"), true}};
+    }
+    if (why.text.isEmpty()) {
+        return {{QStringLiteral("busy"), true}};
+    }
+    return records_refusal(why, kind == QLatin1String("scan") ? QVariantList{map} + companions : QVariantList());
+}
+
+void
+SessionArgsBuilder::endStart() {
+    SharedStart::keep(nullptr);
+}
+
+QVariantMap
+SessionArgsBuilder::changedStart(const QVariantMap& map, const QString& kind) const {
+    const StartRefusal why = recordsOf(map, kind, {})->look();
+    return why.text.isEmpty()
+               ? QVariantMap()
+               : records_refusal(why, kind == QLatin1String("scan") ? QVariantList{map} : QVariantList());
+}
+
+QString
+SessionArgsBuilder::changedLists() {
+    SharedLists* const lists = SharedLists::instance();
+    const auto unread = [lists] {
+        return lists->isUnread(dsd_library::Store::Systems) || lists->isUnread(dsd_library::Store::ScanLists);
+    };
+    // Rows that stay since the last reading failed are old ones, though the files are the same.
+    if (lists == nullptr || (!unread() && !lists->shown().changed(false))) {
+        return QString();
+    }
+    lists->readAgain();
+    return session_sentence(
+        {unread() ? dsd_session::MessageId::LibraryStartUnreadable : dsd_session::MessageId::LibraryStartChanged, {}});
+}
+
+QVariantMap
+SessionArgsBuilder::lastLook(const StartBuild& ready, const SharedStart& shared) {
+    const QString changed = ready.error == SessionArgsError::None ? shared.holds().text : QString();
+    if (changed.isEmpty()) {
+        return {};
+    }
+    if (!ready.channelsUid.isEmpty()) {
+        SavedSystemsModel::removeDmrChannelsFile(ready.channelsUid);
+    }
+    return start_refused(QStringLiteral("library"), changed);
 }
 
 void
@@ -527,11 +655,10 @@ SessionArgsBuilder::retainProfile(const QVariantMap& system, bool started, const
 }
 
 QVariantMap
-SessionArgsBuilder::admitCapture(const CaptureStart* capture, bool built, bool recording,
-                                 const DecoderHost* host) const {
+SessionArgsBuilder::admitCapture(const CaptureStart* capture, bool recording, const DecoderHost* host) const {
     // The store's last check runs on the finished argv, just before the host: the build can write files and wait on the
     // recording store meanwhile. A refusal ends the recording session the build began.
-    if (capture == nullptr || !built || host == nullptr) {
+    if (capture == nullptr || host == nullptr) {
         return {};
     }
     const QString code =

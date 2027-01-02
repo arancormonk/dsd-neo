@@ -30,6 +30,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -45,6 +46,7 @@
 #include "scan_protocol_catalog.h"
 #include "session_args.h"
 #include "session_input_qt.h"
+#include "shared_start.h"
 
 namespace dsd_qt {
 namespace {
@@ -395,16 +397,18 @@ ScanListStarter::bandwidthKhz(const QVariantMap& list) const {
 }
 
 QVariantMap
-ScanListStarter::prepareForStart(const QVariantMap& list, const SessionArgPrefs& prefs, const DecoderHost* host,
-                                 bool* recording, const QStringList& companionPaths, bool tetraTargets) const {
+ScanListStarter::prepareForStart(const QVariantList& lists, const SessionArgPrefs& prefs, const DecoderHost* host,
+                                 bool* recording, const QStringList& companionPaths, const SharedStart& shared) const {
+    const QVariantMap list = lists.value(0).toMap();
+    const bool tetraTargets = sessionHasTetra(lists);
     // The list's call recording folder goes into its argv (issue #708), so a start that can record checks the list
     // first and asks for the folder only for a list that can start; the build that writes the CSV then names it. A
     // draft never can (only that build refuses it), so it asks for none.
     const bool canRecord = host && m_recordingSessions && !list.value("isDraft").toBool();
     auto result = prepare(list, prefs, !canRecord, tetraTargets, companionPaths);
-    *recording = false;
-    if (canRecord && result.value("ok").toBool()) {
-        *recording = true;
+    refuseChanged(lists, shared, &result);
+    *recording = canRecord && result.value("ok").toBool();
+    if (*recording) {
         const QString folder = m_recordingSessions->beginSession(QStringLiteral("scan"), list.value("uid").toString(),
                                                                  list.value("name").toString());
         SessionArgPrefs recordingPrefs = prefs;
@@ -423,8 +427,15 @@ ScanListStarter::endUnstartedRecording(bool recording, bool started, const Decod
 }
 
 void
-ScanListStarter::retainProfiles(const QVariantMap& list) const {
-    for (const auto& value : list.value("entries").toList()) {
+ScanListStarter::retainProfiles(const QVariantList& lists, const DecoderHost* host) const {
+    if (!host->sessionActive() || !m_profiles) {
+        return;
+    }
+    QVariantList entries;
+    for (const auto& list : lists) {
+        entries.append(list.toMap().value("entries").toList());
+    }
+    for (const auto& value : std::as_const(entries)) {
         const auto entry = value.toMap();
         if (!entry.value("enabled", true).toBool() || !entryTakesKeys(entry, m_systems)) {
             continue;
@@ -439,12 +450,69 @@ ScanListStarter::retainProfiles(const QVariantMap& list) const {
     }
 }
 
+namespace {
+QString
+quotedName(const QVariantMap& list) {
+    return QStringLiteral("\u201c%1\u201d").arg(list.value("name").toString());
+}
+
+QVariantMap
+listsRefusal(const QString& error, const QString& category = QStringLiteral("item"), const QString& uid = QString()) {
+    return {{"ok", false},      {"args", QStringList()}, {"error", error},       {"warnings", QStringList()},
+            {"targetCount", 0}, {"started", false},      {"category", category}, {"uid", uid}};
+}
+} // namespace
+
+std::unique_ptr<SharedStart>
+ScanListStarter::beginShared(const QVariantList& lists, DecoderHost* host, QVariantMap* refusal) const {
+    std::function<QVariantMap(const QString&)> system_of;
+    if (m_systems != nullptr) {
+        system_of = [this](const QString& uid) { return m_systems->getByUid(uid); };
+    }
+    std::unique_ptr<SharedStart> shared = SharedStart::ofLists(lists, system_of);
+    if (std::unique_ptr<SharedStart> begun = SharedStart::take(*shared)) {
+        return begun;
+    }
+    StartRefusal why;
+    if (shared->begin(host, &why)) {
+        return shared;
+    }
+    *refusal = listsRefusal(why.saidOf(lists), QStringLiteral("item"), why.uid);
+    refusal->insert("ok", why.text.isEmpty()); // busy: nothing is wrong with them, and the host does not take the start
+    return nullptr;
+}
+
+void
+ScanListStarter::forgetCopies(const QVariantMap& list) {
+    const QString uid = list.value("uid").toString();
+    if (dsd_session::scan_list_id_valid(to_text(uid))) {
+        remove_other_list_csvs(uid, scan_list_csv_path(uid, QString(), 1));
+        QFile::remove(scan_list_csv_path(uid, QString(), 1));
+    }
+}
+
+void
+ScanListStarter::refuseChanged(const QVariantList& lists, const SharedStart& shared, QVariantMap* result) {
+    const StartRefusal refusal = result->value("ok").toBool() ? shared.holds() : StartRefusal();
+    if (refusal.text.isEmpty()) {
+        return;
+    }
+    result->insert("args", QStringList());
+    result->insert("ok", false);
+    result->insert("error", refusal.saidOf(lists));
+    result->insert("uid", refusal.uid);
+    for (const auto& value : lists) {
+        forgetCopies(value.toMap());
+    }
+}
+
 QVariantMap
 ScanListStarter::startPrepared(const QVariantList& lists, const SessionArgPrefs& prefs, DecoderHost* host,
-                               const QStringList& companionPaths, const QString& holdTargetId) const {
+                               const QStringList& companionPaths, const QString& holdTargetId,
+                               SharedStart* shared) const {
     const QVariantMap list = lists.value(0).toMap();
     bool recording = false;
-    auto result = prepareForStart(list, prefs, host, &recording, companionPaths, sessionHasTetra(lists));
+    auto result = prepareForStart(lists, prefs, host, &recording, companionPaths, *shared);
     // The start's from here on: it goes to the host with the argv, and back at every other way out of this function.
     RecordingHold recordingHold = recording ? m_recordingSessions->takeSessionHold() : RecordingHold();
     auto args = result.take("args").toStringList();
@@ -464,35 +532,21 @@ ScanListStarter::startPrepared(const QVariantList& lists, const SessionArgPrefs&
         host->noteStartAttempt(list.value("sourceType").toString());
     }
     const QPointer<DecoderHost> there(host); // what hears of the start can delete it
-    const bool started = result.value("ok").toBool() && host && host->startHolding(args, std::move(recordingHold));
+    bool started = result.value("ok").toBool() && host && host->startHolding(args, std::move(recordingHold));
+    shared->end(started);
+    started = started && !there.isNull();
     endUnstartedRecording(recording, started, there);
     result.insert("started", started);
-    if (started && host->sessionActive() && m_profiles) {
-        for (const auto& value : lists) {
-            retainProfiles(value.toMap());
-        }
+    if (started) {
+        retainProfiles(lists, there);
     }
     return result;
 }
 
 QVariantMap
 ScanListStarter::start(const QVariantMap& list, DecoderHost* host) const {
-    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
-    return startPrepared({resolvedList(list, prefs)}, prefs, host, {});
+    return startLists({list}, host, {});
 }
-
-namespace {
-QString
-quotedName(const QVariantMap& list) {
-    return QStringLiteral("\u201c%1\u201d").arg(list.value("name").toString());
-}
-
-QVariantMap
-listsRefusal(const QString& error, const QString& category = QStringLiteral("item"), const QString& uid = QString()) {
-    return {{"ok", false},      {"args", QStringList()}, {"error", error},       {"warnings", QStringList()},
-            {"targetCount", 0}, {"started", false},      {"category", category}, {"uid", uid}};
-}
-} // namespace
 
 #ifdef DSD_NEO_TEST_HOOKS
 namespace {
@@ -811,6 +865,20 @@ ScanListStarter::csvSelectionError(const QVariantMap& prepared) const {
     return {};
 }
 
+QString
+ScanListStarter::missingSystemError(const QVariantMap& list) const {
+    if (m_systems == nullptr || list.value("targetSource", "entries").toString() == QStringLiteral("csv")) {
+        return QString();
+    }
+    const QVariantList entries = list.value("entries").toList();
+    const bool missing = std::any_of(entries.cbegin(), entries.cend(), [this](const QVariant& value) {
+        const QVariantMap entry = value.toMap();
+        return entry.value("kind").toString() == "system" && entry.value("enabled", true).toBool()
+               && m_systems->rowForUid(entry.value("systemUid").toString()) < 0;
+    });
+    return missing ? session_sentence({dsd_session::MessageId::TargetSystemMissing, {}}) : QString();
+}
+
 QVariantMap
 ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const {
     const QString settingsError = scan_list_settings_error(list);
@@ -820,6 +888,10 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
     // Gate r2 R20: in memory only. The list's tuner as its start builds it (the app receiver's refusals, the app's
     // extra options, the endpoint, tuner fields and serials, the TETRA rate), then an Airspy's tuning range over the
     // targets, read from the entries or by a read-only pass over the imported CSV. Nothing is written.
+    const QString missing = missingSystemError(list);
+    if (!missing.isEmpty()) {
+        return {{"message", quotedName(list) + QStringLiteral(": ") + missing}, {"category", "item"}};
+    }
     const SessionArgsError receiverError = session_args_scan_preflight_error(list, prefs);
     QString error;
     SessionArgsFault fault;
@@ -900,10 +972,16 @@ ScanListStarter::materializeLists(const QVariantList& lists, const SessionArgPre
 
 QVariantMap
 ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const QString& holdTargetId) const {
+    // Before a list's file is looked at, or anything else of one: it stays the same from here on.
+    QVariantMap unstarted;
+    const std::unique_ptr<SharedStart> shared = beginShared(lists, host, &unstarted);
+    if (!shared) {
+        return unstarted;
+    }
     const SessionArgPrefs snapshot = session_args_prefs(m_prefs);
     const QVariantList session = resolvedLists(lists, snapshot);
     if (session.size() <= 1) {
-        return startPrepared({session.value(0).toMap()}, snapshot, host, {}, holdTargetId);
+        return startPrepared({session.value(0).toMap()}, snapshot, host, {}, holdTargetId, shared.get());
     }
     // Issue #924: the app receiver's own refusals are the whole session's, with who fixes them.
     const SessionArgsError receiverError = session_args_scan_preflight_error(session.value(0).toMap(), snapshot);
@@ -935,7 +1013,7 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
     if (!error.isEmpty()) {
         return listsRefusal(error, QStringLiteral("item"), failedUid);
     }
-    auto result = startPrepared(session, snapshot, host, paths.mid(1), holdTargetId);
+    auto result = startPrepared(session, snapshot, host, paths.mid(1), holdTargetId, shared.get());
     result.insert("warnings", warnings);
     result.insert("targetCount", total);
     return result;

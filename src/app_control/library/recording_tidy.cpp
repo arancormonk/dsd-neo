@@ -410,26 +410,6 @@ is_among(const std::vector<dsd_file_object_t>& objects, const dsd_file_mark_t& m
     return among;
 }
 
-/* The file name at the end of @p path so that names which one disk or another takes for the same are: without the case
-   of a letter, and with one sign for letters outside of ASCII, whose case and form nobody can tell here. */
-std::string
-loose_name(const std::string& path) {
-#ifdef _WIN32
-    const std::size_t end = path.find_last_of("/\\");
-#else
-    const std::size_t end = path.rfind('/');
-#endif
-    std::string out;
-    for (const char c : path.substr(end == std::string::npos ? 0 : end + 1)) {
-        if (static_cast<unsigned char>(c) < 0x80U) {
-            out += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-        } else if (out.empty() || out.back() != '\x7F') {
-            out += '\x7F';
-        }
-    }
-    return out;
-}
-
 /* ---- The pass ---- */
 
 struct GiveBackLock {
@@ -785,6 +765,7 @@ class Pass {
         const bool told = m_library.recording_protection(m_data, &m_protection);
         m_seen = m_library.revision();
         m_limit = m_request.limit < 0 ? m_protection.limit : m_request.limit;
+        m_loose = loose_names(m_protection);
         return told;
     }
 
@@ -826,19 +807,6 @@ class Pass {
         return Step::Through;
     }
 
-    /* Notes the files that saved systems name from a folder that only the program which plays them knows. */
-    void
-    note_loose() {
-        m_loose.clear();
-        for (const std::string& path : m_protection.played) {
-            std::array<char, 4096> opened = {};
-            if (dsd_path_expand_user(path.c_str(), opened.data(), opened.size()) == 0
-                && dsd_path_is_absolute(opened.data()) == 0) {
-                m_loose.insert(loose_name(opened.data()));
-            }
-        }
-    }
-
     void
     mark_one(const Recording& recording, const std::string& name, const std::vector<dsd_file_object_t>& systems,
              const std::vector<dsd_file_object_t>& sessions, dsd_app_limit_recording* out) {
@@ -860,7 +828,6 @@ class Pass {
         }
         std::vector<dsd_file_object_t> systems;
         std::vector<dsd_file_object_t> sessions;
-        note_loose();
         Step step = look_at_played(m_protection.played, &systems);
         step = step == Step::Through ? look_at_played(m_playing, &sessions) : step;
         if (step != Step::Through) {

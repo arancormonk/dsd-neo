@@ -34,6 +34,20 @@ platform_path(const QString& path) {
 #endif
 }
 
+/**
+ * @brief @p path as a name to compare with another one.
+ *
+ * On macOS a folder can give a letter with a mark as two signs, where a record has it as one: it is one file there.
+ */
+inline QString
+composed_path(const QString& path) {
+#ifdef Q_OS_MACOS
+    return path.normalized(QString::NormalizationForm_C);
+#else
+    return path;
+#endif
+}
+
 } // namespace dsd_qt
 
 #endif /* DSD_NEO_SRC_UI_QT_PLATFORM_PATH_H_ */

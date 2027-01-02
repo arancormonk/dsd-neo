@@ -73,6 +73,7 @@ target_sources(
         recording_journal.cpp
         recording_locks.cpp
         recording_status.cpp
+        recording_owners.cpp
         recording_store.cpp
         replay_store.cpp
         restart_closer.cpp # Issue #830
@@ -117,7 +118,9 @@ target_sources(
         settings_recovery.cpp # Issue #828
         shared_imports.cpp
         shared_lists.cpp
+        shared_owners.cpp
         shared_settings.cpp
+        shared_start.cpp
         store_notices.cpp # Issue #828
         rr_saved_password.cpp
         sign_in_autofill.cpp

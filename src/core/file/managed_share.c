@@ -1535,8 +1535,9 @@ managed_every_file_publish(void) {
     return -1;
 }
 
-int
-dsd_managed_session_begin(void) {
+/* dsd_managed_session_begin(), until @p deadline_ns. */
+static int
+managed_session_begin_until(uint64_t deadline_ns) {
     managed_refusal_forget();
     if (s_mode != DSD_MANAGED_SHARED && s_mode != DSD_MANAGED_BROKEN) {
         return 0;
@@ -1558,11 +1559,32 @@ dsd_managed_session_begin(void) {
         return -1;
     }
     dsd_file_lock* lock = NULL;
-    if (managed_lock(&lock) != DSD_MANAGED_OK) {
+    if (managed_lock_until(0, deadline_ns, &lock) != DSD_MANAGED_OK) {
         return -1; /* each file asks for the lock itself then */
     }
     const int rc = managed_every_file_publish();
     dsd_file_lock_release(lock);
+    return rc;
+}
+
+int
+dsd_managed_session_begin(void) {
+    return managed_session_begin_until(dsd_realtime_mono_ns() + MANAGED_WAIT_NS);
+}
+
+int
+dsd_managed_session_try_begin(uint64_t wait_ns) {
+    dsd_mutex_lock(&s_mu);
+    const int begun = s_session != 0U;
+    dsd_mutex_unlock(&s_mu);
+    const int rc = managed_session_begin_until(dsd_realtime_mono_ns() + wait_ns);
+    if (rc != 0 && !begun) { /* nothing of it is on the lease, so no lock is needed to take it back */
+        dsd_mutex_lock(&s_mu);
+        s_turn++;
+        s_session = 0U;
+        managed_session_clear();
+        dsd_mutex_unlock(&s_mu);
+    }
     return rc;
 }
 

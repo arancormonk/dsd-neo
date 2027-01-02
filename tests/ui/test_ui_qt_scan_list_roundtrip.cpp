@@ -668,7 +668,7 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     // F8 (addendum): every list's own start checks on the receiver it runs on, the first refusal naming its list.
     {
         // Gate r3 H8: an entry whose saved system is gone tunes nothing, so the Airspy range names no 0 MHz target;
-        // the list's start reports the missing system.
+        // the check says that the system is missing, as the list's start does.
         check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
         QVariantMap orphan = first;
         orphan.insert("uid", "bundle-o");
@@ -679,6 +679,12 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
         lists.insert("bundle-o", orphan);
         const QVariantMap orphaned = starter.preflightBundle("bundle-o", {});
         check(!orphaned.value("message").toString().contains("0.000000"));
+        const SavedSystemsModel none;
+        ScanListStarter withSystems(&prefs, &none);
+        withSystems.setListLookup([&lists](const QString& uid) { return lists.value(uid).toMap(); });
+        const QVariantMap missing = withSystems.preflightBundle("bundle-o", {});
+        check(missing.value("message").toString().endsWith("A saved system in this list no longer exists.")
+              && missing.value("uid") == "bundle-o");
         check(!starter.validate(orphan).value("ok").toBool());
         lists.remove("bundle-o");
         clearAppReceiver();

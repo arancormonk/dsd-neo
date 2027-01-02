@@ -61,6 +61,7 @@
 #include "p25_network_model.h" // WP-F2
 #include "position_model.h"
 #include "radio_reference_model.h"
+#include "recording_owners.h"
 #include "recording_status.h"
 #include "recording_store.h"
 #include "replay_store.h"
@@ -290,7 +291,7 @@ wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuild
 // starters ask it for each session's folder. It follows the host's session reports, holding every journal until the
 // host knows its state (a decoder that kept running while the UI was recreated is only learnt at the first poll), and
 // serves the host's playback, export and share. The storage limit asks the saved systems which recordings they play and
-// keeps those. Created after History so it outlives it: History holds it as its recording provider.
+// keeps those; on the library that the programs share, it asks that instead. Created after History so it outlives it: History holds it as its recording provider.
 static RecordingStore*
 wire_recordings(QQmlApplicationEngine& engine, DecoderHost* host, const AppPrefs* prefs,
                 const SavedSystemsModel* systems, CallHistoryModel* history, SessionArgsBuilder* sessionArgs,
@@ -298,7 +299,7 @@ wire_recordings(QQmlApplicationEngine& engine, DecoderHost* host, const AppPrefs
     auto* recordings = new RecordingStore(&engine);
     recordings->setRoots(host->recordingRoots());
     recording_store_follow_limit(recordings, prefs);
-    recordings->setNamedFiles(systems->filePathsAnswer());
+    recording_store_follow_systems(recordings, systems);
     history->setRecordingProvider(recordings);
     QObject::connect(recordings, &RecordingStore::recordingFragmentsChanged, history,
                      &CallHistoryModel::recordingFragmentsChanged);

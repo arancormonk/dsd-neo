@@ -1312,9 +1312,6 @@ SavedSystemsModel::addAll(const QVariantList& systems, const QString& keySourceU
     if (!isSettled()) {
         return -1;
     }
-    if (m_lists != nullptr) {
-        m_lists->readIfUnread(dsd_library::Store::Systems);
-    }
     const int keySource = keySourceUid.isEmpty() ? -1 : rowForUid(keySourceUid);
     if (systems.isEmpty() || (!keySourceUid.isEmpty() && keySource < 0)) {
         return -1;
@@ -1699,7 +1696,11 @@ SavedSystemsModel::isSaved(const dsd_library::Saved& saved, const QString& name)
 
 bool
 SavedSystemsModel::isSettled() {
-    if (m_lists == nullptr || m_lists->settle(dsd_library::Store::Systems)) {
+    if (m_lists == nullptr) {
+        return true;
+    }
+    if (m_lists->settle(dsd_library::Store::Systems)) {
+        m_lists->readIfUnread(dsd_library::Store::Systems); // the rows are those of the last reading that went well
         return true;
     }
     dsd_library::Saved busy;
@@ -1968,13 +1969,14 @@ SavedSystemsModel::dropRow(int row, QList<Row>&& next) {
 bool
 SavedSystemsModel::removeShared(int row, const QStringList& agreed, const OpenedRecord& opened) {
     const Row shown = m_rows.value(row);
+    const bool unread = isUnreadable();
     if (!isSettled()) {
         return false;
     }
     const SharedRow asked = opened_row(opened);
     const SharedRow gone = asked ? asked : shown.stored; // as the user saw it, whatever was read since
     if (!gone) {
-        if (isUnreadable()) {
+        if (unread) {
             sayUnread();
         }
         return false;
@@ -2932,6 +2934,11 @@ void
 SavedSystemsModel::showShared() {
     const dsd_library::Library& library = m_lists->shown();
     m_storeLoaded = library.state(dsd_library::Store::Systems) == dsd_library::StoredRows::State::Whole;
+    // A reading that failed takes nothing off the screen: the last rows stay, and nothing starts or goes by them.
+    if (isUnreadable() && !m_rows.isEmpty()) {
+        Q_EMIT countChanged(); // `unreadable`
+        return;
+    }
     const std::vector<dsd_library::Row>& stored = library.rows(dsd_library::Store::Systems);
     const QJsonArray objects = shared_objects(dsd_library::Store::Systems, stored);
     QList<Row> rows;

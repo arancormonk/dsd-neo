@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/bootstrap.h>
@@ -281,6 +283,38 @@ test_a_listed_config_is_not_written(const char* dir) {
     check("gone: none is made", dsd_path_exists_nofollow(config.c_str()) == 0);
 }
 
+/* The window can have begun the use of the shared files for a session that ends before the bootstrap. */
+void
+test_shared_files_are_given_back(const char* dir) {
+    if (dsd_managed_share(dir, "desktop window") != DSD_MANAGED_SHARED) {
+        DSD_FPRINTF(stderr, "not checked: this file system has no locks\n");
+        return;
+    }
+    const auto used = [] {
+        dsd_file_lock* lock = nullptr;
+        check("shared: the lock", dsd_managed_lock(0, UINT64_MAX, &lock) == DSD_MANAGED_OK);
+        const bool used = dsd_managed_anybody_uses() != 0;
+        dsd_file_lock_release(lock);
+        return used;
+    };
+    for (const bool stopped : {true, false}) {
+        check("shared: begun", dsd_managed_session_begin() == 0 && used());
+        EngineRun run;
+        if (stopped) {
+            run.requestStop(false);
+        }
+        run.execute(stopped ? endless_args() : std::vector<std::string>());
+        check("shared: nothing was run", !run.status().ran);
+        check("shared: given back", !used());
+    }
+    /* Windows removes no file that is open: an end while the lock is taken lets go of this program's slot. */
+    dsd_file_lock* lock = nullptr;
+    (void)dsd_file_lock_take((std::string(dir) + "/library.lock").c_str(), 0, 0U, &lock);
+    (void)dsd_managed_session_begin();
+    dsd_managed_session_end();
+    dsd_file_lock_release(lock);
+}
+
 } // namespace
 
 int
@@ -299,6 +333,9 @@ main() {
     test_one_after_another();
     test_a_listed_config_is_not_written(dir);
     check("the folder goes", remove(g_audio) == 0 && dsd_test_rmdir(dir) == 0);
+    check("another folder", dsd_test_mkdtemp(dir, sizeof dir, "gui_engine_run") != nullptr);
+    test_shared_files_are_given_back(dir);
+    check("it goes", dsd_remove_tree(dir) == 0);
     if (g_failures == 0) {
         DSD_FPRINTF(stdout, "GUI_ENGINE_RUN: all passed\n");
     }

@@ -11,6 +11,7 @@
    Unicode. What becomes of half of a surrogate pair then depends on whether another letter changes and on whether Qt
    maps a temporary, in place, or a named string, into a copy: keep the expressions as they are. */
 
+#include <QByteArray>
 #include <QChar>
 #include <QDir>
 #include <QFileInfo>
@@ -25,6 +26,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <dsd-neo/app_control/session_fields.h>
@@ -32,6 +34,7 @@
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -624,6 +627,21 @@ session_args_receiver_of_map(const QVariantMap& map) {
         receiver.insert(QStringLiteral("filePath"), map.value(QStringLiteral("filePath")).toString());
     }
     return receiver;
+}
+
+QStringList
+session_args_played_files(const QVariantMap& map, const SessionArgPrefs& prefs) {
+    QStringList files{session_args_receiver_of_map(map).value(QStringLiteral("filePath")).toString()};
+    for (const dsd_session::Text& typed : dsd_session::typed_input_files(system_input(map), prefs_input(prefs))) {
+        std::array<char, 4096> opened = {};
+        files << to_qstring(typed);
+        if (dsd_path_expand_user(files.last().toUtf8().constData(), opened.data(), opened.size()) == 0) {
+            files << QString::fromUtf8(opened.data());
+        }
+    }
+    files.removeAll(QString());
+    files.removeDuplicates();
+    return files;
 }
 
 QVariantMap

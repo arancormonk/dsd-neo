@@ -172,8 +172,8 @@ test_uncertain() {
         {
             const UncertainSaves uncertain(happens, true);
             expect("no yes to an edit", !model.update(0, edit) && model.lastSave().value("uncertain").toBool());
-            expect("nobody can read them",
-                   model.count() == 0 && !model.update(0, edit) && said(model, "reason").isEmpty());
+            expect("nobody can read them", model.isUnreadable() && model.count() == 2 && !model.update(0, edit)
+                                               && said(model, "reason").isEmpty());
         }
         expect("they are read again for the form", model.update(0, edit) && other.stored(uid).value("name") == "Mine");
         while (model.count() != 0 && model.remove(0)) {}
@@ -337,17 +337,19 @@ void
 test_changes_of_an_unread_list() {
     OtherProgram other(Store::ScanLists);
     const QString uid = other.add(evening());
-    ScanListsModel model;
     const auto fail = [] {
         const FailingReads failing;
         SharedLists::instance()->readAgain();
     };
     fail();
+    ScanListsModel model;
     expect("unreadable", model.isUnreadable() && model.count() == 0);
     expect("no row to remove", !model.remove(model.rowForUid(uid)) && !said(model, "text").isEmpty());
     expect("now there is", !model.isUnreadable() && model.count() == 1 && model.remove(model.rowForUid(uid)));
     (void)other.add({{"name", "Evening"}});
+    SharedLists::instance()->readAgain();
     fail();
+    expect("what was shown stays", model.isUnreadable() && model.count() == 1);
     QVariantMap draft = model.newDraft();
     draft.insert("name", "Mine");
     expect("added beside it", model.add(draft) && model.count() == 2 && other.count() == 2);
