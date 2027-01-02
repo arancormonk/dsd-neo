@@ -4952,7 +4952,8 @@ Debian and Ubuntu package separately as `qml6-module-qttest`. Both are probed, a
 those tests are left unregistered with a configure-time `STATUS` message when either
 is missing, rather than failing the whole project's configure step. `UI_QT_QML_CALL_LISTS`
 stands for five tests, `UI_QT_QML_CALL_LISTS_1` to `_5`: every file of `tests/ui/qml`,
-dealt out in turn, so a new file runs without being named anywhere. They and
+dealt out so that each has about the same to do. The long files are named with their
+seconds in `tests/CMakeLists.txt`; any other runs without being named anywhere. They and
 the other QML suites carry the CTest label `qml`. On Windows, CI runs the QML
 suites in an optimized build with the release Qt; the Debug one needs about 25 times
 as long for them.

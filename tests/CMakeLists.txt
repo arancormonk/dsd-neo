@@ -9650,22 +9650,73 @@ if(DSD_ENABLE_QT_UI)
             list(APPEND _dsd_qml_test_env "TZ=America/Los_Angeles")
         endif()
         # UI_QT_QML_CALL_LISTS: every file of ui/qml, in five processes that run beside each other. One process for all of
-        # them took longer than all other tests together. Every fifth file goes to one, so a new file finds its place.
+        # them took longer than all other tests together. Each file goes to the process that has the least to do so far:
+        # first the long ones, which are named here with the seconds that each takes alone on a desktop computer, then all
+        # others, counted as two seconds each. So a new file finds its place without being named, and the long ones stay
+        # apart. One that takes 20 seconds or more belongs in this list, longest first.
+        set(_dsd_qml_long_files
+            "back_modals:185"
+            "settings_backup:126"
+            "incoming_document:72"
+            "main_session_tools:70"
+            "library_restore:59"
+            "monitor_layout_budget:59"
+            "main_app_receiver:56"
+            "settings_layout:42"
+            "monitor_scan_target:40"
+            "call_row_lines:34"
+            "listen_tabs_flows:34"
+            "home_pinned:33"
+            "signal_search_handoff:28"
+            "home_layout_fixes:25"
+            "main_receiver_notice:25"
+            "activity_screen:21"
+            "history_session_identity:21"
+            "scan_list_screen:21"
+            "talkgroups_screen:21"
+        )
         file(
             GLOB_RECURSE _dsd_qml_files
             CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/ui/qml/tst_*.qml"
         )
         list(SORT _dsd_qml_files)
+        set(_dsd_qml_to_deal)
+        foreach(_long IN LISTS _dsd_qml_long_files)
+            string(REGEX MATCH "^(.+):([0-9]+)$" _ "${_long}")
+            set(_file
+                "${CMAKE_CURRENT_SOURCE_DIR}/ui/qml/tst_${CMAKE_MATCH_1}.qml"
+            )
+            if(NOT _file IN_LIST _dsd_qml_files)
+                message(
+                    FATAL_ERROR
+                    "UI_QT_QML_CALL_LISTS: ${_file} is gone; take it out of _dsd_qml_long_files"
+                )
+            endif()
+            list(REMOVE_ITEM _dsd_qml_files "${_file}")
+            list(APPEND _dsd_qml_to_deal "${CMAKE_MATCH_2}:${_file}")
+        endforeach()
+        list(TRANSFORM _dsd_qml_files PREPEND "2:")
+        list(APPEND _dsd_qml_to_deal ${_dsd_qml_files})
         set(_dsd_qml_call_lists)
         foreach(_part RANGE 1 5)
             set(_dsd_qml_part_${_part} "")
+            set(_dsd_qml_seconds_${_part} 0)
             list(APPEND _dsd_qml_call_lists UI_QT_QML_CALL_LISTS_${_part})
         endforeach()
-        set(_part 1)
-        foreach(_file IN LISTS _dsd_qml_files)
-            string(APPEND _dsd_qml_part_${_part} "${_file}\n")
-            math(EXPR _part "${_part} % 5 + 1")
+        foreach(_deal IN LISTS _dsd_qml_to_deal)
+            string(REGEX MATCH "^([0-9]+):(.+)$" _ "${_deal}")
+            set(_to 1)
+            foreach(_part RANGE 2 5)
+                if(_dsd_qml_seconds_${_part} LESS _dsd_qml_seconds_${_to})
+                    set(_to ${_part})
+                endif()
+            endforeach()
+            string(APPEND _dsd_qml_part_${_to} "${CMAKE_MATCH_2}\n")
+            math(
+                EXPR _dsd_qml_seconds_${_to}
+                "${_dsd_qml_seconds_${_to}} + ${CMAKE_MATCH_1}"
+            )
         endforeach()
         foreach(_part RANGE 1 5)
             set(_list "${CMAKE_CURRENT_BINARY_DIR}/qml-part-${_part}.qmltests")
