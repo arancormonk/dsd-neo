@@ -18,6 +18,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_file.h>
@@ -454,15 +455,22 @@ check_reads_only() {
     CHECK(dsd_managed_lock(0, 0, &lock) == DSD_MANAGED_REFUSED && lock == nullptr);
 }
 
+/* Another program can save at any moment: no recording is removed. */
+void
+check_removes_nothing() {
+    Library library;
+    CHECK(library.load() == Status::Ok && !library.changed(false));
+    dsd_library::Pairing ours;
+    ours.is = dsd_library::Pairing::Is::Ours;
+    dsd_library::RecordingProtection told;
+    CHECK(!library.recording_protection(ours, &told));
+}
+
 int
 no_locks() {
     library_folder_break_locks(1);
     check_reads_only();
-    /* Nobody else could save in between either. */
-    Library library;
-    dsd_library::RecordingProtection told;
-    dsd_file_lock* lock = nullptr;
-    CHECK(library.recording_protection(&told) && library.protection_holds(&lock) && lock == nullptr);
+    check_removes_nothing();
     return 0;
 }
 
@@ -470,12 +478,7 @@ int
 broken_locks() {
     library_folder_break_locks(2);
     check_reads_only();
-    /* Another program may have a lock that works, and save at any moment: no recording is removed. */
-    Library library;
-    CHECK(library.load() == Status::Ok && !library.changed(false));
-    dsd_library::RecordingProtection told;
-    dsd_file_lock* lock = nullptr;
-    CHECK(!library.recording_protection(&told) && !library.protection_holds(&lock) && lock == nullptr);
+    check_removes_nothing();
     return 0;
 }
 
@@ -1832,6 +1835,11 @@ const Named kCases[] = {{"unshared", unshared},
                         {"losses_accepted", losses_accepted},
                         {"losses_accepted_halfway", losses_accepted_halfway},
                         {"losses_of_settings", losses_of_settings},
+                        {"folder_changed_meanwhile", folder_changed_meanwhile},
+                        {"folder_held", folder_held},
+                        {"folder_names", folder_names},
+                        {"folder_once_a_run", folder_once_a_run},
+                        {"folder_shared_with", folder_shared_with},
                         {"sentences", sentences},
                         {"session_started", session_started},
                         {"session_settings", session_settings},

@@ -16,10 +16,12 @@
 #include <cstdio>
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/recording_folder.h>
 #include <dsd-neo/app_control/recording_limit.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
+#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/utf16.h>
 #include <dsd-neo/core/wav_journal.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -448,10 +450,17 @@ enum class Step {
     Stopped
 };
 
+/* Whose the recordings are, which is noted for the other programs too. */
+Pairing
+pairing_of(const dsd_app_tidy_request& request) {
+    return pair_folder(request.data_dir != nullptr ? request.data_dir : "", dsd_managed_config_dir(),
+                       std::uint64_t{Library::kWaitMs} * 1000000);
+}
+
 class Pass {
   public:
     Pass(const dsd_app_tidy_request& request, std::string root)
-        : m_request(request), m_root(std::move(root)), m_own_token(own_token()),
+        : m_request(request), m_root(std::move(root)), m_own_token(own_token()), m_data(pairing_of(request)),
           m_limit(std::max(request.limit, INT64_C(0))) {}
 
     /* Notes which folder the root is: before the lock in it is taken, which is for that one alone. */
@@ -773,7 +782,8 @@ class Pass {
     /* Reads what the saved systems play, and the limit. False when nobody can tell. */
     bool
     ask_library() {
-        const bool told = m_library.recording_protection(&m_protection);
+        const bool told = m_library.recording_protection(m_data, &m_protection);
+        m_seen = m_library.revision();
         m_limit = m_request.limit < 0 ? m_protection.limit : m_request.limit;
         return told;
     }
@@ -910,7 +920,7 @@ class Pass {
             }
             const dsd_app_limit_outcome outcome = remove_one(recording, count.name(recording));
             if (outcome == kCountAgain) {
-                return m_stop_seen ? Step::Stopped : Step::Again;
+                return m_stop_seen ? Step::Stopped : m_data.is == Pairing::Is::Ours ? Step::Again : Step::HeldBack;
             }
             m_removed += outcome == DSD_APP_LIMIT_REMOVED ? 1U : 0U;
             m_passes = m_passes || outcome != DSD_APP_LIMIT_REMOVED;
@@ -941,15 +951,17 @@ class Pass {
             m_left.insert(name); /* somebody works on it: nothing for this pass */
             return kCountAgain;
         }
-        dsd_file_lock* taken = nullptr;
-        const bool holds = m_library.protection_holds(&taken);
-        HeldLock no_save(taken);       /* until it is removed, and no longer */
-        m_stop_seen = holds && stop(); /* all of that can have taken long */
-        if (!holds || m_stop_seen) {
+        OwnersLock no_save; /* until it is removed, and no longer */
+        if (!m_library.owners_hold(m_data, OwnerUse::SystemsAndSettings, m_seen, &no_save)) {
+            m_data = pairing_of(m_request);
+            return kCountAgain;
+        }
+        m_stop_seen = stop(); /* all of that can have taken long */
+        if (m_stop_seen) {
             return kCountAgain;
         }
         const int error = dsd_remove_file(path.c_str()) == 0 ? 0 : errno;
-        no_save.reset();
+        no_save.release();
         if (error == 0) {
             return DSD_APP_LIMIT_REMOVED;
         }
@@ -966,7 +978,9 @@ class Pass {
     dsd_file_object_t m_object = {};
     /* As it was read for the last count, and what the sessions played then. */
     Library m_library;
+    std::uint64_t m_seen = 0;
     RecordingProtection m_protection;
+    Pairing m_data;
     std::int64_t m_limit = 0;
     std::vector<std::string> m_playing;
     /* The names of played files that only another program can find (loose_name()). */
@@ -1042,11 +1056,15 @@ dsd_app_recording_tidy(const dsd_app_tidy_request* request, std::size_t* removed
     dsd_app_tidy_answer answer = DSD_APP_TIDY_HELD_BACK;
     if (request == nullptr || request->root == nullptr || request->root[0] == '\0') {
         errno = EINVAL;
-    } else if (request->limit == 0) {
-        answer = DSD_APP_TIDY_DONE;
     } else {
         try {
-            answer = dsd_library::tidy(*request, &count);
+            if (request->limit == 0) {
+                /* Nothing goes here, but what this library names has to stay for the others too. */
+                (void)dsd_library::pairing_of(*request);
+                answer = DSD_APP_TIDY_DONE;
+            } else {
+                answer = dsd_library::tidy(*request, &count);
+            }
         } catch (const std::bad_alloc&) {
             errno = ENOMEM;
         }

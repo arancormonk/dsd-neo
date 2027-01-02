@@ -30,6 +30,7 @@
 #include "library_checks.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "library_pairing.h"
 #include "stored_record_checks.h"
 
 namespace library_checks {
@@ -58,7 +59,7 @@ owners_told() {
     make_library();
     put_stores(R"({"name":"one","uid":"0a0b0c0d-0000-4000-8000-000000000001"})", "", "");
     Library library(kPatientMs);
-    const Pairing ours = folder(Pairing::Is::Ours);
+    const Pairing ours = dsd_library::pair_folder(in_temporary("data"), library_folder_config());
     CHECK(library.load() == Status::NotShared && library.reading() == Status::NotShared);
     CHECK(library.may_change() == Status::NotShared && library.owners(ours, kUse) == Owners::NotNow);
     share();
@@ -68,23 +69,28 @@ owners_told() {
     CHECK(library.owners(folder(Pairing::Is::NotBrought), kUse) == Owners::OtherFolder);
     CHECK(library.owners(folder(Pairing::Is::Untold), kUse) == Owners::OtherFolder);
 
-    dsd_file_lock* lock = nullptr;
+    dsd_library::OwnersLock lock;
     const std::uint64_t seen = library.revision();
-    CHECK(!library.owners_hold(folder(Pairing::Is::Several), kUse, seen, &lock) && lock == nullptr);
+    CHECK(!library.owners_hold(folder(Pairing::Is::Several), kUse, seen, &lock));
     CHECK(library.load() == Status::Ok && library.revision() == seen);
-    CHECK(library.owners_hold(ours, kUse, seen, &lock) && lock != nullptr);
+    CHECK(library.owners_hold(ours, kUse, seen, &lock));
     Library other(0);
     CHECK(other.load() == Status::Ok);
     const Row row = *other.find(Store::Systems, wide(kSystem));
     CHECK(other.save(Store::Systems, row, fields(R"({"name":"two"})")).status == Status::Busy);
-    dsd_file_lock_release(lock);
+    lock.release();
     CHECK(other.save(Store::Systems, row, fields(R"({"name":"two"})")).status == Status::Ok);
-    CHECK(!library.owners_hold(ours, kUse, seen, &lock) && lock == nullptr);
+    CHECK(!library.owners_hold(ours, kUse, seen, &lock));
+    {
+        dsd_file_lock* mine = nullptr; /* nothing is held after a no */
+        CHECK(dsd_managed_lock(0, 0, &mine) == DSD_MANAGED_OK);
+        dsd_file_lock_release(mine);
+    }
     /* Nor by rows that were read since: what goes was chosen by those before. */
     CHECK(library.load() == Status::Ok && library.revision() != seen);
-    CHECK(!library.owners_hold(ours, kUse, seen, &lock) && lock == nullptr);
+    CHECK(!library.owners_hold(ours, kUse, seen, &lock));
     CHECK(library.owners_hold(ours, kUse, library.revision(), &lock));
-    dsd_file_lock_release(lock);
+    lock.release();
 
     /* What is shown stays when another program is busy, and nothing is decided by it. */
     dsd_file_lock* held = nullptr;
@@ -110,7 +116,6 @@ owners_told() {
     put_text(store_file(Store::Profiles), "[7]");
     CHECK(library.load() == Status::Ok && library.owners(ours, kUse) == Owners::Certain);
     CHECK(library.owners(ours, OwnerUse::FileReferences) == Owners::Lost);
-    CHECK(dsd_library::pair_folder("", library_folder_config()).is == Pairing::Is::Untold);
     CHECK(dsd_library::owners_said(Owners::Certain, ours).id == dsd_session::MessageId::None);
     CHECK(dsd_library::owners_said(Owners::Lost, ours).id != dsd_session::MessageId::None);
     return 0;
@@ -147,6 +152,16 @@ Owners
 owners_now(Library* library, OwnerUse use = kUse) {
     CHECK(library->load() == Status::Ok);
     return library->owners(folder(Pairing::Is::Ours), use);
+}
+
+/* The user takes the folder @p data for the lists in @p config, once they were shown who is there. */
+Pairing
+take(const std::string& data, const std::string& config) {
+    Pairing shown;
+    shown.data_dir = data;
+    (void)dsd_path_object(data.c_str(), &shown.object);
+    shown = dsd_library::take_folder(shown, config);
+    return shown.is == Pairing::Is::Ours ? shown : dsd_library::take_folder(shown, config);
 }
 
 /* While it lives the step @p step fails on files that have @p name in their path, but for the first @p good times. */
@@ -600,21 +615,22 @@ losses_of_settings() {
     share();
     Library library(kPatientMs);
     dsd_library::RecordingProtection told;
+    const Pairing ours = folder(Pairing::Is::Ours);
     remove_store(Store::Settings);
     CHECK(owners_now(&library) == Owners::Lost && library.rows(Store::Settings).size() == 1);
-    CHECK(!library.recording_protection(&told));
+    CHECK(!library.recording_protection(ours, &told));
     CHECK(library.save(Store::Settings, library.rows(Store::Settings)[0], fields(R"({"decode/autoPpm":true})")).status
           == Status::Ok);
     CHECK(library.load() == Status::Ok && library.accept(library.damage()).status == Status::Ok);
     CHECK(text_at(store_file(Store::Settings)) == R"({"decode/autoPpm":true,"recording/limitMb":0})");
-    CHECK(library.recording_protection(&told) && told.limit == 0);
+    CHECK(library.recording_protection(ours, &told) && told.limit == 0);
     /* One that was set since is the user's. */
     remove_store(Store::Settings);
     CHECK(library.load() == Status::Ok);
     CHECK(library.save(Store::Settings, library.rows(Store::Settings)[0], fields(R"({"recording/limitMb":250})")).status
           == Status::Ok);
     CHECK(library.accept(library.damage()).status == Status::Ok);
-    CHECK(library.recording_protection(&told) && told.limit == std::int64_t{250} * 1024 * 1024);
+    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{250} * 1024 * 1024);
     /* Whether one is there is a part of what was shown. */
     remove_store(Store::Settings);
     CHECK(library.load() == Status::Ok);
@@ -636,8 +652,264 @@ losses_of_settings() {
                   .status
               == Status::Ok);
         CHECK(library.accept(library.damage()).status == Status::Ok);
-        CHECK(library.recording_protection(&told) && told.limit == 0);
+        CHECK(library.recording_protection(ours, &told) && told.limit == 0);
     }
+    return 0;
+}
+
+/* Whose the data folder is, which every run on a library notes there. */
+int
+folder_shared_with() {
+    const std::string data = in_temporary("data");
+    const std::string config = library_folder_config();
+    const std::string other = in_temporary("other");
+    const std::string note = data + "/shared-with";
+    const auto pair = [&](const std::string& dir) { return dsd_library::pair_folder(data, dir); };
+    const auto pair_anew = [&](const std::string& dir) { /* as the next run does */
+                                                         dsd_library::pair_forget_for_test();
+                                                         return pair(dir);
+    };
+    make_library();
+    CHECK(dsd_library::pair_folder("", config).is == Pairing::Is::Untold && pair("").is == Pairing::Is::Untold);
+    CHECK(pair(config + "/nowhere").is == Pairing::Is::Untold && !is_there(data));
+    CHECK(pair(config).is == Pairing::Is::Ours && pair(config + "/").is == Pairing::Is::Ours);
+    CHECK(pair(config).data_dir == data);
+    const std::string alone = text_at(note);
+    CHECK(alone.find("\"folders\"") != std::string::npos);
+    /* Another library finds this one there, and from then on neither is alone, whoever comes. */
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0 && dsd_mkdir((other + "/library").c_str(), 0700) == 0);
+    const Pairing second = pair(other);
+    CHECK(second.is == Pairing::Is::Several && second.others.size() == 1);
+    const Pairing first = pair(config);
+    CHECK(first.is == Pairing::Is::Several && first.others.size() == 1 && first.others != second.others);
+    /* Also when that one was removed, or its drive is away. */
+    CHECK(dsd_rmdir((other + "/library").c_str()) == 0);
+    put_text(other + "/library.made", "");
+    CHECK(pair_anew(config).is == Pairing::Is::Several);
+    CHECK(dsd_remove_file((other + "/library.made").c_str()) == 0 && dsd_rmdir(other.c_str()) == 0);
+    CHECK(pair_anew(config).is == Pairing::Is::Several);
+    /* Only the user takes one out, also where there never was a library: its drive can be away, and the folder that it
+       is mounted in is there. */
+    CHECK(take(data, config).is == Pairing::Is::Ours && text_at(note) == alone);
+    CHECK(pair(config).is == Pairing::Is::Ours);
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0 && pair_anew(other).is == Pairing::Is::Several);
+    CHECK(pair_anew(config).is == Pairing::Is::Several && text_at(note) != alone);
+    CHECK(take(data, config).is == Pairing::Is::Ours && pair(config).is == Pairing::Is::Ours);
+    /* Nor is anything told that could not be noted, or without the lock. */
+    CHECK(dsd_remove_file(note.c_str()) == 0);
+    {
+        const Failing write(FileStep::Write, "shared-with");
+        CHECK(pair_anew(config).is == Pairing::Is::Untold && !is_there(note));
+    }
+    library_folder_break_locks(1);
+    CHECK(pair_anew(config).is == Pairing::Is::Untold && !is_there(note));
+    library_folder_break_locks(0);
+    /* Old lists that are there beside a library were not brought, and it stays so. */
+    for (const char* const name : {"/scan_lists.json", "/saved_systems.json.unreadable-3"}) {
+        put_text(data + name, "[]");
+        CHECK(pair_anew(config).is == Pairing::Is::NotBrought);
+        CHECK(dsd_remove_file((data + name).c_str()) == 0);
+        CHECK(pair_anew(config).is == Pairing::Is::NotBrought && pair(other).is == Pairing::Is::NotBrought);
+        CHECK(take(data, config).is == Pairing::Is::Ours);
+        CHECK(dsd_remove_file(note.c_str()) == 0);
+    }
+    /* They are those of whoever is in the note. */
+    CHECK(pair_anew(other).is == Pairing::Is::Ours);
+    put_text(data + "/scan_lists.json", "[]");
+    CHECK(pair_anew(other).is == Pairing::Is::Ours && pair_anew(config).is == Pairing::Is::Several);
+    CHECK(dsd_remove_file((data + "/scan_lists.json").c_str()) == 0 && dsd_rmdir(other.c_str()) == 0);
+    return 0;
+}
+
+/* A program notes its library once, and is from then on never told more than it was the first time. */
+int
+folder_once_a_run() {
+    const std::string data = in_temporary("data");
+    const std::string config = library_folder_config();
+    const std::string other = in_temporary("other");
+    const std::string note = data + "/shared-with";
+    const auto pair = [&](const std::string& dir) { return dsd_library::pair_folder(data, dir); };
+    make_library();
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0 && dsd_mkdir((other + "/library").c_str(), 0700) == 0);
+    CHECK(pair(config).is == Pairing::Is::Ours);
+    const std::string ours = text_at(note);
+    /* The user gives the folder to the other lists, in another program: this one does not come back into it. */
+    CHECK(take(data, other).is == Pairing::Is::Ours);
+    const std::string theirs = text_at(note);
+    CHECK(pair(config).is == Pairing::Is::Several && pair(config).others.size() == 1 && text_at(note) == theirs);
+    CHECK(dsd_library::pair_folder(data + "/", config + "/").is == Pairing::Is::Several && text_at(note) == theirs);
+    CHECK(dsd_rmdir((other + "/library").c_str()) == 0); /* as if it never had one */
+    CHECK(pair(config).is == Pairing::Is::Several && pair(config).others.size() == 1);
+    put_text(note, ours);
+    CHECK(pair(config).is == Pairing::Is::Ours);
+    CHECK(dsd_remove_file(note.c_str()) == 0);
+    CHECK(pair(config).is == Pairing::Is::Untold && !is_there(note));
+    /* What could not be told at first is not told in this run, but to the user. */
+    for (const char* const text : {"[]", ""}) {
+        put_text(note, text);
+        dsd_library::pair_forget_for_test();
+        CHECK(pair(config).is == Pairing::Is::Untold);
+        put_text(note, ours);
+        CHECK(pair(config).is == Pairing::Is::Untold);
+    }
+    CHECK(take(data, config).is == Pairing::Is::Ours && pair(config).is == Pairing::Is::Ours);
+    /* What could not be noted is noted for the others as soon as it can be, and says no more here. */
+    CHECK(take(data, other).is == Pairing::Is::Ours);
+    dsd_library::pair_forget_for_test();
+    library_folder_break_locks(1);
+    CHECK(pair(config).is == Pairing::Is::Untold && text_at(note) == theirs);
+    library_folder_break_locks(0);
+    CHECK(pair(config).is == Pairing::Is::Untold && text_at(note) != theirs);
+    const std::string both = text_at(note);
+    CHECK(dsd_library::pair_folder(data, other).is == Pairing::Is::Several && text_at(note) == both);
+    /* Once: when the user takes it out after that, it does not come back. */
+    put_text(note, theirs);
+    CHECK(pair(config).is == Pairing::Is::Untold && text_at(note) == theirs);
+    /* Another folder at the same path is another one. */
+    CHECK(take(data, config).is == Pairing::Is::Ours);
+    CHECK(dsd_move_to_free(data.c_str(), (data + "-away").c_str(), DSD_PATH_TYPE_DIR) == 0);
+    CHECK(dsd_mkdir(data.c_str(), 0700) == 0);
+    put_text(note, theirs);
+    CHECK(pair(config).is == Pairing::Is::Several && text_at(note) != theirs);
+    /* One that has another name by now is that, and is taken there. */
+    const std::string renamed = in_temporary("third");
+    CHECK(dsd_move_to_free(data.c_str(), renamed.c_str(), DSD_PATH_TYPE_DIR) == 0);
+    const Pairing shown = dsd_library::pair_folder(renamed, config);
+    CHECK(shown.is == Pairing::Is::Several && shown.data_dir == renamed);
+    CHECK(dsd_library::take_folder(shown, config).is == Pairing::Is::Ours && !is_there(data));
+    CHECK(text_at(renamed + "/shared-with") == ours);
+    return 0;
+}
+
+/* What changes while the folder is registered or taken: nobody is put out whom the user was not shown, and another
+   folder at the path is registered by itself. */
+int
+folder_changed_meanwhile() {
+    const std::string data = in_temporary("data");
+    const std::string config = library_folder_config();
+    const std::string other = in_temporary("other");
+    const std::string third = in_temporary("third");
+    const std::string note = data + "/shared-with";
+    const auto pair = [&](const std::string& dir) { return dsd_library::pair_folder(data, dir); };
+    make_library();
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0);
+    CHECK(pair(other).is == Pairing::Is::Ours);
+    const Pairing shown = pair(config);
+    CHECK(shown.is == Pairing::Is::Several && shown.others.size() == 1);
+    /* A config folder that is not there yet: what was not told then is not told in this run, but noted. */
+    CHECK(pair(third).is == Pairing::Is::Untold);
+    CHECK(dsd_mkdir(third.c_str(), 0700) == 0);
+    CHECK(pair(third).is == Pairing::Is::Untold && text_at(note).find("third") != std::string::npos);
+    /* This run was told of the other one alone. */
+    const std::string all = text_at(note);
+    CHECK(pair(config).others.size() == 1);
+    const Pairing now = dsd_library::take_folder(shown, config);
+    CHECK(now.is == Pairing::Is::Several && now.others.size() == 2 && text_at(note) == all);
+    CHECK(pair(config).is == Pairing::Is::Several);
+    {
+        const Failing write(FileStep::Write, "shared-with");
+        CHECK(dsd_library::take_folder(now, config).others == now.others && text_at(note) == all);
+    }
+    CHECK(dsd_library::take_folder(now, config).is == Pairing::Is::Ours && pair(config).is == Pairing::Is::Ours);
+    /* Another drive comes to the path before the user has agreed, with old lists of its own as well. */
+    dsd_library::pair_forget_for_test();
+    const std::string away = data + "-away";
+    const std::string left = R"({"notBrought":true})";
+    put_text(note, left);
+    const Pairing left_out = pair(config);
+    CHECK(left_out.is == Pairing::Is::NotBrought);
+    CHECK(dsd_move_to_free(data.c_str(), away.c_str(), DSD_PATH_TYPE_DIR) == 0 && dsd_mkdir(data.c_str(), 0700) == 0);
+    put_text(note, left);
+    const Pairing another = dsd_library::take_folder(left_out, config);
+    CHECK(another.is == Pairing::Is::NotBrought && text_at(note) == left);
+    CHECK(dsd_library::take_folder(another, config).is == Pairing::Is::Ours && text_at(away + "/shared-with") == left);
+    CHECK(dsd_remove_tree(away.c_str()) == 0);
+#ifndef _WIN32 /* there the folder of an open file cannot be moved */
+    static std::string moved;
+    moved = data;
+    put_text(note, all);
+    dsd_library::pair_forget_for_test();
+    dsd_library::step_hook_for_test([](FileStep step, const char* path) {
+        if (step == FileStep::SyncFolder && std::strstr(path, "shared-with") != nullptr && !moved.empty()) {
+            const std::string from = moved;
+            moved.clear();
+            CHECK(dsd_move_to_free(from.c_str(), (from + "-away").c_str(), DSD_PATH_TYPE_DIR) == 0);
+            CHECK(dsd_mkdir(from.c_str(), 0700) == 0);
+        }
+        return StepFate::Go;
+    });
+    put_text(note, R"({"folders":["/somewhere/else"]})");
+    CHECK(pair(config).is == Pairing::Is::Untold && !is_there(note));
+    dsd_library::step_hook_for_test(nullptr);
+    CHECK(pair(config).is == Pairing::Is::Untold && is_there(note));
+#endif
+    return 0;
+}
+
+/* Only what is written here is read, and one folder is one, whatever its name. */
+int
+folder_names() {
+    const std::string data = in_temporary("data");
+    const std::string config = library_folder_config();
+    const std::string note = data + "/shared-with";
+    const auto pair_anew = [&](const std::string& dir) {
+        dsd_library::pair_forget_for_test();
+        return dsd_library::pair_folder(data, dir);
+    };
+    make_library();
+    CHECK(pair_anew(config).is == Pairing::Is::Ours);
+    const std::string alone = text_at(note);
+    const auto with_end = [&alone](const char* end) { return alone.substr(0, alone.size() - 3) + end; };
+    CHECK(with_end("\"]}") == alone);
+    put_text(note, with_end("/.\"]}"));
+    CHECK(pair_anew(config).is == Pairing::Is::Ours && text_at(note) == with_end("/.\"]}"));
+    /* What cannot be told is not written over, but by the user. */
+    for (const std::string& text :
+         {std::string(), std::string("[]"), std::string("{}"), std::string(R"({"folders":[]})"),
+          std::string(R"({"folders":["here"]})"), std::string(R"({"folders":[""]})"), std::string(R"({"folders":[7]})"),
+          std::string(R"({"notBrought":false})"), with_end("\",\"here\"]}"), with_end("\"],\"notBrought\":true}"),
+          with_end("\"],\"since\":1}"), alone + "\n"}) {
+        put_text(note, text);
+        CHECK(pair_anew(config).is == Pairing::Is::Untold && text_at(note) == text);
+    }
+    CHECK(take(data, config).is == Pairing::Is::Ours && text_at(note) == alone);
+#if !defined(_WIN32) && !defined(__APPLE__)
+    /* A name that is no text would be another one when it is read again. */
+    const std::string odd = in_temporary("odd-\xff");
+    CHECK(dsd_mkdir(odd.c_str(), 0700) == 0);
+    CHECK(pair_anew(odd).is == Pairing::Is::Untold && text_at(note) == alone);
+    CHECK(take(data, odd).is == Pairing::Is::Several && text_at(note) == alone);
+    CHECK(dsd_rmdir(odd.c_str()) == 0);
+#endif
+    return 0;
+}
+
+/* Another program comes to the data folder with its lists after it was asked whose that is. */
+int
+folder_held() {
+    const std::string data = in_temporary("data");
+    const std::string other = in_temporary("other");
+    make_library();
+    share();
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0 && dsd_mkdir((other + "/library").c_str(), 0700) == 0);
+    Library library(kPatientMs);
+    const Pairing ours = dsd_library::pair_folder(data, library_folder_config());
+    CHECK(library.load() == Status::Ok && library.owners(ours, kUse) == Owners::Certain);
+    dsd_library::OwnersLock lock;
+    CHECK(library.owners_hold(ours, kUse, library.revision(), &lock));
+    /* It has to wait for the removal. */
+    CHECK(dsd_library::pair_folder(data, other).is == Pairing::Is::Untold);
+    lock.release();
+    dsd_library::pair_forget_for_test();
+    CHECK(dsd_library::pair_folder(data, other).is == Pairing::Is::Several);
+    CHECK(library.owners(ours, kUse) == Owners::Certain); /* as it was asked */
+    CHECK(!library.owners_hold(ours, kUse, library.revision(), &lock));
+    /* Nothing is held after that. */
+    dsd_file_lock* held = nullptr;
+    CHECK(dsd_managed_lock(0, 0, &held) == DSD_MANAGED_OK);
+    dsd_file_lock_release(held);
+    CHECK(take(data, library_folder_config()).is == Pairing::Is::Ours);
+    CHECK(library.owners_hold(ours, kUse, library.revision(), &lock));
     return 0;
 }
 
@@ -648,7 +920,7 @@ owners_no_lock() {
     make_library();
     share();
     Library library;
-    dsd_file_lock* lock = nullptr;
+    dsd_library::OwnersLock lock;
     const Pairing ours = folder(Pairing::Is::Ours);
     CHECK(library.load() == Status::Ok && library.may_change() == Status::ReadOnly);
     CHECK(library.owners(ours, kUse) == Owners::NoLock && !library.owners_hold(ours, kUse, library.revision(), &lock));

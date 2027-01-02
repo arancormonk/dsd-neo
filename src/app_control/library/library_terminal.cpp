@@ -30,9 +30,6 @@ namespace {
 
 constexpr std::uint64_t kLockWaitNs = 5000000000;
 
-/* The window's old lists: backup_store_names() (src/ui/qt/backup_archive.cpp). */
-constexpr const char* kWindowStores[] = {"saved_systems.json", "scan_lists.json", "imported_files.json",
-                                         "decryption_profiles.json", "signal-search-ranges.json"};
 /* A restore that is prepared or under way (src/ui/qt/backup_apply.h). */
 constexpr const char* kWindowRestore = "restore-pending";
 

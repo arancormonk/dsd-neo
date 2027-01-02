@@ -90,7 +90,10 @@ typedef void (*dsd_app_tidy_path_fn)(void* to, const char* path);
  *  must not throw. */
 typedef struct {
     const char* root; /**< dsd_app_recording_root(), spelled as for dsd_app_recording_folder() */
-    int64_t limit;    /**< in bytes, 0 for none; DSD_APP_TIDY_SHARED_LIMIT for that of the shared settings */
+    /** dsd_user_data_dir(), where the library notes who else uses that folder (pair_folder()). NULL when it cannot be
+     *  told: nothing is removed then. */
+    const char* data_dir;
+    int64_t limit; /**< in bytes, 0 for none; DSD_APP_TIDY_SHARED_LIMIT for that of the shared settings */
     /** Gives @p add each file that a session of this program plays or a start of it is about to play, as the user
      *  spells it: from before the start looks at the file until the session has ended. Asked again right before each
      *  removal, so it only copies what it has. Returns 0, or -1 when it cannot tell now. NULL: nothing is played. */

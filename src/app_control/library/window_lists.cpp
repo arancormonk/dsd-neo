@@ -42,8 +42,6 @@ namespace {
 
 /* One change of the imports takes no more (<dsd-neo/app_control/import_change.h>). */
 constexpr std::size_t kMostImports = 4096;
-/* The window gives an unreadable store the first free name of so many. */
-constexpr int kMostKept = 99;
 
 #ifdef _WIN32
 constexpr const char* kSeparators = "/\\";
@@ -191,11 +189,8 @@ class WindowReader {
             if (std::find(damaged.begin(), damaged.end(), name) != damaged.end()) {
                 add_loss(store, Damage::Why::OldStore, name, &m_out->lost);
             }
-            for (int n = 1; n <= kMostKept; ++n) {
-                const std::string kept = std::string(name) + ".unreadable-" + std::to_string(n);
-                if (dsd_path_exists_nofollow((m_dir + "/" + kept).c_str()) != 0) {
-                    add_loss(store, Damage::Why::KeptBefore, kept, &m_out->lost);
-                }
+            for (const std::string& kept : kept_copies(m_dir, name)) {
+                add_loss(store, Damage::Why::KeptBefore, kept, &m_out->lost);
             }
         };
         for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {

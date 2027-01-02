@@ -5509,6 +5509,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_notices.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_operations.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_owners.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_pairing.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_removal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_replacing.cpp
@@ -5673,6 +5674,11 @@ foreach(
         losses_accepted
         losses_accepted_halfway
         losses_of_settings
+        folder_changed_meanwhile
+        folder_held
+        folder_names
+        folder_once_a_run
+        folder_shared_with
         sentences
         session_started
         session_settings
@@ -5960,12 +5966,14 @@ add_executable(
     ui/recording_tidy_host.c
     test_support/second_process.c
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_pairing.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_folder.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/recording_tidy.cpp
 )
 target_compile_definitions(
     dsd-neo_test_app_control_recording_tidy
     PRIVATE
+        DSD_NEO_TEST_HOOKS
         dsd_dir_list_all=test_list_all
         dsd_file_lock_take=test_lock_take
         dsd_fopen_existing_regular_file=test_open

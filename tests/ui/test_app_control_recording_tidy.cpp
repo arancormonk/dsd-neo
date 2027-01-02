@@ -21,6 +21,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/recording_folder.h>
 #include <dsd-neo/app_control/recording_tidy.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/wav_journal.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -34,6 +35,8 @@
 #include <string>
 #include <vector>
 
+#include "library_files.h"
+#include "library_pairing.h"
 #include "recording_folder_host.h"
 #include "recording_tidy_host.h"
 #include "second_process.h"
@@ -277,11 +280,18 @@ std::function<void()> g_when_asked;
 std::function<bool()> g_stop;
 std::function<bool(const std::string& path)> g_uploads;
 
+std::string
+data_dir() {
+    return std::string(host_dir()) + "/data";
+}
+
 struct Pass {
     explicit Pass(std::int64_t limit, const std::string& in = root()) {
         dsd_app_tidy_request request = {};
+        const std::string data = data_dir();
         g_asked = 0;
         request.root = in.c_str();
+        request.data_dir = data.c_str();
         request.limit = limit;
         request.played = [](void* user, dsd_app_tidy_path_fn add, void* to) {
             g_asked++;
@@ -642,6 +652,33 @@ case_not_told() {
     CHECK(dsd_remove_file((config() + "/library/saved_systems.json").c_str()) == 0);
     tidy(3999, DSD_APP_TIDY_HELD_BACK, 0); /* there is always a store: this one was lost */
     save_systems("[]");
+    /* The recordings can be somebody's in the lists of another config folder. */
+    const std::string with = data_dir() + "/shared-with";
+    const dsd_library::Json noted = dsd_library::read_file(with).text;
+    const std::string ours(noted.begin(), noted.end());
+    const std::string both = ours.substr(0, ours.size() - 2) + R"(,"/somewhere/else"]})";
+    put_text(with, both);
+    tidy(3999, DSD_APP_TIDY_HELD_BACK, 0);
+    /* Also when they come between the count and the removal. */
+    put_text(with, ours);
+    int lists = 0;
+    g_when_asked = [&with, &both, &lists]() {
+        if (g_asked == 2) {
+            lists = tidy_host_lists();
+            put_text(with, both);
+        }
+    };
+    tidy(3999, DSD_APP_TIDY_HELD_BACK, 0);
+    CHECK(g_asked == 2 && tidy_host_lists() == lists); /* and nothing is counted again for that */
+    g_when_asked = nullptr;
+    /* Nobody is waited for longer than the pass may. */
+    CHECK(host_longest_pairing_wait_ns() > 0 && host_longest_pairing_wait_ns() <= 250000000);
+    /* Without a limit nothing goes, and the others are told of this library all the same. */
+    CHECK(dsd_remove_file(with.c_str()) == 0);
+    dsd_library::pair_forget_for_test();
+    tidy(0, DSD_APP_TIDY_DONE, 0);
+    CHECK(is_there(with));
+    put_text(with, ours);
     tidy(3999, DSD_APP_TIDY_DONE, 2);
     CHECK(left("A") == "3 4 5");
     return 0;
@@ -1841,6 +1878,9 @@ case_arguments() {
     const std::string spelled = root() + "//";
     request.root = spelled.c_str();
     save_systems(system_playing(wav("A/1")));
+    CHECK(dsd_app_recording_tidy(&request, nullptr) == DSD_APP_TIDY_HELD_BACK && left("A") != "1");
+    const std::string data = data_dir(); /* without it nobody knows whose the recordings are */
+    request.data_dir = data.c_str();
     CHECK(dsd_app_recording_tidy(&request, nullptr) == DSD_APP_TIDY_DONE && left("A") == "1");
     return 0;
 }

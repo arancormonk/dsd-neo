@@ -21,6 +21,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
+#include <iterator>
 #include <new>
 #include <random>
 #include <string>
@@ -249,6 +250,26 @@ retire_before(const std::string& config_dir) {
 std::string
 beside(const std::string& config_dir, const char* name) {
     return config_dir + "/" + name;
+}
+
+std::vector<std::string>
+kept_copies(const std::string& dir, const char* name) {
+    constexpr int kMost = 99;
+    std::vector<std::string> out;
+    for (int n = 1; n <= kMost; ++n) {
+        std::string copy = std::string(name) + ".unreadable-" + std::to_string(n);
+        if (dsd_path_exists_nofollow(beside(dir, copy.c_str()).c_str()) != 0) {
+            out.push_back(std::move(copy));
+        }
+    }
+    return out;
+}
+
+bool
+has_old_lists(const std::string& data_dir) {
+    return std::any_of(std::begin(kWindowStores), std::end(kWindowStores), [&data_dir](const char* name) {
+        return dsd_path_exists_nofollow(beside(data_dir, name).c_str()) != 0 || !kept_copies(data_dir, name).empty();
+    });
 }
 
 bool

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -375,52 +376,57 @@ protected_recordings() {
     share();
     Library library(kPatientMs);
     RecordingProtection told;
-    CHECK(library.recording_protection(&told) && told.limit == std::int64_t{1000} * 1024 * 1024);
+    const dsd_library::Pairing ours = dsd_library::pair_folder(in_temporary("data"), library_folder_config());
+    constexpr dsd_library::OwnerUse kUse = dsd_library::OwnerUse::SystemsAndSettings;
+    CHECK(
+        !library.recording_protection(dsd_library::Pairing(), &told)); /* whose recordings they are, nobody can tell */
+    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{1000} * 1024 * 1024);
     CHECK(told.played == std::vector<std::string>({"/r/a.wav", "/r/b.wav"}));
     /* As a start reads them: without the blank at the end, which is none of ASCII's, and a system's with the app's. */
     put_text(store_file(Store::Settings), "{\"decode/extraArgs\":\"-i /r/c.wav\xC2\xA0\"}");
-    CHECK(library.recording_protection(&told));
+    CHECK(library.recording_protection(ours, &told));
     CHECK(std::count(told.played.begin(), told.played.end(), "/r/c.wav") == 4);
     const std::string systems = text_at(store_file(Store::Systems));
     put_text(store_file(Store::Systems), R"([{"extraArgs":"-i","uid":"0a0b0c0d-0000-4000-8000-000000000001"}])");
     put_text(store_file(Store::Settings), R"({"decode/extraArgs":"/r/d.wav"})");
-    CHECK(library.recording_protection(&told) && told.played == std::vector<std::string>({"/r/d.wav"}));
+    CHECK(library.recording_protection(ours, &told) && told.played == std::vector<std::string>({"/r/d.wav"}));
     put_text(store_file(Store::Systems), systems);
     put_text(store_file(Store::Settings), R"({"decode/extraArgs":"-i /r/c.wav","recording/limitMb":250})");
-    CHECK(library.recording_protection(&told) && told.limit == std::int64_t{250} * 1024 * 1024);
+    CHECK(library.recording_protection(ours, &told) && told.limit == std::int64_t{250} * 1024 * 1024);
     CHECK(std::count(told.played.begin(), told.played.end(), "/r/a.wav") == 1);
     CHECK(std::count(told.played.begin(), told.played.end(), "/r/c.wav") == 4); /* no system's, and each one's */
     put_text(store_file(Store::Settings), R"({"recording/limitMb":0})");
-    CHECK(library.recording_protection(&told) && told.limit == 0);
+    CHECK(library.recording_protection(ours, &told) && told.limit == 0);
 
-    dsd_file_lock* lock = nullptr;
-    CHECK(library.protection_holds(&lock) && lock != nullptr);
+    dsd_library::OwnersLock lock;
+    CHECK(library.owners_hold(ours, kUse, library.revision(), &lock));
     Library other(0);
     CHECK(other.load() == Status::Ok); /* reading goes on beside it */
     const Row row = *other.find(Store::Systems, wide(kSecond));
     CHECK(other.save(Store::Systems, row, fields(R"({"sourceType":"file"})")).status == Status::Busy);
-    dsd_file_lock_release(lock);
+    lock.release();
     CHECK(other.save(Store::Systems, row, fields(R"({"sourceType":"file"})")).status == Status::Ok);
-    CHECK(!library.protection_holds(&lock) && lock == nullptr);
+    CHECK(!library.owners_hold(ours, kUse, library.revision(), &lock));
     /* It does not wait for a program that has the lock. */
-    CHECK(library.recording_protection(&told));
+    CHECK(library.recording_protection(ours, &told));
     dsd_file_lock* held = nullptr;
     CHECK(dsd_managed_lock(0, 0, &held) == DSD_MANAGED_OK);
     const int waits = library_folder_waits();
-    CHECK(!library.protection_holds(&lock) && lock == nullptr && library_folder_waits() == waits);
+    CHECK(!library.owners_hold(ours, kUse, library.revision(), &lock) && library_folder_waits() == waits);
     dsd_file_lock_release(held);
-    CHECK(library.recording_protection(&told) && told.played.size() == 3 && library.protection_holds(&lock));
-    dsd_file_lock_release(lock);
+    CHECK(library.recording_protection(ours, &told) && told.played.size() == 3
+          && library.owners_hold(ours, kUse, library.revision(), &lock));
+    lock.release();
 
     /* Nobody can tell. */
     for (const Store store : {Store::Settings, Store::Systems}) {
         const std::string before = text_at(store_file(store));
         for (const std::string& text : {std::string("no store"), std::string(17U << 20, ' ')}) {
             put_text(store_file(store), text);
-            CHECK(!library.recording_protection(&told));
+            CHECK(!library.recording_protection(ours, &told));
         }
         put_text(store_file(store), before);
-        CHECK(library.recording_protection(&told));
+        CHECK(library.recording_protection(ours, &told));
     }
     return 0;
 }

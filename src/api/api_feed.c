@@ -74,8 +74,14 @@ static dsd_json_buf g_latest[DSD_API_TOPIC_COUNT]; /* guarded by g_feed_mu */
 static dsd_mutex_t g_feed_mu;
 static atomic_int g_feed_mu_state = 0;
 
-static dsd_json_buf g_line;   /* one encoded line */
-static dsd_json_buf g_events; /* event lines gathered under the history transaction */
+static dsd_json_buf g_line; /* one encoded line */
+
+/* The lines gathered at one publish: of events, under the history transaction, and of positions. */
+static struct {
+    dsd_json_buf events;
+    dsd_json_buf positions;
+} g_gathered;
+
 static uint64_t g_seq = 0;
 
 /* Event-history diffing state, per slot: the ring and counters last seen, and a fingerprint of each committed row as
@@ -93,8 +99,7 @@ enum { DSD_API_POSITION_PAGE = 32 };
 static uint64_t g_pos_stream = 0;
 static uint64_t g_pos_seq = 0;
 static dsd_position_fix g_pos_page[DSD_API_POSITION_PAGE];
-static dsd_json_buf g_positions;
-/* Where each line of g_positions starts and its record's rev, for each subscriber's own cutoff. */
+/* Where each line of g_gathered.positions starts and its record's rev, for each subscriber's own cutoff. */
 static dsd_api_position_line g_pos_lines[DSD_POSITION_FEED_CAPACITY];
 static size_t g_pos_line_count = 0U;
 #ifdef DSD_NEO_TEST_HOOKS
@@ -822,7 +827,7 @@ dsd_api_feed_test_row_fingerprint(const Event_History* e) {
 }
 #endif
 
-/* Append the line for committed row @p idx of @p ring to g_events. */
+/* Append the line for committed row @p idx of @p ring to g_gathered.events. */
 static void
 gather_event(const Event_History_I* ring, int slot, uint64_t idx, int update) {
     dsd_json_writer w;
@@ -830,7 +835,7 @@ gather_event(const Event_History_I* ring, int slot, uint64_t idx, int update) {
     (void)dsd_json_kv_bool(&w, "update", update);
     encode_event_row(&w, &ring->Event_History_Items[idx], slot, ring->push_seq - (idx - 1U), ring->instance);
     if (end_line(&g_line, &w) == 0) {
-        (void)dsd_json_buf_append(&g_events, g_line.data, g_line.len);
+        (void)dsd_json_buf_append(&g_gathered.events, g_line.data, g_line.len);
     }
 }
 
@@ -885,7 +890,7 @@ track_events(const dsd_state* state) {
         g_eh_valid = 0;
         return;
     }
-    dsd_json_buf_reset(&g_events);
+    dsd_json_buf_reset(&g_gathered.events);
     /* Other threads write the rings under this transaction; read them under it too. Interest is read under it as
        well: a row the watchdog commits after a subscription took effect cannot then be passed over as unwanted. */
     dsd_event_history_transaction transaction;
@@ -896,8 +901,8 @@ track_events(const dsd_state* state) {
     }
     dsd_event_history_transaction_end(&transaction);
     g_eh_valid = 1;
-    if (send && g_events.len > 0U && g_events.data != NULL) {
-        dsd_api_broadcast(g_events.data, g_events.len, DSD_API_TOPIC_EVENT);
+    if (send && g_gathered.events.len > 0U && g_gathered.events.data != NULL) {
+        dsd_api_broadcast(g_gathered.events.data, g_gathered.events.len, DSD_API_TOPIC_EVENT);
     }
 }
 
@@ -979,7 +984,7 @@ build_position(const dsd_position_fix* f, uint64_t stream) {
     return end_line(&g_line, &w);
 }
 
-/* Append the line of kept record @p f to g_positions and index it; 0 when it is whole in the batch. */
+/* Append the line of kept record @p f to g_gathered.positions and index it; 0 when it is whole in the batch. */
 static int
 gather_position_line(const dsd_position_fix* f, uint64_t stream) {
     if (g_pos_line_count >= (size_t)DSD_POSITION_FEED_CAPACITY) {
@@ -990,8 +995,8 @@ gather_position_line(const dsd_position_fix* f, uint64_t stream) {
         return -1;
     }
 #endif
-    const size_t offset = g_positions.len;
-    if (build_position(f, stream) != 0 || dsd_json_buf_append(&g_positions, g_line.data, g_line.len) != 0) {
+    const size_t offset = g_gathered.positions.len;
+    if (build_position(f, stream) != 0 || dsd_json_buf_append(&g_gathered.positions, g_line.data, g_line.len) != 0) {
         return -1;
     }
     g_pos_lines[g_pos_line_count].offset = offset;
@@ -1000,12 +1005,13 @@ gather_position_line(const dsd_position_fix* f, uint64_t stream) {
     return 0;
 }
 
-/* Gather a line for every kept record after g_pos_seq into g_positions, page by page, and move the cursor past each one
+/* Gather a line for every kept record after g_pos_seq into g_gathered.positions, page by page, and move the cursor past
+   each one
    gathered. A line that cannot be built or appended stops the batch there: the cursor stays before it, so the next
    publish tries it and the rest again, and a subscriber misses none of the records still in the ring. */
 static void
 gather_positions(const dsd_state* state) {
-    dsd_json_buf_reset(&g_positions);
+    dsd_json_buf_reset(&g_gathered.positions);
     g_pos_line_count = 0U;
     for (;;) {
         dsd_position_feed_meta meta;
@@ -1052,8 +1058,8 @@ track_positions(const dsd_state* state) {
         return;
     }
     gather_positions(state);
-    if (g_pos_line_count > 0U && g_positions.data != NULL) {
-        dsd_api_broadcast_positions(g_positions.data, g_positions.len, g_pos_lines, g_pos_line_count);
+    if (g_pos_line_count > 0U && g_gathered.positions.data != NULL) {
+        dsd_api_broadcast_positions(g_gathered.positions.data, g_gathered.positions.len, g_pos_lines, g_pos_line_count);
     }
 }
 
@@ -1642,8 +1648,8 @@ dsd_api_feed_stop(void) {
     g_observer_added = 0;
     g_live_opts = NULL;
     dsd_json_buf_free(&g_line);
-    dsd_json_buf_free(&g_events);
-    dsd_json_buf_free(&g_positions);
+    dsd_json_buf_free(&g_gathered.events);
+    dsd_json_buf_free(&g_gathered.positions);
     ensure_feed_mu();
     dsd_mutex_lock(&g_feed_mu);
     for (int i = 0; i < DSD_API_TOPIC_COUNT; i++) {

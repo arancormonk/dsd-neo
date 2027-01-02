@@ -38,6 +38,8 @@ void tidy_host_other_kind(const char* end);
 void tidy_host_fail_type(const char* end, int error);
 void tidy_host_fail_mark(const char* end, int error);
 void tidy_host_fail_list(const char* end, int error);
+/** How often the names in a folder were asked for. */
+int tidy_host_lists(void);
 /** The upload asks this for each file: whether it is uploaded. It is asked last before the looks at a file that is
  * about to go, so a case changes that file here. NULL: none is. */
 void tidy_host_uploads(int (*holds)(const char* path));
