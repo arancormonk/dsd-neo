@@ -43,6 +43,14 @@ KNOWN = (r"config/(dsd-neo/)?|data/|cache/|run/|a\.wav"
 # Where the programs would keep something if they did not go by the folders that they are told.
 REAL = [os.path.expanduser(os.path.join("~", *path)) for path in
         ((".config", "dsd-neo"), (".local", "share", "dsd-neo"), (".cache", "dsd-neo"))]
+if sys.platform == "win32":
+    REAL += [os.path.join(os.environ[name], "dsd-neo") for name in ("APPDATA", "LOCALAPPDATA") if name in os.environ]
+elif sys.platform == "darwin":
+    REAL += [os.path.expanduser(os.path.join("~", "Library", *path)) for path in
+             (("Application Support", "dsd-neo"), ("Caches", "dsd-neo"), ("Preferences", "com.dsd-neo.plist"),
+              ("Preferences", "com.dsd-neo.DSD-neo.plist"))]
+# Where Qt itself lies. All else that it reads from the environment can name a folder, or a file with its settings.
+FINDS_QT = ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH")
 
 
 def below(top):
@@ -122,6 +130,8 @@ class Session:
 class User(Home):
     """Somebody with the files of an older version, and a receiver in the network that config.ini names."""
 
+    drops = Home.drops + ("XDG_", "QT_", "QML", "QSG_", "QV4_", "PULSE_")
+
     def __init__(self, folder):
         super().__init__(folder)
         self.receiver = socket.create_server(("127.0.0.1", 0))
@@ -133,8 +143,10 @@ class User(Home):
     def environment(self, extra):
         env = super().environment(extra)
         del env["DSD_TEST_CONFIG_DIR"]
-        env.update(XDG_CACHE_HOME=os.path.join(self.folder, "cache"), XDG_RUNTIME_DIR=os.path.join(self.folder, "run"),
-                   TMPDIR=os.path.join(self.folder, "run"))
+        env.update({name: os.environ[name] for name in FINDS_QT if name in os.environ})
+        cache, run = (os.path.join(self.folder, name) for name in ("cache", "run"))
+        env.update(XDG_CACHE_HOME=cache, LOCALAPPDATA=cache, XDG_RUNTIME_DIR=run, TMPDIR=run,
+                   XDG_STATE_HOME=os.path.join(self.folder, "state"), XDG_CONFIG_DIRS=os.path.join(self.folder, "none"))
         return env
 
     def has(self, version, *names):
@@ -145,21 +157,28 @@ class User(Home):
                 with open(os.path.join(source, name), encoding="utf-8") as text:
                     self.put(name, text.read().replace("192.0.2.10", "127.0.0.1").replace(
                         "rtltcp_port = 1234", "rtltcp_port = {}".format(self.receiver.getsockname()[1])))
-        self.old = below(self.folder)
+        self.old = self.all()
 
-    def asks(self, what, program, answers, *line):
+    def all(self):
+        """Each file that is the user's."""
+        return below(self.folder)
+
+    def asks(self, what, program, answers, *line, extra=None):
         """What a program says on a terminal up to the setup's first question. That has to come, and the program is
         ended while it waits there."""
-        code, out, left = self.ask(program, answers, *line, until=FIRST_QUESTION)
+        code, out, left = self.ask(program, answers, *line, extra=extra, until=FIRST_QUESTION)
         came = not left and out.rstrip("\n").endswith(FIRST_QUESTION) and code == -signal.SIGTERM
         check("{}: it comes to the setup's question".format(what), came, "{} {}\n{}".format(code, left, out))
         return out
 
-    def look(self, known=KNOWN):
-        """What was there is as it was, and what is new is known."""
-        now = below(self.folder)
+    def look(self, known=KNOWN, changing="(?!)", going="(?!)"):
+        """What was there is as it was, but for what changes at each start, which is there with something in it, and for
+        what goes. What is new is known."""
+        now = self.all()
         for name, content in self.old.items():
-            check("{} is as it was".format(name), name in now and now[name] == content)
+            is_same = name in now and now[name] == content
+            is_changed = bool(now.get(name)) and re.fullmatch(changing, name)
+            check("{} is as it was".format(name), is_same or is_changed or re.fullmatch(going, name))
         new = [name for name in now if name not in self.old and not re.fullmatch(known, name)]
         check("nothing else was made", not new, new)
 
