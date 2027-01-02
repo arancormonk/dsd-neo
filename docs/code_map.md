@@ -11736,11 +11736,15 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       that the files get (`rename_files()`, also in a profile's compiled form, which stays), and of
       `terminal_systems()`. Of those one is left out that the window has too: that differs in nothing but its name, its
       ids, where its site is, who made it and when it was heard (`is_same_system()`; what the record has for another kind
-      of receiver is not looked at). One file in both is not enough: two sites can share a list. **In doubt a file stays where it is and is named there**: one that only a record names, a
-      link, a bundle that has one, a list that is damaged or has a relative name that does not lead down to a file of
-      its bundle, a path with `..` or that `~` or `$` changes, a file outside of `imports`. So does a field that takes a
-      file for another kind than the list of imported files says. A file of the window's `imports` that is gone is named
-      by no system and no scan list afterwards, as after each start of the window. Each file to copy is opened once:
+      of receiver is not looked at). One file in both is not enough: two sites can share a list. They start with the
+      antenna power that they had (`with_its_own_power()`): an RTL-SDR has it off while the window has it on for all
+      systems, and config.ini's Airspy while `receiver_option_conflict()` says that the window's extra options choose the
+      receiver, as another one would get it, also when they name the same one. **In doubt a file stays where it is and is
+      named there**: one that only a record names, a link, a bundle that has one, a list that is damaged or has a
+      relative name that does not lead down to a file of its bundle, a path with `..` or that `~` or `$` changes, a file
+      outside of `imports`. So does a field that takes a file for another kind than the list of imported files says. A
+      file of the window's `imports` that is gone is named by no system and no scan list afterwards, as after each start
+      of the window. Each file to copy is opened once:
       what cannot be read now for a reason outside of it is an obstacle; a damaged store gives what can be told of it.
       Both that and what stays are named in the result. It writes nothing and takes no lock, and `make_of_window()`
       calls it. The settings are the window's to give (`settings_for_library()`, `src/ui/qt/first_library.cpp`, of

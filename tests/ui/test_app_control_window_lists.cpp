@@ -684,6 +684,24 @@ the_same_system() {
     CHECK(count(full + server, server + ",'rtlSerial':'7'") == 1);
     CHECK(count(full + server, ",'sourceType':'rtltcp','host':'192.0.2.2','port':1234") == 2);
     CHECK(count(full + server, ",'sourceType':'rtltcp','host':'192.0.2.1','port':1235") == 2);
+    /* It is added with other antenna power than config.ini has it with: then it is no second one of the window's either,
+       whichever of the two that has. */
+    const auto count_with = [&](const std::string& settings, const std::string& terminal, const std::string& more) {
+        WindowLists lists = lists_of({{kSystems, window + more + "}]"}});
+        lists.settings = stored_record_checks::fields(filled(settings));
+        TerminalSystems other;
+        other.systems.emplace_back();
+        other.systems.back().fields = stored_record_checks::fields(filled("{" + full + terminal + "}"));
+        return rows_of(stores_of(lists, other), Store::Systems).size();
+    };
+    const std::string on_airspy = ",'sourceType':'airspy','airspy':{'serial':'1111111111111111','bias_tee':'";
+    const char* const other_serial = "{'decode/extraArgs':'--airspy-serial 2222222222222222'}";
+    CHECK(count_with(other_serial, on_airspy + "1'}", on_airspy + "0'}") == 1);
+    CHECK(count_with(other_serial, on_airspy + "1'}", on_airspy + "1'}") == 1);
+    CHECK(count_with("{}", on_airspy + "1'}", on_airspy + "0'}") == 2);
+    CHECK(count_with("{'tuner/biasTee':true}", "", ",'biasTee':0") == 1);
+    CHECK(count_with("{'tuner/biasTee':true}", "", ",'biasTee':-1") == 1);
+    CHECK(count_with("{'tuner/biasTee':true}", "", ",'biasTee':1") == 2);
     for (const char* const more :
          {"'rtlSerial':'42'", "'gainDb':20", "'ppm':'3'", "'avoidSite':true", "'decodeFlag':'-mq'",
           "'extraArgs':'-v 1'", "'decryptionProfileUid':'p'", "'new':1", "'radioSettings':{'squelch':'-50'}"}) {

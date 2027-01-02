@@ -12,6 +12,8 @@
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
+#include <dsd-neo/app_control/session_plan.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/import_record.h>
@@ -453,21 +455,47 @@ is_same_system(const Fields& a, const Fields& b) {
     });
 }
 
-/* Adds the systems @p terminals to the window's @p rows, but for one that the window has too, whatever it calls it. */
+/* The system @p row of config.ini's receiver, with the power on its antenna input that it had in the terminal, and never
+   more. The window's @p settings are for all systems, and it was never started with them: of an RTL-SDR config.ini says
+   nothing, so it had none, and has none where they turn it on; and where their extra options choose the receiver, the
+   power that config.ini gives its Airspy would be on in another one. */
+Row
+with_its_own_power(Row row, const StoredSettings& settings) {
+    const StoredSystem system = read_system(row.fields);
+    if (system.source != u"airspy") {
+        if (settings.bias_tee) {
+            row.fields[u"biasTee"] = whole_json(0);
+        }
+    } else if (dsd_session::receiver_option_conflict(system_input(system), system.source, settings.extra_args)
+               != dsd_session::MessageId::None) {
+        Fields airspy = members_of(row.fields.at(u"airspy"));
+        airspy[u"bias_tee"] = text_json(u"0");
+        row.fields[u"airspy"] = object_json(airspy);
+    }
+    return row;
+}
+
+/* Adds the systems @p terminals to the window's @p rows, but for one that the window has too, whatever it calls it: as
+   config.ini has it, or as it would be added. */
 void
-add_terminals(const std::vector<Row>& terminals, std::vector<Row>* rows) {
+add_terminals(const std::vector<Row>& terminals, const StoredSettings& settings, std::vector<Row>* rows) {
     std::multimap<Text, Fields> windows;
     for (const Row& row : *rows) {
         Fields fields = compared(row.fields);
         Text key = key_of(fields);
         windows.emplace(std::move(key), std::move(fields));
     }
-    std::copy_if(terminals.begin(), terminals.end(), std::back_inserter(*rows), [&windows](const Row& row) {
-        const Fields fields = compared(row.fields);
-        const auto alike = windows.equal_range(key_of(fields));
-        return std::none_of(alike.first, alike.second,
-                            [&fields](const auto& other) { return is_same_system(fields, other.second); });
-    });
+    for (const Row& row : terminals) {
+        Row added = with_its_own_power(row, settings);
+        const Fields before = compared(row.fields);
+        const Fields after = compared(added.fields);
+        const auto alike = windows.equal_range(key_of(before));
+        if (std::none_of(alike.first, alike.second, [&before, &after](const auto& other) {
+                return is_same_system(before, other.second) || is_same_system(after, other.second);
+            })) {
+            rows->push_back(std::move(added));
+        }
+    }
 }
 
 } // namespace
@@ -507,7 +535,7 @@ first_stores(const WindowLists& window, const TerminalSystems& terminal, std::ve
                 &row.fields);
         }
         if (store == Store::Systems) {
-            add_terminals(terminal.systems, &rows);
+            add_terminals(terminal.systems, read_settings(window.settings), &rows);
         }
         if (give_ids(store, &rows, rows.size()).lost) {
             add_loss(store, Damage::Why::OtherId, std::string(), lost);

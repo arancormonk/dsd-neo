@@ -366,6 +366,7 @@ int window_mended();
 int window_making();
 int window_nothing();
 int window_again();
+int window_antenna_power();
 int window_same_imports();
 int window_reasons();
 int window_memory();
