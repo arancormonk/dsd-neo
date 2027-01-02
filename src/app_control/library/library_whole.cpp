@@ -20,6 +20,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <functional>
 #include <iterator>
 #include <new>
@@ -263,6 +264,23 @@ has_old_lists(const std::string& data_dir) {
     return std::any_of(std::begin(kWindowStores), std::end(kWindowStores), [&data_dir](const char* name) {
         return dsd_path_exists_nofollow(beside(data_dir, name).c_str()) != 0 || !kept_copies(data_dir, name).empty();
     });
+}
+
+bool
+is_plain_path(const std::string& path) {
+    /* Not dsd_path_is_absolute() alone: with one '\\' a path is relative elsewhere, and on Windows to the drive. */
+#ifdef _WIN32
+    const bool has_root = path.find_first_of(kSeparators) != 0 || path.find_first_of(kSeparators, 1) == 1;
+#else
+    const bool has_root = path.compare(0, 1, "/") == 0;
+#endif
+    bool has_dots = false;
+    for (std::size_t from = 0; from < path.size();) {
+        const std::size_t end = std::min(path.find_first_of(kSeparators, from), path.size());
+        has_dots = has_dots || path.compare(from, end - from, ".") == 0 || path.compare(from, end - from, "..") == 0;
+        from = end + 1;
+    }
+    return has_root && dsd_path_is_absolute(path.c_str()) != 0 && !has_dots;
 }
 
 bool

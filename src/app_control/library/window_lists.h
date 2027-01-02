@@ -73,7 +73,7 @@ struct WindowLists {
 
 /**
  * @brief Reads the window's lists.
- * @param data_dir The window's data folder, with '/', as the paths in its records begin.
+ * @param data_dir The window's data folder, with '/', as the paths in its records begin; "" for none of its lists.
  * @param settings Those of the window that the programs share, by the names of read_settings().
  */
 WindowLists window_lists(const std::string& data_dir, Fields settings);

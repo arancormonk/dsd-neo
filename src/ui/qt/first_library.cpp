@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QSettings>
 #include <QString>
 #include <QVariant>
 #include <QVariantMap>
@@ -25,6 +26,7 @@
 #include "app_prefs.h"
 #include "backup_apply.h"
 #include "json_store.h"
+#include "settings_path.h"
 #include "settings_recovery.h"
 
 namespace dsd_qt {
@@ -66,6 +68,9 @@ first_library_request(const std::string& config_dir, bool makes_first, backup::A
         dsd_library::WindowSource lists;
         lists.data_dir = json_store_root().toStdString();
         lists.settings_mended = mended;
+        lists.settings_file =
+            settings_file_path(QSettings::IniFormat, AppPrefs::settingsOrganization(), AppPrefs::settingsApplication())
+                .toStdString();
         return settings_for_library(&lists.settings)
                    ? dsd_library::make_of_window(config_dir, program, lists, brought)
                    : dsd_library::Obstacle{DSD_APP_LISTS_UNREADABLE, settings_recovery_prefs_file_name().toStdString()};

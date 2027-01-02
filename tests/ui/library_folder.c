@@ -170,9 +170,21 @@ library_folder_give_away(const char* path) {
     DSD_SNPRINTF(g_given_away, sizeof g_given_away, "%s", path);
 }
 
+static char g_owner_hidden[1024];
+
+void
+library_folder_hide_owner(const char* path) {
+    DSD_SNPRINTF(g_owner_hidden, sizeof g_owner_hidden, "%s", path);
+}
+
 int
 test_path_is_own(const char* path) {
     const int own = dsd_path_is_own(path);
+    const size_t hidden = strlen(g_owner_hidden);
+    if (own >= 0 && hidden > 0U && strncmp(path, g_owner_hidden, hidden) == 0) {
+        errno = EIO;
+        return -1;
+    }
     const size_t len = strlen(g_given_away);
     return own == 1 && len > 0U && strncmp(path, g_given_away, len) == 0 ? 0 : own;
 }

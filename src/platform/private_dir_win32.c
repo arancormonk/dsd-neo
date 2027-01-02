@@ -318,11 +318,8 @@ dsd_path_is_own(const char* path) {
         errno = EINVAL;
         return -1;
     }
-    const int there = dsd_path_exists_nofollow(path);
-    if (there == 0) {
-        errno = ENOENT;
-    }
-    return there > 0 ? 1 : -1;
+    dsd_file_object_t there;
+    return dsd_path_object(path, &there) == 0 ? 1 : -1;
 }
 
 #endif /* DSD_PLATFORM_WIN_NATIVE */

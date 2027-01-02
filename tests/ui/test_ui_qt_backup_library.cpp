@@ -36,6 +36,7 @@
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/session_input.h>
@@ -66,6 +67,7 @@
 #include "recording_tidy_host.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
+#include "settings_path.h"
 #include "withheld_file.h"
 
 #ifndef _WIN32
@@ -740,6 +742,9 @@ case_first_library() {
           QJsonDocument(QJsonArray{QJsonObject{{"path", stored}, {"name", "groups.csv"}, {"type", "group"}}}).toJson());
     dsd_qt::AppPrefs prefs;
     prefs.setGainDb(17);
+    const QString settings = dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
+                                                        dsd_qt::AppPrefs::settingsApplication());
+    write(settings + QStringLiteral(".unreadable-1"), "?");
     dsd_library::WindowBrought brought;
     const std::string folder = platform_path(config()).toStdString();
     for (const auto waits : {dsd_qt::backup::ApplyOutcome::Deferred, dsd_qt::backup::ApplyOutcome::Stuck}) {
@@ -753,6 +758,7 @@ case_first_library() {
     CHECK(started.source == DSD_APP_LISTS_LIBRARY && started.made == DSD_APP_LISTS_MADE);
     CHECK(brought.systems == 1 && brought.files == 1
           && dsd_library::read_settings(library.rows(dsd_library::Store::Settings).at(0).fields).gain_db == 17);
+    CHECK(library.damage().unsets_limit && library.damage().all.at(0).kept == "dsd-neo-app.ini.unreadable-1");
     const auto rows = library.rows(dsd_library::Store::Systems);
     const QString path = QString::fromStdU16String(dsd_library::read_system(rows.at(0).fields).group_csv);
     /* macOS names a file with the marks of its letters on their own, where Qt puts both in one. */

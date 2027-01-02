@@ -55,6 +55,8 @@ int library_folder_not_checked(const char* what);
 
 /** Has the folder @p path, and what is in it, be another user's; "" ends that. */
 void library_folder_give_away(const char* path);
+/** Has nobody be able to tell whose the folder @p path and what is in it is; "" ends that. */
+void library_folder_hide_owner(const char* path);
 
 /** Has every lock between programs fail as on a file system without locks (1), where this user may not write (3), on a
     full disk (4) or otherwise (2); 0 ends that. */

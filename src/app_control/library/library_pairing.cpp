@@ -192,18 +192,21 @@ is_read_again(const SharedWith& with, const Json& text) {
     return read_shared_with(written, &again) && again.folders == with.folders;
 }
 
-/* Puts @p with in the place of the note @p before, if it is another one. */
-bool
+/* Puts @p with in the place of the note @p before, if it is another one. @return 0 or an errno. */
+int
 write_note(const std::string& path, const FileText& before, const SharedWith& with, std::uint64_t deadline_ns) {
     const Json text = shared_with_text(with);
     if (before.state == FileText::State::Read && before.text == text) {
-        return true;
+        return 0;
     }
     if (!is_read_again(with, text)) {
-        return false;
+        return EILSEQ;
     }
     StagedFile file(path, text);
-    return file.written() && file.replace(deadline_ns) == StagedFile::Arrival::Yes;
+    if (file.written() && file.replace(deadline_ns) == StagedFile::Arrival::Yes) {
+        return 0;
+    }
+    return file.cause() != 0 ? file.cause() : EIO;
 }
 
 /* Whether the user who was shown @p shown has been shown all that is there, @p now. */
@@ -212,6 +215,14 @@ was_shown(const Pairing& now, const Pairing& shown) {
     return now.is == Pairing::Is::Ours
            || (now.is == shown.is && now.others.size() == shown.others.size()
                && std::is_permutation(now.others.begin(), now.others.end(), shown.others.begin()));
+}
+
+/* Has @p with, in which nobody is, say whether the old lists in @p data_dir were not brought: who takes old lists over is
+   in it. @return False while what is in the place of the library in @p ours is none: they can still be brought. */
+bool
+note_left_out(const std::string& data_dir, const std::string& ours, SharedWith* with) {
+    with->not_brought = has_old_lists(data_dir);
+    return !with->not_brought || !check_mark(beside(ours, "library"));
 }
 
 /* Notes the library in @p ours in @p data_dir, and with @p shown that alone, if the user was shown who else is there.
@@ -240,15 +251,13 @@ settle(const std::string& data_dir, const std::string& ours, const Pairing* show
             return false;
         }
         with = SharedWith();
-    } else if (!is_read) {
+    } else if (!is_read || (with.folders.empty() && !with.not_brought && !note_left_out(data_dir, ours, &with))) {
         return false;
-    } else if (with.folders.empty() && !with.not_brought) {
-        with.not_brought = has_old_lists(data_dir); /* who takes old lists over says so here itself */
     }
     if (!with.not_brought && !has_folder(with, ours)) {
         with.folders.push_back(ours);
     }
-    if (!write_note(path, before, with, deadline_ns)) {
+    if (write_note(path, before, with, deadline_ns) != 0) {
         return false;
     }
     *out = answer_of(with, data_dir, ours);
@@ -423,6 +432,9 @@ FolderMaker::FolderMaker(const std::string& data_dir, const std::string& config_
         m_obstacle = trouble_of(error, data_dir).what;
         return;
     }
+    if (dsd_path_object(data_dir.c_str(), &m_object) != 0) {
+        return;
+    }
     const std::string path = note_in(data_dir) + ".lock";
     const dsd_file_lock_status status = dsd_file_lock_take(path.c_str(), 0, dsd_realtime_mono_ns() + wait_ns, &m_lock);
     if (status == DSD_FILE_LOCK_BUSY) {
@@ -439,26 +451,25 @@ FolderMaker::before() const {
     return m_lock != nullptr ? folder_before(m_data_dir, m_config_dir) : FolderBefore::Untold;
 }
 
-void
-FolderMaker::made() const {
-    bool is_noted = false;
-    try {
-        SharedWith with;
-        const std::string path = note_in(m_data_dir);
-        const FileText text = read_file(path);
-        const std::string ours = noted_name(m_config_dir);
-        is_noted = text.state == FileText::State::Missing || read_shared_with(text, &with);
-        if (is_noted && !with.not_brought && !has_folder(with, ours)) {
-            with.folders.push_back(ours);
-            is_noted = write_note(path, text, with, dsd_realtime_mono_ns() + m_wait_ns);
-        }
-    } catch (const std::exception& error) {
-        is_noted = false; /* the library is there, whatever comes of this */
-        LOG_ERROR("Library: %s\n", error.what());
-    }
-    if (!is_noted) {
+Obstacle
+FolderMaker::note() const {
+    SharedWith with;
+    const std::string path = note_in(m_data_dir);
+    const FileText text = read_file(path);
+    const std::string ours = noted_name(m_config_dir);
+    dsd_file_object_t now = {};
+    (void)dsd_path_object(m_data_dir.c_str(), &now);
+    if (dsd_file_object_same(&now, &m_object) != 1
+        || (text.state != FileText::State::Missing && !read_shared_with(text, &with))) {
         LOG_ERROR("Library: it cannot be noted in %s whose lists it has now\n", m_data_dir.c_str());
+        return {DSD_APP_LISTS_UNREADABLE, path};
     }
+    if (with.not_brought || has_folder(with, ours)) {
+        return Obstacle();
+    }
+    with.folders.push_back(ours);
+    const int error = write_note(path, text, with, dsd_realtime_mono_ns() + m_wait_ns);
+    return error == 0 ? Obstacle() : obstacle_of(error, path);
 }
 
 #ifdef DSD_NEO_TEST_HOOKS

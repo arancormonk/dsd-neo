@@ -25,7 +25,6 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
-#include <dsd-neo/runtime/path_policy.h>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -117,6 +116,45 @@ obstacle_from(const Work& work, const std::string& name) {
     return {DSD_APP_LISTS_NO_RIGHT, name};
 }
 
+enum class Whose { Ours, Others, Untold };
+
+/* Whose @p folder is, or where it is missing the nearest one above it that is there. */
+Whose
+whose(std::string folder) {
+    if (!is_plain_path(folder) || is_out_of_reach(folder)) {
+        return Whose::Untold;
+    }
+    for (;;) {
+        const int own = dsd_path_is_own(folder.c_str());
+        if (own >= 0) {
+            return own > 0 ? Whose::Ours : Whose::Others;
+        }
+        const std::string above = without_end(folder.substr(0, folder.find_last_of(kSeparators) + 1).c_str());
+        if ((errno != ENOENT && errno != ENOTDIR) || above.empty() || above == folder) {
+            return Whose::Untold;
+        }
+        folder = above;
+    }
+}
+
+/* Makes the config folder @p dir if it is missing. In the way for certain: it is missing and cannot be made. */
+Trouble
+ready_folder(const std::string& dir) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    const int there = dsd_path_type_nofollow(dir.c_str(), &type);
+    if (there != 0) {
+        return there < 0                    ? untold(errno, dir)
+               : type == DSD_PATH_TYPE_FILE ? Trouble{obstacle_of(ENOTDIR, dir), false}
+                                            : Trouble();
+    }
+    const int error = make_folders(dir);
+    if (error != 0) {
+        return error == ENOENT || error == ENOTDIR ? Trouble{obstacle_of(error, dir), false} : trouble_of(error, dir);
+    }
+    (void)dsd_managed_private_dir(dir.c_str());
+    return Trouble();
+}
+
 /* One start. Each function that returns bool says whether it is decided; if not, it begins again. */
 class Start {
   public:
@@ -128,12 +166,12 @@ class Start {
         m_until = dsd_realtime_mono_ns() + kWaitNs;
         bool decided = stays_out();
         if (!decided && !m_request.only_joins) {
-            Trouble trouble = config_folder();
+            Trouble trouble = ready_folder(m_request.config_dir);
             decided = trouble && lacks_lock(std::move(trouble));
         }
         reached(StartStep::Folder);
         while (!decided) {
-            const Found found = look();
+            const Found found = m_request.only_joins ? look_only() : look();
             reached(StartStep::Looked);
             decided = (found == Found::Library  ? use(no_lock())
                        : found == Found::Before ? recover()
@@ -159,54 +197,56 @@ class Start {
 
     bool
     lacks_lock(Trouble why) {
-        (void)without_lock(std::move(why));
-        m_lacks_lock = m_out.source == DSD_APP_LISTS_OLD;
-        return true;
+        const bool decided = without_lock(std::move(why));
+        m_lacks_lock = decided && m_out.source == DSD_APP_LISTS_OLD;
+        return decided;
     }
 
-    /* Where nothing may be made or shared: as if the program knew nothing of libraries. */
+    /* Where nothing may be made or shared. */
     bool
     stays_out() {
         const std::string& dir = m_request.config_dir;
-        if (dir.empty() || dsd_path_is_absolute(dir.c_str()) == 0) {
-            return on_old_lists(obstacle_of(ENOENT, dir));
+        const std::string& data = m_request.data_dir;
+        /* As if the program knew nothing of libraries. */
+        if (!is_plain_path(dir) || (!data.empty() && !is_plain_path(data))) {
+            return on_old_lists(obstacle_of(ENOENT, is_plain_path(dir) ? data : dir));
         }
-        if (is_other_users(dir)) {
-            return on_old_lists({DSD_APP_LISTS_OTHER_OWNER, dir});
+        const std::string* folder = &dir;
+        Whose owner = whose(dir);
+        if (owner == Whose::Ours && !data.empty()) {
+            folder = &data;
+            owner = whose(data);
         }
-        return !m_request.data_dir.empty() && is_other_users(m_request.data_dir)
-               && on_old_lists({DSD_APP_LISTS_OTHER_OWNER, m_request.data_dir});
+        if (owner == Whose::Others) {
+            return on_old_lists({DSD_APP_LISTS_OTHER_OWNER, *folder});
+        }
+        return owner == Whose::Untold && stays_out_of({DSD_APP_LISTS_UNREADABLE, *folder});
     }
 
-    /* A run that only joins found no library, and nothing that becomes one again. */
+    /* Nobody can tell now whose a folder is. That says nothing of a library, so the old lists are for where none is or
+       was for certain, and each change of them asks for the lock. */
+    bool
+    stays_out_of(Obstacle why) {
+        if (probe(m_request.config_dir) != Present::Nothing) {
+            return on_no_lists(std::move(why));
+        }
+        m_lacks_lock = true;
+        return on_old_lists(std::move(why));
+    }
+
+    /* A run that only joins found no library, and nothing that becomes one again. If that is so no more, it begins
+       again. */
     bool
     join_nothing(Found found) {
-        return found == Found::Removed   ? without_lock({{DSD_APP_LISTS_GONE, at("library")}, true})
-               : found == Found::Nothing ? without_lock(Trouble())
-                                         : without_lock(m_trouble);
-    }
-
-    /* Makes the config folder if it is missing. In the way for certain: it is missing and cannot be made. */
-    Trouble
-    config_folder() const {
-        const std::string& dir = m_request.config_dir;
-        if (dir.empty()) {
-            return {obstacle_of(ENOENT, dir), false};
+        if (found == Found::Untold) {
+            return without_lock(m_trouble);
         }
-        dsd_path_type type = DSD_PATH_TYPE_OTHER;
-        const int there = dsd_path_type_nofollow(dir.c_str(), &type);
-        if (there != 0) {
-            return there < 0                    ? untold(errno, dir)
-                   : type == DSD_PATH_TYPE_FILE ? Trouble{obstacle_of(ENOTDIR, dir), false}
-                                                : Trouble();
+        if (m_gave_up) {
+            return without_lock({m_obstacle, false}); /* one is there, and could not be brought back */
         }
-        const int error = make_folders(dir);
-        if (error != 0) {
-            return error == ENOENT || error == ENOTDIR ? Trouble{obstacle_of(error, dir), false}
-                                                       : trouble_of(error, dir);
-        }
-        (void)dsd_managed_private_dir(dir.c_str());
-        return Trouble();
+        const bool was_removed = found == Found::Removed;
+        return probe(m_request.config_dir) == (was_removed ? Present::Made : Present::Nothing)
+               && without_lock(was_removed ? Trouble{{DSD_APP_LISTS_GONE, at("library")}, true} : Trouble());
     }
 
     /* However things change between the turns, there is no other one after the end of all waiting. */
@@ -245,6 +285,20 @@ class Start {
             return in_the_way({{DSD_APP_LISTS_NO_RIGHT, made}, false});
         }
         return noted > 0 ? Found::Removed : Found::Nothing;
+    }
+
+    /* The same for a run that makes none: nothing is another one after it. */
+    Found
+    look_only() {
+        m_trouble = Trouble();
+        switch (probe(m_request.config_dir)) {
+            case Present::Library: return Found::Library;
+            case Present::Before: return m_before_stays ? Found::Nothing : Found::Before;
+            case Present::Made: return Found::Removed;
+            case Present::Nothing: return Found::Nothing;
+            case Present::Untold: break;
+        }
+        return in_the_way({{DSD_APP_LISTS_UNREADABLE, m_request.config_dir}, true});
     }
 
     Found
@@ -298,25 +352,33 @@ class Start {
         return ends(DSD_APP_LISTS_OLD, std::move(why));
     }
 
-    /* Old lists, or none when it may be another answer the next time, and where a library is or was. */
     bool
-    without_lock(Trouble why) {
-        if (!why.passes && probe(m_request.config_dir) == Present::Nothing) {
-            return on_old_lists(std::move(why.what));
-        }
+    on_no_lists(Obstacle why) {
         LOG_ERROR("Library: this run works on no lists: there is or was a library in %s, or that cannot be told now\n",
                   m_request.config_dir.c_str());
-        return ends(DSD_APP_LISTS_NONE, std::move(why.what));
+        if (why.reason == DSD_APP_LISTS_NO_REASON) {
+            why.reason = DSD_APP_LISTS_THERE_NOW;
+        }
+        return ends(DSD_APP_LISTS_NONE, std::move(why));
+    }
+
+    /* Old lists, or none when it may be another answer the next time, and where a library was. With one that came since
+       the last look it is not decided. */
+    bool
+    without_lock(Trouble why) {
+        const Present now = why.passes ? Present::Untold : probe(m_request.config_dir);
+        return now == Present::Nothing ? on_old_lists(std::move(why.what))
+                                       : now != Present::Library && on_no_lists(std::move(why.what));
     }
 
     /* @p lock is held shared until the program ends, if that is on old lists. */
     bool
     old_lists(Obstacle why, Lock lock) {
-        (void)without_lock({std::move(why), false});
-        if (m_out.source == DSD_APP_LISTS_OLD) {
+        const bool decided = without_lock({std::move(why), false});
+        if (decided && m_out.source == DSD_APP_LISTS_OLD) {
             m_kept = std::move(lock);
         }
-        return true;
+        return decided;
     }
 
     /* Another program that is alone is waited for, and that time is none in which this one tried to be. */
@@ -510,7 +572,7 @@ class Start {
             remove_replaced(dir);
         }
         lock.reset();
-        if (!m_request.data_dir.empty()) {
+        if (m_out.loaded == Status::Ok && !m_request.data_dir.empty()) {
             (void)pair_folder(m_request.data_dir, dir);
         }
         m_out.source = DSD_APP_LISTS_LIBRARY;
@@ -585,15 +647,20 @@ decide(const StartRequest& request, Library* library) {
 /* Asks for the lock again that this run on old lists did not get, and keeps it. @return Why nothing may be changed. */
 dsd_app_lists_reason
 get_the_lock(Decided* decided) {
+    const Whose owner = whose(decided->dir);
+    if (owner != Whose::Ours) {
+        return owner == Whose::Others ? DSD_APP_LISTS_NO_REASON : DSD_APP_LISTS_THERE_NOW;
+    }
     const std::string path = beside(decided->dir, "library.takeover.lock");
-    int error = make_folders(decided->dir);
     Lock lock = no_lock();
     dsd_file_lock_status status = DSD_FILE_LOCK_FAILED;
-    if (error == 0) {
+    Trouble trouble = ready_folder(decided->dir);
+    if (!trouble) {
         dsd_file_lock* taken = nullptr;
         status = dsd_file_lock_take(path.c_str(), 1, 0, &taken);
-        error = errno;
+        const int error = errno;
         lock.reset(taken);
+        trouble = status == DSD_FILE_LOCK_FAILED ? trouble_of(error, path) : Trouble();
     }
     if (status == DSD_FILE_LOCK_BUSY) {
         return DSD_APP_LISTS_OTHERS_RUN;
@@ -609,7 +676,6 @@ get_the_lock(Decided* decided) {
     if (status == DSD_FILE_LOCK_UNSUPPORTED) {
         return DSD_APP_LISTS_NO_REASON;
     }
-    const Trouble trouble = trouble_of(error, path);
     return trouble.passes                                  ? DSD_APP_LISTS_THERE_NOW
            : trouble.what.reason == DSD_APP_LISTS_NO_RIGHT ? DSD_APP_LISTS_NO_REASON
                                                            : trouble.what.reason;
@@ -675,22 +741,15 @@ source() {
 }
 
 bool
-is_other_users(std::string folder) {
-    for (;;) {
-        const int own = dsd_path_is_own(folder.c_str());
-        if (own >= 0) {
-            return own == 0;
-        }
-        const std::string above = without_end(folder.substr(0, folder.find_last_of(kSeparators) + 1).c_str());
-        if ((errno != ENOENT && errno != ENOTDIR) || above.empty() || above == folder) {
-            return true;
-        }
-        folder = above;
-    }
+is_other_users(const std::string& folder) {
+    return whose(folder) != Whose::Ours;
 }
 
 Present
 probe(const std::string& config_dir) {
+    if (!is_plain_path(config_dir) || is_out_of_reach(config_dir)) {
+        return Present::Untold;
+    }
     /* As look() has it: what is somebody else's under these names says nothing of a library. */
     const int library = dsd_path_exists_nofollow(beside(config_dir, "library").c_str());
     if (library != 0) {
@@ -711,7 +770,7 @@ probe(const std::string& config_dir) {
 } // namespace dsd_library
 
 dsd_app_library_started
-dsd_library::start_in_c(const std::function<StartRequest()>& request) {
+dsd_library::start_in_c(const std::function<StartRequest()>& request, const std::function<void()>& with_library) {
     dsd_app_library_started out = {};
     const Obstacle thrown = obstacle_from(
         [&]() {
@@ -726,6 +785,14 @@ dsd_library::start_in_c(const std::function<StartRequest()>& request) {
     if (thrown.reason != DSD_APP_LISTS_NO_REASON) {
         out.lists = undecided();
         out.obstacle.reason = thrown.reason;
+    }
+    if (out.lists == DSD_APP_LISTS_LIBRARY && with_library) {
+        (void)obstacle_from(/* which changes nothing of what was decided */
+                            [&with_library]() {
+                                with_library();
+                                return Obstacle();
+                            },
+                            std::string());
     }
     return out;
 }

@@ -11255,11 +11255,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
       do `is_other_users()`, for whoever makes a folder before the start, and `folder_before()` (`library_owners.h`),
       which tells whose the data folder is.
-    - Old lists on purpose, without a lock and with nothing made or shared: no config folder or a relative one; a config
-      or data folder of another user, as with `sudo` (`is_other_users()`, which asks the nearest folder that is there,
-      before one is made); and `only_joins`, a run without a screen, where no library is. Such a run uses one that is
-      there, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
-    - Every start on a library notes it in the window's data folder (`StartRequest::data_dir`, `pair_folder()`).
+    - Old lists on purpose, without a lock and with nothing made or shared: no config folder; a config or data folder
+      whose path is not the file system's own absolute one or has "." or ".." in it (`is_plain_path()`), for that can be
+      another folder once a step of it was made; one of another user, as with `sudo`, for which the nearest folder that
+      is there is asked, before one is made; and `only_joins`, a run without a screen, where no library is. Such a run
+      goes by `probe()`, so it changes nothing where it makes nothing. It uses a library that is there or comes
+      meanwhile, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
+    - Whose a folder is can also be untold, behind a link that leads nowhere too. Nothing is made or shared then. The
+      old lists are for where no library is or was for certain, as without the lock: each change asks for it again.
+    - Every start that could read its library notes it in the window's data folder (`StartRequest::data_dir`,
+      `pair_folder()`). That old lists were not brought is noted only beside a library with a mark: a file of that name
+      is nobody's library.
     - All waits for others end 15 seconds after the start began (`m_until`), the one for `library.lock` in a recovery
       too, and once more only after this program tried to make a library. A turn that decides nothing after that is the
       last one.
@@ -11272,26 +11278,27 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `put_new()` of `library_whole.cpp`: the stores, then the mark, synced and read back, then the rename.
       `build_new()` first removes what a stopped maker left in `new`. `make_whole()` is both, with a last look before
       the rename and nothing left of what was not put in place; `make_empty()` is that without a record.
-    - Both makers have `shared-with.lock` in the window's data folder from before they read until the library is in
-      its place and its config folder is noted there (`FolderMaker`, `library_pairing.h`). Where the note cannot be
-      read or locked none is made in this run. When it names another config folder, or says that old lists were not
-      brought, the window's old stores stay out of the new library. A stop between the rename and the note makes the
-      folder one of which the user is asked once.
+    - Both makers have `shared-with.lock` in the window's data folder from before they read until the library is in its
+      place, and note their config folder there right before the rename, if it still is the folder that they read
+      (`FolderMaker`, `library_pairing.h`). Where that cannot be none is made in this run. Who is stopped in between
+      begins again as the one who is noted, and another config folder asks the user. When the note names another config
+      folder, or says that old lists were not brought, the window's old stores stay out of the new library.
     - The terminal's are `terminal_may_make()` and `make_of_terminal()` (`library_terminal.{h,cpp}`), which
       `dsd_app_library_start_terminal()` gives to the start. It makes one only while nothing says that the window was
       used here: in the data folder none of the five stores of `backup_store_names()` (`UI_QT_BACKUP_ARCHIVE` compares
       the names), no copy of an unreadable one, no `restore-pending` and no `window.lock`; in the config folder, and
       where the system has the window's settings whatever the environment says (`dsd_user_settings_dir()`), no
       `dsd-neo-app.ini`, no copy of it and no `window.lock`. That is asked again right before the rename. A window
-      folder with ".." in its path, which Qt takes out of the name and the system does not, or behind a link that
-      leads nowhere now may have old lists. **A library is made once, so only of what could be read**: a config.ini,
-      an include (`dsdneoUserConfig::includes_unopened`) or an import that cannot be read now for a reason outside of
-      it means none this time, and what is wrong in itself keeps nobody waiting. The library has the systems and
-      settings of `terminal_systems()` and all four stores. The terminal shares only once the library is there, by the
-      start as always: before, it reads the imports with `dsd_app_import_list_read_in()` and has `library.lock` by its
-      path (`lock_programs()`) from there until after the rename. So nobody sees a shared folder without a library,
-      and a failure leaves a terminal that never shared. `TerminalBrought` has the numbers for the user. **Nothing
-      calls it yet.** Tests: `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
+      folder with ".." in its path, which Qt takes out of the name and the system does not, may have old lists, and so
+      may one behind a link that leads nowhere now; of the folder with the settings the same is true. **A library is
+      made once, so only of what could be read**: a config.ini, an include (`dsdneoUserConfig::includes_unopened`) or an
+      import that cannot be read now for a reason outside of it means none this time, and what is wrong in itself keeps
+      nobody waiting. The library has the systems and settings of `terminal_systems()` and all four stores. The terminal
+      shares only once the library is there, by the start as always: before, it reads the imports with
+      `dsd_app_import_list_read_in()` and has `library.lock` by its path (`lock_programs()`) from there until after the
+      rename. So nobody sees a shared folder without a library, and a failure leaves a terminal that never shared.
+      `TerminalBrought` has the numbers for the user. **Nothing calls it yet.** Tests:
+      `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
     - The window's is `make_of_window()` (`<dsd-neo/app_control/library_window.h>`, `library_window.cpp`), with
       `first_library_request()` (`src/ui/qt/first_library.cpp`) for `start()`: it may make one when no restore waits. It
       reads the window's lists (`window_lists()`) the list of the imports and config.ini, shares, stages copies of the

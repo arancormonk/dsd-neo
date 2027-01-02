@@ -12,6 +12,7 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_notices.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -58,20 +59,6 @@ struct Imports {
     Imports(const Imports&) = delete;
     Imports& operator=(const Imports&) = delete;
 };
-
-/* Whether a step of @p path leads up. The window's program takes it out of the name, the system goes there from where a
-   link before it led, and these can be two folders. */
-bool
-leads_up(const std::string& path) {
-    for (std::size_t from = 0; from != std::string::npos;) {
-        const std::size_t end = path.find_first_of(kSeparators, from);
-        if (path.compare(from, end - from, "..") == 0) {
-            return true;
-        }
-        from = end == std::string::npos ? end : end + 1;
-    }
-    return false;
-}
 
 /* Nobody can tell whether the window has old lists. */
 Obstacle
@@ -128,20 +115,18 @@ sign_of_stores(const std::string& window_dir) {
     return Obstacle();
 }
 
-/* The window's settings in the config folder, and where it has them when it was started without this environment. */
+/* The window's settings in one of @p places. */
 Obstacle
-sign_of_settings(const std::string& config_dir) {
-    std::array<char, 4096> by_system = {};
-    std::vector<std::string> places = {config_dir};
-    if (dsd_user_settings_dir(by_system.data(), by_system.size()) == 0) {
-        places.emplace_back(by_system.data());
-    }
+sign_of_settings(const std::vector<std::string>& places) {
     for (const std::string& place : places) {
         std::vector<std::string> names = kept_copies(place, kWindowSettings);
         names.insert(names.begin(), {kWindowSettings, kWindowLock});
         Obstacle there = sign_in(place, names);
         if (there.reason != DSD_APP_LISTS_NO_REASON) {
             return there;
+        }
+        if (is_out_of_reach(place)) {
+            return untold(ENOENT, place).what;
         }
     }
     return Obstacle();
@@ -151,7 +136,22 @@ sign_of_settings(const std::string& config_dir) {
 
 Obstacle
 terminal_may_make(const std::string& window_dir, const std::string& config_dir) {
-    if (window_dir.empty() || leads_up(window_dir)) {
+    std::vector<std::string> places = {config_dir};
+    std::array<char, 4096> by_system = {}; /* where it has them when it was started without this environment */
+    Obstacle failed;
+    if (dsd_user_settings_dir(by_system.data(), by_system.size()) == 0) {
+        places.emplace_back(by_system.data());
+    } else if (errno != ENOTSUP) {
+        failed = untold(errno, kWindowSettings).what;
+    }
+    Obstacle sign = sign_of_window(window_dir, config_dir, places);
+    return sign.reason != DSD_APP_LISTS_NO_REASON ? sign : failed;
+}
+
+Obstacle
+sign_of_window(const std::string& window_dir, const std::string& config_dir,
+               const std::vector<std::string>& settings_dirs) {
+    if (!is_plain_path(window_dir)) { /* the window takes ".." out of a name, and the system follows it */
         return not_told(window_dir);
     }
     /* The restore first: it goes once the stores it brought are there. */
@@ -166,7 +166,7 @@ terminal_may_make(const std::string& window_dir, const std::string& config_dir) 
         there = restore.reason != DSD_APP_LISTS_NO_REASON ? restore : sign_in(window_dir, {kWindowLock});
     }
     if (there.reason == DSD_APP_LISTS_NO_REASON) {
-        there = sign_of_settings(config_dir);
+        there = sign_of_settings(settings_dirs);
     }
     return there.reason == DSD_APP_LISTS_NO_REASON && is_out_of_reach(window_dir) ? not_told(window_dir) : there;
 }
@@ -197,11 +197,12 @@ make_of_terminal(const std::string& config_dir, const std::string& window_dir, T
     made.left.imports = std::move(all.left);
     note_made(made, &all.settings);
     out.staying = all.staying;
-    Obstacle failed = make_whole(config_dir, stores_of(std::move(all)), {},
-                                 [&]() { return terminal_may_make(window_dir, config_dir); });
+    Obstacle failed = make_whole(config_dir, stores_of(std::move(all)), {}, [&]() {
+        Obstacle sign = terminal_may_make(window_dir, config_dir);
+        return sign.reason != DSD_APP_LISTS_NO_REASON ? sign : folder.note();
+    });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = out;
-        folder.made();
     }
     return failed;
 }
@@ -210,7 +211,7 @@ make_of_terminal(const std::string& config_dir, const std::string& window_dir, T
 
 dsd_app_library_started
 dsd_app_library_start_terminal(int has_screen, int makes_first) {
-    const dsd_app_library_started out = dsd_library::start_in_c([has_screen, makes_first]() {
+    const auto request = [has_screen, makes_first]() {
         std::array<char, 4096> data_dir = {};
         const char* const config = dsd_user_config_default_path();
         const std::string path = config != nullptr ? config : "";
@@ -230,10 +231,9 @@ dsd_app_library_start_terminal(int has_screen, int makes_first) {
             };
         }
         return asked;
-    });
-    if (out.lists == DSD_APP_LISTS_LIBRARY) {
+    };
+    return dsd_library::start_in_c(request, []() {
         dsd_library::Library library(dsd_library::terminal_wait_ms());
         (void)library.remove_left_records(); /* of imports whose files are gone */
-    }
-    return out;
+    });
 }

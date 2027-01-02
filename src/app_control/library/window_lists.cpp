@@ -477,7 +477,9 @@ window_lists(const std::string& data_dir, Fields settings) {
     try {
         WindowLists out;
         out.settings = std::move(settings);
-        WindowReader(data_dir, &out).run();
+        if (!data_dir.empty()) {
+            WindowReader(data_dir, &out).run();
+        }
         return out;
     } catch (Refused& refused) {
         WindowLists none;

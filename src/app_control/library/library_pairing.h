@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <string>
 
@@ -41,15 +42,17 @@ class FolderMaker {
         return m_obstacle;
     }
 
-    /** @brief The library is in its place: notes its config folder, but where old lists were not brought. When that
-     * fails nothing is cleaned up in the folder until the user says whose it is. */
-    void made() const;
+    /** @brief Notes the config folder, but where old lists were not brought: right before the library gets its place, and
+     * in the folder that this was made for, not in another one at its path. Who is stopped in between begins again as the
+     * one who is noted. @return Why not, and then no library is made. */
+    Obstacle note() const;
 
   private:
     std::string m_data_dir;
     std::string m_config_dir;
     std::uint64_t m_wait_ns;
     Obstacle m_obstacle;
+    dsd_file_object_t m_object = {};
     dsd_file_lock* m_lock = nullptr;
 };
 

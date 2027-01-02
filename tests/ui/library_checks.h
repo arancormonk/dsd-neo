@@ -328,6 +328,8 @@ int start_busy();
 int start_waits();
 int start_deleted();
 int start_stays_out();
+int start_owner_untold();
+int start_stray_file();
 int start_old_lists_changed();
 int start_only_joins();
 int start_probe();

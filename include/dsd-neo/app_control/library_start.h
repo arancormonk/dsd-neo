@@ -210,12 +210,14 @@ enum class Present {
 };
 
 /** @brief What is there of a library in @p config_dir, by looks alone: nothing is made, locked or changed. Only with
- * Nothing can a start make the first one. */
+ * Nothing can a start make the first one. Untold as well for a path that is not absolute, has "." or ".." in it or leads
+ * over a link to nothing. Whose the folder is does not count here (is_other_users()). */
 Present probe(const std::string& config_dir);
 
 /** @brief Whether @p folder, or while it is missing the nearest one above it that is there, is another user's, or nobody
- * can tell. A start makes nothing there: whoever makes folders before it asks first, for they would be its own then. */
-bool is_other_users(std::string folder);
+ * can tell: also for a path that is not absolute, has "." or ".." in it or leads over a link to nothing. A start makes
+ * nothing there: whoever makes folders before it asks first, for they would be its own then. */
+bool is_other_users(const std::string& folder);
 
 /** @brief Makes a library without records in @p config_dir, where none is: for a StartRequest::make. */
 Obstacle make_empty(const std::string& config_dir);

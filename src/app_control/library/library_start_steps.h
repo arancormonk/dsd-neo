@@ -33,8 +33,10 @@ enum class StartStep {
     Decided       /**< all is settled, and the lock given back unless it is kept */
 };
 
-/** @brief start() with what @p request gives, for a caller in C. What is thrown is an obstacle. */
-dsd_app_library_started start_in_c(const std::function<StartRequest()>& request);
+/** @brief start() with what @p request gives, for a caller in C. What is thrown is an obstacle. On the library
+ * @p with_library is called after it, and what that throws is logged. */
+dsd_app_library_started start_in_c(const std::function<StartRequest()>& request,
+                                   const std::function<void()>& with_library = nullptr);
 
 #ifdef DSD_NEO_TEST_HOOKS
 /** Called at each step; null for nothing. */

@@ -27,6 +27,11 @@ namespace dsd_library {
 /** @brief The path of @p name in the config folder @p config_dir. */
 std::string beside(const std::string& config_dir, const char* name);
 
+/** @brief Whether @p path counts as the config or the data folder: the file system's own absolute path ("/..." or, on
+ * Windows, one with a drive or of a share) without a step "." or "..". Any other can be another folder for the next one
+ * who opens it, or once a missing step is made. */
+bool is_plain_path(const std::string& path);
+
 /** @brief Whether @p path, in which nothing was found, is or lies behind a link that leads nowhere now, or nobody can
  * tell. */
 bool is_out_of_reach(std::string path);

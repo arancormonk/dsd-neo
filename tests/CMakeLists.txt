@@ -5768,6 +5768,8 @@ foreach(
         start_busy
         start_deleted
         start_stays_out
+        start_owner_untold
+        start_stray_file
         start_old_lists_changed
         start_only_joins
         start_probe

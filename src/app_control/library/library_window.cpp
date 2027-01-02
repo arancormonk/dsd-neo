@@ -120,6 +120,22 @@ stage(Arrivals* arrivals, const std::string& config_dir) {
                                     : Obstacle{DSD_APP_LISTS_NO_RIGHT, beside(config_dir, "imports")};
 }
 
+/* What may be missing of the settings: mended now, or at an earlier start that came to no library. */
+void
+add_lost_settings(const WindowSource& lists, std::vector<Damage::One>* lost) {
+    if (lists.settings_mended) {
+        add_loss(Store::Settings, Damage::Why::SettingsMended, std::string(), lost);
+        return;
+    }
+    const std::size_t end = lists.settings_file.find_last_of(kSeparators);
+    if (end != std::string::npos) {
+        const std::string dir = lists.settings_file.substr(0, end);
+        for (const std::string& kept : kept_copies(dir, lists.settings_file.c_str() + end + 1)) {
+            add_loss(Store::Settings, Damage::Why::KeptBefore, kept, lost);
+        }
+    }
+}
+
 using ManagedLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)>;
 
 } // namespace
@@ -133,11 +149,8 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     if (before == FolderBefore::Untold) {
         return folder.obstacle();
     }
-    WindowLists window;
-    window.settings = lists.settings;
-    if (before == FolderBefore::Free) { /* else what is there is another library's, or was left on purpose */
-        window = window_lists(lists.data_dir, lists.settings);
-    }
+    /* Else what is there is another library's, or was left on purpose. */
+    WindowLists window = window_lists(before == FolderBefore::Free ? lists.data_dir : std::string(), lists.settings);
     if (window.obstacle.reason != DSD_APP_LISTS_NO_REASON) {
         return std::move(window.obstacle);
     }
@@ -166,9 +179,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
         return failed;
     }
     std::vector<Damage::One> lost = window.lost;
-    if (lists.settings_mended) {
-        add_loss(Store::Settings, Damage::Why::SettingsMended, std::string(), &lost);
-    }
+    add_lost_settings(lists, &lost);
     std::vector<Change::Write> stores = first_stores(
         window, terminal, &lost, [&](const ImportPlace& place) { return path_here(sources, here, arrivals, place); });
     WindowBrought out;
@@ -194,6 +205,10 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
         if (locked != DSD_MANAGED_OK || !here.is_as_seen(sources.relied_on)) {
             return Obstacle{DSD_APP_LISTS_OTHERS_RUN, ""};
         }
+        Obstacle noted = folder.note();
+        if (noted.reason != DSD_APP_LISTS_NO_REASON) {
+            return noted;
+        }
         dsd_app_import_left left = {};
         return arrivals.commit(&left) == DSD_APP_IMPORT_CHANGE_DONE
                    ? Obstacle()
@@ -201,7 +216,6 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = std::move(out);
-        folder.made();
     }
     return failed;
 }

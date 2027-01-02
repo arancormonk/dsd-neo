@@ -23,6 +23,7 @@
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/file_lock.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <exception>
 #include <functional>
@@ -357,16 +358,34 @@ window_pairs() {
     dsd_file_lock_release(other);
     dsd_library::start_forget_for_test();
     CHECK(start_and_pair() == dsd_library::Pairing::Is::Ours);
-    /* Stopped between the two it has to be asked once whose the folder is. */
+    /* Without the note none is made, and nothing of the window's comes into the imports. */
     begin_window();
     dsd_library::step_hook_for_test([](FileStep step, const char* path) {
-        errno = EIO;
+        errno = ENOSPC;
         return step == FileStep::Write && std::strstr(path, "shared-with") != nullptr ? StepFate::Fail : StepFate::Go;
     });
-    CHECK(start_now(&brought).made == DSD_APP_LISTS_MADE && brought.systems == 2);
+    (void)start_now(&brought, DSD_APP_LISTS_NO_ROOM);
     dsd_library::step_hook_for_test(nullptr);
-    dsd_library::pair_forget_for_test();
-    CHECK(dsd_library::pair_folder(window_folder(), config).is == dsd_library::Pairing::Is::NotBrought);
+    CHECK(!is_there(at("library")) && !is_there(note) && files_in(at("imports")).size() == 2);
+    dsd_library::start_forget_for_test();
+    CHECK(start_and_pair() == dsd_library::Pairing::Is::Ours && brought.systems == 2);
+#ifndef _WIN32 /* there the folder of an open file cannot be moved */
+    /* Another folder is at the path by the time the library is to get its place: it is not noted there. */
+    begin_window();
+    dsd_library::step_hook_for_test([](FileStep /*step*/, const char* path) {
+        if (std::strstr(path, "library.sessions/new") != nullptr && !is_there(window_folder() + "-away")) {
+            CHECK(dsd_move_to_free(window_folder().c_str(), (window_folder() + "-away").c_str(), DSD_PATH_TYPE_DIR)
+                  == 0);
+            CHECK(dsd_mkdir(window_folder().c_str(), 0700) == 0);
+        }
+        return StepFate::Go;
+    });
+    const Started started = dsd_library::start(request(&brought), nullptr);
+    CHECK(started.source == DSD_APP_LISTS_OLD && started.obstacle.reason == DSD_APP_LISTS_UNREADABLE);
+    dsd_library::step_hook_for_test(nullptr);
+    CHECK(is_there(window_folder() + "-away") && !is_there(note) && !is_there(at("library")));
+    CHECK(dsd_remove_tree((window_folder() + "-away").c_str()) == 0);
+#endif
     return 0;
 }
 
@@ -388,6 +407,19 @@ window_mended() {
     CHECK(library.load() == Status::Ok && library.damage().all.size() == 1);
     CHECK(library.damage().all[0].store == Store::Settings
           && library.damage().all[0].why == dsd_library::Damage::Why::SettingsMended && library.damage().unsets_limit);
+    /* As does a copy that an earlier start kept, which came to no library. */
+    begin_window();
+    put_text(window_folder() + "/my.ini.unreadable-2", "?");
+    asked.make = [&brought]() {
+        dsd_library::WindowSource source;
+        source.data_dir = window_folder();
+        source.settings_file = window_folder() + "/my.ini";
+        return dsd_library::make_of_window(library_folder_config(), "desktop window", source, &brought);
+    };
+    CHECK(dsd_library::start(asked, nullptr).made == DSD_APP_LISTS_MADE && library.load() == Status::Ok);
+    CHECK(library.damage().all.size() == 1 && library.damage().unsets_limit);
+    CHECK(library.damage().all[0].why == dsd_library::Damage::Why::KeptBefore
+          && library.damage().all[0].kept == "my.ini.unreadable-2");
     return 0;
 }
 
@@ -641,7 +673,6 @@ window_killed() {
     int ended = kStopped;
     int with_files = 0;
     int alone = 0;
-    int to_ask = 0;
     const std::string config = library_folder_config();
     do {
         begin_window();
@@ -652,6 +683,7 @@ window_killed() {
         const bool there = is_there(at("library"));
         if (there) {
             check_library();
+            CHECK(dsd_library::folder_before(window_folder(), "/else/dsd-neo") == dsd_library::FolderBefore::Others);
         }
         /* Stopped between the two halves of a pair: the one that came stays beside the whole pair. */
         const bool is_half = !there && count_of(kGroups) + count_of(kChannels) == 1;
@@ -667,13 +699,11 @@ window_killed() {
         });
         CHECK(static_cast<Files::difference_type>(files.size()) - records == (is_half ? 8 : 7));
         CHECK(files_in(window_folder()) == before && !is_there(at("library.sessions") + kSeparator + "new"));
-        /* Whose the folder is was noted, or has to be asked once: never that it is another one's. */
+        /* Whose the folder is was noted before the library was there. */
         dsd_library::pair_forget_for_test();
         const dsd_library::Pairing::Is is = dsd_library::pair_folder(window_folder(), config).is;
-        CHECK(is == dsd_library::Pairing::Is::Ours || (there && is == dsd_library::Pairing::Is::NotBrought));
-        to_ask += is == dsd_library::Pairing::Is::NotBrought ? 1 : 0;
+        CHECK(is == dsd_library::Pairing::Is::Ours);
     } while (ended != 0);
-    CHECK(to_ask > 0 || kStride > 1);
     std::printf("%d steps, %d times files without a library, %d times half a pair\n", number, with_files, alone);
     CHECK(number > 60 && with_files > 5 / kStride && alone < with_files && (alone > 0 || kStride > 1));
     return 0;
