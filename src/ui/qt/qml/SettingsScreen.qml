@@ -1615,7 +1615,7 @@ Item {
                         objectName: "settingsBackupHeader"
                         width: parent.width
                         wrapMode: Text.Wrap
-                        text: qsTr("Backup")
+                        text: backup.shared ? qsTr("Backup and lists") : qsTr("Backup")
                         leftPadding: Theme.cardPadding
                         bottomPadding: 6
                     }
@@ -1653,11 +1653,11 @@ Item {
                     // reason to stop listening.
                     DisclosureRow {
                         objectName: "settingsBackupRestoreRow"
-                        readonly property bool available: backup.restoreAllowed && !backup.restorePending
+                        readonly property bool available: backup.restoreAllowed && (backup.shared || !backup.restorePending)
                         enabled: available
                         showCaret: available
                         title: qsTr("Restore from backup")
-                        subtitle: !backup.restoreAllowed && decoderHost.sessionActive ? qsTr("Stop listening to restore") : backup.restorePending ? qsTr("A restore is waiting to finish") : Desktop.text(qsTr("Replaces your setup on this phone"), qsTr("Replaces your setup on this computer"))
+                        subtitle: backup.shared ? qsTr("Adds to your lists, or replaces everything") : !backup.restoreAllowed && decoderHost.sessionActive ? qsTr("Stop listening to restore") : backup.restorePending ? qsTr("A restore is waiting to finish") : Desktop.text(qsTr("Replaces your setup on this phone"), qsTr("Replaces your setup on this computer"))
                         onTapped: screen.restoreBackupRequested()
                     }
 
@@ -1700,7 +1700,7 @@ Item {
                         ReadableText {
                             objectName: "settingsBackupPendingNotice"
                             width: parent.width
-                            text: backup.restoreCancellable ? qsTr("Restore is ready. Close DSD-neo and open it again to finish.") : Util.restorePartWayText()
+                            text: backup.shared ? qsTr("A restore from %1 was never finished. Restore the backup again, or discard it.").arg(Qt.formatDate(new Date(backup.restorePendingSince), "MMM d, yyyy")) : backup.restoreCancellable ? qsTr("Restore is ready. Close DSD-neo and open it again to finish.") : Util.restorePartWayText()
                             wrapMode: Text.Wrap
                             font.family: Theme.sans
                             font.pixelSize: Theme.fontSize(13)
@@ -1710,9 +1710,9 @@ Item {
 
                         OutlineButton {
                             objectName: "settingsBackupCancelRestore"
-                            visible: backup.restoreCancellable
+                            visible: backup.shared || backup.restoreCancellable
                             width: parent.width
-                            text: qsTr("Cancel restore")
+                            text: backup.shared ? qsTr("Discard") : qsTr("Cancel restore")
                             onClicked: screen.cancelRestoreRequested()
                         }
                     }

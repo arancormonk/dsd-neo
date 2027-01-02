@@ -129,6 +129,12 @@ void strip_compiled(QJsonObject& row);
 /** Validate @p rows of @p store against its model's load rules, normalizing them as the model would store them. */
 bool validate_store(const QString& store, QJsonArray& rows, QString* why);
 
+/** Whether the stored saved system @p system plays a recording, which no backup carries: it is chosen again. */
+bool needs_recording(const QJsonObject& system);
+
+/** Whether the stored saved system @p system passes options to the decoder that the app itself never writes. */
+bool has_extra_options(const QJsonObject& system);
+
 /** Counts for @p stores (createdAt, app and notIncluded are left for the caller). */
 Summary summarize(const QMap<QString, QJsonArray>& stores, const QVariantMap& prefs, int avoids);
 

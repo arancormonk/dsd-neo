@@ -4463,6 +4463,7 @@ Window {
         id: backupFlow
         z: 22
         anchors.fill: safeArea
+        replaying: incomingDocument.replaying
         onRestoreBegun: mainRoot.dropPendingStarts("restore")
     }
 

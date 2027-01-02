@@ -82,11 +82,16 @@ bool promote_staging(const QString& stagingDir);
 bool commit_pending();
 
 /**
- * Remove `restore-pending/`, unless its apply has started (committed, with `journal/COMPLETE`). The marker goes first:
+ * Remove `restore-pending/`, unless its apply has started (committed, with `journal/COMPLETE`) and @p evenStarted is
+ * false: with a library that the programs share nobody reads the lists any more that it was for. The marker goes first:
  * false with the stage no longer committed means some files stay but the restore will never apply (the next start
  * removes them); false with the stage still committed means nothing was removed. True when none is left.
  */
-bool discard_pending();
+bool discard_pending(bool evenStarted = false);
+
+/** Remove a `restore-pending/` that nobody confirmed: only when it is certain that its marker is not there, which a look
+ * that fails does not say. False when one is left. */
+bool discard_unconfirmed();
 
 /** Whether `restore-pending/` exists. */
 bool pending_exists();
@@ -95,6 +100,9 @@ bool pending_exists();
  * Whether `restore-pending/` exists and is committed: its COMMITTED marker is a regular file, as the apply reads it.
  */
 bool pending_committed();
+
+/** When the pending restore was committed, in milliseconds since the epoch; 0 when there is none. */
+qint64 pending_since();
 
 /**
  * Whether the apply has started on the committed `restore-pending/` (its journal is complete): only the apply may

@@ -38,6 +38,7 @@
 #include <Qt>
 #include <atomic>
 #include <deque>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -51,8 +52,10 @@
 #include "document_import_transport.h"
 #include "import_service.h"
 #include "json_store.h"
+#include "library_restore.h"
 #include "platform_path.h"
 #include "realtime_clock.h"
+#include "shared_lists.h"
 #include "teardown_trace.h"
 
 namespace dsd_qt {
@@ -172,6 +175,18 @@ export_map(const QString& error, const QVariantMap& summary = QVariantMap(),
     return map;
 }
 
+/** Whether the library is the lists this window works on, and that is known. */
+bool
+works_on_library() {
+    return dsd_library::source() == DSD_APP_LISTS_LIBRARY;
+}
+
+/** A restore that is confirmed waits, and it is known what becomes of it. */
+bool
+restore_waits() {
+    return dsd_library::source() != DSD_APP_LISTS_NONE && backup::pending_committed();
+}
+
 /** startupOutcome's shape: kind, message and the backup's counts, all plain data. */
 QVariantMap
 outcome_map(const QString& kind, const QString& message, const QVariantMap& summary) {
@@ -248,7 +263,8 @@ struct InspectWork {
     std::shared_ptr<Passphrase> passphrase;
     std::shared_ptr<std::atomic<bool>> cancel;
     std::function<qint64(const QString&)> freeBytes;
-    std::function<void()> hold; // setInspectionHold()
+    std::function<void()> hold;              // setInspectionHold()
+    std::shared_ptr<LibraryRestore> restore; // null but on the library
 };
 
 /**
@@ -291,7 +307,11 @@ class Inspection {
         }
         wipe(m_archive);
         m_work.passphrase->wipe();
-        return result_map(error, error.isEmpty() ? backup::summary_to_map(m_staged) : QVariantMap());
+        QVariantMap result = result_map(error, error.isEmpty() ? backup::summary_to_map(m_staged) : QVariantMap());
+        if (m_work.restore && error.isEmpty() && !cancelled()) {
+            result.insert(m_work.restore->ask()); // its "ok" and its error are the result's then
+        }
+        return result;
     }
 
   private:
@@ -401,10 +421,20 @@ BackupModel::BackupModel(DecoderHost* host, ImportService* imports, std::shared_
     sweep_cache(cache_dir());
     backup::sweep_stale_staging();
     m_startupOutcome = startup_outcome(startup);
+    const QString outcome = m_startupOutcome.value(QStringLiteral("kind")).toString();
+    const bool left = outcome == QLatin1String("deferred") || outcome == QLatin1String("stuck");
+    if (shared() && (left || backup::pending_committed())) {
+        // No start goes on with it any more, and one that is still there is not told as done.
+        m_startupOutcome = outcome_map(QString(), QString(), QVariantMap());
+    }
     // The startup apply has run: a stage still committed is one it deferred or could not finish.
-    m_restorePending = backup::pending_committed();
+    m_restorePending = restore_waits();
+    if (works_on_library() && !m_restorePending) {
+        (void)backup::discard_unconfirmed(); // which no start removes any more
+    }
     m_restoreCancellable = m_restorePending && !backup::pending_apply_started();
     m_restoreAllowed = restoreAllowed();
+    m_replaceAllowed = replaceAllowed();
     if (m_host != nullptr) {
         connect(m_host, &DecoderHost::sessionStateChanged, this, &BackupModel::updateRestoreAllowed);
     }
@@ -427,7 +457,7 @@ BackupModel::~BackupModel() {
     if (m_host != nullptr && (m_job.kind != JobKind::None || !m_dropped.isEmpty())) {
         m_host->abortDocumentTransfers();
     }
-    if (m_job.kind != JobKind::None && m_job.kind != JobKind::Save) {
+    if (m_job.kind != JobKind::None && m_job.kind != JobKind::Save && m_job.kind != JobKind::Change) {
         m_job.cancel->store(true);
         cancelRead(m_job);
         m_dropped.append(m_job);
@@ -438,6 +468,8 @@ BackupModel::~BackupModel() {
         qWarning("backup: a job did not stop within %d ms; it is left behind as the app closes",
                  ImportService::kStopWaitMs);
         abandon_worker(m_pool.release());
+    } else {
+        dropStagedRestore(); // a job that still reads it leaves it to the next start's sweep
     }
     {
         // Replies still queued never run now; the lock orders their destruction after the worker's last write.
@@ -456,8 +488,23 @@ BackupModel::~BackupModel() {
 }
 
 bool
+BackupModel::shared() const {
+    return SharedLists::instance() != nullptr;
+}
+
+bool
 BackupModel::restoreAllowed() const {
+    return shared() ? !busy() : replaceAllowed();
+}
+
+bool
+BackupModel::replaceAllowed() const {
     return !busy() && (m_host == nullptr || !m_host->sessionActive());
+}
+
+qint64
+BackupModel::restorePendingSince() const {
+    return m_restorePending ? backup::pending_since() : 0;
 }
 
 QString
@@ -559,9 +606,9 @@ BackupModel::inspectRestore(const QString& reference, const QString& passphrase)
     QString refusal;
     if (busy()) {
         refusal = QLatin1String(kBusy);
-    } else if (m_host != nullptr && m_host->sessionActive()) {
+    } else if (!shared() && m_host != nullptr && m_host->sessionActive()) {
         refusal = error_name(BackupError::SessionActive);
-    } else if (backup::pending_committed()) {
+    } else if (!shared() && backup::pending_committed()) {
         refusal = QLatin1String(kRestorePending);
     } else if (m_imports.isNull()) {
         refusal = error_name(BackupError::Io); // the import worker is gone: the app is closing
@@ -573,10 +620,15 @@ BackupModel::inspectRestore(const QString& reference, const QString& passphrase)
         return;
     }
     clearLastResult();
+    dropStagedRestore();
     beginJob(JobKind::Inspect, id, stagingDir);
     m_job.copyPath = dir + QLatin1Char('/') + id + QStringLiteral(".in");
     m_job.dataRoot = json_store_root();
+    if (shared()) {
+        m_job.restore = std::make_shared<LibraryRestore>(stagingDir, m_job.dataRoot);
+    }
     InspectWork work;
+    work.restore = m_job.restore;
     work.copyPath = m_job.copyPath;
     work.stagingDir = stagingDir;
     work.root = m_job.dataRoot;
@@ -602,6 +654,57 @@ BackupModel::inspectRestore(const QString& reference, const QString& passphrase)
                                              }
                                              self->onDocumentRead(job, copied, inspect);
                                          });
+}
+
+void
+BackupModel::addRestore() {
+    changeLibrary(QStringLiteral("add"));
+}
+
+void
+BackupModel::replaceRestore() {
+    changeLibrary(QStringLiteral("replace"));
+}
+
+void
+BackupModel::askRestore() {
+    changeLibrary(QStringLiteral("ask"));
+}
+
+void
+BackupModel::changeLibrary(const QString& action) {
+    const bool replaces = action == QLatin1String("replace");
+    QString refusal;
+    if (busy()) {
+        refusal = QLatin1String(kBusy);
+    } else if (!m_staged.restore) {
+        refusal = error_name(BackupError::Io);
+    } else if (replaces && m_host != nullptr && (m_host->sessionActive() || m_host->engineBusy())) {
+        refusal = error_name(BackupError::SessionActive);
+    }
+    if (!refusal.isEmpty()) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, action, refusal]() {
+                QVariantMap result = result_map(refusal);
+                result.insert(QStringLiteral("action"), action);
+                Q_EMIT restoreFinished(result);
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+    beginJob(JobKind::Change, new_job_id(), m_staged.path);
+    m_job.restore = m_staged.restore;
+    const Job job = m_job;
+    post(
+        [job, action, replaces](Shared& shared) {
+            QVariantMap result = replaces                         ? job.restore->replace()
+                                 : action == QLatin1String("add") ? job.restore->add()
+                                                                  : job.restore->ask();
+            result.insert(QStringLiteral("action"), action);
+            reply(shared, [job, result](BackupModel& model) { model.onChanged(job, result); }, {});
+        },
+        [](Shared&) {});
 }
 
 QVariantMap
@@ -631,6 +734,16 @@ BackupModel::discardRestore() {
     // A running inspection would stage a pending restore again. It is dropped now, and idle is announced once the
     // discard has settled.
     const bool dropped = m_job.kind == JobKind::Inspect && dropJob();
+    if (shared()) {
+        if (m_job.kind != JobKind::Change) {
+            dropStagedRestore();
+        }
+        if (dropped) {
+            announceIdle();
+        }
+        return {
+            {QStringLiteral("ok"), true}, {QStringLiteral("discarded"), true}, {QStringLiteral("error"), QString()}};
+    }
     const bool removed = backup::discard_pending();
     // A false answer means one of two things, and only the marker tells which.
     const bool discarded = removed || !backup::pending_committed();
@@ -672,7 +785,28 @@ BackupModel::acknowledgeStartupOutcome() {
 
 QVariantMap
 BackupModel::discardDeferredRestore() {
-    return discardRestore(); // which also retires the deferred card once the restore is discarded
+    if (!shared()) {
+        return discardRestore(); // which also retires the deferred card once the restore is discarded
+    }
+    if (!works_on_library()) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("discarded"), false},
+                {QStringLiteral("error"), error_name(BackupError::Io)}};
+    }
+    const bool removed = backup::discard_pending(true);
+    const bool discarded = removed || !backup::pending_committed();
+    syncRestorePending();
+    if (discarded) {
+        acknowledgeStartupOutcome();
+    }
+    return {{QStringLiteral("ok"), removed},
+            {QStringLiteral("discarded"), discarded},
+            {QStringLiteral("error"), removed ? QString() : error_name(BackupError::Io)}};
+}
+
+void
+BackupModel::setTakeOver(std::function<bool(const QVariantMap*)> takeOver) {
+    m_takeOver = std::move(takeOver);
 }
 
 void
@@ -766,7 +900,7 @@ BackupModel::beginJob(JobKind kind, const QString& id, const QString& path) {
 
 bool
 BackupModel::dropJob() {
-    if (m_job.kind == JobKind::None || m_job.kind == JobKind::Save) {
+    if (m_job.kind == JobKind::None || m_job.kind == JobKind::Save || m_job.kind == JobKind::Change) {
         return false;
     }
     m_job.cancel->store(true);
@@ -857,17 +991,30 @@ BackupModel::dropExportFile() {
 }
 
 void
+BackupModel::dropStagedRestore() {
+    if (m_staged.restore) {
+        (void)backup::discard_staging(m_staged.path);
+    }
+    m_staged = StagedRestore();
+}
+
+void
 BackupModel::updateRestoreAllowed() {
     const bool allowed = restoreAllowed();
     if (allowed != m_restoreAllowed) {
         m_restoreAllowed = allowed;
         Q_EMIT restoreAllowedChanged();
     }
+    const bool replaces = replaceAllowed();
+    if (replaces != m_replaceAllowed) {
+        m_replaceAllowed = replaces;
+        Q_EMIT replaceAllowedChanged();
+    }
 }
 
 void
 BackupModel::syncRestorePending() {
-    const bool pending = backup::pending_committed();
+    const bool pending = restore_waits();
     const bool cancellable = pending && !backup::pending_apply_started();
     const bool pendingChanged = pending != m_restorePending;
     const bool cancellableChanged = cancellable != m_restoreCancellable;
@@ -941,7 +1088,14 @@ BackupModel::onInspected(const Job& job, const QVariantMap& result) {
         return; // cancelled: only its own staging directory was removed
     }
     QVariantMap report = result;
-    if (report.value(QStringLiteral("ok")).toBool() && !backup::promote_staging(job.path)) {
+    const bool staged = report.value(QStringLiteral("ok")).toBool();
+    if (job.restore) {
+        if (staged) {
+            m_staged = StagedRestore{job.restore, job.path};
+        } else {
+            (void)backup::discard_staging(job.path);
+        }
+    } else if (staged && !backup::promote_staging(job.path)) {
         backup::discard_staging(job.path);
         report = result_map(backup::pending_committed() ? QLatin1String(kRestorePending)
                                                         : error_name(BackupError::StagingFailed));
@@ -949,6 +1103,26 @@ BackupModel::onInspected(const Job& job, const QVariantMap& result) {
     setLastResult(QStringLiteral("inspectRestore"), report);
     endJob();
     Q_EMIT inspectFinished(report);
+}
+
+void
+BackupModel::onChanged(const Job& job, QVariantMap result) {
+    if (job.id != m_job.id) {
+        return; // it is never dropped; this cannot happen
+    }
+    const QString action = result.value(QStringLiteral("action")).toString();
+    const bool replaced = action == QLatin1String("replace") && result.value(QStringLiteral("ok")).toBool();
+    // What came in of one that failed is there as well.
+    const bool taken =
+        action == QLatin1String("ask") || !m_takeOver || m_takeOver(replaced ? &job.restore->ownSettings() : nullptr);
+    if (replaced) {
+        result.insert(QStringLiteral("settingsSaved"), taken && result.take(QStringLiteral("avoidsSaved")).toBool());
+    }
+    if (result.value(QStringLiteral("ok")).toBool() && action != QLatin1String("ask")) {
+        dropStagedRestore();
+    }
+    endJob();
+    Q_EMIT restoreFinished(result);
 }
 
 } // namespace dsd_qt

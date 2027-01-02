@@ -52,6 +52,7 @@
 #include "json_store.h"
 #include "key_gate.h"
 #include "known_frequency_index.h"
+#include "library_restore.h"
 #include "listen_pins.h"
 #include "location_feed.h"
 #include "location_requests.h"
@@ -215,10 +216,12 @@ wire_saved_systems(SessionArgsBuilder* sessionArgs, SavedSystemsModel* systems) 
 // A library file replaced with the user's own bytes no longer describes the RadioReference site the saved
 // systems naming it came from; they let go of that once the bytes are there, so a failed update costs them nothing.
 static void
-wire_library_replace(ImportedFilesModel* files, SavedSystemsModel* systems) {
+wire_library_replace(ImportedFilesModel* files, SavedSystemsModel* systems, BackupModel* backup, AppPrefs* prefs) {
     const QPointer<SavedSystemsModel> guarded(systems);
     files->setAfterUserReplace(
         [guarded](const QString& path) { return guarded.isNull() || guarded->invalidatePathProvenance(path); });
+    // A restore into the library that the programs share brings files and settings too.
+    backup->setTakeOver([prefs, files](const QVariantMap* own) { return take_over_restore(own, prefs, files); });
 }
 
 static void
@@ -410,9 +413,15 @@ register_qml_types() {
 // through the loaders, migrations and pruning below like any other start's. Before it, and before anything opens a
 // settings file, a settings file Qt could not read whole is kept, or else this run's settings go to a scratch copy and
 // the restore waits (issue #828).
-static backup::ApplyResult
+backup::ApplyResult
 recover_settings_and_apply_restore(const DecoderHost* host) {
     recover_settings_files();
+    const dsd_library::Source lists = dsd_library::source();
+    if (lists != DSD_APP_LISTS_OLD) {
+        backup::ApplyResult left;
+        left.outcome = lists == DSD_APP_LISTS_LIBRARY ? backup::ApplyOutcome::None : backup::ApplyOutcome::Deferred;
+        return left;
+    }
     backup::ApplyEnv env;
     env.engineBusy = [host]() { return host != nullptr && host->engineBusy(); };
     return backup::apply_pending_restore(env);
@@ -630,7 +639,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     auto* scanListStarter = new ScanListStarter(prefs, systems, &engine);
     auto* importedFiles = new ImportedFilesModel(host, imports, &engine);
     wire_target_files(scanListStarter, scanLists, importedFiles);
-    wire_library_replace(importedFiles, systems);
+    wire_library_replace(importedFiles, systems, backupModel, prefs);
     auto* decryptionProfiles =
         wire_decryption_profiles(engine, host, systems, scanLists, sessionArgs, scanListStarter, commands, metrics);
     auto* history = make_history(engine);

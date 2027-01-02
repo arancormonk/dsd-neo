@@ -46,8 +46,8 @@ Item {
     readonly property bool isBackup: kind === "backup"
     // Which backup sheet shows, followed live: a session that stops, a backup
     // job that ends or a restore that is cancelled changes it in place.
-    readonly property string backupState: !isBackup ? "" : backup.restorePending ? (backup.restoreCancellable ? "pending" : "pendingFixed") : decoderHost.sessionActive ? "session" : backup.busy ? "busy" : "open"
-    readonly property bool restoreAllowed: backup.restoreAllowed && !backup.restorePending
+    readonly property string backupState: !isBackup ? "" : backup.restorePending && !backup.shared ? (backup.restoreCancellable ? "pending" : "pendingFixed") : decoderHost.sessionActive && !backup.shared ? "session" : backup.busy ? "busy" : "open"
+    readonly property bool restoreAllowed: backup.restoreAllowed && (backup.shared || !backup.restorePending)
     // The one problem line the sheet shows, if any.
     readonly property string problemText: phase !== "presenting" ? "" : stateProblem() || (refused ? qsTr("Couldn't open that now. Try again.") : "")
     onProblemTextChanged: announceProblem()

@@ -6,11 +6,13 @@
 #include "shared_lists.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QLatin1Char>
 #include <QMap>
 #include <QStringList>
+#include <QTimer>
 #include <QVariant>
 #include <QVariantList>
 #include <QtGlobal>
@@ -52,6 +54,9 @@ has_library() {
     return dsd_library::source() == DSD_APP_LISTS_LIBRARY;
 }
 
+/* Between two tries to read what another program keeps from being read. */
+constexpr int kTryAgainMs = 1000;
+
 } // namespace
 
 SharedLists::SharedLists() {
@@ -74,9 +79,21 @@ SharedLists::whenRead(QObject* owner, std::function<void()> tell) {
 
 void
 SharedLists::readAgain() {
-    if (!has_library() || m_shown.load() == Status::Busy) {
-        return; // it has what it had
+    if (!has_library()) {
+        return;
     }
+    if (m_shown.load() == Status::Busy) { // it has what it had
+        if (!m_triesAgain && QCoreApplication::instance() != nullptr) {
+            m_triesAgain = true;
+            QTimer::singleShot(kTryAgainMs, QCoreApplication::instance(), [this] {
+                if (std::exchange(m_triesAgain, false)) {
+                    readAgain();
+                }
+            });
+        }
+        return;
+    }
+    m_triesAgain = false;
     const QList<Reader> readers = m_readers; // a model can come or go while they are told
     for (const Reader& reader : readers) {
         if (!reader.owner.isNull()) {

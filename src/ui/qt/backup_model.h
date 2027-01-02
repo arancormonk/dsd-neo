@@ -65,6 +65,7 @@ namespace dsd_qt {
 class DecoderHost;
 class DocumentImportTransport;
 class ImportService;
+class LibraryRestore;
 
 class BackupModel : public QObject {
     Q_OBJECT
@@ -72,14 +73,24 @@ class BackupModel : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     /** Any backup step is open, pickers included; Main holds automatic starts while it is set. */
     Q_PROPERTY(bool flowActive READ flowActive NOTIFY flowActiveChanged)
-    /** No session is on screen and no job runs. */
+    /**
+     * The window works on the library that the programs share. A restore is put into that while the app goes on: an
+     * inspection ends with a question (library_restore.h), and addRestore() or replaceRestore() answers it.
+     */
+    Q_PROPERTY(bool shared READ shared CONSTANT)
+    /** No job runs and, but for the library, no session is on screen. */
     Q_PROPERTY(bool restoreAllowed READ restoreAllowed NOTIFY restoreAllowedChanged)
+    /** No session is on screen and no job runs: replaceRestore() is not refused for that. */
+    Q_PROPERTY(bool replaceAllowed READ replaceAllowed NOTIFY replaceAllowedChanged)
     /**
      * A committed restore waits for the next start: confirmed here (the app may not have closed), or left by an earlier
      * start that deferred it or could not finish it. Follows the stage on disk after construction, commits and
-     * discards.
+     * discards. On the library it is one from before there was one: nothing applies it, and it is in nobody's way. False
+     * while it is not known which lists there are: then nobody can say what becomes of it.
      */
     Q_PROPERTY(bool restorePending READ restorePending NOTIFY restorePendingChanged)
+    /** When that one was confirmed, in milliseconds since the epoch; 0 for none. */
+    Q_PROPERTY(qint64 restorePendingSince READ restorePendingSince NOTIFY restorePendingChanged)
     /**
      * The waiting restore can still be cancelled: it is pending and its apply has not started (no complete journal).
      * Once the apply has started only the next start can finish or undo it, so no screen offers to cancel it then.
@@ -132,12 +143,16 @@ class BackupModel : public QObject {
         return m_flowActive;
     }
 
+    bool shared() const;
     bool restoreAllowed() const;
+    bool replaceAllowed() const;
 
     bool
     restorePending() const {
         return m_restorePending;
     }
+
+    qint64 restorePendingSince() const;
 
     bool
     restoreCancellable() const {
@@ -187,8 +202,21 @@ class BackupModel : public QObject {
      * Start inspecting the document @p reference as a backup sealed under @p passphrase. Refused while a session is
      * on screen (SessionActive) or a confirmed restore waits (RestorePending). Reports inspectFinished; on success
      * the backup is staged as the pending, unconfirmed restore.
+     *
+     * On the library neither refuses it, and the staged backup stays this model's until discardRestore(), the next
+     * inspection or a restore that was put in.
      */
     Q_INVOKABLE void inspectRestore(const QString& reference, const QString& passphrase);
+
+    /** On the library: put in what the last question says. Reports restoreFinished, a refusal (Busy; Io when no backup
+     *  is staged) too. It is not cancelled: what came in is whole. */
+    Q_INVOKABLE void addRestore();
+
+    /** On the library: put the backup in the place of everything. As addRestore(); SessionActive is a refusal too. */
+    Q_INVOKABLE void replaceRestore();
+
+    /** On the library: a new question about the staged backup, when an answer came without one. Reports restoreFinished. */
+    Q_INVOKABLE void askRestore();
 
     /**
      * Confirm the pending restore and ask the host to close the app. Synchronous; refused while a job runs (Busy),
@@ -206,6 +234,8 @@ class BackupModel : public QObject {
      *         `ok` but `discarded`: some of its files stay until the next start removes them. Neither: nothing was
      *         removed and the restore still applies at the next start; `error` is "RestoreInProgress" when its apply
      *         has started (only the next start can finish or undo it), else "Io".
+     *
+     * On the library: remove the staged backup, which always works, whatever stays until the next start.
      */
     Q_INVOKABLE QVariantMap discardRestore();
 
@@ -219,9 +249,18 @@ class BackupModel : public QObject {
 
     /**
      * discardRestore() for the deferred startup card. Any discard that leaves no restore to apply also acknowledges a
-     * deferred startup outcome, so its card goes.
+     * deferred startup outcome, so its card goes. On the library: remove the one that waits from before, also when its
+     * apply has started, since nobody reads the lists that it was for. While it is not known which lists there are
+     * nothing is removed: what was begun can be all that puts the old ones right.
      */
     Q_INVOKABLE QVariantMap discardDeferredRestore();
+
+    /**
+     * What the rest of the window does once a backup is in the library, or part of it may be: read it anew, and take
+     * the window's own settings of one that replaced everything (null for any other). False when those were not saved.
+     * They go nowhere else, and never to QML.
+     */
+    void setTakeOver(std::function<bool(const QVariantMap* own)> takeOver);
 
     /** scrypt cost for new exports. Production keeps dsd_backup_kdf_params_default(); tests pass cheaper ones. */
     void setKdfParams(const dsd_backup_kdf_params& kdf);
@@ -249,6 +288,7 @@ class BackupModel : public QObject {
     void busyChanged();
     void flowActiveChanged();
     void restoreAllowedChanged();
+    void replaceAllowedChanged();
     void restorePendingChanged();
     void restoreCancellableChanged();
     void startupOutcomeChanged();
@@ -263,16 +303,22 @@ class BackupModel : public QObject {
     /**
      * `{ok, error, summary}`; `summary` holds `createdAt`, `app`, `systems`, `scanLists`, `libraryFiles`, `profiles`,
      * `ranges`, `avoids`, `recordingsToChoose`, `systemsWithExtraArgs`, `appExtraArgs` and `notIncluded`, as staged:
-     * a library row this phone cannot read is left out of the counts and listed in `notIncluded`.
+     * a library row this phone cannot read is left out of the counts and listed in `notIncluded`. On the library also
+     * `question` and, with an error, `text` (library_restore.h).
      */
     void inspectFinished(const QVariantMap& result);
+    /**
+     * LibraryRestore::add(), replace() or ask(), with `action` ("add", "replace" or "ask"), and after a replacement
+     * `settingsSaved`: whether the window's own settings and the avoided frequencies are in their files.
+     */
+    void restoreFinished(const QVariantMap& result);
 
   private Q_SLOTS:
     /** Run the replies the worker queued (UI thread). */
     void deliverReplies();
 
   private:
-    enum class JobKind { None, Prepare, Save, Inspect };
+    enum class JobKind { None, Prepare, Save, Inspect, Change };
 
     struct Shared;
     struct Work;
@@ -289,6 +335,14 @@ class BackupModel : public QObject {
         /** Inspect: the import worker's read of the document while it runs, else 0. */
         qint64 read = 0;
         std::shared_ptr<std::atomic<bool>> cancel;
+        /** Inspect and Change on the library: the backup that is staged at `path`. */
+        std::shared_ptr<LibraryRestore> restore;
+    };
+
+    /** A backup that is staged for the library, with the question that was asked. */
+    struct StagedRestore {
+        std::shared_ptr<LibraryRestore> restore;
+        QString path;
     };
 
     /** An export built and sealed into the cache, not saved yet. */
@@ -313,6 +367,9 @@ class BackupModel : public QObject {
     void clearLastResult();
     void refuse(void (BackupModel::*signal)(const QVariantMap&), const QString& action, const QString& error);
     void dropExportFile();
+    void dropStagedRestore();
+    /** addRestore(), replaceRestore() or askRestore(), by @p action. */
+    void changeLibrary(const QString& action);
     void updateRestoreAllowed();
     /** restorePending and restoreCancellable from the stage on disk. */
     void syncRestorePending();
@@ -336,6 +393,7 @@ class BackupModel : public QObject {
     void onExportBuilt(const Job& job, const QVariantMap& result);
     void onExportSaved(const Job& job, const QVariantMap& result);
     void onInspected(const Job& job, const QVariantMap& result);
+    void onChanged(const Job& job, QVariantMap result);
 
     DecoderHost* m_host;
     QPointer<ImportService> m_imports;
@@ -343,8 +401,11 @@ class BackupModel : public QObject {
     /** Cancelled jobs whose results have not come back yet. */
     QList<Job> m_dropped;
     PreparedExport m_export;
+    StagedRestore m_staged;
+    std::function<bool(const QVariantMap*)> m_takeOver;
     bool m_flowActive = false;
     bool m_restoreAllowed = false;
+    bool m_replaceAllowed = false;
     bool m_restorePending = false;
     bool m_restoreCancellable = false;
     bool m_quitting = false;

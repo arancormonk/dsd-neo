@@ -18,6 +18,7 @@ namespace dsd_qt {
 
 namespace backup {
 enum class ApplyOutcome;
+struct ApplyResult;
 } // namespace backup
 
 class AppPrefs;
@@ -44,6 +45,15 @@ void ui_apply_style(void);
  * @return true when the root document instantiated a window.
  */
 bool ui_load(QQmlApplicationEngine& engine, DecoderHost* host);
+
+/**
+ * @brief What ui_load() does first: checks the settings files, and applies a restore that waits.
+ *
+ * Only a window that works on its own lists applies one. With the library nobody reads the lists that it is for, and
+ * while it is not known which lists there are nobody can tell: it stays as it is then, and the second is Deferred, so
+ * that nothing is removed on the strength of lists that are not settled.
+ */
+backup::ApplyResult recover_settings_and_apply_restore(const DecoderHost* host);
 
 /**
  * @brief Clear what saved systems and scan lists name of library files that are gone.

@@ -11,7 +11,9 @@
 
 #include <QByteArray>
 #include <QChar>
+#include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -28,6 +30,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <algorithm>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <qflags.h>
@@ -35,6 +38,7 @@
 #include "backup_apply_fs.h"
 #include "backup_archive_rules.h"
 #include "imported_files_model.h"
+#include "platform_path.h"
 #include "ui_words.h"
 
 namespace dsd_qt {
@@ -481,7 +485,7 @@ commit_pending() {
 }
 
 bool
-discard_pending() {
+discard_pending(bool evenStarted) {
     const DataRoot root;
     const QString pending = pending_dir(root);
     if (!root.valid() || !entry_exists(pending)) {
@@ -493,13 +497,28 @@ discard_pending() {
     // A committed restore with a complete journal is an apply in progress: only it may finish or undo it. Without the
     // marker the apply is past its commit point and the journal is only left over.
     const QString marker = pending + QLatin1Char('/') + QLatin1String(kCommittedName);
-    if (apply_started(pending)) {
+    if (apply_started(pending) && !evenStarted) {
         return false;
     }
     // The marker goes first, like every ending of the apply: once it is gone nothing applies this stage, even if some
     // of its files stay (the next start removes them). A marker that cannot be removed leaves the stage whole. Whatever
     // else has the marker's name never marked it, and goes the same way.
     return root.removeEntry(marker) && root.removeTree(pending);
+}
+
+bool
+discard_unconfirmed() {
+    const DataRoot root;
+    if (!root.valid()) {
+        return false;
+    }
+    const QString pending = pending_dir(root);
+    const QString marker = pending + QLatin1Char('/') + QLatin1String(kCommittedName);
+    const int there = dsd_path_exists_nofollow(platform_path(pending).constData());
+    if (there <= 0) {
+        return there == 0;
+    }
+    return dsd_path_exists_nofollow(platform_path(marker).constData()) == 0 && root.removeEntry(pending);
 }
 
 bool
@@ -512,6 +531,15 @@ bool
 pending_committed() {
     const DataRoot root;
     return pending_exists() && marked(pending_dir(root));
+}
+
+qint64
+pending_since() {
+    if (!pending_committed()) {
+        return 0;
+    }
+    const QFileInfo marker(pending_dir(DataRoot()) + QLatin1Char('/') + QLatin1String(kCommittedName));
+    return marker.lastModified().toMSecsSinceEpoch();
 }
 
 bool

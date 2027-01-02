@@ -387,6 +387,19 @@ validate_store(const QString& store, QJsonArray& rows, QString* why) {
     return false;
 }
 
+bool
+needs_recording(const QJsonObject& system) {
+    return system.value(QLatin1String("sourceType")).toString() == QLatin1String("file");
+}
+
+bool
+has_extra_options(const QJsonObject& system) {
+    // The session builder splits a decode flag into argv like the extra arguments, so a flag carrying a token the
+    // app itself never writes passes decoder options too.
+    return !variant_string(system.value(QLatin1String("extraArgs"))).trimmed().isEmpty()
+           || !decode_flag_is_standard(variant_string(system.value(QLatin1String("decodeFlag"))));
+}
+
 Summary
 summarize(const QMap<QString, QJsonArray>& stores, const QVariantMap& prefs, int avoids) {
     Summary summary;
@@ -399,16 +412,8 @@ summarize(const QMap<QString, QJsonArray>& stores, const QVariantMap& prefs, int
     summary.avoids = avoids;
     for (const auto& value : systems) {
         const QJsonObject row = value.toObject();
-        if (row.value(QLatin1String("sourceType")).toString() == QLatin1String("file")) {
-            summary.recordingsToChoose++;
-        }
-        // The session builder splits a decode flag into argv like the extra arguments, so a flag carrying a token the
-        // app itself never writes passes decoder options too.
-        const bool extra = !variant_string(row.value(QLatin1String("extraArgs"))).trimmed().isEmpty()
-                           || !decode_flag_is_standard(variant_string(row.value(QLatin1String("decodeFlag"))));
-        if (extra) {
-            summary.systemsWithExtraArgs++;
-        }
+        summary.recordingsToChoose += needs_recording(row) ? 1 : 0;
+        summary.systemsWithExtraArgs += has_extra_options(row) ? 1 : 0;
     }
     summary.appExtraArgs = !prefs.value(QStringLiteral("decode/extraArgs")).toString().trimmed().isEmpty();
     return summary;

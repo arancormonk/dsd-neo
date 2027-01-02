@@ -1576,6 +1576,34 @@ dsd_app_signal_search_permanent_avoid(uint32_t frequency) {
 }
 
 extern "C" int
+dsd_app_signal_search_avoids_replace(const uint32_t* frequencies, size_t count) {
+    if (count > DSD_SEARCH_MAX_AVOIDS || (count > 0 && frequencies == nullptr)
+        || std::find(frequencies, frequencies + count, 0U) != frequencies + count) {
+        return -1;
+    }
+    std::vector<uint32_t> next;
+    for (size_t i = 0; i < count; ++i) {
+        if (std::find(next.begin(), next.end(), frequencies[i]) == next.end()) {
+            next.push_back(frequencies[i]);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        if (store.phase != Phase::Running) {
+            return 1;
+        }
+        // A file that could not be read has other ones, which would be back once it can.
+        if (store.avoids != next || store.files[avoids_file].marked) {
+            store.avoids = std::move(next);
+            store.avoids_changed_locked();
+        }
+    }
+    store.flush(); // which also tries a write once more that was owed before
+    std::lock_guard<std::mutex> lock(store.mutex);
+    return store.files[avoids_file].write_failed ? 1 : 0;
+}
+
+extern "C" int
 dsd_app_signal_search_avoid_remove(uint32_t frequency) {
     std::lock_guard<std::mutex> lock(store.mutex);
     auto found = std::find(store.avoids.begin(), store.avoids.end(), frequency);
