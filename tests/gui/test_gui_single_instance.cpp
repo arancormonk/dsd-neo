@@ -19,6 +19,7 @@
 #include <QFileInfo>
 #include <QIODevice>
 #include <QList>
+#include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QObject>
@@ -68,7 +69,7 @@ run_child(const QStringList& args) {
         fflush(stdout);
     });
     const Claim claim = instance.claim(args.at(4).toInt());
-    static const char* const names[] = {"owner", "raised", "elsewhere", "nostores"};
+    static const char* const names[] = {"owner", "raised", "elsewhere", "starting", "nostores"};
     puts(names[static_cast<int>(claim)]);
     fflush(stdout);
     if (claim != Claim::Owner) {
@@ -323,6 +324,56 @@ test_silent_peers(const QString& root) {
     check("silent: the start beside them is answered", beside->readAll().trimmed() == "raised" && asked == 1);
 }
 
+/* A holder that is busy, as with a start that takes long, answers nobody meanwhile. Who asked is told so. Its window comes
+   forward once it is there, but on Windows, where a question goes with the one who asked. */
+void
+test_a_busy_holder(const QString& root) {
+    SingleInstance instance({root}, "here");
+    int asked = 0;
+    QObject::connect(&instance, &SingleInstance::raiseRequested, [&asked] { asked++; });
+    check("busy: owner", instance.claim() == Claim::Owner);
+    const Child second = start(root, "here", 1500);
+    check("busy: said", line_of(second) == "starting");
+    (void)second->waitForFinished(10000);
+    check("busy: nothing was heard yet", asked == 0);
+#if !DSD_PLATFORM_WIN_NATIVE
+    QElapsedTimer timer;
+    timer.start();
+    while (asked == 0 && timer.elapsed() < 10000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 20);
+    }
+    check("busy: then it is", asked > 0);
+#endif
+}
+
+/* A holder that was asked and gave no answer is starting, also when a later try does not reach it: many who ask can
+   leave no room for one more. Not so one that did answer, with @p answer, and cannot be reached afterwards. */
+void
+test_a_holder_out_of_reach(const QString& root, const QByteArray& answer, const QByteArray& told) {
+    check("reach: set up", QDir().mkpath(root));
+    QLockFile lock(root + QStringLiteral("/window.lock"));
+    lock.setStaleLockTime(0);
+    QString name = QStringLiteral("dsd-neo-test-%1").arg(QCoreApplication::applicationPid());
+#if !DSD_PLATFORM_WIN_NATIVE
+    name.prepend(QStringLiteral("/tmp/")); // a socket's path has little room
+#endif
+    QFile note(root + QStringLiteral("/window.socket"));
+    QLocalServer holder;
+    check("reach: held",
+          lock.tryLock(0) && note.open(QIODevice::WriteOnly) && note.write(name.toUtf8()) > 0 && holder.listen(name));
+    note.close();
+    const Child second = start(root, "here", 2500);
+    check("reach: it asks", holder.waitForNewConnection(10000));
+    QLocalSocket* const asks = holder.nextPendingConnection();
+    holder.close(); // before the answer: nobody is to get through once more
+    check("reach: answered", asks != nullptr
+                                 && (answer.isEmpty()
+                                     || (asks->waitForReadyRead(5000) && asks->write(answer) > 0
+                                         && (asks->bytesToWrite() == 0 || asks->waitForBytesWritten(5000)))));
+    check("reach: said", line_of(second) == told);
+    (void)second->waitForFinished(10000);
+}
+
 /* A process killed while it made its lock leaves an empty one: taken over once it is old, never while it is new. */
 void
 test_an_empty_lock(const QString& root) {
@@ -410,6 +461,9 @@ main(int argc, char** argv) {
 #endif
     test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
     test_silent_peers(dir.filePath("h"));
+    test_a_busy_holder(dir.filePath("busy"));
+    test_a_holder_out_of_reach(dir.filePath("reach"), "", "starting");
+    test_a_holder_out_of_reach(dir.filePath("answered"), "closing\n", "elsewhere");
     test_an_empty_lock(dir.filePath("i"));
     test_a_lock_with_our_number(dir.filePath("number"));
     test_no_stores(dir.path());

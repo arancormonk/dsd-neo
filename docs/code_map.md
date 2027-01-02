@@ -105,7 +105,8 @@ Generated (do not edit/commit):
     has the libraries clean up there after the other threads were stopped wherever they were.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
-    another desktop session, or with another `DSD_NEO_CONFIG`, is told so. Several first starts at once make the same
+    another desktop session, or with another `DSD_NEO_CONFIG`, is told so. So is one that reached the holder and got no answer in 15 s: that is
+    busy, as in a start that has a library to make. Several first starts at once make the same
     folders and look at a lock that appears meanwhile, which Qt on Windows answers wrongly without the care taken there.
     A lock left by a crash is taken over, also when the new process has the number of the one that crashed on this
     machine.

@@ -237,6 +237,7 @@ SingleInstance::claim(int waitMs) {
         return Claim::NoStores;
     }
     const uint64_t start = dsd_realtime_mono_ms();
+    QString silent; // who was asked and gave no answer: while it works it can have no room for one more who asks
     for (;;) {
         const Place* taken = takeAll();
         if (taken == nullptr) {
@@ -250,12 +251,17 @@ SingleInstance::claim(int waitMs) {
         }
         take_over_unfinished(*taken->lock);
         let_come_forward(*taken->lock);
-        const QByteArray said = ask(noted_name(taken->lock->fileName(), taken->name));
+        const QString holder = noted_name(taken->lock->fileName(), taken->name);
+        bool reached = false;
+        const QByteArray said = ask(holder, &reached);
+        if (reached) {
+            silent = said.isEmpty() ? holder : QString();
+        }
         if (said == "raised") {
             return Claim::Raised;
         }
         if (said == "elsewhere" || dsd_realtime_mono_ms() - start >= static_cast<uint64_t>(waitMs)) {
-            return Claim::Elsewhere;
+            return said.isEmpty() && !silent.isEmpty() && silent == holder ? Claim::Starting : Claim::Elsewhere;
         }
         QThread::msleep(kRetryMs); // it is closing, or not listening yet
     }
@@ -316,9 +322,10 @@ SingleInstance::answer(QLocalSocket* socket) {
     }
 }
 
-/* The answer of the holder that listens at @p name, or nothing when none came in time, however it dribbles in. */
+/* The answer of the holder that listens at @p name, or nothing when none came in time, however it dribbles in; @p reached is
+   whether somebody listens there. */
 QByteArray
-SingleInstance::ask(const QString& name) const {
+SingleInstance::ask(const QString& name, bool* reached) const {
     const uint64_t start = dsd_realtime_mono_ms();
     const auto left = [start] {
         const uint64_t spent = dsd_realtime_mono_ms() - start;
@@ -329,6 +336,7 @@ SingleInstance::ask(const QString& name) const {
     if (!socket.waitForConnected(kAnswerMs)) {
         return {};
     }
+    *reached = true;
     socket.write(m_setting + '\n');
     socket.flush();
     while (!socket.canReadLine()) {

@@ -27,6 +27,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <signal.h>
 
 #include "app_prefs.h"
@@ -188,6 +189,31 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
     return rc;
 }
 
+/* Makes the folders this process's, and says to a dsd-neo that waits for it how that went. Else the exit code: another window
+   has them, and came forward, or the user was told why there is none here. */
+std::optional<int>
+claim_the_folders(dsd_gui::SingleInstance& instance, dsd_gui::LaunchWord& launched, bool selfTest) {
+    QString why;
+    switch (instance.claim()) {
+        case dsd_gui::SingleInstance::Claim::Owner: return launched.open() ? std::nullopt : std::optional<int>(1);
+        case dsd_gui::SingleInstance::Claim::Raised: (void)launched.say("raised"); return 0;
+        case dsd_gui::SingleInstance::Claim::Elsewhere:
+            why = QCoreApplication::translate("main",
+                                              "DSD-neo is already open on another desktop or with other settings. "
+                                              "Close it there, then open it here.");
+            break;
+        case dsd_gui::SingleInstance::Claim::Starting:
+            why = QCoreApplication::translate("main", "DSD-neo is still starting. Its window opens in a moment.");
+            break;
+        case dsd_gui::SingleInstance::Claim::NoStores:
+            why = QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
+                      .arg(owned_folders().join(QStringLiteral(", ")));
+            break;
+    }
+    (void)launched.say("busy");
+    return cannot_open(selfTest, why);
+}
+
 } // namespace
 
 int
@@ -223,24 +249,8 @@ main(int argc, char* argv[]) {
     // Before the first store is read: they have one writer.
     dsd_gui::SingleInstance instance(owned_folders(), dsd_gui::place_of_start());
     dsd_gui::come_forward_when_asked(instance); // from the first window on, be it only a message
-    switch (instance.claim()) {
-        case dsd_gui::SingleInstance::Claim::Owner:
-            if (!launched.open()) {
-                return 1;
-            }
-            break;
-        case dsd_gui::SingleInstance::Claim::Raised: (void)launched.say("raised"); return 0;
-        case dsd_gui::SingleInstance::Claim::Elsewhere:
-            (void)launched.say("busy");
-            return cannot_open(selfTest.asked,
-                               QCoreApplication::translate("main", "DSD-neo is already open on another desktop "
-                                                                   "or with other settings. Close it there, then "
-                                                                   "open it here."));
-        case dsd_gui::SingleInstance::Claim::NoStores:
-            (void)launched.say("busy");
-            return cannot_open(selfTest.asked,
-                               QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
-                                   .arg(owned_folders().join(QStringLiteral(", "))));
+    if (const std::optional<int> ended = claim_the_folders(instance, launched, selfTest.asked)) {
+        return *ended;
     }
 
     // The signals are the window's, not a session's: it closes on them as it does from its own button.
