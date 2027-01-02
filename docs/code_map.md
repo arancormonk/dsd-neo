@@ -5547,12 +5547,18 @@ suite runs under this compiler.
     file is `opts->group_in_file`, which names the effective list's file (a row's own `-G` path while its list is in
     effect, `scan_option_apply_group()`), so the effective list owns it: an append that creates the file starts the
     effective list's baseline, and a list held aside for another file is left alone. Only when the held list's
-    baseline already names the file (a row naming the global file) does it own it too. An append that recreates a
-    file deleted outside dsd-neo starts every folded list's baseline from the appended row, the file's only row, so
-    the next rewrite writes the list back as it would over a missing file; an emptied file is an outside edit and
-    keeps its refusal. An append is
-    refused (1) when a list that stands for the file was loaded incomplete; an incomplete list for another file does
-    not block it. An edit made outside dsd-neo before an append still differs at the next rewrite, because the hash
+    baseline already names the file (a row naming the global file) does it own it too. A file that a list was read from
+    or written to and that is gone (`baseline.there`) is not made by an append, which would leave a list of the learned
+    name alone: `DSD_TG_POLICY_WRITE_CHANGED`, until a rewrite writes the whole list. The refused name stays in the list
+    that learned it alone, so no held list has a row that its file has not. That a file was there stays known of its
+    path, in every list that stands for it, and it is opened by `dsd_fopen_append_existing()`, or for a managed one
+    `dsd_fopen_append_existing_regular()`, which make none. `opts->group_in_file` keeps the name as it was typed, which a
+    config save writes. A load expands its `~` and `$NAME`, and the baseline has both, the name and the file, so an
+    append and a rewrite go to the file that was read (`tg_policy_group_file_path()`, `test_group_list_goes_by_one_path`,
+    `ENGINE_MANAGED_TALKGROUPS_NAMED_BY_HOME`). An export goes to the very path it is given, and so does what follows it.
+    An emptied file is an outside edit and keeps its refusal. An append is refused (1) when a list that stands for the
+    file was loaded incomplete; an incomplete list for another file does not block it. An edit made outside dsd-neo
+    before an append still differs at the next rewrite, because the hash
     covers the whole row sequence.
   - `dsd_tg_policy_group_text_grew()`: whether a group file's text is an earlier one with nothing but learned aliases
     appended. It writes each row once more as the append does, so a change of the append's form changes both. Without a
@@ -5651,7 +5657,7 @@ suite runs under this compiler.
   - Tests: `CORE_TALKGROUP_POLICY` (`test_group_load_report`, `test_group_startup_incomplete_not_written`,
     `test_group_rows_hash_canonical`, `test_group_rewrite_guard`, `test_group_append_tracks_baseline`,
     `test_group_check_is_quiet`, `test_group_startup_and_export_baseline`, `test_group_empty_export_guards_its_file`,
-    `test_group_append_recreating_deleted_file`), `CORE_SCAN_PROFILE` (`test_held_list_short_of_an_appended_row_is_not_saved`), `APP_COMMAND_QUEUE`,
+    `test_group_append_leaves_a_deleted_file`, `test_group_append_makes_only_a_new_file`), `CORE_SCAN_PROFILE` (`test_held_list_short_of_an_appended_row_is_not_saved`), `APP_COMMAND_QUEUE`,
     `APP_CONTROL_IMPORT_FILES` and `UI_QT_IMPORTED_FILES` (the lock's interleavings), `P25_MOTOROLA_ALIAS`,
     `ENGINE_RUN_SETUP`.
 - Invariant (alias rows are radios, `talkgroup_policy.c` `tg_policy_entry_is_learned_alias()`): a row with source
@@ -11272,7 +11278,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       **Nothing is taken back after a stop or a failure**: the files that are in are whole, and the next try uses each
       import that is the same as one of the window's and that nobody names, so there is no list of what was copied. A
       RadioReference pair is used whole or brought whole. A file of the terminal's that is used so keeps its system
-      unless a saved system of the window names it (`first_stores()`). When it fails after it shared, this run goes on
+      unless the window has the same system (`first_stores()`). When it fails after it shared, this run goes on
       sharing on old lists. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
       `UI_QT_BACKUP_LIBRARY_FIRST_LIBRARY`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
@@ -11507,6 +11513,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `typed_start()` has it, and an address or a serial that no start takes is not shown, as it can be a password. No
       text there has a key in it. `mode_names()` has the modes of the window's picker (`DECODE_MODES` in `Util.js`,
       `capture_decode_flags()`).
+    - `told_apart.cpp` (`told_apart()` in `library_systems_list.h`) says what stands behind the name of a system that
+      another one is called like, in "Systems...", in the numbered list and with the ids offered for a name: the receiver
+      that each record names, or "from the terminal" for the one that is. It is the window's rule for the sites of a card
+      (`site_disambiguations()` in `site_groups.cpp`), so a change of one changes both. Receivers are the same by
+      `receiver_identity()` and are shown by `shown_receiver()` (`receiver_shown.cpp`): **whatever names a receiver to the
+      user has its text from there**, since a host or a path can hold a name and a password. Tests:
+      `APP_CONTROL_LIBRARY_TOLD_APART`, `UI_SHARED_SYSTEMS_LIST_TOLD_APART`, `CLI_START_PROMPT`.
     - `library_editor.cpp` (`include/dsd-neo/app_control/library_editor.h`, C) is the form of one saved system for the
       terminal, and that of what is set for all of them: a table of fields for each (`kSystemFields`, `kSharedFields`),
       every one with when it is shown, how it reads, what it takes and what it writes. The receiver that every start
@@ -11633,7 +11646,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       records of its three stores, the ranges of a Signal search among the settings, and the imported files to copy,
       each with its record and the files of its bundle. `first_stores()` makes the four stores of that, of the paths
       that the files get (`rename_files()`, also in a profile's compiled form, which stays), and of
-      `terminal_systems()`. **In doubt a file stays where it is and is named there**: one that only a record names, a
+      `terminal_systems()`. Of those one is left out that the window has too: that differs in nothing but its name, its
+      ids, where its site is, who made it and when it was heard (`is_same_system()`; what the record has for another kind
+      of receiver is not looked at). One file in both is not enough: two sites can share a list. **In doubt a file stays where it is and is named there**: one that only a record names, a
       link, a bundle that has one, a list that is damaged or has a relative name that does not lead down to a file of
       its bundle, a path with `..` or that `~` or `$` changes, a file outside of `imports`. So does a field that takes a
       file for another kind than the list of imported files says. A file of the window's `imports` that is gone is named

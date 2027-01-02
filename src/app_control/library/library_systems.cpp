@@ -31,6 +31,7 @@
 #include "library_references.h"
 #include "library_systems_list.h"
 #include "library_wait.h"
+#include "receiver_shown.h"
 
 using dsd_library::Library;
 using dsd_library::ListedSystem;
@@ -76,12 +77,8 @@ short_text(const std::string& text) {
 
 std::string
 file_name_of(const Text& path) {
-    const std::string text = c_text(path);
-    if (text.find("://") != std::string::npos || text.compare(0, 2, "//") == 0) {
-        return "not known";
-    }
-    const std::string file = text.substr(0, text.find('?'));
-    return file.substr(file.find_last_of("/\\") + 1);
+    const Text file = shown_file(path);
+    return file.empty() ? "not known" : c_text(file);
 }
 
 Text
@@ -110,47 +107,28 @@ mode_text(const Text& flag) {
     return mode != modes.end() ? mode->label : "custom";
 }
 
+constexpr const char* kByItsOptions = "by its options";
+
 std::string
 with_more(const char* kind, const std::string& more) {
     return more.empty() ? kind : std::string(kind) + " " + more;
 }
 
-/* Whether @p receiver is one that a start would take. Any other text in its place can be a password. */
-bool
-can_be_shown(const dsd_session::OpenedReceiver& receiver) {
-    if (receiver.source == u"usb") {
-        return receiver.serial.empty() || dsd_session::rtl_serial_valid(receiver.serial);
-    }
-    if (receiver.source == u"airspy") {
-        return dsd_session::airspy_serial_valid(receiver.serial);
-    }
-    return (receiver.source != u"rtltcp" && receiver.source != u"tcp")
-           || dsd_session::endpoint_error(receiver.host, {true, 1}) == dsd_session::MessageId::None;
-}
-
 std::string
 receiver_text(const dsd_session::OpenedReceiver& receiver) {
-    if (!can_be_shown(receiver)) {
+    static const struct {
+        const char16_t* source;
+        const char* kind;
+    } kKinds[] = {{u"usb", "USB"}, {u"airspy", "Airspy"}, {u"rtltcp", "RTL-TCP"}, {u"tcp", "TCP"}, {u"udp", "UDP"}};
+
+    const dsd_library::ShownReceiver shown = dsd_library::shown_receiver(receiver);
+    if (!shown.is_known) {
         return "not known";
     }
-    const std::string port = std::to_string(receiver.port);
-    const std::string serial = c_text(receiver.serial);
-    if (receiver.source == u"usb") {
-        return with_more("USB", serial);
-    }
-    if (receiver.source == u"airspy") {
-        return with_more("Airspy", serial);
-    }
-    if (receiver.source == u"rtltcp") {
-        return with_more("RTL-TCP", c_text(receiver.host) + ":" + port);
-    }
-    if (receiver.source == u"tcp") {
-        return with_more("TCP", c_text(receiver.host) + ":" + port);
-    }
-    if (receiver.source == u"udp") {
-        return with_more("UDP", port);
-    }
-    return dsd_library::file_name_of(receiver.file_path.text);
+    const auto* const kind = std::find_if(std::begin(kKinds), std::end(kKinds),
+                                          [&receiver](const auto& one) { return receiver.source == one.source; });
+    return kind != std::end(kKinds) ? with_more(kind->kind, c_text(shown.which))
+                                    : dsd_library::file_name_of(receiver.file_path.text);
 }
 
 /* How a start of @p system runs: its mode, what it opens, and the frequency that it tunes there. @p settings: what is set
@@ -183,12 +161,29 @@ describe(const StoredSystem& system, const dsd_library::StoredSettings* settings
         && (dsd_session::chooses_input(typed)
             || (input.tuner.source == u"airspy"
                 && dsd_session::any_named(dsd_session::read_options(typed).names, {u"--airspy-serial"})))) {
-        out->receiver = "by its options";
+        out->receiver = kByItsOptions;
         return;
     }
     out->frequency = is_radio ? c_text(dsd_session::trim(system.freq_mhz)) : std::string();
     out->receiver = receiver_text(dsd_session::opened_receiver(input));
 }
+
+} // namespace
+
+dsd_library::OwnReceiver
+dsd_library::own_receiver(const StoredSystem& system) {
+    const StoredSettings none;
+    ListedSystem shown;
+    describe(system, &none, &shown);
+    const dsd_session::SystemInput input = system_input(system);
+    OwnReceiver out;
+    out.text = shown.receiver;
+    out.identity = shown.receiver == kByItsOptions ? from_c_text(shown.receiver)
+                                                   : dsd_session::receiver_identity(input.tuner, input.file_path);
+    return out;
+}
+
+namespace {
 
 /* ---- The line that starts one ---- */
 
@@ -278,12 +273,17 @@ read_rows(dsd_app_systems* systems) {
     const std::vector<Row>& rows = library.rows(Store::Systems);
     std::transform(rows.begin(), rows.end(), std::back_inserter(systems->rows),
                    [&](const Row& row) { return listed(called, row, settings.get()); });
+    const std::vector<std::string> apart = dsd_library::told_apart(rows);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        systems->rows[i].apart = apart[i];
+    }
     for (ListedSystem& row : systems->rows) { /* where they stay now */
         row.shown.uid = row.uid.c_str();
         row.shown.name = row.name.c_str();
         row.shown.mode = row.mode.c_str();
         row.shown.frequency = row.frequency.c_str();
         row.shown.receiver = row.receiver.c_str();
+        row.shown.apart = row.apart.c_str();
     }
     if (library.state(Store::Systems) == StoredRows::State::Damaged) {
         systems->said = "The store of the saved systems is damaged. What could be read of it is listed.";

@@ -274,6 +274,25 @@ dsd_fopen_private(const char* path, const char* mode) {
     return dsd_fopen_private_ex(path, mode, NULL);
 }
 
+FILE*
+dsd_fopen_append_existing(const char* path) {
+    if (!path) {
+        errno = EINVAL;
+        return NULL;
+    }
+    const int fd = open(path, dsd_private_open_flags("a") & ~O_CREAT);
+    if (fd < 0) {
+        return NULL;
+    }
+    FILE* fp = fdopen(fd, "a");
+    if (!fp) {
+        const int saved_errno = errno ? errno : EINVAL;
+        close(fd);
+        errno = saved_errno;
+    }
+    return fp;
+}
+
 /* Close @p fd and fail with errno kept, or EINVAL when there was none. */
 static int
 dsd_close_failed_fd(int fd) {

@@ -32457,12 +32457,13 @@ test_group_startup_list_guards_its_file(void) {
    alias is appended to the row's file and folded into the row's list, the file's owner. The global list held aside is
    another file's list: it keeps its rows and its baseline, so after the row is left an edit made to the global file
    outside dsd-neo still stops the next save, and the alias never reaches the global file. That holds when the append
-   creates the row's file (0 bytes, or deleted after the row's list loaded). A row naming the global file is the one
+   begins the row's file (0 bytes), and when it does not make it again (deleted after the row's list loaded). A row naming the global file is the one
    case where the held list stands for the file too: both lists take the row and keep their baselines in step, also
    while the row's list is suspended (a group import edits the global list beneath it), and when the global file was
    missing at startup and appeared before the row's list loaded: the missing file's empty baseline makes the global list
    stand for it. Rows written there outside dsd-neo then stop the global list's next save, so the aliases stay in the
-   file. An incomplete list stops an append only to its own file (R1). */
+   file. When the file of both is gone, the name is refused and stays in the row's list alone. The global list knows then
+   that a file was there, also when it was read before there was one, and makes none for the next name. An incomplete list stops an append only to its own file (R1). */
 enum {
     ROW_ALIAS_OWN_FILE,
     ROW_ALIAS_SAME_FILE,
@@ -32474,13 +32475,21 @@ enum {
     ROW_ALIAS_ROW_INCOMPLETE,
     ROW_ALIAS_GLOBAL_APPEARS_EMPTY,
     ROW_ALIAS_GLOBAL_APPEARS_ROWS,
-    ROW_ALIAS_SUSPENDED
+    ROW_ALIAS_SUSPENDED,
+    ROW_ALIAS_SAME_FILE_DELETED,
+    ROW_ALIAS_GLOBAL_APPEARS_AND_GOES
 };
+
+/* The file of both lists goes while the row's list is in effect. */
+static int
+row_alias_same_file_goes(int mode) {
+    return mode == ROW_ALIAS_SAME_FILE_DELETED || mode == ROW_ALIAS_GLOBAL_APPEARS_AND_GOES;
+}
 
 static int
 row_alias_same_file(int mode) {
     return mode == ROW_ALIAS_SAME_FILE || mode == ROW_ALIAS_SUSPENDED || mode == ROW_ALIAS_GLOBAL_APPEARS_EMPTY
-           || mode == ROW_ALIAS_GLOBAL_APPEARS_ROWS;
+           || mode == ROW_ALIAS_GLOBAL_APPEARS_ROWS || row_alias_same_file_goes(mode);
 }
 
 static const char* const k_row_alias_excel = "id;mode;name\n100;A;Dispatch\n";
@@ -32490,7 +32499,8 @@ static const char* const k_row_alias_excel = "id;mode;name\n100;A;Dispatch\n";
 static int
 row_alias_global_setup(int mode, dsd_opts* opts, dsd_state* state, const char* global) {
     int rc = 0;
-    if (mode == ROW_ALIAS_GLOBAL_APPEARS_EMPTY || mode == ROW_ALIAS_GLOBAL_APPEARS_ROWS) {
+    if (mode == ROW_ALIAS_GLOBAL_APPEARS_EMPTY || mode == ROW_ALIAS_GLOBAL_APPEARS_ROWS
+        || mode == ROW_ALIAS_GLOBAL_APPEARS_AND_GOES) {
         // Missing at startup; the file then appears, created outside dsd-neo, before the row's list loads it.
         rc |= remove(global) != 0;
         DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", global);
@@ -32525,10 +32535,13 @@ row_alias_row_file_content(int mode) {
     return mode == ROW_ALIAS_ROW_INCOMPLETE ? k_row_alias_excel : "id,mode,name\n500,A,Row\n";
 }
 
-/* What the row's file holds once the alias was appended (or refused). */
+/* What the row's file holds once the alias was appended (or refused). One that is gone is not made again. */
 static const char*
 row_alias_row_file_after(int mode) {
-    if (mode == ROW_ALIAS_ROW_FILE_EMPTY || mode == ROW_ALIAS_ROW_FILE_DELETED) {
+    if (mode == ROW_ALIAS_ROW_FILE_DELETED) {
+        return NULL;
+    }
+    if (mode == ROW_ALIAS_ROW_FILE_EMPTY) {
         return "id,mode,name\n300,D,Learned\n";
     }
     return mode == ROW_ALIAS_ROW_INCOMPLETE ? k_row_alias_excel : "id,mode,name\n500,A,Row\n300,D,Learned\n";
@@ -32540,6 +32553,7 @@ row_alias_global_after(int mode) {
     switch (mode) {
         case ROW_ALIAS_SAME_FILE:
         case ROW_ALIAS_SUSPENDED: return "id,mode,name\n100,B,Dispatch\n300,D,Learned\n";
+        case ROW_ALIAS_GLOBAL_APPEARS_AND_GOES:
         case ROW_ALIAS_NO_GLOBAL_LIST: return "id,mode,name\n100,B,\n";
         case ROW_ALIAS_GLOBAL_APPEARS_EMPTY: return "id,mode,name\n300,D,Learned\n100,B,\n";
         case ROW_ALIAS_GLOBAL_APPEARS_ROWS: return "id,mode,name\n500,A,Row\n300,D,Learned\n";
@@ -32569,8 +32583,9 @@ row_alias_learn(int mode, dsd_opts* opts, dsd_state* state) {
         expect_int("R4 row alias entry",
                    dsd_tg_policy_make_exact_entry(300, "D", "Learned", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS, &alias), 0);
     rc |= expect_true("R4 row alias learned", dsd_tg_policy_learn_exact(state, &alias) == DSD_TG_POLICY_LEARN_ADDED);
+    const int is_gone = mode == ROW_ALIAS_ROW_FILE_DELETED || row_alias_same_file_goes(mode);
     rc |= expect_int("R4 row alias appended", dsd_tg_policy_append_group_file_row(opts, state, &alias, ""),
-                     mode == ROW_ALIAS_ROW_INCOMPLETE ? 1 : 0);
+                     is_gone ? DSD_TG_POLICY_WRITE_CHANGED : mode == ROW_ALIAS_ROW_INCOMPLETE);
     return rc;
 }
 
@@ -32583,7 +32598,15 @@ row_alias_check_global(int mode, dsd_opts* opts, dsd_state* state, const char* g
     int rc = expect_str("R4 row left: global file in use", opts->group_in_file, global);
     rc |= expect_int("R4 row left: global list lookup", dsd_tg_policy_lookup_id(state, 300, &lookup), 0);
     rc |= expect_int("R4 row left: global list has the alias only for its own file",
-                     lookup.match != DSD_TG_POLICY_MATCH_NONE, same_file);
+                     lookup.match != DSD_TG_POLICY_MATCH_NONE, same_file && !row_alias_same_file_goes(mode));
+    if (row_alias_same_file_goes(mode)) { /* the next name, on the global list, makes no file either */
+        dsd_tg_policy_entry next;
+        dsd_stat_t st;
+        rc |= dsd_tg_policy_make_exact_entry(301, "D", "Next", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS, &next);
+        rc |= expect_int("R4 row left: name for a file that is gone",
+                         dsd_tg_policy_append_group_file_row(opts, state, &next, ""), DSD_TG_POLICY_WRITE_CHANGED);
+        rc |= expect_true("R4 row left: no file is made", dsd_stat_path(global, &st) != 0);
+    }
     dsd_app_tg_listen_payload edit = {.id_start = 100, .id_end = 100, .listen = 0, .table_index = -1};
     if (mode == ROW_ALIAS_OWN_FILE || mode == ROW_ALIAS_ROW_FILE_EMPTY || mode == ROW_ALIAS_ROW_FILE_DELETED) {
         const char* outside = "id,mode,name\n100,A,Dispatch\n200,A,Outside\n";
@@ -32599,6 +32622,14 @@ row_alias_check_global(int mode, dsd_opts* opts, dsd_state* state, const char* g
                      strstr(state->ui_msg, "changed on disk") != NULL, mode == ROW_ALIAS_GLOBAL_APPEARS_ROWS);
     rc |= expect_file_bytes(global, row_alias_global_after(mode));
     return rc;
+}
+
+static int
+row_alias_check_row_file(int mode, const char* row_file) {
+    const char* const wanted = row_alias_row_file_after(mode);
+    dsd_stat_t st;
+    return wanted ? expect_file_bytes(row_file, wanted)
+                  : expect_true("R4 row file stays gone", dsd_stat_path(row_file, &st) != 0);
 }
 
 static int
@@ -32622,8 +32653,8 @@ test_group_alias_learned_on_a_row_list_is_kept(int mode) {
     dsd_key_set keys = {0};
     dsd_scan_row_profile* row = NULL;
     rc |= expect_int("R4 row profile loads", dsd_scan_profile_load(&parsed, 0, &row, &keys), 0);
-    if (mode == ROW_ALIAS_ROW_FILE_DELETED) {
-        rc |= remove(row_file) != 0;
+    if (mode == ROW_ALIAS_ROW_FILE_DELETED || row_alias_same_file_goes(mode)) {
+        rc |= remove(same_file ? global : row_file) != 0;
     }
     rc |= row_alias_enter(&opts, &state, &parsed.values, row);
     if (mode == ROW_ALIAS_SUSPENDED) {
@@ -32638,14 +32669,14 @@ test_group_alias_learned_on_a_row_list_is_kept(int mode) {
                                                                    && strcmp(lookup.entry.name, "Learned") == 0);
     }
     if (!same_file) {
-        rc |= expect_file_bytes(row_file, row_alias_row_file_after(mode));
+        rc |= row_alias_check_row_file(mode, row_file);
     }
     dsd_scan_groups_leave(&state);
     dsd_scan_mode_leave(&opts, &state);
 
     rc |= row_alias_check_global(mode, &opts, &state, global);
     if (!same_file) {
-        rc |= expect_file_bytes(row_file, row_alias_row_file_after(mode));
+        rc |= row_alias_check_row_file(mode, row_file);
     }
     dsd_scan_profile_free(row);
     dsd_key_set_free(&keys);
@@ -40811,7 +40842,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_group_outside_edit_is_not_overwritten();
     rc |= test_group_replaced_file_waits_for_its_reload();
     rc |= test_group_startup_list_guards_its_file();
-    for (int mode = ROW_ALIAS_OWN_FILE; mode <= ROW_ALIAS_SUSPENDED; mode++) {
+    for (int mode = ROW_ALIAS_OWN_FILE; mode <= ROW_ALIAS_GLOBAL_APPEARS_AND_GOES; mode++) {
         rc |= test_group_alias_learned_on_a_row_list_is_kept(mode);
     }
     rc |= test_direct_toast_repeat_counts();

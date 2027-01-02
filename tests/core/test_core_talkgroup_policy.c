@@ -26,6 +26,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dsd-neo/core/managed_file.h"
+#include "dsd-neo/platform/platform.h"
+#include "managed_file_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
 
@@ -4397,11 +4400,11 @@ test_group_append_tracks_baseline(void) {
     return rc;
 }
 
-/* A loaded file deleted outside dsd-neo, then recreated by an alias append, holds only the appended row: that row is
- * the baseline, so the next save writes the list back (a missing file is written) instead of being refused for good. A
- * file emptied outside dsd-neo is an outside edit: the append keeps the refusal. */
+/* A loaded file deleted outside dsd-neo is not made anew by a learned name, which would leave a list of that name alone:
+ * it is refused, with a reason the first time, until a save writes the whole list. Then names are appended again. A file
+ * emptied outside dsd-neo is an outside edit: the append goes in, and keeps the next save's refusal. */
 static int
-test_group_append_recreating_deleted_file(void) {
+test_group_append_leaves_a_deleted_file(void) {
     int rc = 0;
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
     if (!opts) {
@@ -4422,15 +4425,22 @@ test_group_append_recreating_deleted_file(void) {
             rc |= expect_true("file deleted outside", remove(path) == 0);
         }
         rc |= expect_true("recreate learn", dsd_tg_policy_learn_exact(st, &alias) == DSD_TG_POLICY_LEARN_ADDED);
-        rc |= expect_true("recreate append", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 0);
+        const int appended = dsd_tg_policy_append_group_file_row(opts, st, &alias, "");
+        char text[128] = {0};
         if (emptied) {
+            rc |= expect_true("append to the emptied file", appended == 0);
             rc |= expect_true("emptied file still guarded", dsd_tg_policy_write_group_file(opts, st) == 2);
         } else {
-            rc |= expect_true("recreated file saved", dsd_tg_policy_write_group_file(opts, st) == 0);
-            char text[128] = {0};
-            rc |= expect_true("recreated file holds the list", read_group_text(path, text, sizeof text) == 0
-                                                                   && strstr(text, "100,A,Dispatch\n") != NULL
-                                                                   && strstr(text, "300,D,Learned\n") != NULL);
+            rc |= expect_true("append refused with its reason", appended == DSD_TG_POLICY_WRITE_CHANGED);
+            rc |= expect_true("which is said once", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 1);
+            rc |= expect_true("no file is made", read_group_text(path, text, sizeof text) != 0);
+            rc |= expect_true("the whole list is saved", dsd_tg_policy_write_group_file(opts, st) == 0);
+            dsd_tg_policy_entry next;
+            init_entry(&next, 301, "D", "Next", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+            rc |= expect_true("append again", dsd_tg_policy_append_group_file_row(opts, st, &next, "") == 0);
+            rc |= expect_true("the file holds the list",
+                              read_group_text(path, text, sizeof text) == 0 && strstr(text, "100,A,Dispatch\n") != NULL
+                                  && strstr(text, "300,D,Learned\n") != NULL && strstr(text, "301,D,Next\n") != NULL);
         }
         free_test_state(st);
         (void)remove(path);
@@ -4439,9 +4449,180 @@ test_group_append_recreating_deleted_file(void) {
     return rc;
 }
 
+/* A startup file that is not there yet is made by the first learned name, as it always was. Once made it is a file like
+ * any other: gone, it is not made again. */
+static int
+test_group_append_makes_only_a_new_file(void) {
+    char path[64];
+    int rc = load_report_file(path, sizeof path, NULL);
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (rc != 0 || !opts || !st) {
+        free(opts);
+        free(st);
+        return 1;
+    }
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", path);
+    (void)remove(path);
+    rc |= expect_true("startup import of a missing file fails", csvGroupImport(opts, st) != 0);
+    dsd_tg_policy_entry alias;
+    init_entry(&alias, 300, "D", "Learned", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+    rc |= expect_true("learn", dsd_tg_policy_learn_exact(st, &alias) == DSD_TG_POLICY_LEARN_ADDED);
+    rc |= expect_true("the new file is made", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 0);
+    char text[128] = {0};
+    rc |= expect_true("with its header", read_group_text(path, text, sizeof text) == 0
+                                             && strstr(text, "id,mode,name") == text
+                                             && strstr(text, "300,D,Learned\n") != NULL);
+    rc |= expect_true("deleted", remove(path) == 0);
+    init_entry(&alias, 301, "D", "Next", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+    rc |= expect_true("not made again",
+                      dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == DSD_TG_POLICY_WRITE_CHANGED);
+    rc |= expect_true("no file", read_group_text(path, text, sizeof text) != 0);
+    free_test_state(st);
+    free(opts);
+    (void)remove(path);
+    return rc;
+}
+
+static char g_goes_meanwhile[64]; /* empty once it is gone */
+
+static void
+remove_meanwhile(dsd_managed_file_step step) {
+    if (step == DSD_MANAGED_FILE_STEP_LOOKED_AT && g_goes_meanwhile[0] != '\0') {
+        (void)remove(g_goes_meanwhile);
+        g_goes_meanwhile[0] = '\0';
+    }
+}
+
+/* Another program takes the file away between the append's look at it and its opening: it is not made again either. */
+static int
+test_group_append_file_goes_meanwhile(void) {
+    char path[64];
+    int rc = load_report_file(path, sizeof path, "id,mode,name\n100,A,Dispatch\n");
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (rc != 0 || !opts || !st) {
+        free(opts);
+        free(st);
+        return 1;
+    }
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", path);
+    rc |= expect_true("load", dsd_tg_policy_reload_group_file(opts, st) == 0);
+    dsd_tg_policy_entry alias;
+    init_entry(&alias, 300, "D", "Learned", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+    DSD_SNPRINTF(g_goes_meanwhile, sizeof g_goes_meanwhile, "%s", path);
+    dsd_managed_file_test_set_hook(remove_meanwhile);
+    rc |= expect_true("refused when it goes meanwhile",
+                      dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == DSD_TG_POLICY_WRITE_CHANGED);
+    dsd_managed_file_test_set_hook(NULL);
+    char text[128] = {0};
+    rc |= expect_true("it was taken away, and is not made",
+                      g_goes_meanwhile[0] == '\0' && read_group_text(path, text, sizeof text) != 0);
+    free_test_state(st);
+    free(opts);
+    (void)remove(path);
+    return rc;
+}
+
+/* A start can read the file twice. One that is gone at the second look was there all the same. */
+static int
+test_group_append_after_two_startup_reads(void) {
+    char path[64];
+    int rc = load_report_file(path, sizeof path, "id,mode,name\n");
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (rc != 0 || !opts || !st) {
+        free(opts);
+        free(st);
+        return 1;
+    }
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", path);
+    rc |= expect_true("first read", csvGroupImport(opts, st) == 0);
+    rc |= expect_true("moved away", remove(path) == 0);
+    rc |= expect_true("second read", csvGroupImport(opts, st) != 0);
+    dsd_tg_policy_entry alias;
+    init_entry(&alias, 300, "D", "Learned", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+    rc |= expect_true("refused after both",
+                      dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == DSD_TG_POLICY_WRITE_CHANGED);
+    char text[128] = {0};
+    rc |= expect_true("no file is made", read_group_text(path, text, sizeof text) != 0);
+    /* Another file has its own answer. */
+    char other[64];
+    rc |= load_report_file(other, sizeof other, NULL);
+    (void)remove(other);
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", other);
+    rc |= expect_true("another one that is not there", csvGroupImport(opts, st) != 0);
+    rc |= expect_true("is made", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 0);
+    free_test_state(st);
+    free(opts);
+    (void)remove(path);
+    (void)remove(other);
+    return rc;
+}
+
+/* A list named by "~", as a quoted -G or a config file has it, is read, appended to and written as the one file
+ * that is meant. A row's list that names the same file by its whole path is known for that file's too. */
+static int
+test_group_list_goes_by_one_path(void) {
+    char home[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    char saved[DSD_TEST_PATH_MAX];
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (!opts || !st || !dsd_test_mkdtemp(home, sizeof home, "dsdneo_tg_home")
+        || dsd_test_path_join(path, sizeof path, home, "groups.csv") != 0
+        || dsd_test_path_join(saved, sizeof saved, home, "$DSD_TEST_NO_SUCH.csv") != 0) {
+        free(opts);
+        free(st);
+        return 1;
+    }
+#if DSD_PLATFORM_WIN_NATIVE
+    int rc = expect_true("home", dsd_test_setenv("USERPROFILE", home, 1) == 0);
+#else
+    int rc = expect_true("home", dsd_test_setenv("HOME", home, 1) == 0);
+#endif
+    rc |= expect_true("file", write_group_bytes(path, "id,mode,name\n100,A,Dispatch\n") == 0);
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", "~/groups.csv");
+    rc |= expect_true("import by ~", csvGroupImport(opts, st) == 0);
+    dsd_tg_policy_entry alias;
+    init_entry(&alias, 300, "D", "Learned", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+    rc |= expect_true("learn", dsd_tg_policy_learn_exact(st, &alias) == DSD_TG_POLICY_LEARN_ADDED);
+    rc |= expect_true("append by ~", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 0);
+    char text[160] = {0};
+    rc |= expect_true("the name is in the file", read_group_text(path, text, sizeof text) == 0
+                                                     && strstr(text, "100,A,Dispatch\n300,D,Learned\n") != NULL);
+    rc |= expect_true("the list is written there",
+                      dsd_tg_policy_set_mode(st, 100, 100, "B") == 0 && dsd_tg_policy_write_group_file(opts, st) == 0
+                          && read_group_text(path, text, sizeof text) == 0 && strstr(text, "100,B,Dispatch\n") != NULL);
+    rc |= expect_true("an edit from outside is seen",
+                      write_group_bytes(path, "id,mode,name\n100,A,Mine\n") == 0
+                          && dsd_tg_policy_write_group_file(opts, st) == DSD_TG_POLICY_WRITE_CHANGED);
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", path);
+    rc |= expect_true("by its whole path too", dsd_tg_policy_write_group_file(opts, st) == DSD_TG_POLICY_WRITE_CHANGED);
+    rc |= expect_true("deleted", remove(path) == 0);
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", "~/groups.csv");
+    init_entry(&alias, 301, "D", "Next", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+    rc |= expect_true("gone, it is not made again",
+                      dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == DSD_TG_POLICY_WRITE_CHANGED);
+    int own = 0;
+    rc |= expect_true("export", dsd_tg_policy_export_group_file(saved, st, &own) == 0 && own == 0);
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", saved);
+    rc |= expect_true("a name goes into the export", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 0
+                                                         && read_group_text(saved, text, sizeof text) == 0
+                                                         && strstr(text, "301,D,Next\n") != NULL);
+    free_test_state(st);
+    free(opts);
+    (void)remove(path);
+    (void)remove(saved);
+    (void)dsd_rmdir(home);
+    return rc;
+}
+
 /* Group-file row warnings and open errors seen by the log tap. */
 static int g_group_row_warnings;
 static int g_group_open_errors;
+/* Where $DSD_TEST_LISTS leads from the next of these messages on; empty for nowhere else. */
+static char g_lists_next[DSD_TEST_PATH_MAX];
 
 static void
 count_group_row_warnings(dsd_neo_log_level_t level, const char* text, void* ctx) {
@@ -4453,6 +4634,76 @@ count_group_row_warnings(dsd_neo_log_level_t level, const char* text, void* ctx)
     if (text && strstr(text, "Unable to open group file")) {
         g_group_open_errors++;
     }
+    if (g_lists_next[0] != '\0' && text && (strstr(text, "Group file") || strstr(text, "group file"))) {
+        (void)dsd_test_setenv("DSD_TEST_LISTS", g_lists_next, 1);
+        g_lists_next[0] = '\0';
+    }
+}
+
+/* What a variable in the name says changes: while the list is read, while its file is looked for and not found, or after
+ * the first write of a list that was never read. The list stays with its file, and the one of the same name elsewhere is
+ * left alone. */
+static int
+test_group_list_stays_with_its_file(void) {
+    static const char k_other[] = "id,mode,name\n900,A,Elsewhere\n";
+
+    enum { READ, MISSED, SAVED, APPENDED, WAYS };
+
+    char dirs[2][DSD_TEST_PATH_MAX];
+    char files[2][DSD_TEST_PATH_MAX];
+    int rc = 0;
+    for (int i = 0; i < 2; i++) {
+        rc |= expect_true("folder", dsd_test_mkdtemp(dirs[i], sizeof dirs[i], "dsdneo_tg_lists") != NULL
+                                        && dsd_test_path_join(files[i], sizeof files[i], dirs[i], "groups.csv") == 0);
+    }
+    dsd_neo_log_set_tap(count_group_row_warnings, NULL);
+    for (int way = READ; rc == 0 && way < WAYS; way++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+        if (!opts || !st) {
+            free(opts);
+            free(st);
+            return 1;
+        }
+        (void)remove(files[0]);
+        rc |= expect_true("the other list", write_group_bytes(files[1], k_other) == 0);
+        rc |= expect_true("variable", dsd_test_setenv("DSD_TEST_LISTS", dirs[0], 1) == 0);
+        DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", "$DSD_TEST_LISTS/groups.csv");
+        dsd_tg_policy_entry alias;
+        init_entry(&alias, 300, "D", "Learned", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+        if (way == READ || way == MISSED) {
+            DSD_SNPRINTF(g_lists_next, sizeof g_lists_next, "%s", dirs[1]);
+            if (way == READ) {
+                rc |= expect_true("list", write_group_bytes(files[0], "id,mode,name\nbad\n100,A,Dispatch\n") == 0);
+            }
+            rc |= expect_true("startup import", (csvGroupImport(opts, st) == 0) == (way == READ));
+            rc |= expect_true("the variable changed meanwhile", g_lists_next[0] == '\0');
+        } else {
+            rc |= expect_true("row", dsd_tg_policy_set_mode(st, 100, 100, "B") == 0);
+            rc |= expect_true("first write", (way == SAVED ? dsd_tg_policy_write_group_file(opts, st)
+                                                           : dsd_tg_policy_append_group_file_row(opts, st, &alias, ""))
+                                                 == 0);
+            rc |= expect_true("variable", dsd_test_setenv("DSD_TEST_LISTS", dirs[1], 1) == 0);
+            rc |= expect_true("second write", dsd_tg_policy_write_group_file(opts, st) == 0);
+        }
+        init_entry(&alias, 301, "D", "Next", DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS);
+        rc |= expect_true("append", dsd_tg_policy_append_group_file_row(opts, st, &alias, "") == 0);
+        char text[160] = {0};
+        rc |= expect_true("in its own file",
+                          read_group_text(files[0], text, sizeof text) == 0 && strstr(text, "301,D,Next\n") != NULL);
+        rc |= expect_true("the other one is as it was",
+                          read_group_text(files[1], text, sizeof text) == 0 && strcmp(text, k_other) == 0);
+        if (rc != 0) {
+            DSD_FPRINTF(stderr, "way %d\n", way);
+        }
+        free_test_state(st);
+        free(opts);
+    }
+    for (int i = 0; i < 2; i++) {
+        (void)remove(files[i]);
+        (void)dsd_rmdir(dirs[i]);
+    }
+    return rc;
 }
 
 /* A load reports each malformed row once; the guard's re-reads of the same file (the check before a rewrite) and the
@@ -5107,6 +5358,11 @@ main(void) {
     rc |= test_group_import_reports_why();
     rc |= test_group_check_is_quiet();
     rc |= test_group_empty_export_guards_its_file();
-    rc |= test_group_append_recreating_deleted_file();
+    rc |= test_group_append_leaves_a_deleted_file();
+    rc |= test_group_append_makes_only_a_new_file();
+    rc |= test_group_append_file_goes_meanwhile();
+    rc |= test_group_append_after_two_startup_reads();
+    rc |= test_group_list_goes_by_one_path();
+    rc |= test_group_list_stays_with_its_file();
     return rc;
 }

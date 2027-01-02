@@ -83,6 +83,36 @@ check_page() {
     expect(prompt.page() == want, __LINE__, prompt.page());
 }
 
+/* What tells two of one name apart has a line of its own, which no column cuts. */
+void
+check_told_apart() {
+    std::vector<StartEntry> entries = {entry(u"County", u"P25", 851012500, u"USB", 0),
+                                       entry(u"County", u"P25", 851012500, u"USB", 0),
+                                       entry(u"County", u"P25", 0, u"", 0, u"no frequency")};
+    entries[1].apart = u"from the terminal";
+    entries[2].apart = u"RTL-TCP 192.0.2.1:1234";
+    const std::string page = StartPrompt(entries, kNow, columns).page();
+    const std::string want = "   1  County                  P25               851.0125  USB      never\n"
+                             "   2  County                  P25               851.0125  USB      never\n"
+                             "      from the terminal\n"
+                             "   3  County                  P25              no frequency\n"
+                             "      RTL-TCP 192.0.2.1:1234\n";
+    expect(page.substr(page.find('\n') + 1) == want, __LINE__, page);
+
+    /* A long one is cut in the middle: what differs is as often its end. */
+    entries.resize(2);
+    entries[0].apart = u"USB " + std::u16string(119, u'7') + u'1';
+    entries[1].apart = u"USB " + std::u16string(119, u'7') + u'2';
+    const std::string cut = StartPrompt(entries, kNow, columns).page();
+    for (const char* const last : {"71\n", "72\n"}) {
+        const std::size_t end = cut.find(last);
+        CHECK(end != std::string::npos);
+        const std::string line = cut.substr(cut.rfind('\n', end) + 1, end + 2 - cut.rfind('\n', end) - 1);
+        expect(line.size() == 80 && line.find("      USB 777") == 0 && line.find("...") != std::string::npos, __LINE__,
+               line);
+    }
+}
+
 /* The widest of everything is in the 80 columns, and nothing of a mode or a time is cut. */
 void
 check_widths() {
@@ -235,6 +265,7 @@ check_pages() {
 int
 main() {
     check_page();
+    check_told_apart();
     check_widths();
     check_names();
     check_answers();

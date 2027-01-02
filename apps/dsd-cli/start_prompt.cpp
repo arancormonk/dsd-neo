@@ -191,7 +191,13 @@ StartPrompt::line_of(std::size_t place) const {
     /* No line ends in blanks, before a reason on a line of its own neither. */
     const std::size_t first_end = std::min(line.find('\n'), line.size());
     const std::size_t last = line.find_last_not_of(' ', first_end == 0 ? 0 : first_end - 1);
-    return line.substr(0, last + 1) + line.substr(first_end) + '\n';
+    line.replace(last + 1, first_end - last - 1, "");
+    if (!entry.apart.empty()) { /* what tells it from another of its name, on a line of its own */
+        const std::string apart = shown_text(entry.apart);
+        const int room = kWidth - kNumber - 2;
+        line += '\n' + std::string(kNumber + 2, ' ') + (width_of(apart) > room ? fitted(apart, room) : apart);
+    }
+    return line + '\n';
 }
 
 /* How many lines of the screen @p text takes. */

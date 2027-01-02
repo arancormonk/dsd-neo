@@ -261,6 +261,37 @@ case_list(void) {
     return finish();
 }
 
+/* Two of one name have behind it what tells them apart, in the list and in what is asked about one. */
+static int
+case_list_told_apart(void) {
+    begin();
+    put_store(SYSTEMS, "[{\"uid\":\"" UID(
+                           1) "\",\"name\":\"County\",\"sourceType\":\"usb\",\"freqMhz\":\"450\"},"
+                              "{\"uid\":\"" UID(
+                                  2) "\",\"name\":\"County\",\"sourceType\":\"usb\",\"freqMhz\":\"450\","
+                                     "\"addedBy\":\"terminal\"},"
+                                     "{\"uid\":\"" UID(
+                                         3) "\",\"name\":\"County\",\"sourceType\":\"rtltcp\",\"host\":\"192.0.2.1\","
+                                            "\"port\":1234,\"freqMhz\":\"450\"}]");
+    open_list();
+    static const char* const names[] = {"County (USB) ", "County (USB, from the terminal) ",
+                                        "County (RTL-TCP 192.0.2.1:1234) "};
+    for (int i = 0; i < 3; i++) {
+        if (strncmp(ui_chooser_test_item(i), names[i], strlen(names[i])) != 0) {
+            DSD_FPRINTF(stderr, "row: \"%s\"\n not: \"%s\"\n", ui_chooser_test_item(i), names[i]);
+            assert(0);
+        }
+    }
+    pick_row(1);
+    pick_row(2);
+    if (strstr(ui_chooser_test_title(), "Remove County (USB, from the terminal)? ") != ui_chooser_test_title()) {
+        DSD_FPRINTF(stderr, "title: \"%s\"\n", ui_chooser_test_title());
+        assert(0);
+    }
+    press(27);
+    return finish();
+}
+
 /* What is shown of a receiver holds no key or password, and is what a start opens. */
 static int
 case_receivers(void) {
@@ -273,7 +304,13 @@ case_receivers(void) {
         {ON(1, "airspy", "\"airspy\":{\"serial\":\"secret\"}"), "  not known "},
         {ON(1, "file", "\"filePath\":\"http://192.0.2.1/clip.wav?key=/secret\""), "  not known "},
         {ON(1, "file", "\"filePath\":\"https://user:secret@h?stream=1\""), "  not known "},
+        {ON(1, "file", "\"filePath\":\" //user:secret@h\""), "  not known "},
+        {ON(1, "file", "\"filePath\":\"/r//user:secret@h\""), "  not known "},
         {ON(1, "file", "\"filePath\":\"/r/clip.wav?key=/secret\""), "  clip.wav "},
+        /* So it is behind the names of two that are called the same. */
+        {ON(1, "file", "\"filePath\":\" //user:secret@h\"") "," ON(2, "usb", "\"trunking\":true"), "One (not known)"},
+        {ON(1, "tcp", "\"host\":\"user:secret@h\",\"port\":1") "," ON(2, "usb", "\"trunking\":true"),
+         "One (not known)"},
         {ON(1, "usb", "\"decodeFlag\":\"\\u00a0-fi\\u00a0\""), "  NXDN48  851.0125 "},
         {ON(1, "airspy", "\"airspy\":{\"serial\":\"0000000000000001\"}"), "  Airspy 0000000000000001 "},
         {ON(1, "airspy",
@@ -2291,6 +2328,7 @@ static const named_case*
 test_cases(void) {
     static const named_case k_cases[] = {
         {"list", case_list},
+        {"list_told_apart", case_list_told_apart},
         {"modes", case_modes},
         {"receivers", case_receivers},
         {"names_alike", case_names_alike},

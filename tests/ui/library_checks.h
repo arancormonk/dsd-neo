@@ -282,6 +282,7 @@ int session_scan_refused();
 int session_scan_changed();
 int session_scan_memory();
 int listed();
+int told_apart();
 int looks();
 int obstacles();
 int scan_obstacles();

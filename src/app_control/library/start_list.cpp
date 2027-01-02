@@ -25,6 +25,8 @@
 #include "../session/option_walk.h"
 #include "../session/start_parts.h"
 #include "../session/text_rules.h"
+#include "library_systems_list.h"
+#include "receiver_shown.h"
 #include "start_plan.h"
 
 namespace dsd_library {
@@ -199,38 +201,11 @@ chooses_receiver(const std::vector<Text>& options, const Text& source) {
                && dsd_session::any_named(dsd_session::read_options(options).names, {u"--airspy-serial"}));
 }
 
-/* Whether a start takes the serial or the address of @p receiver. */
-bool
-is_taken(const dsd_session::OpenedReceiver& receiver) {
-    if (receiver.source == u"usb") {
-        return receiver.serial.empty() || dsd_session::rtl_serial_valid(receiver.serial);
-    }
-    if (receiver.source == u"airspy") {
-        return dsd_session::airspy_serial_valid(receiver.serial);
-    }
-    return (receiver.source != u"rtltcp" && receiver.source != u"tcp")
-           || dsd_session::endpoint_error(receiver.host, {true, 1}) == dsd_session::MessageId::None;
-}
-
 /* Whether calls are followed after the options @p names, when it was @p before them. */
 bool
 follows(const std::vector<Text>& names, bool before) {
     return std::accumulate(names.begin(), names.end(), before,
                            [](bool on, const Text& name) { return name == u"-T" || (on && name != u"-Y"); });
-}
-
-/* SystemLook::which of one that is taken. */
-Text
-which_one(const dsd_session::OpenedReceiver& receiver) {
-    if (receiver.file_path.present && receiver.file_path.text.find(u"//") != Text::npos) {
-        return {}; /* an address, which can have a password in any part of it */
-    }
-    if (receiver.file_path.present) {
-        const Text file = receiver.file_path.text.substr(0, receiver.file_path.text.find(u'?'));
-        return file.substr(file.find_last_of(u"/\\") + 1);
-    }
-    const Text port = receiver.port > 0 ? dsd_session::number(receiver.port) : Text();
-    return receiver.host.empty() ? receiver.serial + port : receiver.host + u':' + port;
 }
 
 std::string
@@ -275,11 +250,12 @@ look_of(const StoredSystem& system, const StoredSettings* settings) {
         return look;
     }
     const dsd_session::OpenedReceiver opened = dsd_session::opened_receiver(input);
-    if (!is_taken(opened)) {
+    const ShownReceiver shown = shown_receiver(opened);
+    if (!shown.is_known) {
         return look;
     }
     look.receiver = name_in(kReceivers, opened.source, u"");
-    look.which = which_one(opened);
+    look.which = shown.which;
     look.hz = is_radio ? dsd_session::freq_hz(input.tuner.freq_mhz) : 0U;
     return look;
 }
@@ -337,8 +313,11 @@ start_list(Library* library) {
         const bool has_settings = whole(Store::Settings);
         const StoredSettings settings =
             has_settings ? read_settings(library->rows(Store::Settings).front().fields) : StoredSettings();
+        const std::vector<std::string> apart = told_apart(library->rows(Store::Systems));
         for (const Row& row : library->rows(Store::Systems)) {
+            const std::string& own = apart[out.entries.size()];
             out.entries.push_back(system_entry(*library, row, has_settings ? &settings : nullptr));
+            out.entries.back().apart = dsd_session::from_c_text(own);
         }
         const std::vector<Row>& lists = library->rows(Store::ScanLists);
         std::transform(lists.begin(), lists.end(), std::back_inserter(out.entries),

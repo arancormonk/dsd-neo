@@ -76,6 +76,9 @@ struct StartEntry {
     Text receiver;
     /** In seconds since 1970; 0 for never, and for a config. */
     std::int64_t last_heard = 0;
+    /** Of a system that is called like another one, what tells it from that: its own receiver, "from the terminal", or both
+     * with a comma. Empty for every other entry, and when neither does. */
+    Text apart;
     /** Why it cannot be started here, as the end of its line; empty when it can be tried. */
     Text obstacle;
     /** Of a config alone. */

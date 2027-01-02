@@ -32,10 +32,14 @@ int dsd_tg_policy_mark_incomplete(dsd_state* state);
 #define DSD_TG_POLICY_ROWS_HASH_INIT DSD_FNV1A64_OFFSET_BASIS
 /* Fold one row into @p hash as a store would keep it: 0 folded, 1 a row a store refuses (nothing folded). */
 int dsd_tg_policy_rows_hash_fold(uint64_t* hash, const dsd_tg_policy_entry* entry);
-/* Record that @p path held the rows @p rows_hash describes: on a detached store, or on the state's store (created when
- * missing; -1 when it cannot be). */
-void dsd_tg_policy_store_set_baseline(dsd_tg_policy_store* store, const char* path, uint64_t rows_hash);
-int dsd_tg_policy_set_baseline(dsd_state* state, const char* path, uint64_t rows_hash);
+/* Record that @p file held the rows @p rows_hash describes: on a detached store, or on the state's store (created when
+ * missing; -1 when it cannot be). @p there is 0 when no file was there yet: an append makes one then, and never again in
+ * the place of one that was there. That stays known of a path, also when a later look finds nothing. @p named is
+ * what the user calls the file, with its "~" and "$NAME", or NULL to leave that: who appends to or writes the list of
+ * that name does it to @p file. */
+void dsd_tg_policy_store_set_baseline(dsd_tg_policy_store* store, const char* named, const char* file,
+                                      uint64_t rows_hash, int there);
+int dsd_tg_policy_set_baseline(dsd_state* state, const char* named, const char* file, uint64_t rows_hash, int there);
 /* The baseline's file is a managed one shared with other programs (<dsd-neo/core/managed_share.h>), and @p file is which
  * file was read, zero-filled for none: from then on only that file, or the one a rewrite puts in its place, is appended
  * to or rewritten for this list. On the session's thread. */
@@ -55,11 +59,10 @@ void dsd_tg_policy_group_header_parse(const char* header_line, dsd_tg_policy_gro
 /* Fold into @p hash the row the importer would store from data line @p line (trimmed in place; no row warning) under
  * @p header. Returns 1 folded, 0 the importer would skip the line. */
 int dsd_tg_policy_rows_hash_line(uint64_t* hash, const dsd_tg_policy_group_header* header, char* line);
-/* Set @p hash to the rows hash of the file at @p path, read as a load reads it, without storing a row. Returns 0 read
- * to the end, -1 not (@p report, which may be NULL, says why: not_found or unreadable). */
+/* Set @p hash to the rows hash of the file at @p path, its rows read as a load reads them, without storing one. Nothing
+ * is expanded, and no lease is asked for. Returns 0 read to the end, -1 not (@p report, which may be NULL, says why:
+ * not_found or unreadable). */
 int dsd_tg_policy_rows_hash_file(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report);
-/* The same of the file at @p path as it stands: nothing is expanded, and no lease is asked for. */
-int dsd_tg_policy_rows_hash_written(const char* path, uint64_t* hash, dsd_tg_policy_load_report* report);
 
 /* A learned alias row's scope in the group file (docs/csv-formats.md): one cell `scope=<kind>:<a>:<b>`, kind `p25`,
  * `dmr`, `nxdn`, `tetra` or `p25nac` and a, b in hexadecimal (<dsd-neo/core/alias_learn.h> gives a and b per kind),

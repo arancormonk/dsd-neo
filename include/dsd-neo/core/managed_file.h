@@ -36,6 +36,8 @@ typedef enum {
     /** A frontend read the file it is about to replace, and has it open still, but has not asked again whether it is the
         one at the path. */
     DSD_MANAGED_FILE_STEP_READ = 3,
+    /** An append to a group list looked at the file's first line and has not opened it to write yet. */
+    DSD_MANAGED_FILE_STEP_LOOKED_AT = 4,
 } dsd_managed_file_step;
 
 /** Mark @p step, with the lock held. Does nothing unless a test drives the interleavings at these points. */

@@ -26,6 +26,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -165,8 +166,10 @@ struct dsd_tg_policy_store {
     struct {
         uint8_t valid;
         uint64_t rows_hash;
-        size_t guard; /* tg_policy_guard_files: which file that is, for a managed one; 0 for any other */
-        char path[sizeof(((dsd_opts*)0)->group_in_file)];
+        size_t guard;  /* tg_policy_guard_files: which file that is, for a managed one; 0 for any other */
+        uint8_t there; /* there was a file: it was read or written, not only looked for */
+        char path[DSD_PATH_USER_READ_MAX];
+        char named[sizeof(((dsd_opts*)0)->group_in_file)]; /* what opts->group_in_file says for it */
     } baseline;
 
     uint8_t save;           /* TG_POLICY_SAVE_*, of a managed baseline's file */
@@ -1045,16 +1048,45 @@ dsd_tg_policy_rows_hash_fold(uint64_t* hash, const dsd_tg_policy_entry* entry) {
     return 0;
 }
 
+/* Whether @p a and @p b are one path. Windows takes '/' and '\\' for the same, and a name that was expanded can have both. */
+static int
+tg_policy_same_path(const char* a, const char* b) {
+#if DSD_PLATFORM_WIN_NATIVE
+    for (; *a != '\0' && (*a == *b || ((*a == '/' || *a == '\\') && (*b == '/' || *b == '\\'))); a++) {
+        b++;
+    }
+    return *a == *b;
+#else
+    return strcmp(a, b) == 0;
+#endif
+}
+
+/* The option calls the list's file @p named. One too long to be the option's is no name for it. */
+static void
+tg_policy_name_list(dsd_tg_policy_store* store, const char* named) {
+    DSD_SNPRINTF(store->baseline.named, sizeof store->baseline.named, "%s",
+                 strlen(named) < sizeof store->baseline.named ? named : "");
+}
+
 void
-dsd_tg_policy_store_set_baseline(dsd_tg_policy_store* store, const char* path, uint64_t rows_hash) {
-    if (!store || !path || strlen(path) >= sizeof store->baseline.path) {
+dsd_tg_policy_store_set_baseline(dsd_tg_policy_store* store, const char* named, const char* file, uint64_t rows_hash,
+                                 int there) {
+    if (!store || !file || file[0] == '\0' || strlen(file) >= sizeof store->baseline.path) {
         return;
     }
-    if (!store->baseline.valid || strcmp(store->baseline.path, path) != 0) {
-        DSD_SNPRINTF(store->baseline.path, sizeof store->baseline.path, "%s", path);
+    if (!store->baseline.valid || !tg_policy_same_path(store->baseline.path, file)) {
+        DSD_SNPRINTF(store->baseline.path, sizeof store->baseline.path, "%s", file);
+        store->baseline.named[0] = '\0';
         store->baseline.guard = 0U;
+        store->baseline.there = 0U;
+    }
+    if (named) {
+        tg_policy_name_list(store, named);
     }
     store->baseline.rows_hash = rows_hash;
+    if (there) { /* a later look that finds nothing takes nothing back: the file is gone then */
+        store->baseline.there = 1U;
+    }
     store->baseline.valid = 1;
 }
 
@@ -1066,8 +1098,8 @@ static size_t s_guard_count;
 
 void
 dsd_tg_policy_store_guard_file(dsd_tg_policy_store* store, const dsd_file_object_t* file) {
-    if (!store || !store->baseline.valid) {
-        return;
+    if (!store || !store->baseline.valid || (file->kind == 0 && store->baseline.guard > 0U)) {
+        return; // a later look that finds nothing: the list is still that file's
     }
     size_t guard = 1U;
     while (guard <= s_guard_count && dsd_file_object_same(&s_guard_files[guard - 1U], file) != 1) {
@@ -1091,19 +1123,46 @@ dsd_tg_policy_guard_file(dsd_state* state, const dsd_file_object_t* file) {
 }
 
 int
-dsd_tg_policy_set_baseline(dsd_state* state, const char* path, uint64_t rows_hash) {
+dsd_tg_policy_set_baseline(dsd_state* state, const char* named, const char* file, uint64_t rows_hash, int there) {
     dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 1);
     if (!ctx) {
         return -1;
     }
-    dsd_tg_policy_store_set_baseline(ctx, path, rows_hash);
+    dsd_tg_policy_store_set_baseline(ctx, named, file, rows_hash, there);
     return 0;
 }
 
 /* Whether the store has a baseline for @p path. */
 static int
 tg_policy_baseline_for(const dsd_tg_policy_context* ctx, const char* path) {
-    return ctx && ctx->baseline.valid && strcmp(ctx->baseline.path, path) == 0;
+    return ctx && ctx->baseline.valid && tg_policy_same_path(ctx->baseline.path, path);
+}
+
+/* The list in force was written to @p path, whole or a row, and the option calls that @p named: the next write finds the
+ * file by it, whatever "$NAME" is then. */
+static void
+tg_policy_name_written(dsd_state* state, const char* named, const char* path) {
+    dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 0);
+    if (tg_policy_baseline_for(ctx, path)) {
+        tg_policy_name_list(ctx, named);
+    }
+}
+
+/* The one file that opts->group_in_file stands for, to append to and to write: the one that a list of that name was read
+ * from, whose "~" and "$NAME" were expanded then, or was exported to, which is the very path that was chosen. A name that
+ * no list has is expanded as a load would. 0, or -1 when it cannot be. */
+static int
+tg_policy_group_file_path(const dsd_opts* opts, const dsd_state* state, char* out, size_t out_size) {
+    dsd_tg_policy_store* held = NULL;
+    (void)dsd_scan_groups_held_store(state, &held);
+    const dsd_tg_policy_context* lists[2] = {tg_policy_ctx_get_const(state), held};
+    for (size_t i = 0; i < 2; i++) {
+        if (lists[i] && lists[i]->baseline.valid && strcmp(lists[i]->baseline.named, opts->group_in_file) == 0) {
+            DSD_SNPRINTF(out, out_size, "%s", lists[i]->baseline.path);
+            return 0;
+        }
+    }
+    return dsd_path_expand_user(opts->group_in_file, out, out_size);
 }
 
 static int
@@ -3140,18 +3199,16 @@ tg_policy_entry_requires_extended_csv(const dsd_tg_policy_entry* entry) {
 
 /* Whether @p path still holds the rows the store's baseline describes: 0 it does, or there is nothing to compare (no
  * baseline for this path, or no file there any more, so nothing a write would destroy); 2 the rows differ; -1 the file
- * could not be read. With the managed-file lock held; for a @p managed file with the claim to it as well, so that no
- * other program is asked for anything, and of the very path that is written. */
+ * could not be read. With the managed-file lock held, and for a managed file with the claim to it as well: no other
+ * program is asked for anything. */
 static int
-tg_policy_baseline_check(const dsd_tg_policy_context* ctx, const char* path, int managed) {
+tg_policy_baseline_check(const dsd_tg_policy_context* ctx, const char* path) {
     if (!tg_policy_baseline_for(ctx, path)) {
         return 0;
     }
     uint64_t on_disk = DSD_TG_POLICY_ROWS_HASH_INIT;
     dsd_tg_policy_load_report report;
-    if ((managed ? dsd_tg_policy_rows_hash_written(path, &on_disk, &report)
-                 : dsd_tg_policy_rows_hash_file(path, &on_disk, &report))
-        != 0) {
+    if (dsd_tg_policy_rows_hash_file(path, &on_disk, &report) != 0) {
         return report.not_found ? 0 : -1;
     }
     return on_disk == ctx->baseline.rows_hash ? 0 : 2;
@@ -3207,14 +3264,14 @@ static int
 tg_policy_replace_group_file(dsd_tg_policy_context* ctx, const char* path, const char* tmp, uint64_t written,
                              int managed, tg_policy_write_kind kind) {
     dsd_managed_file_lock();
-    int rc = tg_policy_baseline_check(ctx, path, managed);
+    int rc = tg_policy_baseline_check(ctx, path);
     if (rc == 0) {
         dsd_managed_file_step_reached(DSD_MANAGED_FILE_STEP_CHECKED);
         rc = managed ? tg_policy_replace_managed(ctx, path, tmp, kind)
                      : (dsd_replace_file_with_temp(tmp, path) == 0 ? 0 : -1);
     }
     if (rc == 0) {
-        dsd_tg_policy_store_set_baseline(ctx, path, written);
+        dsd_tg_policy_store_set_baseline(ctx, NULL, path, written, 1);
         dsd_file_object_t file;
         if (managed && ctx->baseline.guard == 0U) {
             (void)dsd_path_object(path, &file);
@@ -3247,7 +3304,7 @@ tg_policy_write_table(dsd_tg_policy_context* ctx, const char* path, const tg_pol
         any_scoped |= tg_policy_entry_scoped(entry);
     }
     // Staged before the managed-file lock, which then covers only the check and the replace.
-    char tmp[sizeof(((dsd_opts*)0)->group_in_file) + 32];
+    char tmp[DSD_PATH_USER_READ_MAX + 32];
     tg_policy_row_sink sink;
     DSD_MEMSET(&sink, 0, sizeof sink);
     sink.hashes[0] = DSD_TG_POLICY_ROWS_HASH_INIT;
@@ -3337,14 +3394,20 @@ dsd_tg_policy_write_group_file(const dsd_opts* opts, dsd_state* state) {
     if (!opts || opts->group_in_file[0] == '\0') {
         return 0;
     }
+    char path[DSD_PATH_USER_READ_MAX];
+    if (tg_policy_group_file_path(opts, state, path, sizeof path) != 0) {
+        return DSD_TG_POLICY_WRITE_FAILED;
+    }
     const dsd_tg_policy_context* held = tg_policy_ctx_get_const(state);
-    if (held && held->save == TG_POLICY_SAVE_HELD && !held->incomplete
-        && tg_policy_guard_for(held, opts->group_in_file)) {
+    if (held && held->save == TG_POLICY_SAVE_HELD && !held->incomplete && tg_policy_guard_for(held, path)) {
         return DSD_TG_POLICY_WRITE_HELD;
     }
-    const int rc = tg_policy_write_store(state, NULL, opts->group_in_file, TG_POLICY_WRITE_LIST);
+    const int rc = tg_policy_write_store(state, NULL, path, TG_POLICY_WRITE_LIST);
+    if (rc == 0) {
+        tg_policy_name_written(state, opts->group_in_file, path);
+    }
     dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 0);
-    return ctx ? tg_policy_settle_save(ctx, opts->group_in_file, rc) : rc;
+    return ctx ? tg_policy_settle_save(ctx, path, rc) : rc;
 }
 
 /* The session's own list, in force or held aside by a row's or a target's, when it owes its file a write. */
@@ -3384,6 +3447,7 @@ dsd_tg_policy_export_group_file(const char* path, dsd_state* state, int* own) {
     const int rc = tg_policy_write_store(state, NULL, path, TG_POLICY_WRITE_EXPORT);
     dsd_tg_policy_context* ctx = tg_policy_ctx_get_mut(state, 0);
     if (rc == 0 && ctx) {
+        tg_policy_name_written(state, path, path);
         ctx->save = TG_POLICY_SAVE_DONE;
         ctx->append_refused = 0;
     }
@@ -3491,7 +3555,7 @@ tg_policy_append_row(FILE* wf, const tg_policy_append_lists* lists, const char* 
     sink.hash_count = count;
     for (size_t i = 0; i < count; i++) {
         const dsd_tg_policy_context* ctx = lists->stores[i];
-        // A file the append creates holds the appended row alone, whatever a list's baseline counted of a deleted one.
+        // A file the append creates holds the appended row alone.
         sink.hashes[i] = (!probe->missing && tg_policy_baseline_for(ctx, path)) ? ctx->baseline.rows_hash
                                                                                 : DSD_TG_POLICY_ROWS_HASH_INIT;
     }
@@ -3503,7 +3567,7 @@ tg_policy_append_row(FILE* wf, const tg_policy_append_lists* lists, const char* 
         return -2;
     }
     for (size_t i = 0; i < count; i++) {
-        dsd_tg_policy_store_set_baseline(lists->stores[i], path, sink.hashes[i]);
+        dsd_tg_policy_store_set_baseline(lists->stores[i], NULL, path, sink.hashes[i], 1);
         if (lists->stores[i] != lists->effective) {
             tg_policy_store_mirror_learned(lists->stores[i], entry);
         }
@@ -3511,8 +3575,30 @@ tg_policy_append_row(FILE* wf, const tg_policy_append_lists* lists, const char* 
     return 0;
 }
 
-/* Open @p path to append to, making it when it is not there. For a guarded list only its own file is opened, and only
- * a file that was never there is made: *@p refused is set when something else is there, or nothing where a file was. */
+/* tg_policy_open_append() of a path that no guarded list stands for. What one list knows of the path each knows then: a
+ * list that is in effect later, with the other gone, makes no file there either. */
+static FILE*
+tg_policy_open_append_unguarded(const char* path, const tg_policy_append_lists* lists, int* refused) {
+    int was_there = 0;
+    for (size_t i = 0; i < lists->count; i++) {
+        was_there |= tg_policy_baseline_for(lists->stores[i], path) && lists->stores[i]->baseline.there;
+    }
+    if (!was_there) {
+        return dsd_fopen_private(path, "a");
+    }
+    for (size_t i = 0; i < lists->count; i++) {
+        if (tg_policy_baseline_for(lists->stores[i], path)) {
+            lists->stores[i]->baseline.there = 1U;
+        }
+    }
+    FILE* wf = dsd_fopen_append_existing(path);
+    *refused = !wf && errno == ENOENT;
+    return wf;
+}
+
+/* Open @p path to append to. Only a file that was never there is made: one made where a file was would hold the learned
+ * names alone, and the next start would take it for the whole list. For a guarded list only its own file is opened.
+ * *@p refused is set when something else is there, or nothing where a file was. */
 static FILE*
 tg_policy_open_append(const char* path, const tg_policy_append_lists* lists, int* refused) {
     dsd_file_object_t* file = NULL;
@@ -3525,7 +3611,7 @@ tg_policy_open_append(const char* path, const tg_policy_append_lists* lists, int
         file = other ? other : file;
     }
     if (!file) {
-        return dsd_fopen_private(path, "a");
+        return tg_policy_open_append_unguarded(path, lists, refused);
     }
     const int made = file->kind == 0;
     FILE* wf = made ? dsd_fopen_private(path, "wx") : dsd_fopen_append_existing_regular(path);
@@ -3588,6 +3674,7 @@ tg_policy_append_locked(const char* path, dsd_state* state, const dsd_tg_policy_
     if (dsd_managed_forbids(path)) {
         return tg_policy_append_refusal(&lists, path, DSD_TG_POLICY_WRITE_HELD);
     }
+    dsd_managed_file_step_reached(DSD_MANAGED_FILE_STEP_LOOKED_AT);
     int refused = 0;
     FILE* wf = rc == 0 ? tg_policy_open_append(path, &lists, &refused) : NULL;
     if (!wf) {
@@ -3609,16 +3696,16 @@ int
 dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, const dsd_tg_policy_entry* entry,
                                     const char* metadata) {
     char clean_meta[TG_POLICY_CLEAN_META_MAX];
+    char path[DSD_PATH_USER_READ_MAX];
 
-    if (!opts || !entry) {
-        return 0;
-    }
-    const char* path = opts->group_in_file;
-    if (path[0] == '\0') {
+    if (!opts || !entry || opts->group_in_file[0] == '\0') {
         return 0;
     }
     if (!tg_policy_entry_valid_exact(entry)) {
         return 1;
+    }
+    if (tg_policy_group_file_path(opts, state, path, sizeof path) != 0) {
+        return -1;
     }
     tg_policy_csv_sanitize_copy(clean_meta, sizeof(clean_meta), metadata ? metadata : "");
 
@@ -3626,6 +3713,9 @@ dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, cons
     dsd_managed_file_lock();
     const int rc = tg_policy_append_locked(path, state, entry, clean_meta);
     dsd_managed_file_unlock();
+    if (rc == 0) {
+        tg_policy_name_written(state, opts->group_in_file, path);
+    }
     return rc;
 }
 

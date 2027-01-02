@@ -195,16 +195,17 @@ layout_for(const SystemsMenu* m, int cols) {
     return layout;
 }
 
-/* The name of row @p i; with its number, when another looks the same. */
+/* The name of row @p i, with what tells it from another of that name; with its number, when another looks the same. */
 static void
 numbered_name(const SystemsMenu* m, size_t i, char* out, size_t out_sz) {
-    const char* name = dsd_app_systems_row(m->systems, i)->name;
-    name = name[0] != '\0' ? name : "(no name)";
+    const dsd_app_system_row* row = dsd_app_systems_row(m->systems, i);
+    const char* name = row->name[0] != '\0' ? row->name : "(no name)";
+    const int is_told = row->apart[0] != '\0';
+    char number[24] = "";
     if (m->numbers[i] != 0U) {
-        (void)DSD_SNPRINTF(out, out_sz, "#%zu %s", m->numbers[i], name);
-    } else {
-        (void)DSD_SNPRINTF(out, out_sz, "%s", name);
+        (void)DSD_SNPRINTF(number, sizeof number, "#%zu ", m->numbers[i]);
     }
+    (void)DSD_SNPRINTF(out, out_sz, "%s%s%s%s%s", number, name, is_told ? " (" : "", row->apart, is_told ? ")" : "");
 }
 
 static void

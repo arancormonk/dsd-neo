@@ -997,7 +997,11 @@ Important behavior:
   file is refused the same way; an export to another file is written. Reload the list, which drops the change that
   was not saved, then make the change again. What dsd-neo does not read is not compared (line endings, blank lines,
   note columns, malformed rows), and a file that was deleted is written again. Appending a learned alias row needs
-  no check, since it loses nothing, and the comparison takes the appended row into account. Limits: a save made
+  no check, since it loses nothing, and the comparison takes the appended row into account. A group file that was
+  deleted since is not begun again with the learned names alone: they last for the session, which is said once
+  (`Learned names kept for this session only; group list changed on disk, reload it`), and a save of the list that
+  learned them writes the whole of it. A name learned meanwhile on a scan row with a `-G` of its own is known on that
+  row alone. A file that was never there is made for the first learned name. Limits: a save made
   outside dsd-neo in the few milliseconds between the check and the write is lost, and an outside edit that changes
   only columns dsd-neo does not read, or rows it skips, is not seen (a rewrite drops those anyway, see above).
 - `--tg-lockout-session` (or `[trunking] persist_tg_lockouts = false`) makes terminal `!`/`@` temporary avoids
