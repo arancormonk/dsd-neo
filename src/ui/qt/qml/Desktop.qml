@@ -80,9 +80,9 @@ QtObject {
      * Gives @p view a scroll bar; a phone gets none. @p beside: in the margin on the view's right,
      * for a list whose rows reach its edge.
      */
-    function scrollBar(view: Flickable, beside: bool) {
+    function scrollBar(view: Flickable, beside: bool, ringRoom: int) {
         if (on)
-            view.T.ScrollBar.vertical = scrollBarType.createObject(beside ? view.parent : view, {view: view, beside: beside});
+            view.T.ScrollBar.vertical = scrollBarType.createObject(beside ? view.parent : view, {view: view, beside: beside, ringRoom: ringRoom});
     }
     /** Shows the mouse over @p item, a control whose GatedTapHandler is @p tap, or null for a Qt Quick Control. */
     function hover(item, tap) {

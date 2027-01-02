@@ -15,6 +15,8 @@ T.ScrollBar {
     required property Flickable view
     /** In the margin beside a view whose rows reach its edge, instead of over the view's own margin. */
     property bool beside: false
+    /** PlexFlickable.ringRoom: the bar stands beside the content, not beside that room. */
+    property int ringRoom: 0
 
     objectName: "desktopScrollBar"
     readonly property bool upright: orientation === Qt.Vertical
@@ -22,6 +24,9 @@ T.ScrollBar {
     anchors.bottom: beside && upright ? view.bottom : undefined
     anchors.left: !beside ? undefined : upright ? view.right : view.left
     anchors.right: beside && !upright ? view.right : undefined
+    anchors.topMargin: beside && upright ? ringRoom : 0
+    anchors.bottomMargin: ringRoom
+    anchors.leftMargin: beside && upright ? -ringRoom : 0
     policy: T.ScrollBar.AsNeeded
     hoverEnabled: true
     focusPolicy: Qt.NoFocus

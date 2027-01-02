@@ -248,6 +248,16 @@ Item {
             compare(findChild(sheet, "leftOutMore").text, "And 10 more.");
             var top = findChild(sheet, "leftOutLost");
             verify(top.mapToItem(sheet, 0, 0).y < findChild(sheet, "leftOutRow").mapToItem(sheet, 0, 0).y);
+            // The keys bring all of it into view while the focus is on a button.
+            var scroll = findChild(sheet, "modalSheetScroll");
+            verify(findChild(sheet, "leftOutDone").activeFocus);
+            compare(scroll.contentY, 0);
+            keyClick(Qt.Key_PageDown);
+            verify(scroll.contentY > 0 && scroll.contentY < scroll.height);
+            keyClick(Qt.Key_End);
+            compare(Math.round(scroll.contentY), Math.round(scroll.contentHeight - scroll.height));
+            keyClick(Qt.Key_Home);
+            compare(scroll.contentY, 0);
             said.leftOut = [];
             said.lost = [];
             said.question = [];

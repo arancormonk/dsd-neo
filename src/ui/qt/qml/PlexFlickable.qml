@@ -6,7 +6,9 @@ Flickable {
     property string accessibleName: qsTr("Scrollable content")
     /** Its scroll bar stands in the margin on its right: for a page whose content reaches its edge. */
     property bool barBeside: false
-    Component.onCompleted: Desktop.scrollBar(viewport, barBeside)
+    /** How far it reaches beyond its content on each side, so that its clip cuts no focus ring (FocusFrame). */
+    property int ringRoom: 0
+    Component.onCompleted: Desktop.scrollBar(viewport, barBeside, ringRoom)
     Accessible.role: Accessible.Pane
     Accessible.name: !navigationAllowed || !visible ? "" : accessibleName
     Accessible.focusable: false

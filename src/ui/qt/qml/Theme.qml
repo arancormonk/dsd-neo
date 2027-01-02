@@ -58,7 +58,8 @@ QtObject {
             return decoderHost.fontPixelSize(pixels);
         return pixels * fontScale;
     }
-    function revealFocus(scroll, content, focus) {
+    // @p room: what is drawn around the control, its focus ring, comes into view with it.
+    function revealFocus(scroll, content, focus, room = 0) {
         if (!scroll || !content || !focus)
             return;
         var ancestor = focus;
@@ -74,10 +75,10 @@ QtObject {
         // short by that offset. Every other caller's column starts at 0.
         var point = target.mapToItem(scroll.contentItem, 0, 0);
         var next = scroll.contentY;
-        if (point.y < next)
-            next = point.y;
-        else if (point.y + target.height > next + scroll.height)
-            next = point.y + target.height - scroll.height;
+        if (point.y - room < next)
+            next = point.y - room;
+        else if (point.y + target.height + room > next + scroll.height)
+            next = point.y + target.height + room - scroll.height;
         // A ListView passes its contentItem (issue #718): its content does not
         // start at 0. A header sits at negative y and a prepend moves the start
         // further up, so the bounds are the view's own origin, not 0.
