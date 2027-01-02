@@ -120,7 +120,10 @@ Generated (do not edit/commit):
     plays; a session whose input has ended reads as running while its last calls are uploaded, and Stop drops those.
   - `come_forward.*`: a second start brings forward whichever window there is then, `Main.qml`'s or the small one of a
     message. `main()` asks for it before the lock is taken. Dialogs and hidden windows are left alone.
-  - `startup_message.*`: why no window opens, in a small one of its own.
+  - `startup_message.*`: the small windows before the program's own: why no window opens, a question whether to try again,
+    and a still one while the main thread works, which has nothing to press. Light or dark as the user has chosen, or as the
+    desktop is. That the last of them goes does not end the program. `dsd-neo_test_gui_startup_windows <folder>` takes
+    pictures of them.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words

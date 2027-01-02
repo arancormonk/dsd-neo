@@ -38717,6 +38717,15 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_COME_FORWARD COMMAND dsd-neo_test_gui_come_forward)
+    add_executable(
+        dsd-neo_test_gui_startup_windows
+        gui/test_gui_startup_windows.cpp
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_startup_windows
+        PRIVATE dsd-neo_gui dsd-neo_test_support Qt6::Test
+    )
+    add_test(NAME GUI_STARTUP_WINDOWS COMMAND dsd-neo_test_gui_startup_windows)
     add_executable(dsd-neo_test_gui_window_place gui/test_gui_window_place.cpp)
     target_link_libraries(
         dsd-neo_test_gui_window_place
@@ -38763,6 +38772,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         GUI_QUIT
         GUI_SELF_TEST
         GUI_SINGLE_INSTANCE
+        GUI_STARTUP_WINDOWS
         GUI_WINDOW_PLACE
         PROPERTIES
             # On Windows Qt's messages, with which these say what failed, go to a debugger otherwise.
