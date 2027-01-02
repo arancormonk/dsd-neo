@@ -5718,6 +5718,7 @@ foreach(
         notices_go_on
         notices_of_owners
         notices_of_no_lists
+        notices_of_own_lists
         notices_in_c
         sentences
         session_started
@@ -39003,12 +39004,14 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
             restore_marker
             restore_not_brought
             restore_untold
+            note_untold
             restore_stays_confirmed
             restore_and_another
             restore_applied_again
             restore_waits_again
             makes_none
             makes_none_removed
+            says_why
             other_user
             untold_alone
             untold_clears

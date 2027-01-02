@@ -69,14 +69,16 @@ ListsStart::askOwner() {
 }
 
 /* Before a first library is made of the window's lists a restore that the user confirmed goes into them. What the maker is
-   told of it: lists that stay where they are have no part in it, and where nobody can tell which these are it waits. */
+   told of it: lists that stay where they are have no part in it, and where nobody can tell which these are it waits.
+   Without one the maker finds for itself what cannot be told, and says which file that is. */
 dsd_qt::backup::ApplyOutcome
 ListsStart::settleRestore(dsd_library::Present present) {
     using dsd_library::FolderBefore;
     using dsd_qt::backup::ApplyOutcome;
     const FolderBefore before = dsd_library::folder_before(data_folder(), m_config);
     if (present == dsd_library::Present::Untold || before == FolderBefore::Untold) {
-        return ApplyOutcome::Deferred;
+        return dsd_qt::backup::pending_confirmed() == dsd_qt::backup::Confirmed::No ? ApplyOutcome::None
+                                                                                    : ApplyOutcome::Deferred;
     }
     m_bringsLists = m_makesFirst && m_owner.is == dsd_library::FolderOwner::Is::Ours
                     && present == dsd_library::Present::Nothing && before == FolderBefore::Free;

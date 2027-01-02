@@ -231,6 +231,10 @@ Source source();
  * knew nothing of libraries. */
 bool has_asked();
 
+/** @brief Why this run works on old lists, as its start decided it; no reason on the library, before a start, and for one
+ * that only looked for a library and found none. */
+Obstacle obstacle();
+
 /** What probe() finds. */
 enum class Present {
     Nothing,

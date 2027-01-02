@@ -516,6 +516,59 @@ notices_of_no_lists() {
     return 0;
 }
 
+/* The same in the window, which says what to do about it, or what it means until then. */
+int
+notices_of_own_lists() {
+    const struct {
+        const char* name;
+        const char* said;
+        dsd_app_lists_reason why;
+        bool only_on_request;
+    } table[] = {
+        {"", "", DSD_APP_LISTS_NO_REASON, false},
+        {"/w/a", "", DSD_APP_LISTS_WINDOW_STORES, false},
+        {"", "", DSD_APP_LISTS_THERE_NOW, false},
+        {"",
+         "A restore was still waiting when this window opened. Close DSD-neo and open it again to share your lists "
+         "with "
+         "the terminal program. Until then each program keeps its own lists.",
+         DSD_APP_LISTS_RESTORE_WAITS, false},
+        {"",
+         "Another DSD-neo was using your lists. Close it, then open this window again to share them. Until then each "
+         "program keeps its own lists.",
+         DSD_APP_LISTS_OTHERS_RUN, false},
+        {"",
+         "There was not enough room on the disk to share your lists. Free some space, then open DSD-neo again. Until "
+         "then each program keeps its own lists.",
+         DSD_APP_LISTS_NO_ROOM, false},
+        {"",
+         "There were too many imported files to share. Remove those that you do not need, then open DSD-neo again. "
+         "Until then each program keeps its own lists.",
+         DSD_APP_LISTS_TOO_MANY, false},
+        {"/c",
+         "/c could not be used to share your lists. Look whether DSD-neo may read and write there, then open it again. "
+         "Until then each program keeps its own lists.",
+         DSD_APP_LISTS_UNREADABLE, false},
+        {"/c",
+         "/c could not be used to share your lists. Look whether DSD-neo may read and write there, then open it again. "
+         "Until then each program keeps its own lists.",
+         DSD_APP_LISTS_NO_RIGHT, false},
+        {"a.json", "a.json could not be read whole, so it is not shared.", DSD_APP_LISTS_TOO_LARGE, true},
+        {"/c", "/c belongs to another user, so nothing is shared there.", DSD_APP_LISTS_OTHER_OWNER, true},
+        {"", "No folder was found for shared lists, so each program keeps its own.", DSD_APP_LISTS_NO_RIGHT, true},
+    };
+
+    for (const auto& one : table) {
+        const dsd_library::OwnLists own = dsd_library::own_lists_said({one.why, one.name});
+        std::string said;
+        for (const dsd_session::Message& message : own.said) {
+            said += (said.empty() ? "" : " ") + sentence(message);
+        }
+        CHECK(said == one.said && own.only_on_request == one.only_on_request);
+    }
+    return 0;
+}
+
 /* The terminal's side of it: the notices, what was left out, and going on without what was lost. */
 int
 notices_in_c() {
