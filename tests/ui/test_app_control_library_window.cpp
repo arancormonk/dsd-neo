@@ -389,6 +389,82 @@ window_pairs() {
     return 0;
 }
 
+/* A maker that was stopped beside its note: what became of its library is found out by whoever reads that. */
+int
+window_making() {
+    const std::string data = window_folder();
+    const std::string note = data + "/shared-with";
+    const std::string config = library_folder_config();
+    const std::string other = in_temporary("other");
+    find_config_there();
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0);
+    using dsd_library::FolderBefore;
+    using Is = dsd_library::Pairing::Is;
+    WindowBrought brought;
+    const auto for_other = [&]() { return dsd_library::folder_before(data, other); };
+    const auto pair = [&](dsd_library::WasLoaded loaded) {
+        dsd_library::pair_forget_for_test();
+        return dsd_library::pair_folder(data, config, loaded).is;
+    };
+    const auto is_making = [&]() { return text_at(note).find("\"making\"") != std::string::npos; };
+    const auto stop_before_the_rename = [&]() {
+        begin_window();
+        library_folder_lie_about_moves(1);
+        (void)start_now(&brought, DSD_APP_LISTS_NO_RIGHT);
+        library_folder_lie_about_moves(0);
+        dsd_library::start_forget_for_test();
+        CHECK(is_making() && for_other() == FolderBefore::Free);
+    };
+    /* The same program begins again, with all lists. */
+    stop_before_the_rename();
+    CHECK(dsd_library::folder_before(data, config) == FolderBefore::Free);
+    CHECK(start_now(&brought).made == DSD_APP_LISTS_MADE && brought.systems == 2 && !is_making());
+    CHECK(pair(dsd_library::WasLoaded::No) == Is::Ours && for_other() == FolderBefore::Others);
+    /* It makes its library of another data folder first: that one owns nothing here. */
+    stop_before_the_rename();
+    StartRequest asked = request(&brought);
+    asked.make = [&]() {
+        dsd_library::WindowSource source;
+        source.data_dir = in_temporary("data");
+        return dsd_library::make_of_window(config, "desktop window", source, &brought);
+    };
+    CHECK(dsd_library::start(asked, nullptr).made == DSD_APP_LISTS_MADE && brought.systems == 0);
+    CHECK(is_making() && for_other() == FolderBefore::Free && pair(dsd_library::WasLoaded::No) == Is::Untold);
+    CHECK(pair(dsd_library::WasLoaded::Yes) == Is::NotBrought && !is_making());
+    /* Stopped after the rename: the library is there, and the folder is used with it. */
+    begin_window();
+    dsd_library::step_hook_for_test([](FileStep step, const char* path) {
+        errno = EIO;
+        return step == FileStep::Write && std::strstr(path, "shared-with") != nullptr && is_there(at("library"))
+                   ? StepFate::Fail
+                   : StepFate::Go;
+    });
+    CHECK(start_now(&brought).made == DSD_APP_LISTS_MADE && brought.systems == 2);
+    dsd_library::step_hook_for_test(nullptr);
+    CHECK(is_making() && for_other() == FolderBefore::Others);
+    /* Its mark cannot be read, or its folder is away: nobody knows, and nothing is written. */
+    const std::string mark = text_at(at("library") + "/mark");
+    const std::string noted = text_at(note);
+    for (const char* const text : {"", "?"}) {
+        put_text(at("library") + "/mark", text);
+        CHECK(for_other() == FolderBefore::Untold && dsd_library::folder_before(data, config) == FolderBefore::Untold);
+        CHECK(pair(dsd_library::WasLoaded::Yes) == Is::Untold && text_at(note) == noted);
+    }
+    put_text(at("library") + "/mark", mark);
+    put_text(note, R"({"making":{"folder":"/else/dsd-neo","mark":")" + mark + R"("}})");
+    CHECK(for_other() == FolderBefore::Untold && pair(dsd_library::WasLoaded::Yes) == Is::Untold);
+    put_text(note, noted);
+    CHECK(pair(dsd_library::WasLoaded::No) == Is::Ours && !is_making());
+    /* Another config folder begins where this one was stopped, and has the lists then. */
+    stop_before_the_rename();
+    dsd_library::WindowSource source;
+    source.data_dir = data;
+    CHECK(dsd_library::make_of_window(other, "desktop window", source, &brought).reason == DSD_APP_LISTS_NO_REASON);
+    CHECK(brought.systems == 2 && for_other() == FolderBefore::Free);
+    CHECK(dsd_library::folder_before(data, config) == FolderBefore::Others);
+    return 0;
+}
+
 /* Settings that were damaged and mended can lack some: the library knows that. */
 int
 window_mended() {
@@ -674,6 +750,8 @@ window_killed() {
     int with_files = 0;
     int alone = 0;
     const std::string config = library_folder_config();
+    const std::string other = in_temporary("other");
+    CHECK(dsd_mkdir(other.c_str(), 0700) == 0);
     do {
         begin_window();
         const Files before = files_in(window_folder());
@@ -683,8 +761,9 @@ window_killed() {
         const bool there = is_there(at("library"));
         if (there) {
             check_library();
-            CHECK(dsd_library::folder_before(window_folder(), "/else/dsd-neo") == dsd_library::FolderBefore::Others);
         }
+        CHECK(dsd_library::folder_before(window_folder(), other)
+              == (there ? dsd_library::FolderBefore::Others : dsd_library::FolderBefore::Free));
         /* Stopped between the two halves of a pair: the one that came stays beside the whole pair. */
         const bool is_half = !there && count_of(kGroups) + count_of(kChannels) == 1;
         alone += is_half ? 1 : 0;

@@ -56,6 +56,7 @@ first_library_request(const std::string& config_dir, bool makes_first, backup::A
     dsd_library::StartRequest out;
     out.config_dir = config_dir;
     out.data_dir = json_store_root().toStdString();
+    out.data_dir_untold = out.data_dir.empty();
     out.program = program;
     if (!makes_first) {
         return out;

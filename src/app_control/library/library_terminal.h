@@ -46,7 +46,7 @@ struct TerminalBrought {
  * (dsd_user_settings_dir()), its settings or a copy of them, and `window.lock`. When the note names another config
  * folder, that one's library has what is in @p window_dir, and only the settings count.
  * @param window_dir The window's data folder (dsd_user_data_dir()), which need not be there. It may not when that could
- *                   not be told: "", a path that is not absolute or has "." or ".." in it, which the window can take for
+ *                   not be told: "", a path that is not absolute or has ".." in it, which the window can take for
  *                   another folder, or one behind a link that leads nowhere now. The reason is DSD_APP_LISTS_WINDOW_STORES then, without a name.
  */
 Obstacle terminal_may_make(const std::string& window_dir, const std::string& config_dir);
@@ -61,8 +61,9 @@ Obstacle sign_of_window(const std::string& window_dir, const std::string& config
  *
  * `library.lock` is held from before the first import is read until the library is in its place, so that nobody who
  * shares the folder changes an import meanwhile. It is waited for 5 seconds. Right before the rename
- * terminal_may_make() is asked again. The lock of `shared-with` in @p window_dir is held all that time, and the
- * config folder is noted there as the last thing before the rename; where that cannot be, no library is made.
+ * terminal_may_make() is asked again. The lock of `shared-with` in @p window_dir is held all that time. That
+ * this library is being made is noted there as the last thing before the rename, or none is made, and after it that the
+ * folder is used with it.
  * @param brought Set only when there is no obstacle.
  */
 Obstacle make_of_terminal(const std::string& config_dir, const std::string& window_dir, TerminalBrought* brought);

@@ -92,7 +92,8 @@ typedef void (*dsd_app_lists_step)(void* user, dsd_app_lists_obstacle* obstacle)
 /** What dsd_app_library_start() is given. */
 typedef struct {
     const char* config_dir; /**< the folder of config.ini, which is made if it is missing */
-    const char* data_dir;   /**< the window's data folder (dsd_user_data_dir()); NULL or "" when that cannot be told.
+    const char* data_dir;   /**< the window's data folder (dsd_user_data_dir()); "" when that cannot be told, which is
+                               old lists and no library; NULL to leave it out.
                                A start on the library notes there whose it is (pair_folder()) */
     const char* program;    /**< as for dsd_managed_share(): "terminal program" */
     int only_joins;         /**< it uses a library that is there, and makes none, not even in the place of one that was
@@ -176,6 +177,8 @@ struct Obstacle {
 struct StartRequest {
     std::string config_dir;
     std::string data_dir;
+    /** It could not be looked up, which is not the same as none: nothing is made or shared then. */
+    bool data_dir_untold = false;
     std::string program;
     bool only_joins = false;
     std::function<Obstacle()> may_make;
@@ -210,12 +213,12 @@ enum class Present {
 };
 
 /** @brief What is there of a library in @p config_dir, by looks alone: nothing is made, locked or changed. Only with
- * Nothing can a start make the first one. Untold as well for a path that is not absolute, has "." or ".." in it or leads
+ * Nothing can a start make the first one. Untold as well for a path that is not absolute, has ".." in it or leads
  * over a link to nothing. Whose the folder is does not count here (is_other_users()). */
 Present probe(const std::string& config_dir);
 
 /** @brief Whether @p folder, or while it is missing the nearest one above it that is there, is another user's, or nobody
- * can tell: also for a path that is not absolute, has "." or ".." in it or leads over a link to nothing. A start makes
+ * can tell: also for a path that is not absolute, has ".." in it or leads over a link to nothing. A start makes
  * nothing there: whoever makes folders before it asks first, for they would be its own then. */
 bool is_other_users(const std::string& folder);
 

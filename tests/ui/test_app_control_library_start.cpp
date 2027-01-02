@@ -1156,8 +1156,7 @@ start_stays_out() {
     asked.config_dir = "";
     stays_out(asked, DSD_APP_LISTS_NO_RIGHT, "");
     /* Nor one that can be another folder for the next one who opens it, or once a step of it was made. */
-    std::vector<std::string> paths = {"config/dsd-neo", at("not there") + "/../other", at(".") + "/other", "./other",
-                                      ".."};
+    std::vector<std::string> paths = {"config/dsd-neo", at("not there") + "/../other", "", "./other", ".."};
 #ifdef _WIN32
     paths.insert(paths.end(), {"\\config", "/config", "C:config", "C:", config + "\\..\\config"});
 #else
@@ -1166,14 +1165,37 @@ start_stays_out() {
     for (const std::string& path : paths) {
         asked.config_dir = path;
         asked.data_dir = data;
-        stays_out(asked, DSD_APP_LISTS_NO_RIGHT, path);
+        stays_out(asked, DSD_APP_LISTS_NO_RIGHT, dsd_library::without_dots(path));
         CHECK(dsd_library::is_other_users(path) && dsd_library::probe(path) == dsd_library::Present::Untold);
         asked.config_dir = config;
         asked.data_dir = path;
-        stays_out(asked, DSD_APP_LISTS_NO_RIGHT, path);
+        asked.data_dir_untold = path.empty(); /* that alone is none that was left out */
+        stays_out(asked, DSD_APP_LISTS_NO_RIGHT, dsd_library::without_dots(path));
+        asked.data_dir_untold = false;
     }
+#ifdef _WIN32
+    CHECK(dsd_library::is_plain_path("\\\\server\\share\\a") && dsd_library::is_root("//server/share"));
+    CHECK(!dsd_library::is_plain_path("\\\\server") && !dsd_library::is_plain_path("//server/"));
+    CHECK(dsd_library::is_root("C:") && dsd_library::is_root("C:\\") && !dsd_library::is_root("//server/share/a"));
+#endif
+    CHECK(dsd_library::without_dots("/a/./b/.") == "/a/b/" && dsd_library::without_dots("/.") == "/");
+    CHECK(dsd_library::without_dots("./a..") == "a.." && dsd_library::without_dots(".").empty());
     CHECK(!is_there("config") && !is_there(at("library.takeover.lock")) && !is_there(data));
     CHECK(!is_there(at("not there")) && !is_there(at("other")));
+    return 0;
+}
+
+/* A step "." leads nowhere else, so it is taken out: both programs name one folder then. */
+int
+start_dots() {
+    begin_anew();
+    StartRequest asked = request();
+    asked.config_dir = library_folder_config() + std::string("/.");
+    asked.data_dir = in_temporary("./data");
+    check_library(dsd_library::start(asked, nullptr), DSD_APP_LISTS_MADE, {"one"});
+    CHECK(std::string(dsd_managed_config_dir()).back() != '.');
+    CHECK(dsd_library::probe(asked.config_dir) == dsd_library::Present::Library);
+    CHECK(!dsd_library::is_other_users(asked.config_dir) && is_there(in_temporary("data/shared-with")));
     return 0;
 }
 
@@ -1246,6 +1268,10 @@ start_stray_file() {
     dsd_library::pair_forget_for_test();
     begin_anew();
     put_library();
+    /* Nor is that noted for one who has not loaded the library. */
+    CHECK(dsd_library::pair_folder(data, asked.config_dir).is == dsd_library::Pairing::Is::Untold);
+    CHECK(!is_there(data + "/shared-with"));
+    dsd_library::pair_forget_for_test();
     CHECK(dsd_library::start(asked, nullptr).loaded == Status::Ok);
     CHECK(text_at(data + "/shared-with") == R"({"notBrought":true})");
     return 0;
@@ -1389,10 +1415,10 @@ start_only_joins() {
         CHECK(started.source == DSD_APP_LISTS_NONE && started.obstacle.reason == DSD_APP_LISTS_NO_RIGHT);
         CHECK(is_there(at(kBefore)) && !is_there(at("library")));
     }
+    begin_anew();
 #if !DSD_PLATFORM_WIN_NATIVE
     /* It changes nothing where it makes nothing. */
     struct stat st = {};
-    begin_anew();
     put_sessions();
     CHECK(::chmod(at("library.sessions").c_str(), 0755) == 0);
     CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD);
@@ -1685,6 +1711,12 @@ start_in_c() {
     CHECK(started.lists == DSD_APP_LISTS_LIBRARY && dsd_app_library_source() == DSD_APP_LISTS_LIBRARY);
     CHECK(started.made == DSD_APP_LISTS_MADE && calls.made == 1 && started.readable == 1);
     CHECK(started.obstacle.name[0] == '\0');
+    /* What fails once it is on the library changes nothing of that. */
+    begin_anew();
+    put_library();
+    const auto with_library = []() { throw std::runtime_error("no memory"); };
+    CHECK(dsd_library::start_in_c([]() { return request(); }, with_library).lists == DSD_APP_LISTS_LIBRARY);
+    CHECK(dsd_library::source() == DSD_APP_LISTS_LIBRARY);
     return 0;
 }
 
@@ -2171,6 +2203,7 @@ start_terminal_leaves() {
     check_library(dsd_library::start(terminal_request(&brought), nullptr), DSD_APP_LISTS_MADE, terminal_names());
     CHECK(text_at(data + "/shared-with").find("\"folders\"") != std::string::npos);
     CHECK(dsd_library::pair_folder(data, config).is == dsd_library::Pairing::Is::Ours);
+    remove_tree(by_system);
     return 0;
 }
 
@@ -2202,13 +2235,10 @@ start_terminal_in_c() {
     CHECK(started.lists == DSD_APP_LISTS_LIBRARY && started.made == DSD_APP_LISTS_MADE && started.readable == 1);
     CHECK(names_in(config + "/library") == terminal_names() && is_there(data + "/shared-with"));
     CHECK(start(0, 0).lists == DSD_APP_LISTS_LIBRARY);
-    /* What fails once it is on the library changes nothing of that. */
-    begin_anew();
-    put_library();
-    const auto with_library = []() { throw std::runtime_error("no memory"); };
-    CHECK(dsd_library::start_in_c([]() { return request(); }, with_library).lists == DSD_APP_LISTS_LIBRARY);
-    CHECK(dsd_library::source() == DSD_APP_LISTS_LIBRARY);
+    /* Where the data folder cannot be told nothing is shared. */
     g_user_data_dir = nullptr;
+    CHECK(start(1, 1).lists == DSD_APP_LISTS_OLD);
+    library_folder_leave_by((config + "/library.lock").c_str());
     return 0;
 }
 

@@ -197,12 +197,13 @@ make_of_terminal(const std::string& config_dir, const std::string& window_dir, T
     made.left.imports = std::move(all.left);
     note_made(made, &all.settings);
     out.staying = all.staying;
-    Obstacle failed = make_whole(config_dir, stores_of(std::move(all)), {}, [&]() {
+    Obstacle failed = make_whole(config_dir, stores_of(std::move(all)), {}, [&](const Json& mark) {
         Obstacle sign = terminal_may_make(window_dir, config_dir);
-        return sign.reason != DSD_APP_LISTS_NO_REASON ? sign : folder.note();
+        return sign.reason != DSD_APP_LISTS_NO_REASON ? sign : folder.note(mark);
     });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = out;
+        folder.made();
     }
     return failed;
 }
@@ -217,8 +218,9 @@ dsd_app_library_start_terminal(int has_screen, int makes_first) {
         const std::string path = config != nullptr ? config : "";
         const std::size_t end = path.find_last_of(dsd_library::kSeparators);
         dsd_library::StartRequest asked;
-        asked.config_dir = path.substr(0, end == std::string::npos ? 0 : end);
-        asked.data_dir = dsd_user_data_dir(data_dir.data(), data_dir.size()) == 0 ? data_dir.data() : "";
+        asked.config_dir = dsd_library::without_dots(path.substr(0, end == std::string::npos ? 0 : end));
+        asked.data_dir_untold = dsd_user_data_dir(data_dir.data(), data_dir.size()) != 0;
+        asked.data_dir = asked.data_dir_untold ? "" : dsd_library::without_dots(data_dir.data());
         asked.program = "terminal program";
         asked.only_joins = has_screen == 0;
         if (makes_first != 0) {

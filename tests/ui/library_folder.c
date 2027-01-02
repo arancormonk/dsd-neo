@@ -434,6 +434,11 @@ library_folder_leave(void) {
 }
 
 void
+library_folder_leave_by(const char* library_lock) {
+    managed_folder_leave_by(library_lock);
+}
+
+void
 library_folder_wipe(void) {
     /* The data folder, and the config folders of others. */
     static const char* const k_beside[] = {"data", "data-away", "other", "third"};

@@ -11255,17 +11255,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
       do `is_other_users()`, for whoever makes a folder before the start, and `folder_before()` (`library_owners.h`),
       which tells whose the data folder is.
-    - Old lists on purpose, without a lock and with nothing made or shared: no config folder; a config or data folder
-      whose path is not the file system's own absolute one or has "." or ".." in it (`is_plain_path()`), for that can be
-      another folder once a step of it was made; one of another user, as with `sudo`, for which the nearest folder that
-      is there is asked, before one is made; and `only_joins`, a run without a screen, where no library is. Such a run
-      goes by `probe()`, so it changes nothing where it makes nothing. It uses a library that is there or comes
-      meanwhile, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
+    - Old lists on purpose, without a lock and with nothing made or shared: no config folder; a data folder that could
+      not be looked up (`StartRequest::data_dir_untold`); one of the two whose path is not the file system's own
+      absolute one or has ".." in it (`is_plain_path()`), for that can be another folder once a step of it was made,
+      while "." is taken out (`without_dots()`), as Qt does; one of another user, as with `sudo`, for which the nearest
+      folder that is there is asked, before one is made; and `only_joins`, a run without a screen, where no library is.
+      Such a run goes by `probe()`, so it changes nothing where it makes nothing. It uses a library that is there or
+      comes meanwhile, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
     - Whose a folder is can also be untold, behind a link that leads nowhere too. Nothing is made or shared then. The
       old lists are for where no library is or was for certain, as without the lock: each change asks for it again.
     - Every start that could read its library notes it in the window's data folder (`StartRequest::data_dir`,
-      `pair_folder()`). That old lists were not brought is noted only beside a library with a mark: a file of that name
-      is nobody's library.
+      `pair_folder()`). That old lists were not brought is noted only for who has loaded the library (`WasLoaded`): a
+      file of that name is nobody's library.
     - All waits for others end 15 seconds after the start began (`m_until`), the one for `library.lock` in a recovery
       too, and once more only after this program tried to make a library. A turn that decides nothing after that is the
       last one.
@@ -11279,10 +11280,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `build_new()` first removes what a stopped maker left in `new`. `make_whole()` is both, with a last look before
       the rename and nothing left of what was not put in place; `make_empty()` is that without a record.
     - Both makers have `shared-with.lock` in the window's data folder from before they read until the library is in its
-      place, and note their config folder there right before the rename, if it still is the folder that they read
-      (`FolderMaker`, `library_pairing.h`). Where that cannot be none is made in this run. Who is stopped in between
-      begins again as the one who is noted, and another config folder asks the user. When the note names another config
-      folder, or says that old lists were not brought, the window's old stores stay out of the new library.
+      place (`FolderMaker`, `library_pairing.h`). Right before the rename they write `making` into the note, the config
+      folder and the mark of the new library, if the data folder still is the one that they read; where that cannot be
+      none is made in this run. After the rename the config folder is one of `folders`. **A note with `making` is
+      settled at each reading** (`read_note()`, `settle_making()`): the library there has that mark, so its config
+      folder is one of `folders`; or it has another one, or there surely is none, and the making never came to anything,
+      so the old lists can be brought by whoever comes; or that cannot be told now, also while the config folder is not
+      there, and then nothing is made or cleaned up. When the note names another config folder, or says that old lists
+      were not brought, the window's old stores stay out of the new library.
     - The terminal's are `terminal_may_make()` and `make_of_terminal()` (`library_terminal.{h,cpp}`), which
       `dsd_app_library_start_terminal()` gives to the start. It makes one only while nothing says that the window was
       used here: in the data folder none of the five stores of `backup_store_names()` (`UI_QT_BACKUP_ARCHIVE` compares

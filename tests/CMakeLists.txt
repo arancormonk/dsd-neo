@@ -5769,6 +5769,7 @@ foreach(
         start_deleted
         start_stays_out
         start_owner_untold
+        start_dots
         start_stray_file
         start_old_lists_changed
         start_only_joins
@@ -5798,6 +5799,7 @@ foreach(
         window_made
         window_pairs
         window_mended
+        window_making
         window_nothing
         window_again
         window_same_imports

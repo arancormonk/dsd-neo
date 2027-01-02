@@ -198,14 +198,14 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     made.left = {terminal.left, out.staying};
     note_made(made, &stores.back().rows.front().fields);
     ManagedLock lock(nullptr, dsd_file_lock_release); /* from before the files go in until the library is in place */
-    failed = make_whole(config_dir, stores, lost, [&]() {
+    failed = make_whole(config_dir, stores, lost, [&](const Json& mark) {
         dsd_file_lock* taken = nullptr;
         const dsd_managed_status locked = dsd_managed_lock(0, dsd_realtime_mono_ns() + kLockWaitNs, &taken);
         lock.reset(taken);
         if (locked != DSD_MANAGED_OK || !here.is_as_seen(sources.relied_on)) {
             return Obstacle{DSD_APP_LISTS_OTHERS_RUN, ""};
         }
-        Obstacle noted = folder.note();
+        Obstacle noted = folder.note(mark);
         if (noted.reason != DSD_APP_LISTS_NO_REASON) {
             return noted;
         }
@@ -216,6 +216,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = std::move(out);
+        folder.made();
     }
     return failed;
 }

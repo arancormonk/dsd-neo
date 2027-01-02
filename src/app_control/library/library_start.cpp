@@ -129,8 +129,12 @@ whose(std::string folder) {
         if (own >= 0) {
             return own > 0 ? Whose::Ours : Whose::Others;
         }
+        const bool is_absent = errno == ENOENT || errno == ENOTDIR;
+        if (!is_absent && is_root(folder)) {
+            return Whose::Ours; /* the system can have an error for a share itself, and on Windows all is this user's */
+        }
         const std::string above = without_end(folder.substr(0, folder.find_last_of(kSeparators) + 1).c_str());
-        if ((errno != ENOENT && errno != ENOTDIR) || above.empty() || above == folder) {
+        if (!is_absent || above.empty() || above == folder) {
             return Whose::Untold;
         }
         folder = above;
@@ -158,7 +162,10 @@ ready_folder(const std::string& dir) {
 /* One start. Each function that returns bool says whether it is decided; if not, it begins again. */
 class Start {
   public:
-    Start(const StartRequest& request, Library* library) : m_request(request), m_library(library) {}
+    Start(const StartRequest& request, Library* library) : m_request(request), m_library(library) {
+        m_request.config_dir = without_dots(request.config_dir);
+        m_request.data_dir = without_dots(request.data_dir);
+    }
 
     /* What is decided, with the lock to keep in @p kept. */
     Started
@@ -208,7 +215,7 @@ class Start {
         const std::string& dir = m_request.config_dir;
         const std::string& data = m_request.data_dir;
         /* As if the program knew nothing of libraries. */
-        if (!is_plain_path(dir) || (!data.empty() && !is_plain_path(data))) {
+        if (!is_plain_path(dir) || m_request.data_dir_untold || (!data.empty() && !is_plain_path(data))) {
             return on_old_lists(obstacle_of(ENOENT, is_plain_path(dir) ? data : dir));
         }
         const std::string* folder = &dir;
@@ -573,7 +580,7 @@ class Start {
         }
         lock.reset();
         if (m_out.loaded == Status::Ok && !m_request.data_dir.empty()) {
-            (void)pair_folder(m_request.data_dir, dir);
+            (void)pair_folder(m_request.data_dir, dir, WasLoaded::Yes);
         }
         m_out.source = DSD_APP_LISTS_LIBRARY;
         return true;
@@ -593,7 +600,7 @@ class Start {
         }
     }
 
-    const StartRequest& m_request;
+    StartRequest m_request;
     Library* m_library;
     Started m_out;
     /* The lock to keep. */
@@ -634,7 +641,7 @@ decide(const StartRequest& request, Library* library) {
     Start this_one(request, library);
     Started out = this_one.run(&lock);
     Started keep = out;
-    std::string dir = request.config_dir;
+    std::string dir = without_dots(request.config_dir);
     const std::lock_guard<std::mutex> guard(g_mutex);
     g_decided.what = std::move(keep);
     g_decided.held = lock.release();
@@ -803,6 +810,7 @@ dsd_app_library_start(const dsd_app_library_request* request) {
         dsd_library::StartRequest asked;
         asked.config_dir = request->config_dir != nullptr ? request->config_dir : "";
         asked.data_dir = request->data_dir != nullptr ? request->data_dir : "";
+        asked.data_dir_untold = request->data_dir != nullptr && request->data_dir[0] == '\0';
         asked.program = request->program != nullptr ? request->program : "";
         asked.only_joins = request->only_joins != 0;
         asked.may_make = dsd_library::step_of(request->may_make, request->user);
