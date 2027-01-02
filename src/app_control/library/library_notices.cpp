@@ -239,6 +239,26 @@ add_of_making(const Made& made, Program program, const Pairing& data, std::vecto
     }
 }
 
+/* One loss as a row of left_rows(). */
+std::string
+row_of(const Damage::One& one) {
+    static const char* const kWhy[] = {"could not be read",
+                                       "could not be found",
+                                       "were gone, and new ones were begun",
+                                       "could not be read when they were brought here",
+                                       "could not be read at an earlier time",
+                                       "could not be read whole when they were brought here",
+                                       "had an id that was replaced"};
+    if (one.why == Damage::Why::Unknown) {
+        return dsd_session::c_text(
+            dsd_session::message_text(dsd_session::message_source(MessageId::LibraryLossesUnknown), {}));
+    }
+    std::string out = lost_name(one);
+    out.front() = static_cast<char>(out.front() - 'a' + 'A');
+    return out + ": " + kWhy[static_cast<std::size_t>(one.why)]
+           + (one.kept.empty() ? "" : "; the file is kept as " + one.kept);
+}
+
 /* What @p program noted in @p settings that it has told. */
 std::vector<Json>
 told_in(const Fields& settings, Program program) {
@@ -251,6 +271,16 @@ told_in(const Fields& settings, Program program) {
 const char*
 left_out_reason(StaysFile why) {
     return kReasons[static_cast<std::size_t>(why)].reason;
+}
+
+std::vector<std::string>
+left_rows(const LeftOut& left, const Damage& damage) {
+    std::vector<std::string> out; // the losses first: the files can be many
+    std::transform(damage.all.begin(), damage.all.end(), std::back_inserter(out), row_of);
+    std::transform(left.imports.begin(), left.imports.end(), std::back_inserter(out),
+                   [](const LeftOut::Import& import) { return import.name + ": " + left_out_reason(import.why); });
+    out.insert(out.end(), left.window_files.begin(), left.window_files.end());
+    return out;
 }
 
 Message

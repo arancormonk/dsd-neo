@@ -11480,9 +11480,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       notice fits into the 110 bytes of the terminal's line, with a path cut in its middle. `go_on()` is what the
       button does in both programs: read anew, `accept()`, then the folder, and only what the user was shown:
       `accept_said()`, the question before it, names every other config folder and cuts none. `lists_said()` is why the
-      terminal has no shared lists in a run.
-      `library_left.cpp` (`library_left.h`, C) is the same for the terminal, with the rows of "What was left out" and
-      going on without what was lost. Tests: `APP_CONTROL_LIBRARY_NOTICES_*`.
+      terminal has no shared lists in a run. `left_rows()` has the rows of "What was left out", what was lost first.
+      `library_left.cpp` (`library_left.h`, C) is the same for the terminal, with these rows and going on without what
+      was lost. Tests: `APP_CONTROL_LIBRARY_NOTICES_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.
