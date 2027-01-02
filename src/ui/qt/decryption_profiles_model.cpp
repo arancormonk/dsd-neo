@@ -19,6 +19,7 @@
 #include "scan_lists_model.h"
 #include "session_args.h"
 #include "session_input_qt.h"
+#include "shared_lists.h"
 #include "stored_int.h"
 
 #include <QDir>
@@ -65,6 +66,13 @@ validId(const QString& id) {
 QVariantMap
 failure(const QString& text) {
     return {{"ok", false}, {"error", text}};
+}
+
+/* The profiles were not saved: @p text, or why none is now. */
+QVariantMap
+not_saved(const QString& text) {
+    const QVariantMap refusal = own_lists_refusal();
+    return failure(refusal.isEmpty() ? text : refusal.value(QStringLiteral("text")).toString());
 }
 
 /* Whether a scan entry's own decryption choice applies (scan_list_entry_takes_keys()): an analog entry (issue #526) and
@@ -817,7 +825,7 @@ DecryptionProfilesModel::persist(const QList<QVariantMap>& rows) const {
     for (const auto& row : rows) {
         array.append(QJsonObject::fromVariantMap(row));
     }
-    return json_store_save_array(QStringLiteral("decryption_profiles.json"), array);
+    return own_lists_refusal().isEmpty() && json_store_save_array(QStringLiteral("decryption_profiles.json"), array);
 }
 
 namespace {
@@ -1503,7 +1511,7 @@ DecryptionProfilesModel::storeProfile(QVariantMap row, const KeyFiles& staged) {
     }
     if (!persist(next)) {
         removeFiles(staged);
-        return failure(tr("Could not save the profile. The previous configuration is unchanged."));
+        return not_saved(tr("Could not save the profile. The previous configuration is unchanged."));
     }
     if (at < 0) {
         beginInsertRows({}, count(), count());
@@ -1652,7 +1660,7 @@ DecryptionProfilesModel::removeProfile(const QString& uid) {
     auto next = m_rows;
     next.removeAt(at);
     if (!persist(next)) {
-        return failure(tr("Could not remove the profile."));
+        return not_saved(tr("Could not remove the profile."));
     }
     beginRemoveRows({}, at, at);
     m_rows = std::move(next);

@@ -436,7 +436,9 @@ ListenPins::pin(const QString& kind, const QString& uid) {
     const QVariantMap added = stored_pin(kind, is_singleton(kind) ? QString() : uid);
     bool room = true;
     if (!m_prefs->sharesLists()) {
-        store(pins + QVariantList{added});
+        if (!m_prefs->setPinned(pins + QVariantList{added})) {
+            return m_prefs->lastSave().value(QStringLiteral("text")).toString();
+        }
     } else if (!m_prefs->changePins([&](QVariantList* stored) {
                    if (!matching(*stored, kind, uid).isEmpty()) {
                        return; // an open save can have brought it, or the last one there was room for

@@ -28778,6 +28778,14 @@ Qt Quick frontend (`src/ui/qt`):
   it as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked with the marks they
   had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with their sentence. All of
   it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
+  - The window's own lists: while another program can make the library of them nothing of them is changed, for it would
+    stay behind. `own_lists_refusal()` asks `dsd_app_old_lists_may_change()` right before each write of the five stores,
+    before a file of `imports/` is removed, replaced or put there (`ImportedFilesModel::changeRefusal()`: a library that
+    is made meanwhile takes a bundle with all that is in its folder), and before a setting that goes into the library is
+    stored (`AppPrefs::mayChangeOwn()`). The sentence comes by the way the library's refusals take, `lastSave()`,
+    `settingRefused()` and the forms' errors; for files it is "detail", which `ImportedFilesModel::sentenceOf()` has for
+    who shows it in the place of its own words. What stays the window's own, such as its look, is stored as before.
+    Tests: `UI_QT_OWN_LISTS`, `tst_main_own_lists.qml`.
   - A save that the system says failed while nobody can tell whether it did (`Status::MaybeSaved`) has one place,
     `SharedLists`. `saves()` is only to be read, and `add()`, `edit()`, `remove()`, `heard()` and `change()` are all
     that writes. Each reads the store again right after such an answer, and what is stored makes it a plain one. A store

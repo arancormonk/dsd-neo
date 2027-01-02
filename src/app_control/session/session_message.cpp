@@ -340,6 +340,9 @@ constexpr MessageRow kMessages[] = {
     {MessageId::LibraryMaybeSaved,
      "The system reported an error, and it cannot be told whether this was saved. Look before you save it again."},
     {MessageId::LibraryFailed, "It was not saved. The log says why."},
+    /* Why a program's own lists were not changed (old_change_said()). */
+    {MessageId::LibraryOldChange, "This was not saved. Start DSD-neo again: your lists may be shared now."},
+    {MessageId::LibraryOldChangeNoRoom, "This was not saved. Free some space and try again."},
     {MessageId::LibraryStartChanged, "It was changed meanwhile. Start it again."},
     /* %1: dsd_managed_refusal(), after dsd_managed_session_begin(). */
     {MessageId::LibraryStartUnprotected, "It cannot start now: your files are %1."},

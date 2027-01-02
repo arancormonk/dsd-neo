@@ -689,9 +689,13 @@ ScanListsModel::clearCsvPath(const QString& path) {
 }
 
 bool
-ScanListsModel::save(const QList<QVariantMap>& rows) const {
+ScanListsModel::save(const QList<QVariantMap>& rows) {
     if (m_lists != nullptr) {
         LOG_ERROR("The scan lists that the programs share are not replaced as a whole. Nothing was saved.\n");
+        return false;
+    }
+    m_lastSave = own_lists_refusal();
+    if (!m_lastSave.isEmpty()) {
         return false;
     }
     QJsonArray array;

@@ -1376,12 +1376,13 @@ Window {
     // goes, a search's ranges, and the sentence when that was not saved
     // (unsaved; "" when it was). The receiver that is set for all is not in
     // it: each start lays that over it. Retry, Reconnect and a wait start the
-    // attempt as it was.
+    // attempt as it was. On the window's own lists the settings have it all,
+    // so only what was not saved into them is such an attempt.
     function sharesLists() {
         return !!prefs.sharesLists && prefs.sharesLists();
     }
     function attemptMap(map, said) {
-        return mainRoot.sharesLists() ? Object.assign(map, {unsaved: said || ""}) : map;
+        return mainRoot.sharesLists() || said ? Object.assign(map, {unsaved: said || ""}) : map;
     }
     /**
      * @p map with the receiver of @p own, while the one that is set for all

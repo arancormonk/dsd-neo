@@ -836,7 +836,8 @@ QString
 refusal_text(const QString& key, const QVariantMap& answer) {
     const QString name = setting_name(key);
     const QString text = answer.value(QStringLiteral("text")).toString();
-    if (name.isEmpty() || answer.value(QStringLiteral("uncertain")).toBool()) {
+    const bool isOfOwn = !answer.contains(QStringLiteral("reason")); // own_lists_refusal(), which says all of it
+    if (name.isEmpty() || isOfOwn || answer.value(QStringLiteral("uncertain")).toBool()) {
         return name.isEmpty() ? text : QCoreApplication::translate("AppPrefs", "%1: %2").arg(name, text);
     }
     const QString other = answer.value(QStringLiteral("key")).toString();
@@ -884,10 +885,25 @@ AppPrefs::settleShared(const QString& name) {
 bool
 AppPrefs::put(const QString& name, const QVariant& value) {
     if (!m_shared.used()) {
+        if (!mayChangeOwn(name)) {
+            return false;
+        }
         m_settings.setValue(name, value);
+        savedOwn(name);
         return true;
     }
     return share(name, {{name, value}});
+}
+
+bool
+AppPrefs::mayChangeOwn(const QString& name) {
+    const QVariantMap refusal = own_lists_refusal();
+    return refusal.isEmpty() || isShared(name, refusal, {});
+}
+
+void
+AppPrefs::savedOwn(const QString& name) {
+    (void)isShared(name, {{QStringLiteral("ok"), true}}, {}); // what was refused before is over
 }
 
 bool
@@ -915,9 +931,13 @@ AppPrefs::isShared(const QString& name, const QVariantMap& answer, const QString
 void
 AppPrefs::rememberStarted(const QString& kind, const QString& uid, const QStringList& companions) {
     if (!m_shared.used()) {
+        if (!mayChangeOwn(key_name(kLastStartedUid))) {
+            return;
+        }
         setLastStartedCompanions(companions);
         setLastStartedKind(kind);
         setLastStartedUid(uid);
+        savedOwn(key_name(kLastStartedUid));
         return;
     }
     QStringList others;
@@ -928,12 +948,16 @@ AppPrefs::rememberStarted(const QString& kind, const QString& uid, const QString
 bool
 AppPrefs::saveExplore(const QVariantMap& radio, const QString& freqMhz) {
     if (!m_shared.used()) {
+        if (!mayChangeOwn(key_name(kExploreFreqMhz))) {
+            return false;
+        }
         if (!radio.isEmpty()) {
             setExploreSourceType(radio.value(QStringLiteral("sourceType")).toString());
             setExploreHost(radio.value(QStringLiteral("host")).toString());
             setExplorePort(radio.value(QStringLiteral("port")).toInt());
         }
         setExploreFreqMhz(freqMhz);
+        savedOwn(key_name(kExploreFreqMhz));
         return true;
     }
     QVariantMap all{{key_name(kExploreFreqMhz), freqMhz}};
@@ -952,11 +976,14 @@ AppPrefs::saveExplore(const QVariantMap& radio, const QString& freqMhz) {
 
 bool
 AppPrefs::moveExplore(const QString& from, const QString& to) {
+    // Nobody asked for it, so nobody is told when it is not saved.
     if (!m_shared.used()) {
+        if (!own_lists_refusal().isEmpty()) {
+            return false;
+        }
         setExploreFreqMhz(to);
         return true;
     }
-    // Nobody asked for it, so nobody is told when it is not saved.
     if (!m_shared.settle().isEmpty() || exploreFreqMhz() != from) {
         return false;
     }
@@ -973,9 +1000,13 @@ AppPrefs::moveExplore(const QString& from, const QString& to) {
 bool
 AppPrefs::saveSearch(const QString& sourceType, const QString& host, int port) {
     if (!m_shared.used()) {
+        if (!mayChangeOwn(key_name(kSearchSourceType))) {
+            return false;
+        }
         setSearchSourceType(sourceType);
         setSearchHost(host);
         setSearchPort(port);
+        savedOwn(key_name(kSearchSourceType));
         return true;
     }
     if (!share(key_name(kSearchSourceType),
@@ -1632,7 +1663,7 @@ AppPrefs::setChooseFilesInApp(bool on) {
 
 QString
 AppPrefs::listenSection() const {
-    return sane_listen_section(m_settings.value(key_name(kListenSection)));
+    return sane_listen_section(m_settings.value(key_name(kListenSection), m_firstSection));
 }
 
 void
@@ -1640,14 +1671,19 @@ AppPrefs::setListenSection(const QString& section) {
     if (!is_listen_section(section)) {
         return;
     }
-    // Compared with the raw stored value (absent counts as Systems), so choosing Systems over a value that only reads
-    // as Systems still lands.
-    const QVariant stored = m_settings.value(key_name(kListenSection), QStringLiteral("systems"));
+    // Compared with the raw stored value (absent counts as the one it opens on), so choosing Systems over a value that
+    // only reads as Systems still lands.
+    const QVariant stored = m_settings.value(key_name(kListenSection), m_firstSection);
     if (stored.metaType().id() == QMetaType::QString && stored.toString() == section) {
         return;
     }
     m_settings.setValue(key_name(kListenSection), section);
     Q_EMIT listenSectionChanged();
+}
+
+void
+AppPrefs::openListenOn(const QString& section) {
+    m_firstSection = sane_listen_section(section);
 }
 
 QString
@@ -1850,22 +1886,32 @@ AppPrefs::readShared(QVariantMap* values) {
 
 QStringList
 AppPrefs::lastStartedCompanions() const {
-    return stored_uids(kept(key_name(kLastStartedCompanions)));
+    return m_companionsForgotten ? QStringList() : stored_uids(kept(key_name(kLastStartedCompanions)));
 }
 
 void
 AppPrefs::setLastStartedCompanions(const QStringList& value) {
-    if (isSame(lastStartedCompanions() == value)) {
+    if (!m_companionsForgotten && isSame(lastStartedCompanions() == value)) {
         return;
     }
     if (m_shared.used()) {
         return; // the next start notes its own; to leave one out that is gone is no reason to write
     }
     if (value.isEmpty()) {
+        if (!mayChangeOwn(key_name(kLastStartedCompanions))) {
+            return;
+        }
         m_settings.remove(key_name(kLastStartedCompanions));
     } else if (!put(key_name(kLastStartedCompanions), value)) {
         return;
     }
+    m_companionsForgotten = false;
+    Q_EMIT lastStartedCompanionsChanged();
+}
+
+void
+AppPrefs::forgetCompanionsNow() {
+    m_companionsForgotten = true;
     Q_EMIT lastStartedCompanionsChanged();
 }
 
@@ -1974,11 +2020,15 @@ AppPrefs::setPinned(const QVariantList& value) {
     if (same) {
         return true;
     }
+    if (!mayChangeOwn(key_name(kPinned))) {
+        return false;
+    }
     if (text.isEmpty()) {
         m_settings.remove(key_name(kPinned));
     } else {
         m_settings.setValue(key_name(kPinned), text);
     }
+    savedOwn(key_name(kPinned));
     Q_EMIT pinnedChanged();
     return true;
 }
@@ -2138,8 +2188,14 @@ AppPrefs::setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
     // What the bias tee is about: an RTL-SDR, which As saved can come to as well.
     const bool powers = choice.value(QStringLiteral("kind")).toString() != QLatin1String("airspy");
     const QVariant tee = m_shared.used() && !teeDraft.isValid() && powers ? QVariant(teeBefore) : teeDraft;
+    if (!m_shared.used() && !mayChangeOwn(key_name(kReceiverChoice))) {
+        return false;
+    }
     if (!(m_shared.used() ? shareReceiver(key_name(kReceiverChoice), choice, tee) : storeReceiver(choice, teeDraft))) {
         return false;
+    }
+    if (!m_shared.used()) {
+        savedOwn(key_name(kReceiverChoice));
     }
     if (appReceiver() != before) {
         Q_EMIT appReceiverChanged();
@@ -2154,9 +2210,12 @@ bool
 AppPrefs::forgetScanCompanions() {
     Settings settings;
     settings.remove(key_name(kAcceptedStartCompanions));
-    settings.remove(key_name(kLastStartedCompanions));
+    const bool may = own_lists_refusal().isEmpty(); // the other one goes into the library
+    if (may) {
+        settings.remove(key_name(kLastStartedCompanions));
+    }
     settings.sync();
-    return settings.status() == QSettings::NoError;
+    return may && settings.status() == QSettings::NoError;
 }
 
 double

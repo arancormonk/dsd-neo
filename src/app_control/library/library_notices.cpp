@@ -253,6 +253,11 @@ left_out_reason(StaysFile why) {
     return kReasons[static_cast<std::size_t>(why)].reason;
 }
 
+Message
+old_change_said(dsd_app_lists_reason why) {
+    return {why == DSD_APP_LISTS_NO_ROOM ? MessageId::LibraryOldChangeNoRoom : MessageId::LibraryOldChange, {}};
+}
+
 const char*
 lost_name(const Damage::One& one) {
     return is_import_list(one) ? "list of imported files" : kStoreNames[static_cast<std::size_t>(one.store)];

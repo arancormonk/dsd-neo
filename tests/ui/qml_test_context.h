@@ -8113,6 +8113,18 @@ class Setup : public QObject {
         m_scan_list_queue_full = full;
     }
 
+    /** @brief Whether the window's own lists can be changed; if not, another program may be sharing them by now. */
+    Q_INVOKABLE void
+    setListsMayChange(bool may) const {
+        listsMayChange() = may;
+    }
+
+    static bool&
+    listsMayChange() {
+        static bool may = true;
+        return may;
+    }
+
     /** @brief Issue #801: no pinned Listen shortcuts, through the real AppPrefs `listenPins` reads. */
     Q_INVOKABLE void
     resetPins() {

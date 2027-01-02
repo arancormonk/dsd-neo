@@ -364,8 +364,8 @@ class SavedSystemsModel : public QAbstractListModel {
     /**
      * @brief What became of the last change of this model that somebody asked for: shared_answer(), until the next one.
      *
-     * Empty on the window's own lists, and for what was refused before the library was asked: there the yes or no of the
-     * call is all there is. Names and places that come in by themselves, and when a system was last heard, leave it as
+     * Empty for what was refused before the library was asked: there the yes or no of the call is all there is. On the
+     * window's own lists it is own_lists_refusal(), and empty for any other failure. Names and places that come in by themselves, and when a system was last heard, leave it as
      * it is.
      */
     Q_INVOKABLE QVariantMap
@@ -795,9 +795,9 @@ class SavedSystemsModel : public QAbstractListModel {
     Row savedRow(const QString& uid, const Row& otherwise) const;
     /** A row from the store's @p stored, held to what load() holds every row to but for its id. */
     static Row loadedRow(const QVariantMap& stored, bool* repaired);
-    bool save() const;
+    bool save();
     /** Write @p rows as the window's own store. Never on the library, where it says no. */
-    bool saveRows(const QList<Row>& rows) const;
+    bool saveRows(const QList<Row>& rows);
     /** @p row as saveRows() writes it to the store: its JSON, whose comparison tells a number from a string. */
     QJsonObject storedForm(const Row& row) const;
     /** Adopt @p path before a save names it; false when the replay store could not (nothing may be saved). */

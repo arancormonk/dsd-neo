@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/session_message.h>
@@ -642,6 +643,17 @@ put_question(Store store, const dsd_library::Saved& saved, QVariantMap* said) {
     }
     said->insert(QStringLiteral("theirs"),
                  QVariant::fromValue(std::make_shared<const dsd_library::Row>(saved.present)));
+}
+
+QVariantMap
+own_lists_refusal() {
+    dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON;
+    if (dsd_library::source() != DSD_APP_LISTS_OLD || dsd_app_old_lists_may_change(&why) != 0) {
+        return {};
+    }
+    const QString text = session_sentence(dsd_library::old_change_said(why));
+    LOG_WARN("A list of the window's own was not changed: %s\n", qUtf8Printable(text));
+    return {{QStringLiteral("ok"), false}, {QStringLiteral("uncertain"), false}, {QStringLiteral("text"), text}};
 }
 
 } // namespace dsd_qt

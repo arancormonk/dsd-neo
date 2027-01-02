@@ -110,6 +110,9 @@ const char* lost_name(const Damage::One& one);
  * number". */
 const char* left_out_reason(StaysFile why);
 
+/** @brief What a program says of a change of its own old lists that dsd_app_old_lists_may_change() refused for @p why. */
+dsd_session::Message old_change_said(dsd_app_lists_reason why);
+
 } // namespace dsd_library
 
 #endif /* DSD_NEO_APP_CONTROL_LIBRARY_NOTICES_H */

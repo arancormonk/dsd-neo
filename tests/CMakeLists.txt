@@ -8273,6 +8273,28 @@ if(DSD_ENABLE_QT_UI)
     )
     set_tests_properties(UI_QT_SHARED_PROFILES PROPERTIES SKIP_RETURN_CODE 77)
 
+    # The window's own lists, which another program can bring into the library any moment. The test says whether one can.
+    add_executable(
+        dsd-neo_test_ui_qt_own_lists
+        ui/test_ui_qt_own_lists.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_lists.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_own_lists
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_own_lists
+        PRIVATE dsd-neo_ui_qt Qt6::Test dsd-neo_crypto dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_own_lists
+        PRIVATE
+            QT_NO_KEYWORDS
+            dsd_app_old_lists_may_change=test_may_change
+    )
+    add_test(NAME UI_QT_OWN_LISTS COMMAND dsd-neo_test_ui_qt_own_lists)
+
     # The library's readers of stored records against the window's own models: the same JSON text through both.
     add_executable(
         dsd-neo_test_ui_qt_stored_record
@@ -9087,6 +9109,8 @@ if(DSD_ENABLE_QT_UI)
             "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
             # A move into the library that is reported as failed.
             dsd_rename_noreplace=import_test_rename_noreplace
+            # Whether another program may be sharing the window's own lists.
+            dsd_app_old_lists_may_change=test_may_change
     )
     set_target_properties(
         dsd-neo_test_ui_qt_radio_reference_model
@@ -9623,6 +9647,8 @@ if(DSD_ENABLE_QT_UI)
                 QT_NO_KEYWORDS
                 # Issue #902: the local-day watch's clock and zone, which the harness's day control drives.
                 DSD_NEO_TEST_HOOKS
+                # Whether another program may be sharing the window's own lists (testContext.setListsMayChange()).
+                dsd_app_old_lists_may_change=test_may_change
                 QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ui/qml"
                 DSD_QML_UI_DIR="${PROJECT_SOURCE_DIR}/src/ui/qt/qml"
                 DSD_QML_FONT_DIR="${PROJECT_SOURCE_DIR}/src/ui/qt/fonts"
@@ -15945,6 +15971,7 @@ foreach(
     dsd-neo_test_ui_qt_shared_imports
     dsd-neo_test_ui_qt_shared_profiles
     dsd-neo_test_ui_qt_decryption_profiles
+    dsd-neo_test_ui_qt_own_lists
     dsd-neo_test_ui_qt_radio_reference_model
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards

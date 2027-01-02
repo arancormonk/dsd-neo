@@ -1109,6 +1109,13 @@ Item {
                     screen.noticeIsProblem = true;
                     return;
                 }
+                // Another program can share these lists any moment: nothing is begun then.
+                var refusal = importedFiles.changeRefusal ? importedFiles.changeRefusal() : "";
+                if (refusal) {
+                    screen.notice = refusal;
+                    screen.noticeIsProblem = true;
+                    return;
+                }
                 // Issue #801: what names the file lets go of it before the file goes, so no system or list is left
                 // pointing at a deleted file. Each step stops the removal when it fails, and running it again
                 // finishes what is left: a step already done does nothing the second time.

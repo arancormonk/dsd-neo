@@ -40,6 +40,7 @@
 #include "platform_path.h"
 #include "recording_store.h"
 #include "saved_systems_model.h"
+#include "shared_lists.h"
 #include "shared_owners.h"
 
 namespace dsd_qt {
@@ -368,6 +369,9 @@ stage_migration(const ImportJob& job, const QStringList& sources, const ReplaySt
 QList<SavedSystemsModel::FilePathMove>
 commit_migration(SavedSystemsModel* systems, const QList<CachedReplay>& found, const QVariantMap& staged,
                  const ReplayStore::Move& moveCopy) {
+    if (!own_lists_refusal().isEmpty()) {
+        return {}; // no row could name a copy: the next start tries again
+    }
     QMap<QString, QString> published; // cached file → its copy
     for (const QVariant& value : staged.value(QStringLiteral("copies")).toList()) {
         const QVariantMap copy = value.toMap();

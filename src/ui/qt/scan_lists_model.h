@@ -101,8 +101,8 @@ class ScanListsModel : public QAbstractListModel {
      * and they are read again. */
     Q_INVOKABLE bool remove(int row, const QVariant& opened = QVariant());
 
-    /** @brief What became of the last add(), update() or remove(): shared_answer(), empty on the window's own lists and
-     * for what was refused before the library was asked. touch() leaves it as it is. */
+    /** @brief What became of the last add(), update() or remove(): shared_answer(), and empty for what was refused before
+     * the library was asked. On the window's own lists own_lists_refusal(). On the library touch() leaves it as it is. */
     Q_INVOKABLE QVariantMap
     lastSave() const {
         return m_lastSave;
@@ -154,7 +154,7 @@ class ScanListsModel : public QAbstractListModel {
 
   private:
     /** Write @p rows as the window's own store. Never on the library, where it says no. */
-    bool save(const QList<QVariantMap>& rows) const;
+    bool save(const QList<QVariantMap>& rows);
     /** The lists of the library as they were read last. */
     void showShared();
     /** SharedLists::settle(), before any change that the user asked for; false, with lastSave(), while it cannot be told

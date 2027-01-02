@@ -233,8 +233,11 @@ class AppPrefs : public QObject {
      *         open: what reads them is told. */
     bool adoptOwn(const QVariantMap& values);
     /** @brief Remove both scan-list companion keys (issue #697), as a restore or a repaired list UID must: the UIDs they
-     *         name may now be other lists or none. sync() and return status() == QSettings::NoError. */
+     *         name may now be other lists or none. sync() and return status() == QSettings::NoError. False as well when
+     *         the one that goes into the library has to stay (own_lists_refusal()). */
     static bool forgetScanCompanions();
+    /** @brief The remembered companions are none in this run, whatever is stored, until a start notes others. */
+    void forgetCompanionsNow();
     /** @brief The settings file's organization and application names (IniFormat, UserScope), which settings recovery
      *         checks before the first AppPrefs opens it (issue #828). */
     static QString settingsOrganization();
@@ -464,6 +467,8 @@ class AppPrefs : public QObject {
     /** @brief The Listen tab to open on: "systems", "scanLists" or "explore"; anything else stored reads as "systems".
      *         Device-local. */
     QString listenSection() const;
+    /** @brief The Listen tab of this run until the user chooses one, if none was ever chosen. Nothing is stored. */
+    void openListenOn(const QString& section);
     /** @brief Store @p section if it is one of the three ids; any other text is refused and writes nothing. */
     void setListenSection(const QString& section);
 
@@ -662,6 +667,11 @@ class AppPrefs : public QObject {
     QVariant kept(const QString& name, const QVariant& otherwise = QVariant()) const;
     /** Store a shared setting; false when it was refused, or only put to those that are saved together. */
     bool put(const QString& name, const QVariant& value);
+    /** On the window's own lists, before the shared setting @p name is changed: false when it is refused, which is said
+     *  then (own_lists_refusal()). */
+    bool mayChangeOwn(const QString& name);
+    /** That the shared setting @p name is saved on the window's own lists, as the library says it. */
+    void savedOwn(const QString& name);
     /** Save @p values in the library with one save, asked for as the setting @p name. */
     bool share(const QString& name, const QVariantMap& values, const OpenedRecord& form = nullptr,
                bool insists = false);
@@ -692,6 +702,8 @@ class AppPrefs : public QObject {
     mutable Settings m_settings;
     SharedSettings m_shared;
     QVariantMap m_lastSave;
+    bool m_companionsForgotten = false;
+    QString m_firstSection = QStringLiteral("systems");
     /* The map view not yet written (issue #800): its stored text ("" removes the key), while m_viewportHeld. */
     QString m_viewportText;
     bool m_viewportHeld = false;
