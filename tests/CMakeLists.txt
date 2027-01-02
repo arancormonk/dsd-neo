@@ -39149,7 +39149,6 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 GUI_FIRST_START_${_case_upper}
                 PROPERTIES TIMEOUT 180
             )
-            list(APPEND _first_start_tests GUI_FIRST_START_${_case_upper})
         endforeach()
     endif()
     add_executable(dsd-neo_test_gui_on_library gui/test_gui_on_library.cpp)
@@ -39221,7 +39220,20 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         )
         add_test(NAME GUI_LAUNCH_WORD COMMAND dsd-neo_test_gui_launch_word)
     endif()
-    add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
+    add_executable(dsd-neo_test_gui_self_test gui/test_gui_self_test.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_self_test
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test_support
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_self_test
+        PRIVATE Qt6::Core dsd-neo_warnings
+    )
+    add_dependencies(dsd-neo_test_gui_self_test dsd-neo-gui)
+    add_test(
+        NAME GUI_SELF_TEST
+        COMMAND dsd-neo_test_gui_self_test $<TARGET_FILE:dsd-neo-gui>
+    )
     set_tests_properties(
         GUI_COME_FORWARD
         GUI_CONSOLE_CAPTURE
@@ -39245,18 +39257,10 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         APPEND
         PROPERTY
             ENVIRONMENT
-                "XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/data"
+                "XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/dsd-neo"
                 "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/config"
                 "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/cache"
     )
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # Elsewhere it makes folders with a name of its own in those of the user, and removes them at its end. These
-        # cases look whether anything changes there.
-        set_property(
-            TEST GUI_SELF_TEST ${_first_start_tests}
-            PROPERTY RESOURCE_LOCK dsd_neo_folders_of_the_user
-        )
-    endif()
 endif()
 
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a

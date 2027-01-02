@@ -18,10 +18,13 @@
 #include <QSGRendererInterface>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <Qt>
 #include <dsd-neo/core/safe_api.h>
 #include <initializer_list>
+#include <qsystemdetection.h>
 #include <stdio.h>
 #include <string>
 
@@ -46,7 +49,25 @@ self_test_request(const QStringList& arguments) {
     return request;
 }
 
+/* Removes the folder above @p dir if it is empty: the organization's, unless the user's app is in it. In Qt's test mode
+   also those above that, up to the folder that Qt makes for it. */
+static void
+remove_empty_above(const QString& dir) {
+    QString at = QFileInfo(dir).path();
+    bool is_gone = QDir().rmdir(at);
+#if !defined(Q_OS_UNIX) || defined(Q_OS_MACOS)
+    while (is_gone && at.contains(QStringLiteral("qttest/"))) {
+        at = QFileInfo(at).path();
+        is_gone = QDir().rmdir(at);
+    }
+#endif
+    (void)is_gone;
+}
+
 SelfTestStores::SelfTestStores() {
+#if !defined(Q_OS_UNIX) || defined(Q_OS_MACOS)
+    QStandardPaths::setTestModeEnabled(true);
+#endif
     QCoreApplication::setApplicationName(
         QStringLiteral("DSD-neo-self-test-%1").arg(QCoreApplication::applicationPid()));
     if (!ready()) {
@@ -71,7 +92,7 @@ SelfTestStores::~SelfTestStores() {
         const QString dir = QStandardPaths::writableLocation(place);
         if (dir.contains(QCoreApplication::applicationName())) {
             (void)dsd_qt::json_store_remove_tree(dir);
-            (void)QDir().rmdir(QFileInfo(dir).path()); // the organization's, unless the user's app is in it
+            remove_empty_above(dir);
         }
     }
 }

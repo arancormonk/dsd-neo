@@ -155,7 +155,8 @@ Generated (do not edit/commit):
     that was done before. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` and `GUI_FIRST_START_*`
     run the whole window built with 1.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
-    stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
+    stores are its own and are removed; on Windows and macOS they are in Qt's test mode, not among the user's. It ends
+    with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
   (`Desktop.text(phone, computer)`), the receivers offered (`opens()`, `firstKind()`, `hasReceiver`) and how wide a page's column grows.
   `ui_words.h` does the words for the UI's C++; `main.cpp` turns it to a computer's.

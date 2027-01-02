@@ -4960,8 +4960,8 @@ as long for them.
 
 The `GUI_*` cases (`tests/gui`) cover the desktop window's program, `apps/dsd-gui`: its sessions over the real decoder, how
 it closes, and one window per user, with real processes. `GUI_ENGINE_RUN` needs no Qt and registers in every desktop
-build. `GUI_SELF_TEST` starts the program itself with `--self-test`, offscreen; the macOS and Windows Qt jobs also run that
-on the runner's own desktop.
+build. `GUI_SELF_TEST` starts the program itself with `--self-test`, offscreen, and looks that it puts nothing into the
+user's folders; the macOS and Windows Qt jobs also run that on the runner's own desktop.
 
 ```sh
 cmake --preset dev-debug -DDSD_ENABLE_QT_UI=ON
