@@ -56,11 +56,13 @@ Generated (do not edit/commit):
     POSIX both are one job, so the terminal stops, continues and hangs up both; `dsd-neo` passes on what it is sent, and
     the window takes the same signal twice within `kOneSignalMs` (`quit_signals.h`) for one, since a Ctrl+C reaches it both
     ways and a second one means "close now". On Windows a semaphore says who has the start, the window or Ctrl+C. No Qt is linked into `dsd-neo`, which must start where Qt cannot.
-  - **Whether the program works on the shared library is the build's word** (`DSD_APP_LIBRARY` in `apps/CMakeLists.txt`:
-    0 no, 1 yes, 2 yes but it makes no first one; 0 now). `main.c` alone reads it, and hands it to
+  - **Whether the program works on the shared library is the build's word** (`DSD_SHARED_LISTS`, `apps/CMakeLists.txt`:
+    0 no, 1 yes, 2 yes but it makes no first one; 1 now, for both programs). `main.c` alone reads it, as
+    `DSD_APP_LIBRARY`, and hands it to
     `dsd_start_session_choose()` as a `dsd_cli_library` and to the help text (`dsd_cli_usage_with_systems()`). With 0
     nothing of what follows happens, and the three options are unknown ones. The tests have a program of each value
-    (`dsd-neo_test_cli_library_<n>`), so none depends on the number.
+    (`dsd-neo_test_cli_library_<n>`), so none depends on the number but `CLI_LIBRARY_START_AS_BUILT` and
+    `GUI_ON_LIBRARY_AS_BUILT`, which are there with 1 alone.
   - Else the start of the library (`dsd_app_library_start_terminal()`) comes right after the window, before the
     decoder's own command line, but not for a line that is refused or ends by itself: `dsd_runtime_read_start()`
     (`bootstrap.c`) tells that by the parser's tables, and leaves no trace. **A new option that prints something and
@@ -86,7 +88,7 @@ Generated (do not edit/commit):
     name is asked with them, and it is saved once the input is open, before the terminal's front end takes the screen.
     Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the program on a library
     (`cli_on_a_library.c`), `CLI_LIBRARY_START_*` the programs of all three values, `CLI_FIRST_START_*` the first start
-    with the files of an older version (`docs/testing.md`).
+    with the files of an older version, `GUI_FIRST_START_*` the same with the window (`docs/testing.md`).
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
@@ -152,9 +154,11 @@ Generated (do not edit/commit):
     one that has to wait on keeps it from being made (`restored()`), as does another library that has come to have the
     data folder by then; in any other case `main()` has `settle_restore()` see
     to it once it is known which lists there are. `ui_load()` gets what came of it, and recovers no settings then, for
-    that was done before. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` run the whole window built with 1.
+    that was done before. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` and `GUI_FIRST_START_*`
+    run the whole window built with 1.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
-    stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
+    stores are its own and are removed; on Windows and macOS they are in Qt's test mode, not among the user's. It ends
+    with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
   (`Desktop.text(phone, computer)`), the receivers offered (`opens()`, `firstKind()`, `hasReceiver`) and how wide a page's column grows.
   `ui_words.h` does the words for the UI's C++; `main.cpp` turns it to a computer's.
@@ -2674,7 +2678,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     their own source), `PLATFORM_SHARED_FILE_SEAMS`
   - A replacement that reports: `dsd_replace_file_with_temp_report()` renames as `dsd_replace_file_with_temp()` does
     and says whether the folder was synced too, or why not, with the native error (on Windows a sharing violation is
-    EBUSY; never better than "not synced" there, which has no folder sync). Nothing uses it yet. Tests:
+    EBUSY; never better than "not synced" there, which has no folder sync). The library's stores go in with it. Tests:
     `PLATFORM_FILE_REPLACE_*`, `PLATFORM_SHARED_FILE_SEAMS`
   - Moves without a sync, and whole folders: `dsd_move_over()` renames over what is there, `dsd_move_to_free()` a file
     or a folder only to where nothing is, for a caller that moves many and syncs each folder once. The second never
@@ -5605,9 +5609,10 @@ suite runs under this compiler.
     2 ms (the check) and the tick guard about 4 ms longer than an unguarded save (dev-release). Test seam:
     `dsd_managed_file_step_reached()` (`CHECKED`, `INSTALLED`) with `managed_file_test_support.h`.
   - Managed files shared between programs (`<dsd-neo/core/managed_share.h>`, `src/core/file/managed_share.c`): two
-    programs of one user take turns on what lies below `<config dir>/imports`, `library` and `library.sessions`. **No
-    program calls `dsd_managed_share()` yet**, and without it every function there answers at once that nothing is to be
-    done: no lock, no file, no wait beyond the mutex above.
+    programs of one user take turns on what lies below `<config dir>/imports`, `library` and `library.sessions`. The
+    start on the shared library calls `dsd_managed_share()` (`library_start.cpp`). Without it, as on Android and on old
+    lists, every function there answers at once that nothing is to be done: no lock, no file, no wait beyond the mutex
+    above.
     - Which file a path is: `managed_target_of()` goes by the folders themselves, not their names. What is not there yet
       is placed by the nearest folder that is; what cannot be told (too long, a folder that cannot be looked into) counts
       as managed and is refused. Writers' paths are taken as they stand, and only a path about to be opened for the user
@@ -8374,11 +8379,11 @@ suite runs under this compiler.
     `rows`, `bundle` and more kinds. One writer and one parser serve both, so a record that needs no new key, and whose
     list of site ids was not left out, has the text of the sidecar, byte for byte (which has CR LF on Windows, where
     this always has LF; both readers take both),
-    and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. **Nothing calls the new reader
-    and writer yet.** A kind or a list of site ids that is too long reads as none, never cut; a line that does not fit
-    is one line; keys that are not known are counted and dropped when a record is written anew, since they can be
-    about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*` (against a copy of the former writer and
-    reader, `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`,
+    and `dsd_rr_provenance_read()` passes over a new key even when its value is bad. The list of imports
+    (`import_list.h`) and what changes them use the new reader and writer. A kind or a list of site ids that is too long
+    reads as none, never cut; a line that does not fit is one line; keys that are not known are counted and dropped when
+    a record is written anew, since they can be about the bytes that are replaced. Tests: `RUNTIME_IMPORT_RECORD_*`
+    (against a copy of the former writer and reader, `tests/runtime/rr_provenance_before.c`), `RUNTIME_RR_PROVENANCE`,
     `HEADERS_PUBLIC_RUNTIME_IMPORT_RECORD[_CXX]`.
     `include/dsd-neo/runtime/import_name.h` has the rules for names that the record, `import_change.c` and
     `import_naming.c` share: a bundle's `<id>`, the endings no import can have, and the names of devices.
@@ -11266,13 +11271,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     window gives to answers that were written down while it still had its own code (`tests/ui/known_answers.h`): a table
     in full, the rest by checksums that `DSD_NEO_TEST_PRINT_ANSWERS=1` prints the answers of.
 - Library: `src/app_control/library`, target `dsd-neo_library`, namespace `dsd_library`. What the window and the
-  terminal will share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
+  terminal share: saved systems, scan lists, decryption profiles and settings, in the JSON the window writes, in
   `<config dir>/library`. Without Qt. The target links `dsd-neo_app_control`, for the removal of imports, the engine's
-  reader of lists and the rule of the recordings' storage limit, and is never linked by it. Of all this the window uses
-  `use_profile()`; it still reads and writes its files itself.
+  reader of lists and the rule of the recordings' storage limit, and is never linked by it. The
+  window works on it through `shared_lists.h`, the terminal through the C headers; on old lists and on Android the
+  window reads and writes its files itself.
   - `include/dsd-neo/app_control/library_start.h` (`start()`, `source()`, and the same in C; `library_start.cpp`): which
-    lists a program works on, decided once at its start, before it has threads and before it reads a list. **No program
-    calls it yet**; `source()` says "old lists" until it is.
+    lists a program works on, decided once at its start, before it has threads and before it reads a list. `source()`
+    says "old lists" until it is, and always where nobody calls it: with `DSD_SHARED_LISTS` 0, and on Android.
     - There is no library, or there is a whole one, which appears by one rename. Is `library` there, it is the library,
       whatever else lies about, also when it cannot be written or read. Is it not, the program is on its own old
       stores, shares nothing, and says why (`dsd_app_lists_reason`, with the name of what stood in the way).
@@ -11358,7 +11364,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       uses each import that is the same as one of the window's and that nobody names, so there is no list of what was
       copied. A RadioReference pair is used whole or brought whole. A file of the terminal's that is used so keeps its
       system unless the window has the same system (`first_stores()`). When it fails after it shared, this run goes on
-      sharing on old lists. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
+      sharing on old lists. The window's start calls it (`first_library.cpp`). Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
       `UI_QT_BACKUP_LIBRARY_FIRST_LIBRARY`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
       is there. With it and without a library everybody with a screen may make an empty one, and nobody is asked: the
@@ -11817,8 +11823,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     the program there or let the other program act; a new step of a save goes through `do_step()`.
 - Recording folders: `include/dsd-neo/app_control/recording_folder.h` (C),
   `src/app_control/library/recording_folder.cpp` in `dsd-neo_library`. The folder a session records into, for that
-  session alone. The window uses it once the programs share their files ("Recording folders shared with other programs",
-  below); until then it has its own rule in `RecordingStore::beginSession()`, without a lock. No terminal uses it yet.
+  session alone. A saved start of the terminal uses it (`LibrarySession`), and the window while the programs share their
+  files ("Recording folders shared with other programs", below); else the window has its own rule in
+  `RecordingStore::beginSession()`, without a lock.
   - Where: `dsd_app_recording_root()`, "Call recordings" in the window's data folder, which `dsd_user_data_dir()`
     (`include/dsd-neo/runtime/user_data_dir.h`) finds without Qt: XDG_DATA_HOME or HOME on Linux, the account's home on
     macOS, the roaming application data as the system says on Windows. The two names in it are those
@@ -11867,7 +11874,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `PLATFORM_DIR_LIST`, `HEADERS_PUBLIC_{APP_CONTROL_RECORDING_FOLDER,RUNTIME_USER_DATA_DIR}{,_CXX}`.
 - The storage limit without the window: `include/dsd-neo/app_control/recording_tidy.h` (C),
   `src/app_control/library/recording_tidy.cpp` in `dsd-neo_library`. One pass over the recording folders for the
-  terminal, on a thread of its own. Nothing calls it yet. The window takes its lock once the programs share their files.
+  terminal, on a thread of its own (`apps/dsd-cli/storage_limit.c`). The window takes its lock while the programs share
+  their files.
   - `tidy.lock` in the recordings folder has one program at a time apply the limit: `dsd_app_recording_tidy_lock()`
     takes it with one try for as long as the caller wants (the window), `dsd_app_recording_tidy()` for its one pass.
     Where there are no locks nobody but the window applies the limit.
@@ -26163,8 +26171,8 @@ Qt Quick frontend (`src/ui/qt`):
     (tail, sums, delivery) 0.27 ms at 2,000, 1.8-2 ms at 20,000 and 4.3-9 ms at 50,000, on the worker; a History read
     0.04 us.
   - Recording folders shared with other programs (`recording_locks.{h,cpp}`, `m_locks` in the store): from `start()` on
-    when `dsd_managed_current_mode()` is `DSD_MANAGED_SHARED` then, which no program and never the Android app comes to
-    yet. `m_locks` is null otherwise, and nothing of this is asked: no lock file is made. The folders, `recordings.lock`
+    when `dsd_managed_current_mode()` is `DSD_MANAGED_SHARED` then, which the Android app never comes to. `m_locks` is
+    null otherwise, and nothing of this is asked: no lock file is made. The folders, `recordings.lock`
     and `tidy.lock` are those of `recording_folder.h` and `recording_tidy.h` (App control).
     - A session's folder: `beginSession()` asks for it on a thread of `RecordingLocks` and waits up to two seconds
       (`kFolderWaitMs`), so a disk that does not answer costs a start its recording, not the window its life; an answer
@@ -29019,7 +29027,7 @@ Qt Quick frontend (`src/ui/qt`):
   shown, and one that is not keeps its place. Limit: of two ranges that are the same in all that is shown, the first one
   is changed. Tests: `test_ui_qt_shared_ranges.cpp`.
 - Imported files that the terminal program has too (`ImportedFilesModel::shared()`: the window worked on the library,
-  `dsd_library::source()`, when the model was made; no program does yet, and Android never will). The records beside the
+  `dsd_library::source()`, when the model was made; Android never does). The records beside the
   files in `<config dir>/imports` take the place of the index and the journal, neither of which is read or written then,
   and `libraryRoot()` is that folder. Everything else stays with the index: a lock that fails, and a window that shares
   its files but works on its own lists, because it could not make the library. A run without lists of either kind

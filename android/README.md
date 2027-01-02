@@ -1422,6 +1422,10 @@ only; History rows keep their own position.
 
 Settings → **Backup** saves your setup as one encrypted file, to keep a copy or to move it to another phone.
 
+This section is about the phone. In the desktop window the same is under Settings → **Backup and lists**, and a restore
+there asks whether to add the backup to the lists that it shares with the terminal program or to replace everything. It
+is done at once, without closing the window.
+
 A backup carries your saved systems (with their saved keys), scan lists, imported files (channel maps, talkgroup lists,
 key files, band plans, source ID lists, trunk scan targets, and the companion files bundled with them), decryption
 profiles with their keys, Signal search ranges and permanent avoids, and your settings, including the app-wide Extra

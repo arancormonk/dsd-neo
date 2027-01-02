@@ -24,6 +24,10 @@ Usage
    folder; ./dsd-neo.sh --interactive-setup asks the first-run questions in the
    terminal instead.
 
+Both programs use the same saved systems and scan lists: "./dsd-neo.sh --systems"
+lists them in the terminal and starts one. They are in ~/.config/dsd-neo, keys
+included: never attach its folders to a report.
+
 The first start
 Apple has not checked this software: it is signed without an Apple developer
 certificate and not notarized, so macOS refuses to open what a browser

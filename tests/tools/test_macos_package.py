@@ -391,7 +391,9 @@ class TestDmg(Workplace):
             """)
 
     def use_dmg(self, **more):
-        return self.run_script(self.script, self.image, self.work / "build", self.kit, **more)
+        """On a runner of GitHub, unless more says otherwise."""
+        return self.run_script(self.script, self.image, self.work / "build", self.kit,
+                               **{"GITHUB_ACTIONS": "true", "DSD_NEO_DMG_USES_MY_LISTS": "", **more})
 
     def refused(self, words, **more):
         result = self.use_dmg(**more)
@@ -408,6 +410,19 @@ class TestDmg(Workplace):
         log = self.log.read_text(encoding="utf-8").splitlines()
         self.assertEqual([log[0], log[2]], ["hdiutil attach", "hdiutil detach"])
         self.assertRegex(log[1], r"^check_package .+/image/dsd-neo-macos ")
+
+    def test_elsewhere_the_window_opens_only_when_asked_for(self):
+        for more, opens in (({"GITHUB_ACTIONS": ""}, False),
+                            ({"GITHUB_ACTIONS": "false", "DSD_NEO_DMG_USES_MY_LISTS": "0"}, False),
+                            ({"GITHUB_ACTIONS": "", "DSD_NEO_DMG_USES_MY_LISTS": "1"}, True)):
+            with self.subTest(more=more):
+                for ready in self.work.glob("ready-*"):
+                    ready.unlink()
+                result = self.use_dmg(**more)
+                self.passed(result)
+                self.assertEqual(result.stdout.count("self-test: drawn"), 4)
+                self.assertEqual("SKIPPED: dsd-neo without arguments" in result.stdout, not opens)
+                self.assertEqual(any(self.work.glob("ready-*")), opens)
 
     def test_a_library_from_the_build_machine_is_found_out(self):
         for path in ("/opt/homebrew/lib/QtGui.framework/Versions/A/QtGui",

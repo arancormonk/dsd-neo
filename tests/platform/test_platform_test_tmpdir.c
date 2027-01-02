@@ -30,6 +30,7 @@ check_home(const char* name) {
 int
 main(void) {
     check_home("XDG_CONFIG_HOME");
+    check_home("APPDATA"); /* which names the config folder on Windows */
     check_home("XDG_DATA_HOME");
     check_home("XDG_CACHE_HOME");
     check_home("DSD_NEO_CACHE_DIR");

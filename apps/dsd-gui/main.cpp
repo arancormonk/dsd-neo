@@ -68,11 +68,9 @@
 #include "ui_words.h"
 #include "window_place.h"
 
-/* What the window does with a library that the programs share: 0 nothing, as if it knew of none; 1 works on it, and makes the
-   first one; 2 works on one that is there, and makes none. */
-#ifndef DSD_APP_LIBRARY
-#define DSD_APP_LIBRARY 0
-#endif
+/* DSD_APP_LIBRARY, which the build gives (apps/CMakeLists.txt), is what the window does with a library that the
+   programs share: 0 nothing, as if it knew of none; 1 works on it, and makes the first one; 2 works on one that is
+   there, and makes none. */
 
 namespace {
 

@@ -10,7 +10,6 @@ For Linux, where the folder of the recordings follows the environment.
 
 import json
 import os
-import pty
 import select
 import shutil
 import signal
@@ -20,6 +19,9 @@ import sys
 import tempfile
 import time
 import wave
+
+if os.name == "posix":
+    import pty
 
 A = "0a0b0c0d-0000-4000-8000-00000000000a"
 B = "0a0b0c0d-0000-4000-8000-00000000000b"
@@ -41,6 +43,8 @@ def check(what, ok, detail=""):
 class Place:
     """A home of its own, with a config folder and a recording to play."""
 
+    drops = ("DSD_", "LC_", "LANG")  # of the environment of who runs this
+
     def __init__(self, folder):
         self.folder = folder
         self.config = os.path.join(folder, "config", "dsd-neo")
@@ -54,7 +58,7 @@ class Place:
             audio.writeframes(bytes(2 * 48000))
 
     def environment(self, extra):
-        env = {name: value for name, value in os.environ.items() if not name.startswith(("DSD_", "LC_", "LANG"))}
+        env = {name: value for name, value in os.environ.items() if not name.startswith(self.drops)}
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"):
             env.pop(name, None)
         env.update(LC_ALL="C.UTF-8", HOME=self.folder, XDG_CONFIG_HOME=os.path.dirname(self.config), XDG_DATA_HOME=self.data,

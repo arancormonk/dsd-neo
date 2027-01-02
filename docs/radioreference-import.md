@@ -11,8 +11,11 @@ and one shared policy module (`include/dsd-neo/runtime/radioreference_import.h`)
 
 - **Android / Qt.** The generated files land in the imported-files library like any other import, and the
   add-system wizard opens with the frequency, the decode flag and both files already filled in.
-- **Terminal UI.** The generated files land in the imports directory next to your config file, and the
-  import is applied to the running session immediately. See [Terminal UI](#terminal-ui).
+- **Terminal UI.** The generated files land in the imports directory next to your config file, the import is applied to
+  the running session immediately, and it becomes a saved system. See [Terminal UI](#terminal-ui).
+
+On a computer both use the same imports directory and the same [saved systems](config-system.md#your-saved-lists): a
+system that one of them imports can be started in the other.
 
 ## Site position metadata
 
@@ -541,6 +544,12 @@ wizard: it writes its files, applies them to the session, releases the site sele
 site list, with a status line naming what it just wrote. Picking another site and pressing `Enter`
 again imports that one too, with no second fetch. `Esc` closes the wizard when you are done.
 
+Each import also becomes a saved system, which `dsd-neo --systems` and the desktop window start, and the wizard says
+`Saved as "<name>".` It is saved with the receiver that the session runs on, in a session from your list as it is saved
+there and without what you changed while it ran; a session without a radio takes the one that `config.ini` names. An
+import that cannot be saved as a system stays a file, and the wizard says why. So does every import before you have
+[saved lists](config-system.md#your-saved-lists).
+
 The RadioReference rows are hidden in a build without libcurl or expat.
 
 ### Imported Systems browser
@@ -572,6 +581,9 @@ Selecting a system offers three actions:
   account, like an import.
 - **Delete imported files** removes that import's CSVs and their sidecars from disk after a confirmation
   that names the system *and* the site, since several rows can share a system name.
+  It also names the saved systems and scan lists that use them, in both programs: these stay, without the file. Files
+  that a decryption profile or a session of the other program uses are not deleted. Start a service again once you have
+  saved lists: one from before is not known to use them.
   An import the running session uses is not deleted: "This session uses `<system>`. Choose another system first, then
   delete it." It counts as used when either file is the group list or channel map in force, the group list a scan row's
   own stands in for, or one of any trunk-scan target or `-Y` row, on air or not; neither file goes then. The decoder
@@ -603,7 +615,8 @@ with no imports.
 
 ### Where the files go
 
-The terminal UI writes its files to an `imports` directory beside your config file:
+The terminal UI and the desktop window write their files to an `imports` directory beside your config file. The window
+lists what is there under **Settings -> Imported files**, whichever program put it there:
 
 | Platform | Directory |
 |---|---|
@@ -614,8 +627,9 @@ The terminal UI writes its files to an `imports` directory beside your config fi
 If none of those variables is set there is nowhere to write, and the import is blocked with a message
 naming the variable for your platform.
 
-The desktop window and the Android app keep their files apart from these, in the app's own data folder, and list
-them under **Settings -> Imported files**. For the desktop window that is:
+The Android app keeps its files in its own storage. Before the two programs on a computer shared their lists, the
+desktop window had a folder of its own. Its files were copied when the shared lists were made; the old folder is still
+there and is not written any more:
 
 | Platform | Directory |
 |---|---|
@@ -624,7 +638,12 @@ them under **Settings -> Imported files**. For the desktop window that is:
 | macOS | `$HOME/Library/Application Support/dsd-neo/DSD-neo/imports/` |
 | Windows | `%APPDATA%\dsd-neo\DSD-neo\imports\` |
 
-The rest of this section is about the terminal UI's files.
+Do not delete it by hand: a file that could not be copied is still used from there.
+
+Files that an older version imported in the terminal become saved systems when the shared lists are made
+([the first start after an update](config-system.md#the-first-start-after-an-update)). One that does not say how to
+receive its system stays a file; import it again to save it as a system. The rest of this section is about the files
+that an import in the terminal UI writes.
 
 The names are derived from the system name and the site, and are deterministic — `<system> - <site>
 group.csv` and `<system> - <site> chan.csv`. Re-importing the *same site of the same system* overwrites
@@ -679,8 +698,10 @@ renamed shows its new name in the browser while its file keeps the old one.
 ### What applying does, and what a save keeps
 
 A finished import is applied to the running session immediately: decode mode, trunking, the channel map and
-group list, and the starting frequency. It is **not** written to your config file. Persisting it means
-**Config -> Save Config**, which keeps everything the import applied:
+group list, and the starting frequency. To start it again, choose its saved system. It is **not** written to your
+config file at once. A session that was started with `--config` saves into that file when it ends, the import too, as it
+always did. Persisting it there means **Config -> Save Config** (in a session that was started from your list
+**Save config as...**), which keeps everything the import applied:
 
 | Setting the import applies | Kept by Config -> Save | Key |
 |---|---|---|

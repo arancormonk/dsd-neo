@@ -92,6 +92,7 @@ pipeline (any SDR backend), and *RadioReference builds* one with libcurl and exp
 
 ```text
 Main Menu
+├── Systems...                                   (while this run works on your saved lists)
 ├── Input
 │   ├── Source: <current input>                      (status)
 │   ├── Switch source
@@ -342,6 +343,35 @@ Main Menu
 ├── ─────
 └── Quit DSD-neo                                 q
 ```
+
+### Saved systems
+
+**Systems...** lists the saved systems that the terminal program and the desktop window share ([Your saved
+lists](config-system.md#your-saved-lists)): name, mode, frequency, receiver and when you last heard it. Two that are
+called the same get a number. Scan lists are not here; `dsd-neo --systems` starts them, and the desktop window edits
+them. Choosing a system offers:
+
+- **Edit...** opens its settings, one per row: name, receiver, frequency, mode, gain and the other tuning values, its
+  files, the decryption and extra options. Nothing is stored before you choose **Save**. A key is never shown, and an
+  option's value is not either; extra options are replaced whole. A profile is chosen here and made in the desktop
+  window. What only the window can change is under **More in the desktop window**.
+- **Start...** says what to type once this session has ended, such as `dsd-neo --system "Metro"`, since a running
+  session does not change over to another system. `dsd-neo` prints the line again when it ends.
+- **Remove...** asks first, and names the scan lists that need the system. Imported files stay.
+
+If the other program changed the same system meanwhile, Save asks: go on editing, open theirs, or save yours anyway.
+What you change here is what the next start uses. The running session goes on as it is.
+
+**For all systems...**, below the list, has what every start uses: one receiver in place of each system's own, the bias
+tee of an RTL-SDR, and whether calls are recorded. Recorded calls go into the folder **Call recordings** of the desktop
+window, and its storage limit removes the oldest ones, whichever program is running.
+
+**What was left out...** is the last row while there is something to tell: imports that could not become saved systems,
+and lists that could not be read. Until you choose **Go on with what is here...**, neither program removes anything that
+could belong to what was lost.
+
+What became of your lists at an update stands once in the line for messages on the main screen. When your saved lists
+cannot be had in this run, **Systems...** is not in the menu, and `dsd-neo --list-systems` says why.
 
 ### Numeric settings
 
@@ -639,17 +669,21 @@ RadioReference import:
   same system — a second county of a statewide network — costs one more `Enter` and no second fetch.
   Each site is stored as its own set of files. An import with nothing to write says
   `Imported <site>; no files to save.` and has no row in the Imported Systems browser.
+- With your saved lists an import also becomes a saved system, on the receiver that the session runs on. The wizard says
+  `Saved as "<name>".`, or why it was not saved.
 - The preview reads `Blocked: <reason>` when this session cannot take the import (for example TETRA on an audio
   input, or a trunk scan running or waiting for the next start); nothing is written until it can.
 - The password is asked once per program run and held in memory only. The username, and in a build without
   a baked application key the key itself, are set from **RadioReference username...** and **RadioReference
-  application key...** in the same submenu and stored in the config file under `[radioreference]`.
+  application key...** in the same submenu and stored in the config file under `[radioreference]`. The account
+  that is set in the desktop window is not used here.
 - **Trunking -> Channels & groups -> Imported RadioReference systems...** lists your imported systems (one
   row per stored import, showing the system and the site it covers, with a `*` in the left gutter when the
   running session is decoding one of its files). Several rows can name one system, one per site.
   Selecting a row offers **Use this system** (re-apply it offline, exactly as the import did),
   **Refresh from RadioReference** (re-fetch and rebuild that site's files), and **Delete imported
-  files** (after a confirmation naming the system and the site).
+  files** (after a confirmation naming the system and the site). What uses a file in
+  either program is named before it goes, and one that a decryption profile or a session uses stays.
 - **Trunking -> Channels & groups -> Import channel map CSV...** and **Import group list CSV...** open a
   chooser of the imports directory's files of that kind, with an **Enter a path...** row that falls back to
   typing a path. **Import P25 band plan CSV...** loads a band plan (one row per identifier, `docs/csv-formats.md`)

@@ -31,7 +31,11 @@ SelfTestRequest self_test_request(const QStringList& arguments);
  * @brief The stores of a self-test: its own, gone with this object, so it neither reads nor changes the user's, and runs
  * beside a window that is open.
  *
- * On Windows an empty cache folder can stay: Qt has compiled QML from it mapped until the process ends.
+ * On Windows and macOS the environment does not say where the user's folders are. They are those of Qt's test mode
+ * there, so that nothing comes into the folders of the app. On Windows an empty cache folder can stay in them: Qt has
+ * compiled QML from it mapped until the process ends. Two limits: with a HOME that is not the account's, macOS keeps to
+ * the folders of the app, where they have the name of their own alone; and a QML_DISK_CACHE_PATH is where Qt puts that
+ * cache.
  *
  * Made once the app has its names, before anything reads a store; it takes a name of its own for the app.
  */

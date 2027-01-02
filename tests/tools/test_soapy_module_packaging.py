@@ -1171,16 +1171,18 @@ class SoapyReleaseScripts(unittest.TestCase):
         module = ROOT / "tools/windows/release_tree_checks.psm1"
         child = ("import os, sys; sys.stdout.write('out one\\r\\nout two\\r\\n'); sys.stderr.write('err\\r\\n');"
                  "print(repr([os.environ.get('SOAPY_SDR_ROOT'), os.environ.get('SOAPY_SDR_PLUGIN_PATH'),"
-                 "os.environ.get('DSD_NEO_CONFIG'), os.environ.get('PATH'), os.listdir('.'), sys.argv[1:]]));"
+                 "os.environ.get('DSD_NEO_CONFIG'), os.environ.get('PATH'), os.listdir('.'), sys.argv[1:],"
+                 "os.path.samefile(os.path.dirname(os.environ['APPDATA']) or '/', '.')]));"
                  "sys.exit(3)")
-        env = dict(os.environ, SOAPY_SDR_ROOT="elsewhere", SOAPY_SDR_PLUGIN_PATH="elsewhere", DSD_NEO_CONFIG="x.ini")
+        env = dict(os.environ, SOAPY_SDR_ROOT="elsewhere", SOAPY_SDR_PLUGIN_PATH="elsewhere", DSD_NEO_CONFIG="x.ini",
+                   APPDATA="elsewhere")
         rc, out, err = self.pwsh(RUNNER, "-Module", module, "-Program", sys.executable, "-Mode", child, env=env)
         self.assertEqual(rc, 0, out + err)
         run = json.loads(out.strip().splitlines()[-1])
         self.assertEqual(run["ExitCode"], 3)
         self.assertEqual(run["StdErr"], "err\n")
         self.assertTrue(run["StdOut"].startswith("out one\nout two\n"), run["StdOut"])
-        self.assertIn("[None, None, None, 'only-this', [], ['a=b c']]", run["StdOut"])
+        self.assertIn("[None, None, None, 'only-this', [], ['a=b c'], True]", run["StdOut"])
         rc, out, err = self.pwsh(RUNNER, "-Module", module, "-Program", sys.executable,
                                  "-Mode", "import time; time.sleep(60)")
         self.assertEqual(rc, 1, out + err)

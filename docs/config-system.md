@@ -1371,9 +1371,10 @@ Config/CLI interaction:
    spec's tuning is read into the `rtl_*` keys as the engine reads it when the
    input opens. Explicit `soapy_settings` values are rendered under their
    normalized key.
-4. If no CLI args and no config is loaded, the interactive bootstrap wizard runs, unless the start opens the desktop
-   window instead ([docs/cli.md](cli.md#the-window-or-the-terminal)), `DSD_NEO_NO_BOOTSTRAP` is on, or standard input or
-   output is no terminal.
+4. If no CLI args and no config is loaded, the list of your [saved systems](cli.md#saved-systems) comes up, and the
+   interactive bootstrap wizard runs when nothing is saved, unless the start opens the desktop window instead
+   ([docs/cli.md](cli.md#the-window-or-the-terminal)), `DSD_NEO_NO_BOOTSTRAP` is on, or standard input or output is no
+   terminal.
 5. When a config is loaded: interactive bootstrap is skipped unless
    `--interactive-setup` is specified.
 
@@ -1448,6 +1449,82 @@ the reason and the mode question is asked again.
 | Flag | Description |
 |------|-------------|
 | `--interactive-setup` | Force interactive wizard even if config exists |
+
+---
+
+## Your Saved Lists
+
+The terminal program and the desktop window share one set of saved systems, scan lists, decryption profiles, search
+ranges and settings. It lies beside the default config file, in `$XDG_CONFIG_HOME/dsd-neo` (`~/.config/dsd-neo` when
+that is not set) on Linux and macOS and in `%APPDATA%\dsd-neo` on Windows:
+
+| Name | What it holds | Keys in it |
+|------|---------------|------------|
+| `library/` | The lists and the shared settings, with the key files of the decryption profiles and your RadioReference user name and application key | **yes** |
+| `imports/` | Imported files of both programs: talkgroup lists, channel maps, target lists, key files | **yes**: channel maps and target lists can hold keys too |
+| `library.sessions/` | What a running session needs, and lists that are being made | **yes** |
+| `config.ini`, `dsd-neo-app.ini` | What `--config` loads and saves; the window's own settings | some, such as an API key |
+
+Nothing of this is encrypted. **Never attach `library`, `imports` or `library.sessions` to a report**, and leave them
+out where others can read a copy of your home folder, such as a repository for dotfiles. Call history, recordings,
+captures and detections are in the window's own data folder, and so are its lists from before these, with their keys.
+Settings → **Backup and lists** in the window shows where your lists are.
+
+### The first start after an update
+
+- **Keep a way back first.** In the desktop window save a backup (Settings). If you use the terminal, keep a private
+  copy of the folder above too: the window's backup does not have its imports and `config.ini`.
+- **Close every older DSD-neo.** An older version goes on with its own lists of that day, and what it saves does not
+  come over. But it uses the same imported files of the terminal: do not refresh or delete an import with it,
+  nor import a site again.
+- **If you have used the window, open it once.** It copies what you have there and adds the terminal's RadioReference
+  imports as saved systems. Until then the terminal program says: "The desktop window has to bring your saved data here
+  first."
+- **If you have only used the terminal,** the next `dsd-neo --systems` makes the lists of your RadioReference imports,
+  on the receiver that `config.ini` names. With `DSD_NEO_CONFIG` or `DSD_NEO_API_PORT` set it makes none: unset them for
+  this one start.
+- **Start services again** once the lists are there, and before you change an import: a session from before does not
+  know of them.
+
+Each program says once what came of it. An import stays a file when it does not say how to receive its system, or when
+`config.ini` names the receiver by a number other than 0 or by a serial that is not valid: correct that, and import the
+system again. No import is saved with antenna power that it did not have in the terminal. But if the window has one
+receiver chosen for all systems, each of them starts on that one, with the antenna power set for it: look at that before
+the first start. Your old lists stay as they are. Do not delete your old files by hand, since some are still used.
+
+### What `config.ini` has to do with them
+
+- When `config.ini` names an input, it is an entry of the list itself, and so is each of its profiles. In the window
+  these stand under **From config.ini**. They start exactly as the file says, and such a session does not save into it.
+- **This is how to start a sound card or a SoapySDR radio from the list,** in both programs: neither can be chosen as
+  the receiver of a saved system. An entry of `config.ini` cannot be made a saved system.
+- A saved system starts with what is saved with it and the settings that both programs share, and with no config file.
+- `DSD_NEO_CONFIG` names the file that stands in the list in place of `config.ini`. `dsd-neo` without options still
+  loads it and starts, without showing the list. A new setup (`n` in the list) writes into that file. The window no
+  longer takes its settings from that file, and says so once: look at recording and upload before you listen.
+
+### Different folders in a terminal and on the desktop
+
+If `XDG_CONFIG_HOME` is set in your shell and not for the desktop, or the other way round, each program has lists of its
+own. Where both use one data folder they say so once, and neither removes old recordings then. To have one set again,
+set the variable the same for both, back up the lists that you will leave, copy the recordings that you want to keep,
+and choose **Go on with what is here** under **What was left out**.
+
+Do not sync these folders between computers while DSD-neo runs on one of them: programs take turns on one computer only.
+
+### When something is missing or damaged
+
+- **A list cannot be read:** the others are used, and the damaged file is kept. Restore a backup, or choose **Go on with
+  what is here** under **What was left out** (in the window in Settings, in the terminal in **Systems...**). Until then
+  nothing is removed that could belong to what was lost.
+- **The folder `library` was deleted:** the next start of the window or of `dsd-neo --systems` begins with empty lists
+  and says so. Restore a backup. The file `library.made` tells that there were lists: leave it there.
+- **The first start was stopped:** the next one makes the lists. After a power cut look whether all is there.
+- **"Saved lists are unavailable. Try again.":** another DSD-neo is busy with them, or the folder cannot be read now.
+
+**Restoring a backup** is done in the window. **Add** keeps your lists and settings. **Replace everything** removes your
+saved systems, scan lists and profiles and takes the backup's settings, search ranges and avoided frequencies. Imported
+files stay. Recordings over the storage limit of the backup are removed, and so are detections over its limits.
 
 ---
 

@@ -38,6 +38,7 @@ issue:
 ## Safety Check
 
 - [ ] This report does not include private radio captures, credentials, radio
-      keys, or machine-specific configuration.
+      keys, or machine-specific configuration, and no file from DSD-neo's
+      `library`, `library.sessions` or `imports` folder.
 - [ ] This is not a private security vulnerability report. Security issues must
       use `SECURITY.md`.

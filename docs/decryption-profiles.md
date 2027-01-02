@@ -1,5 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Qt and Android decryption profiles
+# Decryption profiles
+
+A decryption profile is made in the desktop window or the Android app. On a computer the terminal program uses the
+window's profiles when it starts a saved system or a scan list, and **Systems... → Edit...** there chooses one; it can
+neither make nor change one.
 
 Choose **Decryption keys** in a saved system or scan entry. Profiles have stable
 references and can be shared across sites. A profile selects one of these modes:
@@ -96,9 +100,9 @@ Applying an unchanged direct draft submits no command. Saving a profile changes
 future starts; apply it explicitly to update a running session. A changed saved
 revision is identified separately from the revision currently loaded.
 
-Profiles are stored **unencrypted** in app-private `decryption_profiles.json` with
-private generated CSVs under `decryption/`. Android's own backup remains disabled.
-A profile leaves the device only inside the passphrase-encrypted backup the user
+Profiles are stored **unencrypted**: on Android in app-private `decryption_profiles.json` with
+private generated CSVs under `decryption/`, on a computer in the folder of your saved lists (below). Android's own
+backup remains disabled. A profile leaves the device only inside the passphrase-encrypted backup the user
 exports from Settings → Backup ([backup and restore](../android/README.md#backup-and-restore)).
 The backup carries each profile's definition, key material included, plus the key,
 mapping and vendor CSVs it names from the file library, never its generated files.
@@ -130,8 +134,9 @@ strings and are not.
 Removing a profile requires removing its saved and active-session references first;
 attached profile files must be reassigned before removal from the file library.
 
-While the window and the terminal program share one library, the profiles are in
-`library/decryption_profiles.json` and the generated key files in `library/decryption/`,
+On a computer the profiles are in `library/decryption_profiles.json`, beside the default config file
+([Your saved lists](config-system.md#your-saved-lists)). Never attach that folder to a report. The generated
+key files are in `library/decryption/`,
 in a folder for each profile. Removing a profile there removes its generated key files.
 Generated key files that no profile, system or scan list mentions any more, such as those
 of earlier saves or of a program that ended while it was saving, go when the window starts

@@ -19,28 +19,8 @@
 #if !defined(Q_OS_UNIX) || defined(Q_OS_MACOS)
 class DsdTestQtStores {
   public:
-    DsdTestQtStores() {
-        const QString pid = QString::number(QCoreApplication::applicationPid());
-        const QString name = QCoreApplication::applicationName();
-        if (!name.contains(pid)) {
-            QCoreApplication::setApplicationName(name + QLatin1Char('-') + pid);
-        }
-        for (const auto location : {QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
-                                    QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
-            const QString path = QStandardPaths::writableLocation(location);
-            const qsizetype root = path.lastIndexOf(QStringLiteral("qttest/")); // the folder test mode adds
-            if (root < 0 || !path.mid(root).contains(pid)) {
-                qFatal("Qt's test mode gave a folder that is not a test's own");
-            }
-            // Nothing is cleared through a link, whoever made it.
-            for (QString at = path; at.size() > root; at = QFileInfo(at).path()) {
-                if (isLink(QFileInfo(at))) {
-                    qFatal("a folder of Qt's test mode is a link; remove it by hand");
-                }
-            }
-            m_paths.append(path);
-        }
-        clear();
+    DsdTestQtStores() : m_paths(foldersOf(QString::number(QCoreApplication::applicationPid()))) {
+        clear(m_paths);
         for (const QString& path : m_paths) {
             if (QFileInfo::exists(path)) {
                 qFatal("an earlier run's test stores could not be removed");
@@ -50,10 +30,46 @@ class DsdTestQtStores {
         QSettings::setDefaultFormat(QSettings::IniFormat);
     }
 
-    ~DsdTestQtStores() { clear(); }
+    ~DsdTestQtStores() { clear(m_paths); }
 
     DsdTestQtStores(const DsdTestQtStores&) = delete;
     DsdTestQtStores& operator=(const DsdTestQtStores&) = delete;
+
+    // The folders of the run @p id, the app's data first. The application's name has the id in it from now on. Test mode
+    // has to be on. For programs of one test that share them, since each has a process id of its own.
+    static QStringList
+    foldersOf(const QString& id) {
+        const QString name = QCoreApplication::applicationName();
+        if (!name.contains(id)) {
+            QCoreApplication::setApplicationName(name + QLatin1Char('-') + id);
+        }
+        QStringList paths;
+        for (const auto location : {QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
+                                    QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
+            const QString path = QStandardPaths::writableLocation(location);
+            const qsizetype root = path.lastIndexOf(QStringLiteral("qttest/")); // the folder test mode adds
+            if (root < 0 || !path.mid(root).contains(id)) {
+                qFatal("Qt's test mode gave a folder that is not a test's own");
+            }
+            // Nothing is cleared through a link, whoever made it.
+            for (QString at = path; at.size() > root; at = QFileInfo(at).path()) {
+                if (isLink(QFileInfo(at))) {
+                    qFatal("a folder of Qt's test mode is a link; remove it by hand");
+                }
+            }
+            paths.append(path);
+        }
+        return paths;
+    }
+
+    static void
+    clear(const QStringList& paths) {
+        for (const QString& path : paths) {
+            if (QFileInfo(path).isDir() && !isLink(QFileInfo(path))) {
+                removeFolder(path);
+            }
+        }
+    }
 
   private:
     static bool
@@ -76,15 +92,6 @@ class DsdTestQtStores {
             }
         }
         (void)QDir().rmdir(dir);
-    }
-
-    void
-    clear() const {
-        for (const QString& path : m_paths) {
-            if (QFileInfo(path).isDir() && !isLink(QFileInfo(path))) {
-                removeFolder(path);
-            }
-        }
     }
 
     QStringList m_paths;

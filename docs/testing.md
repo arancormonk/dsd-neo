@@ -4960,8 +4960,8 @@ as long for them.
 
 The `GUI_*` cases (`tests/gui`) cover the desktop window's program, `apps/dsd-gui`: its sessions over the real decoder, how
 it closes, and one window per user, with real processes. `GUI_ENGINE_RUN` needs no Qt and registers in every desktop
-build. `GUI_SELF_TEST` starts the program itself with `--self-test`, offscreen; the macOS and Windows Qt jobs also run that
-on the runner's own desktop.
+build. `GUI_SELF_TEST` starts the program itself with `--self-test`, offscreen, and looks that it puts nothing into the
+user's folders; the macOS and Windows Qt jobs also run that on the runner's own desktop.
 
 ```sh
 cmake --preset dev-debug -DDSD_ENABLE_QT_UI=ON
@@ -5421,11 +5421,20 @@ every `DSD_NEO_*` variable from the child's environment and points those three a
 
 `CLI_FIRST_START_*` (`tests/cli/test_cli_first_start.py`, on Linux) start whole programs with the files that a user of an
 older version has: what is listed, all that is told and when, that each system is received on its own frequency, and that
-each old file stays as it was. All programs of a case have one set of folders, given by the environment and kept across
-their starts. At the end every name below it has to be known to the test (`KNOWN`), so **a new file of the library or of
-a session is added there**. On a runner of GitHub (`GITHUB_ACTIONS`) the names and times in the runner's own folders are
-compared too, to find a program that goes past the environment; elsewhere these folders are not looked at. A build
-without radios checks the lists and leaves the receiver out.
+each old file stays as it was. `GUI_FIRST_START_*` (`tests/gui/test_gui_first_start.py`) do so with the desktop window
+and the terminal program, one after the other, beside each other, and each ended at a step of its start. All programs of
+a case have one set of folders, kept across their starts. At the end every name below it has to be known to the test
+(`KNOWN`, `KNOWN_TOO`), so **a new file of the library, of a session or of the window is added there**. On a runner of
+GitHub (`GITHUB_ACTIONS`) the names and times in the runner's own folders are compared too, those of Windows and macOS
+among them, to find a program that goes past the environment; elsewhere these folders are not looked at. Of the
+environment of who runs the tests, all that names folders or settings of Qt, the desktop or the sound server is left out
+(`User.drops`), but for where Qt lies. A build without radios checks the lists and leaves the
+receiver out.
+
+No case depends on how fast a program is. `first_start_hand.cpp` holds one at a step until the test lets it go, and
+`first_start_eye.cpp`, in the test's windows alone, says what is on the screen and presses a button as a screen reader
+does. On Windows and macOS the environment does not move the window's folders: two cases run there, in folders of Qt's
+test mode that belong to that run alone (`DsdTestQtStores::foldersOf()`).
 
 The files are in `tests/fixtures/first_start`, a folder for each version, **made by that version's own code and never by
 hand or by today's**. Its README says how.
@@ -5498,11 +5507,11 @@ path holds a `"`, a `;` or (off Windows) a `\` cannot carry ctest's pre-test
 command, so configuring one with tests fails. Each test also gets
 `GIT_CEILING_DIRECTORIES` at `test-tmp`, so git run in a test's scratch
 repository never finds the checkout's own repository above it. And
-`XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` name directories in the
-test's own that are not there, as `DSD_NEO_CACHE_DIR` does, and `DSD_NEO_CONFIG` is
-empty, unless the test sets them itself: no test reaches
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and, for Windows, `APPDATA`
+name directories in the test's own that are not there, as `DSD_NEO_CACHE_DIR` does,
+and `DSD_NEO_CONFIG` is empty, unless the test sets them itself: no test reaches
 the settings and data of the user who runs it, and one that writes some and
-leaves them is found by the check. Windows and macOS do not look there, and a
+leaves them is found by the check. Qt does not look there on Windows and macOS, and a
 test that is started by hand has none of this: a Qt test calls
 `dsd_test_qt_isolate_paths()` before it makes anything of the app.
 
