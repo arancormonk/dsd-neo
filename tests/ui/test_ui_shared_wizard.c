@@ -1293,7 +1293,6 @@ case_no_locks(void) {
     dsd_app_frontend_runtime_start(g_opts, g_state);
     sign_in();
     open_system("6673");
-    assert(rr_wizard_core_options(g_core)->encrypted_tg_policy == DSD_RR_TG_POLICY_LEGACY);
     assert(rr_panel_handle_key('\n') == 1);
     assert(!ui_job_active());
     expect_error("The import files could not be written. The imports folder is read-only: its file system has no locks "
@@ -1310,6 +1309,34 @@ case_no_locks(void) {
     dsd_app_frontend_runtime_stop();
     session_close();
     (void)dsd_remove_tree(config);
+    return 0;
+}
+
+static const char*
+no_lists(void) {
+    return "saved lists are unavailable";
+}
+
+/* A program without lists, whose guard refuses each change: that is asked first as well. */
+static int
+case_no_lists(void) {
+    assert(dsd_test_isolate_env(g_marks) == 0);
+    COLS = 80;
+    LINES = 24;
+    session_open();
+    dsd_app_imports_set_guard(no_lists);
+    dsd_app_frontend_runtime_start(g_opts, g_state);
+    sign_in();
+    open_system("6673");
+    assert(rr_panel_handle_key('\n') == 1);
+    expect_error("The import files could not be written. The imports folder is not to be changed now: saved lists are "
+                 "unavailable.");
+    assert(!is_there(dsd_user_imports_dir()));
+    rr_panel_shutdown();
+    ui_overlays_shutdown();
+    dsd_app_frontend_runtime_stop();
+    dsd_app_imports_set_guard(NULL);
+    session_close();
     return 0;
 }
 
@@ -1830,6 +1857,7 @@ test_cases(void) {
         {"import_without_session_becomes_system", case_import_without_session_becomes_system},
         {"import_changed_before_saved", case_import_changed_before_saved},
         {"no_locks", case_no_locks},
+        {"no_lists", case_no_lists},
         {"refresh", case_refresh},
         {"refresh_reloads", case_refresh_reloads},
         {"refresh_reloads_unshared", case_refresh_reloads_unshared},

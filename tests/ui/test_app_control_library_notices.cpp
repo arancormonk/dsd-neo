@@ -531,9 +531,12 @@ notices_in_c() {
     /* Something is lost while the user reads what was lost. */
     put_text(store_file(Store::ScanLists), "[7]");
     CHECK(dsd_app_left_read(all) == 1 && dsd_app_left_count(all) == 3);
-    CHECK(dsd_app_left_row(all, 2) == std::string("Scan lists: could not be read"));
+    /* The loss comes first. */
+    CHECK(dsd_app_left_row(all, 0) == std::string("Scan lists: could not be read"));
+    CHECK(dsd_app_left_row(all, 2) == std::string("/w/a.csv"));
     CHECK(dsd_app_left_question(all)
-          == std::string("Old recordings, copies and talkgroups of systems that are not here will be cleaned up "
+          == std::string("Scan lists: could not be read\n"
+                         "Old recordings, copies and talkgroups of systems that are not here will be cleaned up "
                          "again."));
     CHECK(dsd_remove_file(store_file(Store::Settings).c_str()) == 0);
     CHECK(dsd_app_left_accept(all) == 0 && dsd_app_left_said(all)[0] != '\0');

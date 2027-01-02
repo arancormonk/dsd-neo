@@ -4836,10 +4836,14 @@ if(DSD_ENABLE_TERMINAL_UI)
         ui/test_ui_panels_header_footer.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/panels/header.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/panels/footer.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_notice.c
     )
     target_compile_definitions(
         dsd-neo_test_ui_panels_header_footer
-        PRIVATE NCURSES_NOMACROS
+        PRIVATE
+            NCURSES_NOMACROS
+            dsd_realtime_mono_ns=test_mono_ns
+            dsd_fd_is_console=test_is_console
     )
     target_include_directories(
         dsd-neo_test_ui_panels_header_footer
@@ -4850,7 +4854,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_panels_header_footer
-        PRIVATE ${CURSES_LIBRARIES}
+        PRIVATE dsd-neo_platform ${CURSES_LIBRARIES}
     )
     if(MSVC)
         target_compile_definitions(
@@ -37958,6 +37962,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         import_without_session_becomes_system
         import_changed_before_saved
         no_locks
+        no_lists
         refresh
         refresh_reloads
         refresh_reloads_unshared
@@ -37978,6 +37983,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     set(_shared_systems_cases
         list
         list_told_apart
+        left
         modes
         receivers
         names_alike
@@ -38041,6 +38047,8 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${_shared_target}
             ui/test_ui_shared_${_shared}.c
             $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_editor.c>
+            $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_left.c>
+            $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/app_control/library/library_left.cpp>
             $<$<STREQUAL:${_shared},systems>:${PROJECT_SOURCE_DIR}/src/ui/terminal/systems_menu.c>
             test_support/second_process.c
             ${PROJECT_SOURCE_DIR}/src/app_control/command_files.c
@@ -38056,6 +38064,7 @@ if(DSD_ENABLE_TERMINAL_UI)
             PRIVATE
                 DSD_NEO_TEST_HOOKS
                 dsd_managed_reserve=test_managed_reserve
+                dsd_app_library_source=test_library_source
                 "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
         )
         target_include_directories(

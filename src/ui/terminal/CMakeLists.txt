@@ -23,6 +23,7 @@ target_sources(
         ui_mouse.c
         ui_async.c
         ui_job.c
+        ui_notice.c
         ui_read_key.c
         menu_core.c
         menu_env.c
@@ -42,6 +43,7 @@ target_sources(
         rr_shared_wizard.c
         scan_list_modal.c
         systems_editor.c
+        systems_left.c
         systems_menu.c
         csv_picker.c
         csv_shared_picker.c

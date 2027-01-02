@@ -62,6 +62,7 @@
 #include "rr_panel.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_notice.h"
 
 enum { kSkip = 77 };
 
@@ -173,6 +174,12 @@ rr_panel_shutdown(void) {}
 
 void
 ui_overlays_shutdown(void) {}
+
+void
+ui_notice_begin(void) {}
+
+void
+ui_notice_end(void) {}
 
 void
 dsd_terminal_render(dsd_opts* opts, dsd_state* state) {

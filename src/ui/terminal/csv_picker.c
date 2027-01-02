@@ -11,10 +11,11 @@
 #include "csv_picker.h"
 
 #include <dsd-neo/app_control/import_files.h>
-#include <dsd-neo/core/managed_share.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/radioreference_import.h>
+#include <dsd-neo/ui/ui_prims.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -210,6 +211,19 @@ csv_picker_chooser_done(void* user, int sel) {
     }
 }
 
+/* The imports folder that is listed; "" for none, which ui_csv_picker_collect() treats as "no candidates".
+   Copied before anything else runs: dsd_user_imports_dir() has no latch and rewrites its internal static buffer on every
+   call, so the returned pointer is only good until the next one - and it is held here across a directory walk that reads
+   a sidecar per entry. rr_panel_open_library() and rr_import_resolve_dir() copy it first for the same reason. */
+static void
+csv_picker_dir(dsd_app_lists lists, char* dir, size_t size) {
+    const char* resolved = lists == DSD_APP_LISTS_OLD ? dsd_user_imports_dir() : NULL;
+    const int length = DSD_SNPRINTF(dir, size, "%s", resolved != NULL ? resolved : "");
+    if (length < 0 || (size_t)length >= size) {
+        dir[0] = '\0';
+    }
+}
+
 /* cppcheck miscounts the parameters across the ui_prompt_string_done_fn callback
    typedef and reports arg 5 as unnamed in the declaration; menu_prompts.c
    suppresses the same false positive on its identical async signatures. */
@@ -217,26 +231,17 @@ csv_picker_chooser_done(void* user, int sel) {
 void
 ui_csv_import_picker_open(const char* kind, const char* prompt_title, const char* prefill, size_t cap,
                           ui_prompt_string_done_fn on_done, void* user_ctx) {
-    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+    const dsd_app_lists lists = dsd_app_library_source();
+    if (lists == DSD_APP_LISTS_LIBRARY) {
         const UiCsvPickerRequest request = {kind, prompt_title, prefill, cap, on_done, user_ctx, NULL, NULL};
         ui_csv_shared_picker_open(&request);
         return;
     }
-    /* Copied before anything else runs: dsd_user_imports_dir() has no latch and
-       rewrites its internal static buffer on every call, so the returned pointer
-       is only good until the next one - and it is held here across a directory
-       walk that reads a sidecar per entry. rr_panel_open_library() and
-       rr_import_resolve_dir() copy it first for the same reason.
-       ui_csv_picker_collect() treats an empty dir as "no candidates". */
-    const char* resolved = dsd_user_imports_dir();
-    char dir[CSV_PICKER_PATH_MAX];
-    dir[0] = '\0';
-    if (resolved != NULL) {
-        const int dir_n = DSD_SNPRINTF(dir, sizeof dir, "%s", resolved);
-        if (dir_n <= 0 || (size_t)dir_n >= sizeof dir) {
-            dir[0] = '\0';
-        }
+    if (lists == DSD_APP_LISTS_NONE) { /* a file that is typed goes all the same */
+        ui_statusf("Saved lists are unavailable. Start DSD-neo again.");
     }
+    char dir[CSV_PICKER_PATH_MAX];
+    csv_picker_dir(lists, dir, sizeof dir);
 
     CsvPickerCtx* ctx = csv_picker_ctx_new();
     if (ctx == NULL) {

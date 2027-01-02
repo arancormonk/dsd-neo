@@ -17,16 +17,17 @@
  *     <config dir>/library.sessions/old-1  a replaced library, which is only ever removed
  *
  * There is no library, or there is a whole one: it appears by one rename. Without one a program is as if it knew
- * nothing of libraries, and shares nothing; but one whose maker shared before it failed, or that saw a library go, goes
- * on sharing, so who wants to know the lists asks dsd_app_library_source(), not dsd_managed_is_shared().
+ * nothing of libraries, and shares nothing; but one whose maker shared before it failed, or that saw a library go,
+ * goes on sharing, so who wants to know the lists asks dsd_app_library_source(), not dsd_managed_is_shared().
  *
  * A program never works on old lists while a library can appear. What it cannot find out it does not take for absent:
- * it works on no lists then. Nor does it where a library is or was, whatever stands in the way: the old lists are those
- * of the day on which that was made.
+ * it works on no lists then. Nor does it where a library is or was, whatever stands in the way: the old lists are
+ * those of the day on which that was made.
  *
- * Old lists without the lock, for which nothing is made and nobody is asked: no config folder or one that is no absolute
- * path; a config or data folder of another user, as with `sudo`; and a run that only joins (nobody is there to see what
- * it makes), when there is no library. Somebody else can make one meanwhile. Limits:
+ * Old lists without the lock, for which nothing is made and nobody is asked: no config folder or one that is no
+ * absolute path; and a config or data folder of another user, as with `sudo`. Somebody else can make a library
+ * meanwhile. A run that only joins, where there is no library, asks for the lock at its first change
+ * (dsd_app_old_lists_may_change()), so that it is in nobody's way until then. Limits:
  * - Where the lock file cannot be made because there is no right, no such locks or no room, a program works on old
  *   lists without the lock. Nobody can make a library there; but when a full disk gets room again somebody can, so such
  *   a program asks before each change (dsd_app_old_lists_may_change()).
@@ -147,10 +148,10 @@ dsd_app_lists dsd_app_library_source(void);
  * @brief Whether the old lists may be changed now. To be asked right before each change, on any thread. It does not
  * wait.
  *
- * Yes before a start was decided, with the lock, without it where there can be none or none was asked for, and where
- * there is no right to have it. A run that did not get the lock for another reason asks for it again here: once it has
- * it and there still is no library, it keeps it and goes on. Else somebody can make a library of the old lists as they
- * are, and a change would stay behind.
+ * Yes before a start was decided, with the lock, without it where there can be none or none is needed, and where there
+ * is no right to have it. A run that only joined, or did not get the lock for another reason, asks for it here: once
+ * it has it and there still is no library, it keeps it and goes on. Else somebody can make a library of the old lists
+ * as they are, and a change would stay behind.
  * @param why Receives why not: DSD_APP_LISTS_NO_ROOM ("free some space"), DSD_APP_LISTS_OTHERS_RUN for one who is
  *            making a library right now, DSD_APP_LISTS_THERE_NOW ("start again"). May be NULL.
  * @return 1 or 0. 0 on the library and on no lists, with DSD_APP_LISTS_THERE_NOW.

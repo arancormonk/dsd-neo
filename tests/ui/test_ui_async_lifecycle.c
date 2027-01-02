@@ -40,6 +40,7 @@
 #include "test_support.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_notice.h"
 #include "ui_shown.h"
 
 #if UI_KEY_HAVE_WHEEL && !defined(DSD_USE_PDCURSES)
@@ -91,7 +92,7 @@ static int g_ncurses_open_calls;
 static int g_ncurses_close_calls;
 /* What the fake terminal open answers: OPENED, or FAILED as a terminal curses cannot set up. */
 static dsd_terminal_open_result g_open_result = DSD_TERMINAL_OPEN_OPENED;
-/* The UI thread's exit, in order ("rr", "overlays", "close"), and the -Z flag curses was opened with (issue #672). */
+/* The UI thread's exit, in order ("rr", "overlays", "notice", "close"), and the -Z flag curses was opened with (issue #672). */
 static char g_exit_log[64];
 static int g_open_payload = -1;
 static int g_clearok_calls;
@@ -431,6 +432,14 @@ dsd_app_opts_snapshot_consumer_wipe_keys(void) {
 void
 ui_overlays_shutdown(void) {
     log_exit("overlays");
+}
+
+void
+ui_notice_begin(void) {}
+
+void
+ui_notice_end(void) {
+    log_exit("notice");
 }
 
 void
@@ -890,8 +899,8 @@ test_ui_start_fails_when_the_terminal_cannot_open(void) {
     rc |= expect_int("restart-duplicate-return", ui_start(opts, state), 0);
     rc |= expect_int("restart-duplicate-no-create", g_create_calls, 2);
     /* The entry ran to its end at once (the fake): it closed the terminal it opened. */
-    if (strcmp(g_exit_log, "rr,overlays,close,keys,api-keys") != 0) {
-        DSD_FPRINTF(stderr, "restart exit '%s', want 'rr,overlays,close,keys,api-keys'\n", g_exit_log);
+    if (strcmp(g_exit_log, "rr,overlays,notice,close,keys,api-keys") != 0) {
+        DSD_FPRINTF(stderr, "restart exit '%s', want 'rr,overlays,notice,close,keys,api-keys'\n", g_exit_log);
         rc |= 1;
     }
 
@@ -992,8 +1001,8 @@ test_ui_thread_takes_the_stop_signal(void) {
     /* Issue #672 (B17): RadioReference first, then every other overlay, while curses still runs. Last, the thread that
        reads the snapshots no more wipes its buffers' key copies, the state's then the options' API keys (the stop
        left them to a next read). */
-    if (strcmp(g_exit_log, "rr,overlays,close,keys,api-keys") != 0) {
-        DSD_FPRINTF(stderr, "exit order '%s', want 'rr,overlays,close,keys,api-keys'\n", g_exit_log);
+    if (strcmp(g_exit_log, "rr,overlays,notice,close,keys,api-keys") != 0) {
+        DSD_FPRINTF(stderr, "exit order '%s', want 'rr,overlays,notice,close,keys,api-keys'\n", g_exit_log);
         rc |= 1;
     }
     return rc;

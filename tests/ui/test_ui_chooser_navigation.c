@@ -30,6 +30,7 @@
 #include <time.h>
 #include "menu_prompts.h"
 #include "test_env.h"
+#include "ui_text.h"
 
 WINDOW* ui_make_window(int h, int w, int y, int x); // NOLINT(misc-use-internal-linkage)
 void ui_statusf(const char* fmt, ...);              // NOLINT(misc-use-internal-linkage)
@@ -512,6 +513,30 @@ test_render_question(void) {
     assert(ui_chooser_handle_key(KEY_RESIZE) == 1);
     assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_active());
     ui_chooser_render();
+    assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
+    /* A line of its own for each thing that it is about: all of them are read before there is an answer. */
+    static const char lines[] = "Systems: lost\nLists: lost\nGo on without? Used by /else/dsd-neo.";
+    render_question(9, lines, 64);
+    assert(ui_chooser_handle_key('\n') == 1 && ui_chooser_active());
+    assert(resizeterm(16, 30) == OK && ui_chooser_handle_key(KEY_RESIZE) == 1);
+    ui_chooser_render();
+    expect_row(1, "Systems: lost");
+    expect_row(2, "Lists: lost");
+    expect_row(3, "Go on without? Used by");
+    expect_row(4, "/else/dsd-neo.");
+    expect_row(6, "No");
+    assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
+    /* On a very wide screen more fits one row than is drawn at once: the rest takes another one. */
+    static char wide[1001];
+    DSD_MEMSET(wide, 'f', sizeof wide - 1U);
+    DSD_MEMCPY(wide + sizeof wide - 6U, " last", 5U);
+    assert(resizeterm(16, 1200) == OK);
+    ui_chooser_start(wide, answers, 2, ignore_done, NULL);
+    ui_chooser_wrap_title(64);
+    ui_chooser_render();
+    char second[1200];
+    win_row_text(g_last_win, 2, 2, second, sizeof second);
+    assert(strlen(second) == sizeof wide - 1U - UI_TEXT_ROW_MAX && strcmp(second + strlen(second) - 5U, " last") == 0);
     assert(ui_chooser_handle_key('\n') == 1 && !ui_chooser_active());
     /* Room enough, but more rows than it was given: the end is not to be read, so there is no answer to it. */
     render_question(16, question, 2);

@@ -19,6 +19,7 @@
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_imports.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
@@ -81,10 +82,9 @@ ui_status_expire_by(time_t until) {
 
 int
 ui_status_peek(char* buf, size_t n, time_t now) {
-    (void)buf;
-    (void)n;
     (void)now;
-    return 0;
+    (void)DSD_SNPRINTF(buf, n, "%s", g_status);
+    return g_status[0] != '\0';
 }
 
 void
@@ -520,6 +520,22 @@ other_program_saves(const char* store, const char* text) {
 }
 
 /* ---- The program ---- */
+
+/* What the terminal's files call for dsd_app_library_source() (tests/CMakeLists.txt): this program shares without a start
+   of the library. Where there are no locks it is on a library that is only read. */
+dsd_app_lists
+test_library_source(void) {
+    return dsd_managed_is_shared() ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_OLD;
+}
+
+/* The data folder of this test, for library_left.cpp (tests/CMakeLists.txt): the system's own can be that of whoever
+   runs it. */
+int test_user_data_dir(char* out, size_t out_size);
+
+int
+test_user_data_dir(char* out, size_t out_size) {
+    return dsd_test_path_join(out, out_size, g_marks, "data");
+}
 
 /* Shares the files as the terminal program, with a session that has begun and takes commands. */
 static inline void

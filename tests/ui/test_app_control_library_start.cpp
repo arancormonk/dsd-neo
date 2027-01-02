@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_owners.h>
@@ -32,6 +33,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/radioreference_import.h>
 #include <exception>
 #include <functional>
 #include <iterator>
@@ -1335,13 +1337,20 @@ start_old_lists_changed() {
     CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD);
     may_change(DSD_APP_LISTS_NO_REASON);
     CHECK(!takeover_is_free(false));
-    /* On purpose without it: nobody asks for it, whatever is there by then. */
-    begin_anew();
+    /* A run that only joined stands in nobody's way, and asks for it at its first change: somebody can have been there
+       since. */
     asked.only_joins = true;
-    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD);
+    const auto join = [&asked]() {
+        begin_anew();
+        CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD && takeover_is_free(false));
+    };
+    join();
     put_library();
-    may_change(DSD_APP_LISTS_NO_REASON);
+    may_change(DSD_APP_LISTS_THERE_NOW);
     CHECK(takeover_is_free(false));
+    join();
+    may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(!takeover_is_free(false) && takeover_is_free(true));
     /* No locks there. */
     start_without_lock(1);
     may_change(DSD_APP_LISTS_NO_REASON);
@@ -1378,6 +1387,53 @@ start_old_lists_changed() {
     may_change(DSD_APP_LISTS_OTHERS_RUN);
     dsd_file_lock_release(alone);
     may_change(DSD_APP_LISTS_NO_REASON);
+    /* The imports ask at each change. */
+    library_folder_limit_waits(0);
+    start_without_lock(4);
+    const std::string csv = at("imports/list.csv");
+    CHECK(is_there(at("imports")) || dsd_mkdir(at("imports").c_str(), 0700) == 0);
+    put_text(csv, "1,D,One\n");
+    const auto refused = [&csv](const char* why) {
+        static const char k_text[] = "id,mode,name\n1,D,Two\n";
+        dsd_rr_provenance record = {};
+        dsd_app_import_file file = {};
+        file.path = csv.c_str();
+        file.text = k_text;
+        file.len = sizeof k_text - 1;
+        file.prov = &record;
+        CHECK(dsd_app_import_install(&file, 1, nullptr) == DSD_APP_IMPORT_NOT_NOW);
+        CHECK(std::strstr(dsd_managed_refusal(), why) != nullptr);
+        CHECK(dsd_app_import_replace_checked(csv.c_str(), k_text, sizeof k_text - 1, 0, nullptr)
+              == DSD_APP_IMPORT_NOT_NOW);
+        CHECK(dsd_app_import_remove(csv.c_str()) == DSD_APP_IMPORT_KEPT && text_at(csv) == "1,D,One\n");
+        dsd_app_import_delete_payload request = {};
+        DSD_SNPRINTF(request.name, sizeof request.name, "%s", "Metro");
+        DSD_SNPRINTF(request.group.path, sizeof request.group.path, "%s", csv.c_str());
+        char said[DSD_APP_IMPORT_DELETE_TEXT_MAX];
+        CHECK(dsd_app_import_delete(&request, said, sizeof said) == -1 && text_at(csv) == "1,D,One\n");
+        CHECK(std::strncmp(said, "Not deleted: ", 13) == 0 && std::strstr(said, why) != nullptr);
+        CHECK(dsd_app_import_provenance_write(csv.c_str(), &record) == -1 && !is_there(csv + ".rr"));
+        CHECK(dsd_app_imports_held(at("imports").c_str()) == 1);
+    };
+    refused("free some space");
+    put_library();
+    library_folder_break_locks(0);
+    refused("start DSD-neo again");
+    remove_tree(at("library"));
+    CHECK(dsd_app_import_remove(csv.c_str()) == DSD_APP_IMPORT_REMOVED && !takeover_is_free(false));
+    /* One that only joined, and a library that another program made since. */
+    join();
+    put_text(csv, "1,D,One\n");
+    put_library();
+    refused("start DSD-neo again");
+    remove_tree(at("library"));
+    /* A start that failed before it began works on no lists, and its imports are not changed either. */
+    dsd_library::start_forget_for_test();
+    dsd_app_imports_set_guard(nullptr);
+    CHECK(dsd_library::start_in_c([]() -> StartRequest { throw std::runtime_error("no memory"); }).lists
+          == DSD_APP_LISTS_NONE);
+    refused("unavailable");
+    remove_file(csv);
     /* No right, and nothing there; a lock that fails for no reason that lasts. */
     start_without_lock(3);
     may_change(DSD_APP_LISTS_NO_REASON);
@@ -1394,6 +1450,26 @@ start_old_lists_changed() {
     remove_tree(at("library"));
     CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_NONE);
     may_change(DSD_APP_LISTS_THERE_NOW);
+    put_text(csv, "1,D,One\n");
+    refused("unavailable");
+    /* They ask before anything is written beside the file. */
+    static const auto files = []() {
+        int count = 0;
+        const auto add = [](const char* /*name*/, void* user) {
+            ++*static_cast<int*>(user);
+            return 0;
+        };
+        CHECK(dsd_dir_list_all(at("imports").c_str(), add, &count) == 0);
+        return count;
+    };
+    static const int before = files();
+    dsd_app_imports_set_guard([]() -> const char* {
+        CHECK(files() == before);
+        return "unavailable";
+    });
+    refused("unavailable");
+    dsd_app_imports_set_guard(nullptr);
+    remove_file(csv);
     return 0;
 }
 

@@ -5617,12 +5617,12 @@ suite runs under this compiler.
     - The library's stores: `dsd_managed_lock()` takes the lock alone, shared to read, with the caller's own deadline, and
       asks no lease. Without a lock that works, reading goes without and changing is refused, for the imports as for the
       library: where the file system has no locks or this user may not write (`DSD_MANAGED_NO_LOCKS`) the programs read
-      all of it and change nothing, a learned name included (`dsd_managed_forbids()`, which the terminal's import and
-      refresh ask before they make a folder or a file); after any other failure of the lock (`DSD_MANAGED_BROKEN`) no
-      session uses a managed file either. `dsd_managed_in_use()` asks
-      all leases, this program's own included (`dsd_managed_refused_by_own()` tells it from another program of that
-      name), for one who holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()`
-      removes the half-written stores of a stopped program when no other one runs.
+      all of it and change nothing, a learned name included (`dsd_managed_forbids()`, by `dsd_app_imports_held()`, which
+      the terminal's import and refresh ask before they make or fetch anything); after any other failure of the lock
+      (`DSD_MANAGED_BROKEN`) no session uses a managed file either. `dsd_managed_in_use()` asks all leases, this
+      program's own included (`dsd_managed_refused_by_own()` tells it from another program of that name), for one who
+      holds that lock, and `dsd_managed_place_of()` says where a path leads. `dsd_managed_share()` removes the
+      half-written stores of a stopped program when no other one runs.
     - A change of the imports has its temporary files in a folder of its own, `imports/.staging/<slot>-<random>/`
       (`dsd_managed_staging_dir()`), and nothing temporary lies anywhere else: imports can have any name, so a file is
       never told from a leftover by its name. `dsd_managed_share()` removes those folders when it got a slot, no other
@@ -5634,7 +5634,8 @@ suite runs under this compiler.
       a link, a change's folder has its `keep` from the start, since another config folder's programs can clean there: a
       program that is stopped then leaves it for good.
     - Who has a way of its own for shared files asks `dsd_managed_current_mode()` for `DSD_MANAGED_SHARED`, not
-      `dsd_managed_is_shared()`, which is also true without a lock that works.
+      `dsd_managed_is_shared()`, which is also true without a lock that works. The terminal's menus ask neither, but
+      which lists the program works on (`dsd_app_library_source()`).
     - Using: `dsd_managed_use()` in the one CSV opener (`csv_open_user_read_file_logged()`) and in the trunk-scan target
       list's puts a file on this program's lease before it is opened, on the session's thread only; a file that cannot be
       put there is refused as unreadable (EBUSY). **A new loader of a managed file must open through one of these.**
@@ -11280,7 +11281,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       program is alone for too long. Where there is no right, are no such locks or is no room, old lists need no lock,
       since nobody can make a library there. A full disk can get room again, so whoever changes old lists asks
       `dsd_app_old_lists_may_change()` right before it: a run that did not get the lock asks for it again there, keeps
-      it when there still is no library, and else may not change them, for the change would stay behind.
+      it when there still is no library, and else may not change them, for the change would stay behind. A run that
+      only joined asks there for the first time. For the imports
+      `import_files.c` does that itself (`imports_guard()`, which the start installs with
+      `dsd_app_imports_set_guard()`): **a new writer of an import that does not go through that file has to ask
+      itself.**
     - **Who was on a library never gets the old lists again**, whatever stands in the way: every way out of the start
       that would end with them asks `probe()` first, and with `library`, `library.sessions/before` or `library.made`
       there it is `DSD_APP_LISTS_NONE`. `probe()` is for a program before its start too: it only looks. So
@@ -11291,9 +11296,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       not be looked up (`StartRequest::data_dir_untold`); one of the two whose path is not the file system's own
       absolute one or has ".." in it (`is_plain_path()`), for that can be another folder once a step of it was made,
       while "." is taken out (`without_dots()`), as Qt does; one of another user, as with `sudo`, for which the nearest
-      folder that is there is asked, before one is made; and `only_joins`, a run without a screen, where no library is.
-      Such a run goes by `probe()`, so it changes nothing where it makes nothing. It uses a library that is there or
-      comes meanwhile, also one that is brought back, and begins none anew (`DSD_APP_LISTS_GONE`).
+      folder that is there is asked, before one is made; and until its first change `only_joins`, a run that makes no
+      library, where none is. Such a run goes by `probe()`, so it changes nothing where it makes nothing. It uses a
+      library that is there or comes meanwhile, also one that is brought back, and begins none anew
+      (`DSD_APP_LISTS_GONE`).
     - Whose a folder is can also be untold, behind a link that leads nowhere too. Nothing is made or shared then. The
       old lists are for where no library is or was for certain, as without the lock: each change asks for it again.
     - Every start that could read its library notes it in the window's data folder (`StartRequest::data_dir`,
@@ -23709,10 +23715,10 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `rr_panel_tick()` looks for the result each frame and shows its sentence, says once after 3 s that the request is
     pending, and takes no second one meanwhile; it never deletes anything itself. Both are tested
     headless against a scratch directory (`UI_RR_LIBRARY`, `UI_CSV_PICKER`)
-  - The same with files that are shared between programs (`dsd_managed_current_mode() == DSD_MANAGED_SHARED`; everybody
-    else keeps the above, `NO_LOCKS` too): `rr_panel_open_library()` and `ui_csv_import_picker_open()` hand over to
-    `rr_shared_browse.c` (`rr_browse.h` has what both browsers use) and `csv_shared_picker.c`, over the model and the
-    sentences in `rr_shared_library.{h,c}`.
+  - The same on the shared library (`dsd_app_library_source()`; on old lists it is the above, and with no lists the
+    browser and the picker say so, while a path that is typed goes all the same): `rr_panel_open_library()` and
+    `ui_csv_import_picker_open()` hand over to `rr_shared_browse.c` (`rr_browse.h` has what both browsers use) and
+    `csv_shared_picker.c`, over the model and the sentences in `rr_shared_library.{h,c}`.
     - They list what `dsd_app_import_list_read()` gives, without a limit: whichever program imported it, and what cannot
       be read as "cannot be read". A list that cannot be read is an error with its sentence, never an empty list; the
       picker shows it above its path row. Two files are one row when `dsd_app_import_pairs()` says so. Rows that are the
@@ -23763,8 +23769,16 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     the last row, "For all systems...", are the form (`systems_editor.c`) over `library_editor.h`: one context goes from
     the form to a prompt, a chooser, the import picker or the save and back, and looking at its files and the save are
     jobs. The picker hands over the import as it was listed (`UiCsvPickerRequest::on_entry`), so that the save notices
-    another file, and holds nothing for the session. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second
+    another file, and holds nothing for the session. "What was left out...", behind it while there is something, is
+    `systems_left.c` over `library_left.h`: a row is shown whole when it is picked, and going on with what is here asks
+    first. **All that it is about stands in that question**, each loss and every folder, and without room for all of it
+    there is no answer but Esc. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second
     program of `UI_SHARED_IMPORTS_*`.
+  - What the library has to tell once (`library_left.h`) stands in the main screen's line for messages
+    (`ui_notice.{h,c}`, drawn by `panels/footer.c`) while neither a message nor a menu is there. It is told when it
+    stood for 3 to 8 seconds without a break, by its length, and the next one comes: every frame drew all of it, none
+    came more than a second after the one before, and stdout is a console. Else it comes again, at the next start too.
+    The library is read, and told of it, on a thread of its own. Tests: `UI_PANELS_HEADER_FOOTER`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.

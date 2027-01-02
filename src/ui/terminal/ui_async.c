@@ -30,6 +30,7 @@
 #include "rr_panel.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_notice.h"
 #include "ui_shown.h"
 
 /* At most one wheel step per 150 ms: a touchpad flick sends dozens of notches, and the command queue drops its
@@ -497,11 +498,13 @@ static DSD_THREAD_RETURN_TYPE
 
     /* A terminal that failed to open runs no frame and has no overlay or screen to close; ui_start() joins it. */
     if (curses_opened != DSD_TERMINAL_OPEN_FAILED) {
+        ui_notice_begin();
         ui_run_frames_until_stop();
         /* RadioReference first (it closes a chooser borrowing the wizard's strings before freeing them), then every
            other overlay, owned contexts disposed, while curses still runs. */
         rr_panel_shutdown();
         ui_overlays_shutdown();
+        ui_notice_end();
         ui_close_curses_if_opened(curses_opened);
     }
     /* This thread reads the snapshots no more: the key copies of its buffers go now, not at a next read. */

@@ -50,8 +50,8 @@ int dsd_app_left_told(dsd_app_left* left, size_t index);
 size_t dsd_app_left_count(const dsd_app_left* left);
 const char* dsd_app_left_row(const dsd_app_left* left, size_t index);
 
-/** @brief What going on with what is here means; "" when there is nothing to go on from: nothing was lost, and the data
- * folder is used with this library alone. */
+/** @brief What was lost, a line each, and then what going on with what is here means; "" when there is nothing to go on
+ * from: nothing was lost, and the data folder is used with this library alone. */
 const char* dsd_app_left_question(const dsd_app_left* left);
 
 /** @brief Go on with what is here (Library::accept(), take_folder()).

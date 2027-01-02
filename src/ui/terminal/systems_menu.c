@@ -49,6 +49,7 @@ typedef enum { LIST_OPENED, LIST_BACK, LIST_ANSWERED } ListReason;
 typedef struct {
     dsd_app_systems* systems;
     int listed;
+    int has_left; /* something was left out of the library (systems_left_open()) */
     ListReason reason;
     size_t row;                    /* what was picked; where the list opens when that system is gone */
     char uid[UID_MAX];             /* its id, "" for none */
@@ -374,7 +375,11 @@ system_done(void* user, int sel) {
     if (listed == NULL || sel < 0) {
         return; /* the chooser disposes of the context */
     }
-    if ((size_t)sel >= dsd_app_systems_count(listed->systems)) {
+    if ((size_t)sel > dsd_app_systems_count(listed->systems)) {
+        systems_left_open();
+        return;
+    }
+    if ((size_t)sel == dsd_app_systems_count(listed->systems)) {
         systems_edit(listed->systems, (size_t)sel, "");
         return;
     }
@@ -392,6 +397,7 @@ static void
 list_run(void* job) {
     SystemsMenu* m = (SystemsMenu*)job;
     m->listed = dsd_app_systems_read(m->systems);
+    m->has_left = m->listed && systems_left_is_there();
 }
 
 /* Where the system is now that the list opens on. */
@@ -401,6 +407,9 @@ row_to_open(const SystemsMenu* m, size_t count) {
         if (strcmp(dsd_app_systems_row(m->systems, i)->uid, m->uid) == 0) {
             return i;
         }
+    }
+    if (m->row == SYSTEMS_LEFT_OUT) {
+        return m->has_left ? count + 1U : count;
     }
     const size_t last = m->row == SYSTEMS_FOR_ALL || count == 0U ? count : count - 1U;
     return m->row < count ? m->row : last;
@@ -441,7 +450,9 @@ list_done(void* job) {
     SystemsMenu* m = (SystemsMenu*)job;
     const char* said = dsd_app_systems_said(m->systems);
     const size_t count = m->listed ? dsd_app_systems_count(m->systems) : 0U;
-    const size_t rows = count + 1U; /* also without a system there is what is set for all: a scan list takes it too */
+    /* Also without a system there is what is set for all: a scan list takes it too. */
+    const int has_left = m->has_left;
+    const size_t rows = count + (has_left ? 2U : 1U);
     if (m->listed && said[0] == '\0') { /* whole */
         renew_start_line(m, count);
     }
@@ -461,6 +472,9 @@ list_done(void* job) {
             items[i] = texts[i];
         }
         items[count] = "For all systems...";
+        if (has_left) {
+            items[count + 1U] = "What was left out...";
+        }
         ui_chooser_start_owned("Systems", items, (int)rows, (int)row_to_open(m, count), system_done, m, menu_free);
     }
     free(texts);

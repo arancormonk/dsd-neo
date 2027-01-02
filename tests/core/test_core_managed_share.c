@@ -1139,6 +1139,7 @@ check_read_only(const char* why) {
     assert(dsd_managed_lock(1, 0U, &lock) == DSD_MANAGED_OK && lock == NULL);
     assert(dsd_managed_lock(0, 0U, &lock) == DSD_MANAGED_REFUSED && lock == NULL);
     assert(claim(in_dir("outside.csv")) == DSD_MANAGED_OK && dsd_managed_forbids(in_dir("outside.csv")) == 0);
+    assert(!dsd_managed_take_slot(0U) && strstr(dsd_managed_refusal(), why) == dsd_managed_refusal());
 }
 
 static int

@@ -20,6 +20,7 @@
 #include <dsd-neo/app_control/import_hold.h>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library_pairs.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -1863,7 +1864,23 @@ rr_plan_rebuild(RrWizardCore* w) {
 /* Whether imports are put in place with those of other programs: by the library, on a job. */
 static int
 rr_core_is_shared(void) {
-    return dsd_managed_current_mode() == DSD_MANAGED_SHARED;
+    return dsd_app_library_source() == DSD_APP_LISTS_LIBRARY;
+}
+
+/* Whether no import may be written now, which is said: asked before a folder is made or looked at, and before anything
+   is fetched. */
+static int
+rr_imports_held(RrWizardCore* w) {
+    const char* dir = dsd_user_imports_dir();
+    char path[RR_WIZ_PATH_MAX]; /* @c dir is only good until the next call */
+    (void)DSD_SNPRINTF(path, sizeof path, "%s", dir != NULL ? dir : "");
+    if (path[0] == '\0' || !dsd_app_imports_held(path)) {
+        return 0;
+    }
+    char text[sizeof w->error_text];
+    (void)DSD_SNPRINTF(text, sizeof text, "%s The imports folder is %s.", k_rr_err_write, dsd_managed_refusal());
+    rr_core_fail(w, text);
+    return 1;
 }
 
 static void rr_shared_refresh_complete(RrWizardCore* w);
@@ -2908,12 +2925,6 @@ rr_import_resolve_dir(RrWizardCore* w, char* out, size_t out_sz) {
         rr_core_fail(w, k_rr_err_no_imports_dir);
         return -1;
     }
-    if (dsd_managed_forbids(out)) {
-        char text[sizeof w->error_text];
-        (void)DSD_SNPRINTF(text, sizeof text, "%s The imports folder is %s.", k_rr_err_write, dsd_managed_refusal());
-        rr_core_fail(w, text);
-        return -1;
-    }
     if (dsd_app_imports_dir_create() != 0) {
         rr_core_fail(w, k_rr_err_mkdir);
         return -1;
@@ -3206,13 +3217,16 @@ rr_wizard_core_import_now(RrWizardCore* w) {
     }
 
     rr_import_reset_write_state(w);
-    if (rr_core_is_shared()) {
-        return rr_shared_import_now(w);
-    }
     /* A plan with nothing to write needs no folder and no name: resolving them
      * could only refuse an import that saves nothing (no config directory, a
      * stem another system holds). */
     const int has_files = (w->plan.group_csv_text != NULL || w->plan.chan_csv_text != NULL);
+    if (has_files && rr_imports_held(w)) {
+        return -1;
+    }
+    if (rr_core_is_shared()) {
+        return rr_shared_import_now(w);
+    }
     if (has_files && rr_import_write_files(w) != 0) {
         return -1; /* rr_import_write_files() already called rr_core_fail() */
     }
@@ -3300,6 +3314,22 @@ rr_refresh_provenance_refusal(const dsd_rr_provenance* prov) {
     return NULL;
 }
 
+/* Whether a refresh may write its file, and there is an account to fetch it with; else it is said. */
+static int
+rr_refresh_may_begin(RrWizardCore* w) {
+    if (rr_imports_held(w)) {
+        return 0;
+    }
+    if (!rr_refresh_creds_ready(w)) {
+        /* The wording branches on the BAKED key, not the effective one: a keyed
+         * build offers no field for an application key, so naming it would send
+         * the user hunting for something they cannot enter. */
+        rr_core_fail(w, w->app_key_is_baked ? k_msg_need_creds_keyed : k_msg_need_creds_keyless);
+        return 0;
+    }
+    return 1;
+}
+
 int
 rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_app_import_identity* seen) {
     dsd_rr_provenance prov;
@@ -3324,11 +3354,7 @@ rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path, const dsd_ap
         rr_core_fail(w, (refusal != NULL) ? refusal : k_msg_no_provenance);
         return -1;
     }
-    if (!rr_refresh_creds_ready(w)) {
-        /* The wording branches on the BAKED key, not the effective one: a keyed
-         * build offers no field for an application key, so naming it would send
-         * the user hunting for something they cannot enter. */
-        rr_core_fail(w, w->app_key_is_baked ? k_msg_need_creds_keyed : k_msg_need_creds_keyless);
+    if (!rr_refresh_may_begin(w)) {
         return -1;
     }
 
@@ -3413,7 +3439,7 @@ rr_shared_refresh_complete(RrWizardCore* w) {
 int
 rr_wizard_core_begin_shared_refresh(RrWizardCore* w, const dsd_app_import_entry* there, size_t count,
                                     const char* name) {
-    if (w == NULL || there == NULL || count == 0U || count > 2U) {
+    if (w == NULL || there == NULL || count == 0U || count > 2U || rr_imports_held(w)) {
         return -1;
     }
     RrSharedRefresh* job = rr_shared_refresh_new();

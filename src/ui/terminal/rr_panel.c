@@ -22,8 +22,8 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/import_files.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
-#include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/platform/curses_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -388,7 +388,7 @@ rr_browse_prepare_adopt(const RrLibrarySystem* s, const char* chan, const char* 
     dsd_rr_import_plan plan;
     if (dsd_rr_recipe_to_plan(&s->recipe, s->partial_enc_as_de, &plan) != 0
         || dsd_app_rr_fill_apply_payload(&plan, chan, group, payload) != 0) {
-        ui_statusf("%s", dsd_managed_current_mode() == DSD_MANAGED_SHARED
+        ui_statusf("%s", dsd_app_library_source() == DSD_APP_LISTS_LIBRARY
                              ? "Its saved settings cannot be used. Import the system again."
                              : "Saved settings unreadable; try Refresh from RadioReference.");
         return 0;
@@ -693,8 +693,12 @@ void
 rr_panel_open_library(const dsd_opts* opts, const dsd_state* state) {
     g_rr_panel.frame_opts = opts;
     g_rr_panel.frame_state = state;
-    if (dsd_managed_current_mode() == DSD_MANAGED_SHARED) {
+    if (dsd_app_library_source() == DSD_APP_LISTS_LIBRARY) {
         rr_shared_browse_open();
+        return;
+    }
+    if (dsd_app_library_source() == DSD_APP_LISTS_NONE) {
+        ui_statusf("Saved lists are unavailable. Start DSD-neo again.");
         return;
     }
     /* Copied before anything else runs, the same way rr_import_resolve_dir()

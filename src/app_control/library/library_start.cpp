@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/core/managed_share.h>
@@ -61,7 +62,7 @@ struct Decided {
     Started what;
     /* What a program on old lists holds until it ends, when the system gives it back. */
     dsd_file_lock* held = nullptr;
-    /* It was to have that lock and did not get it, in the config folder @c dir. */
+    /* It did not get that lock, or never asked for it as it only joined, in the config folder @c dir. */
     bool lacks_lock = false;
     std::string dir;
 };
@@ -190,7 +191,7 @@ class Start {
         return std::move(m_out);
     }
 
-    /* It is on old lists for want of the lock. */
+    /* It is on old lists, without the lock that it needs to change them. */
     bool
     lacks_lock() const {
         return m_lacks_lock;
@@ -237,7 +238,7 @@ class Start {
     }
 
     /* A run that only joins found no library, and nothing that becomes one again. If that is so no more, it begins
-       again. */
+       again. It asks for no lock, which would be in the way of who makes one; each change of its lists does. */
     bool
     join_nothing(Found found) {
         if (found == Found::Untold) {
@@ -248,7 +249,7 @@ class Start {
         }
         const bool was_removed = found == Found::Removed;
         return probe(m_request.config_dir) == (was_removed ? Present::Made : Present::Nothing)
-               && without_lock(was_removed ? Trouble{{DSD_APP_LISTS_GONE, at("library")}, true} : Trouble());
+               && lacks_lock(was_removed ? Trouble{{DSD_APP_LISTS_GONE, at("library")}, true} : Trouble());
     }
 
     /* However things change between the turns, there is no other one after the end of all waiting. */
@@ -622,9 +623,25 @@ class Start {
     bool m_before_stays = false;
 };
 
+/* dsd_app_imports_guard_fn: an import is one of the old lists. */
+const char*
+imports_guard() {
+    dsd_app_lists_reason why = DSD_APP_LISTS_NO_REASON;
+    if (g_source.load() == DSD_APP_LISTS_LIBRARY || dsd_app_old_lists_may_change(&why) != 0) {
+        return nullptr;
+    }
+    if (g_source.load() == DSD_APP_LISTS_NONE) {
+        return "saved lists are unavailable";
+    }
+    return why == DSD_APP_LISTS_NO_ROOM      ? "free some space and try again"
+           : why == DSD_APP_LISTS_OTHERS_RUN ? "another DSD-neo is at your lists; try again"
+                                             : "start DSD-neo again, your lists may be shared";
+}
+
 /* The answer when it was not found out: what was decided before, if anything was. */
 Source
 undecided() {
+    dsd_app_imports_set_guard(imports_guard); /* also for a start that did not come as far as decide() */
     if (g_decided.what.source == DSD_APP_LISTS_NONE) {
         g_source.store(DSD_APP_LISTS_NONE);
     }
@@ -637,6 +654,7 @@ decide(const StartRequest& request, Library* library) {
     if (g_decided.what.source != DSD_APP_LISTS_NONE) {
         return g_decided.what;
     }
+    dsd_app_imports_set_guard(imports_guard); /* whatever comes of it */
     Lock lock = no_lock();
     Start this_one(request, library);
     Started out = this_one.run(&lock);
