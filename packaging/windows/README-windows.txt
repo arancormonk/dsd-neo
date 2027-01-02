@@ -14,6 +14,10 @@ A double-click on dsd-neo.exe opens the window too, after a console shows for a
 moment. "bin\dsd-neo.exe --interactive-setup" asks the first-run questions in
 the terminal instead.
 
+Both programs use the same saved systems and scan lists: "bin\dsd-neo.exe
+--systems" lists them in the terminal and starts one. They are in
+%APPDATA%\dsd-neo, keys included: never attach its folders to a report.
+
 The window needs Windows 10 version 1809 or later, 64-bit. It works without a
 graphics card, for example in a virtual machine: Windows then draws it with the
 processor.

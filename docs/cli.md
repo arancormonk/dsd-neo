@@ -5,6 +5,8 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
 ## Cheatsheet
 
 - Help: `dsd-neo -h` | UI/logs: `--frontend terminal` (`-N` alias), `--frontend gui` (the desktop window), `-Z` | List devices: `-O`
+- Your saved systems and scan lists: `--systems` (choose one), `--system "Name"` (start one), `--list-systems` (print
+  them); see [Saved Systems](#saved-systems)
 - Inputs: `-i pulse | file.wav | rtl[:...] | rtltcp[:...] | soapy[:args[:freq[:gain[:ppm[:bw[:sql[:vol]]]]]]] | tcp[:host[:port]] | udp[:bind_addr[:port]] | m17udp[:bind_addr[:port]] | -`
 - Outputs: `-o pulse | null | udp[:host[:port]] | m17udp[:host[:port]] | -`
 - Record/Logs/Debug: `-6 file.wav`, `-w file.wav`, `-P`, `-7 ./calls`, `--wav-journal calls.jsonl`, `--record-unknown-only`, `--analog-record-max-gap-ms 2000`, `--analog-record-preroll-ms 200`, `-d ./mbe`, `-J events.log`, `--frame-log frames.log`, `--p25-sm-log p25-sm.log`, `-L lrrp.log`, `-Q dsp.bin`, `-c symbols.bin`, `-r *.mbe`, `--dmr-debug-burst`, `--dmr-debug-unsynced`
@@ -52,6 +54,7 @@ is also what a double-click does. `--frontend` chooses one of them:
   window has settings of its own.
 - `--frontend terminal` (`-N`) and `--frontend none` decode in the terminal, with the full-screen display and without it.
 - `dsd-neo --interactive-setup` asks the first-run questions in the terminal, also when a config is loaded.
+- `dsd-neo --systems` lists in the terminal what you have saved in either of them.
 
 With any other argument `dsd-neo` decodes in the terminal.
 
@@ -65,15 +68,73 @@ should use `--frontend none`, unless it sets `DSD_NEO_CONFIG`: the start then st
 `dsd-neo` waits for the window, passes Ctrl+C and a request to end on to it, and exits as it does. On Windows it ends as
 soon as the window is open. There is one window for each user: a second start brings it forward.
 
+### Saved Systems
+
+The terminal program and the desktop window have the same saved systems and scan lists
+([Your saved lists](config-system.md#your-saved-lists)). Three options start and show them:
+
+| Option | What it does |
+| --- | --- |
+| `--systems` | Lists them and asks which one to start |
+| `--system "Name"` | Starts one, by its name or its id |
+| `--list-systems` | Prints them, for scripts |
+
+`dsd-neo` without options does the same as `--systems` when the start stays in the terminal and no config is loaded.
+
+```text
+Your systems (Enter for 1, n for something new, part of a name to search):
+   1  Metro — North           DMR trunked       451.0125  RTL-TCP  5 min ago
+   2  Lakeside                P25 trunked       851.0375  USB      never
+   3  Patrol                  scan list                            never
+   4  Someday                 scan list        draft
+   5  config.ini              DMR                         RTL-TCP
+>
+```
+
+- What you heard last stands first. Type a number, or press `Enter` for the one that the first line names. Part of a
+  name shows the entries that have it, and `n` asks the [first-run questions](#first-run-questions).
+- An entry that cannot start says why, at the end of its line or below it, such as `draft`.
+- The last entries are your config file and its profiles, when it names an input. They start as the file says, and this
+  session does not save into it.
+- With nothing to choose from, `dsd-neo` asks the first-run questions at once.
+
+**Names and ids.** `--system` takes a name or an id. The letters A to Z count in either case when no name is written
+exactly so. When several entries have the name, `dsd-neo` starts nothing and prints their ids, and while a list cannot
+be read nothing starts by its name. **In a script use the id:** a name can change, and an id stays. The id of the config
+file is `config.ini` whatever `DSD_NEO_CONFIG` names, and that of its profile `night` is `config.ini:night`.
+
+**Beside `--system` and `--systems`** go only `-N`, `--frontend`, `-o` and the `--api` options. All else, such as the
+receiver, the mode and the files, is saved with the system. Without `-N` or `--frontend` the full-screen display opens
+in a terminal.
+
+**`--list-systems`** goes alone, and prints one line for each entry on standard output: what it is (`system`, `scan` or
+`config`), its id and its name, with a tab between them. Messages go to standard error. It exits with 0, also when the
+list is empty, and with 1 when there are no lists yet or when they cannot be read whole.
+
+`--system` exits with 1 when it cannot start what you named. `--systems` needs a terminal to ask in; use `--system` in a
+script.
+
+**The first lists** are made by a start that is sure to come to questions or the display: `dsd-neo`, `--systems`,
+`--interactive-setup`, `-N` or `--frontend terminal`, with nothing else on the line. If the desktop window has saved
+something on this computer, only the window can make them: open it once. A line with an input, a mode or a config, and a
+service, makes none, and neither does a start with `DSD_NEO_CONFIG` or `DSD_NEO_API_PORT` set. It uses the lists that
+are there, and runs as before without them.
+
 ### First-Run Questions
 
-Tip: If a start with no arguments stays in the terminal and no config is loaded, `dsd-neo` starts the interactive setup
-(respects `DSD_NEO_NO_BOOTSTRAP`). When a config file is enabled and loads successfully, a no-arg run reuses it; use
+Tip: If a start with no arguments stays in the terminal, no config is loaded and nothing is saved, `dsd-neo` starts
+the interactive setup (respects `DSD_NEO_NO_BOOTSTRAP`). When a config file is enabled and loads successfully, a no-arg
+run reuses it; use
 `--interactive-setup` to force the wizard. Its RTL-SDR question, `RTL device (index or serial)`, reads the answer as
 the device field of `-i rtl:<dev>:...` does (an index such as `0`, or a USB serial such as `00000001`; `serial=1090`
 for a serial that is a plain number), and asks again, saying what to enter, when the answer names neither. A channel
 map the setup cannot import (a row it refuses, a key file it refuses) stops the setup, and `dsd-neo` exits as it does
 when `-C` fails.
+
+The last question of the setup is a name for your list; `Enter` takes the one that is proposed. The system is saved once
+its input has opened, and `--systems` starts it the next time. Where you hear it is not saved with it. Some answers
+cannot be saved, a sound card among them: the setup says so, and the session runs all the
+same. A config file keeps them.
 
 ## Configuration Files
 

@@ -24,6 +24,16 @@ Channel maps retain their support for longer rows with mode/key options; a NUL b
 - Imported text fields are copied into fixed-size runtime buffers. Keep short fields concise; long `mode` and `name`
   values are truncated in runtime display/policy state.
 
+## Importing on a computer
+
+`-C`, `-G`, `-k` and the other options read a file where it lies. The desktop window (**Settings → Imported files** and
+the forms of a saved system) and the RadioReference import of the terminal program copy theirs into one `imports` folder
+beside the default config file, which both programs use ([Your saved lists](config-system.md#your-saved-lists)). Change
+an imported file with **Update from file** in the window, not in the folder. Key files there are not encrypted.
+
+What follows about the app's **Settings → Imported files** holds for the desktop window too, but for what is said of
+Android's storage and file picker.
+
 ## Importing on Android
 
 The Android app does not take CLI flags directly. Import CSVs through the UI instead: **Settings → Imported files**

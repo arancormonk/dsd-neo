@@ -94,7 +94,9 @@ the native tuning range is 24–1700 MHz.
 Terminal users can also select Airspy under **Input → Switch source** and adjust
 it under **Input → Airspy receiver controls**. Qt and Android expose an Airspy
 source in saved systems, exploration, and scan lists, with native receiver
-controls in setup and the live radio panel. Settings → **Receiver** there can
+controls in setup and the live radio panel. On a computer the terminal program starts
+such a system as it was saved in the window (`dsd-neo --systems`), with its gains and its bias
+tee; they are changed in the window. Settings → **Receiver** there can
 also make an Airspy the receiver every radio start runs on (see
 [App receiver in Qt and Android](#app-receiver-in-qt-and-android)).
 

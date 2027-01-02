@@ -842,6 +842,10 @@ recordings), and a detection its recordings (the row then shows none); History
 keeps 1,000 calls, so an older recording can still play with no Call details.
 Orderly stop flushes the journal. Ranges and permanent avoids are also stored privately.
 
+On a computer the ranges are with [your saved lists](config-system.md#your-saved-lists), and
+the detections and avoids are in the window's data folder. A system that you save from a
+detection can be started in the terminal program too.
+
 Saved-system labels come from a cached index of saved frequencies, referenced
 channel maps and scan lists. Exact matches win; otherwise the nearest frequency
 must be within half the smaller applicable spacing or channel width. Equally near

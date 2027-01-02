@@ -45,6 +45,7 @@ of the folder. For a desktop asset, `tools/check_window_package.py` checks its c
         (`packaging/appimage/try_appimage.sh`).
   - [ ] On a desktop, double-click it: the window opens, a file dialog is the desktop's own, and its Licenses screen
         lists the files. `./dsd-neo-linux-x86_64-portable-*.AppImage --interactive-setup` asks its questions in the terminal.
+  - [ ] Save a system in the window. `./dsd-neo-linux-x86_64-portable-*.AppImage --list-systems` prints it.
 - [ ] Download `dsd-neo-linux-x86_64-portable-*.AppImage.qt-source.txt`, published beside the AppImage. It names the
       source archives of Qt, ICU, the Public Suffix List and the AppImage runtime's parts, and the Launchpad addresses of the source packages of the
       libraries from Ubuntu; the job has asked each address (`tools/qt_source_directions.py links`).

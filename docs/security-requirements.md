@@ -118,9 +118,13 @@ passing sensitive keys through shared shell history, and prefer encrypted
 transport when using remote rdio API or network audio endpoints. Rdio API
 uploads do not follow redirects; configure the final trusted endpoint directly.
 
-A backup the user exports is encrypted; the configuration at rest in the
-app's private storage is not, apart from a remembered RadioReference password
-on Android. The Qt/Android app can export its configuration,
+A backup the user exports is encrypted; the configuration at rest is not, apart
+from a remembered RadioReference password on Android. On Android it lies in the
+app's private storage. On a computer the saved lists of both programs, radio keys
+and the RadioReference application key included, are in the folders `library`,
+`library.sessions` and `imports` beside the default config file
+(`docs/config-system.md`, "Your Saved Lists"). Any program that runs as the user
+can read them. The Qt/Android app can export its configuration,
 saved radio keys included, as a passphrase-encrypted backup file written where
 the user chooses (`android/README.md`, "Backup and restore";
 `<dsd-neo/crypto/backup_seal.h>`):

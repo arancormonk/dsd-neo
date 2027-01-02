@@ -9,6 +9,8 @@ Use
   the terminal. With options it is the terminal program: ./dsd-neo-linux-*.AppImage -h
 - --frontend gui asks for the window and says why when it cannot open. These stay in the terminal: --interactive-setup
   asks the first-run questions, --frontend terminal is the full-screen display, --frontend none decodes without one.
+- Both programs use the same saved systems and scan lists: "--systems" lists them in the terminal and starts one. They
+  are in ~/.config/dsd-neo, keys included: never attach its folders to a report.
 - The terminal program needs glibc 2.31 (Ubuntu 20.04), the window 2.35 on x86_64 (Ubuntu 22.04) and 2.38 on aarch64
   (Ubuntu 24.04), and what every desktop has: OpenGL and EGL, fontconfig, FreeType, and libX11 with libX11-xcb, which
   some systems have in a package of its own.

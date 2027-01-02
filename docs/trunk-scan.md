@@ -1719,6 +1719,9 @@ imported asset; removing that asset makes referencing lists drafts until another
 target CSV is selected. Imported counts come from the library and Monitor uses the
 CSV's target ID. Existing manual lists keep their original behavior below.
 
+On a computer the terminal program starts the same lists with `dsd-neo --systems` or
+`dsd-neo --system "Name"`. They are made and edited in the desktop window.
+
 Listen's **Scan lists** tab starts saved systems and bare frequencies as one
 `--trunk-scan` session. Long-press a list to edit, reorder, enable or remove entries.
 Saving a manual list checks the list, not the files its systems name: a list whose key
@@ -1752,7 +1755,8 @@ The older channel-scanning mode enabled with `-Y` instead uses `-t` as its dwell
 timer, so changing the app default or a saved-system hang-time override also
 changes that mode's rotation timing.
 
-Lists persist in `scan_lists.json`. Lists and entries have stable UIDs; system entries
+Lists persist in `scan_lists.json`, on a computer in the `library` folder that both programs use
+([Your saved lists](config-system.md#your-saved-lists)). Lists and entries have stable UIDs; system entries
 reference saved-system UIDs, so deleting or reordering a saved system cannot silently
 select a different system. A missing referenced system prevents start. An entry's UID is
 its target id in the generated CSV, so no two lists' entries share one: an entry that

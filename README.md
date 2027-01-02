@@ -93,7 +93,7 @@ show in History, and scan lists no longer stop on noise ([Squelch](android/READM
 
 Along with voice it shows talker aliases, text messages and radio locations (GPS/LRRP) where the system sends them.
 Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.md), or
-[decryption profiles](docs/decryption-profiles.md) in the Android app.
+[decryption profiles](docs/decryption-profiles.md) in the desktop window and the Android app.
 
 ## What It Does
 
@@ -106,7 +106,7 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   radio ID lists put names on calls, and can block, mute or skip recording for any talkgroup or radio.
 - **Scans with one radio.** Trunk scan rotates one tuner across a list of P25, DMR and NXDN systems and single digital
   or analog FM/AM frequencies ([docs/trunk-scan.md](docs/trunk-scan.md)). Conventional scan (`-Y`) steps through a
-  channel list. In the Android app, Signal search finds active frequencies across a range
+  channel list. In the desktop window and the Android app, Signal search finds active frequencies across a range
   ([docs/signal-search.md](docs/signal-search.md)).
 - **Imports systems from RadioReference.com**, in the Android app, the desktop window and the terminal display, so you
   don't have to write the channel and talkgroup files by hand. It needs your own RadioReference premium subscription, and on a computer
@@ -121,8 +121,9 @@ Encrypted calls need their key: see "Keys & Privacy" in [docs/cli.md](docs/cli.m
   ([docs/api.md](docs/api.md)).
 
 On a computer each download has a desktop window and the terminal program. A [build from source](#build-from-source) or the
-AUR package has the window where Qt 6.10 or newer is installed. The Android app is a full touch app
-with saved systems, scan lists, call history and backup.
+AUR package has the window where Qt 6.10 or newer is installed. Both use [the same lists](#one-set-of-lists): what you
+save in one can be started in the other. The Android app is a full touch app with saved systems, scan lists, call
+history and backup.
 
 Compared with DSD-FME, DSD-neo adds TETRA; a fuller M17 implementation (packet, BERT, M17 over UDP/IP, decryption,
 signature checks and encoders); SoapySDR, Airspy and UDP audio input; AM and CTCSS/DCS tone filtering; I/Q capture and
@@ -133,10 +134,12 @@ radio control and an interactive display.
 
 ## Quick Start
 
-Running `dsd-neo --interactive-setup` in a terminal asks for your input, mode, trunking, output and display, then starts
-decoding. With a download, use `./dsd-neo-linux-*.AppImage`,
-`./dsd-neo.sh` or `bin\dsd-neo.exe` in place of `dsd-neo`. A few common starting points (`--frontend terminal` opens
-the full-screen display):
+Running `dsd-neo --systems` in a terminal lists what you have saved, in the desktop window or in the terminal, and
+starts what you choose. With nothing saved yet it asks for your input, mode, trunking, output and display, starts
+decoding, and offers to save your answers under a name where the input can be saved (a sound card cannot).
+`dsd-neo --interactive-setup` always asks these questions. With a download, use `./dsd-neo-linux-*.AppImage`,
+`./dsd-neo.sh` or `bin\dsd-neo.exe` in place of `dsd-neo`. A few common starting points
+(`--frontend terminal` opens the full-screen display):
 
 ```sh
 # Show every option
@@ -163,6 +166,26 @@ By default (`-fa`, Auto) DSD-neo finds most digital modes by itself. TETRA (`-fT
 (`-f1` P25 Phase 1, `-fs` DMR, and so on). [docs/cli.md](docs/cli.md) is the full guide, with every option and more
 examples.
 
+### One Set Of Lists
+
+The desktop window and the terminal program share your saved systems, scan lists, decryption profiles and the settings
+that go with them. The first start puts what both have saved so far into one place; your old files stay as they are.
+
+- **Before you update:** save a backup in the desktop window (Settings), and if you use the terminal a private copy of
+  your config folder (usually `~/.config/dsd-neo`, `%APPDATA%\dsd-neo` on Windows). Then close every DSD-neo. What you
+  save in an older version afterwards does not come over, and do not import, refresh or delete anything with it.
+- **If you have used the window,** open it once after the update. It brings your lists; until then the terminal program
+  says that they are missing.
+- **In the terminal,** `dsd-neo --systems` shows the list, `dsd-neo --system "Name"` starts an entry, and **Systems...**
+  in the menu of a running session edits and removes saved systems.
+- **Only the window** edits scan lists, makes decryption profiles, and saves and restores backups.
+- **Your keys are in these files,** not encrypted. Never attach the folders `library`, `library.sessions` and `imports`
+  to a report.
+
+[Your saved lists](docs/config-system.md#your-saved-lists) has the folders and what to do when something is missing.
+
+### A Config File
+
 To keep your settings between runs, use a config file: with `--config` (or `DSD_NEO_CONFIG` set), DSD-neo loads it at
 start and saves your settings to it when you quit. Unless you give a path (`--config PATH` or `DSD_NEO_CONFIG=PATH`),
 the file is `$XDG_CONFIG_HOME/dsd-neo/config.ini` on Linux and macOS (`~/.config/dsd-neo/config.ini` when
@@ -174,12 +197,14 @@ the file is `$XDG_CONFIG_HOME/dsd-neo/config.ini` on Linux and macOS (`~/.config
 Using DSD-neo:
 
 - [CLI guide](docs/cli.md): every option, with examples
-- [Terminal display](docs/ui-terminal.md): hotkeys and menus
+- [Terminal display](docs/ui-terminal.md): hotkeys, menus and your saved systems
 - [Config files](docs/config-system.md)
 - [Trunk scan](docs/trunk-scan.md): scanning several systems with one radio
 - [CSV files](docs/csv-formats.md): channel maps, talkgroup lists, radio ID lists, trunk scan targets and key lists
   (samples in [`examples/`](examples/))
 - [RadioReference import](docs/radioreference-import.md)
+- [Signal search](docs/signal-search.md): finding active frequencies, in the desktop window and the Android app
+- [Decryption profiles](docs/decryption-profiles.md)
 - [I/Q capture and replay](docs/iq-capture-replay.md)
 - [Network audio](docs/network-audio.md): TCP, UDP, stdin and stdout
 - [M17 support](docs/m17-support.md)
@@ -194,8 +219,6 @@ Radios:
 Android:
 
 - [The Android app](android/README.md): USB-OTG radios, saved systems, recordings, backup and restore, known limits
-- [Signal search](docs/signal-search.md): finding active frequencies
-- [Decryption profiles](docs/decryption-profiles.md)
 
 Building and contributing:
 
