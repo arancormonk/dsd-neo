@@ -93,6 +93,7 @@
 #include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/scan_list_view.h>
+#include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/alias_learn.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
@@ -1691,7 +1692,15 @@ class CommandRecorder : public QObject {
         m_last_profile_scope = scope;
         m_last_profile_target = context.value(QStringLiteral("target")).toString();
         QString error;
-        if (m_profiles != nullptr && m_profiles->configuration(uid, &error).isEmpty()) {
+        dsd_library::LiveProfile live;
+        const bool usable = m_profiles == nullptr || !m_profiles->configuration(uid, &error, &live).isEmpty();
+        if (usable && live.vendor) {
+            error = QStringLiteral("Vendor keystream profiles require Stop and a new standalone session.");
+        }
+        if (!m_profile_refusal.isEmpty()) {
+            error = m_profile_refusal;
+        }
+        if (!usable || live.vendor || !m_profile_refusal.isEmpty()) {
             return {{QStringLiteral("requestId"), QString()}, {QStringLiteral("error"), error}};
         }
         if (!m_key_accepted) {
@@ -1699,6 +1708,12 @@ class CommandRecorder : public QObject {
         }
         m_last_key_request = QString::number(m_next_key_request++);
         return {{QStringLiteral("requestId"), m_last_key_request}, {QStringLiteral("error"), QString()}};
+    }
+
+    /** @brief What applyDecryptionProfile() refuses every profile with, before all else; empty for nothing. */
+    Q_INVOKABLE void
+    setProfileRefusal(const QString& sentence) {
+        m_profile_refusal = sentence;
     }
 
     /** @brief The profiles applyDecryptionProfile() reads, as the app's bridge reads them. */
@@ -2404,6 +2419,7 @@ class CommandRecorder : public QObject {
         m_hold_accepted = true;
         m_key_apply_calls = 0;
         m_last_profile_scope = -1;
+        m_profile_refusal.clear();
         m_last_profile_target.clear();
         m_key_payload_valid = false;
         m_key_accepted = true;
@@ -2752,6 +2768,7 @@ class CommandRecorder : public QObject {
     bool m_hold_accepted = true;
     int m_key_apply_calls = 0;
     int m_last_profile_scope = -1;
+    QString m_profile_refusal;
     QString m_last_profile_target;
     dsd_qt::DecryptionProfileProvider* m_profiles = nullptr;
     bool m_key_payload_valid = false;

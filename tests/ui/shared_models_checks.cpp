@@ -25,7 +25,9 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_lock.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "library_files.h"
@@ -51,6 +53,7 @@ bool g_looks = false; /* at what it put in place, or not */
 bool g_take_after = false;
 bool g_take_next = false;
 bool g_replace_next = false; /* the library */
+std::function<void()> g_meanwhile;
 /* How long a save may take beyond its usual time: reading the lists twice is slow on some disks. */
 constexpr std::int64_t kPatienceNs = 20000000000;
 /* While another program has the lock nobody waits for it: the time is up at once. */
@@ -69,6 +72,11 @@ before_step(FileStep step, const char* /*path*/) {
     if (step == FileStep::Read && g_looks && g_replace_next) {
         g_replace_next = false;
         expect("another library", write_file(config_path(QStringLiteral("library/mark")), QByteArray(32, 'd')));
+    }
+    if (step == FileStep::Read && g_looks && g_meanwhile) {
+        const std::function<void()> meanwhile = std::move(g_meanwhile);
+        g_meanwhile = nullptr;
+        meanwhile();
     }
     if (step == FileStep::Read && g_looks) {
         g_looks = g_reads_fail;
@@ -181,6 +189,10 @@ UncertainSaves::UncertainSaves(bool happen, bool reads_fail) {
     dsd_library::step_hook_for_test(before_step);
 }
 
+UncertainSaves::UncertainSaves(std::function<void()> meanwhile) : UncertainSaves(false) {
+    g_meanwhile = std::move(meanwhile);
+}
+
 HeldLock::HeldLock() {
     expect("the other program has the lock",
            dsd_managed_lock(0, dsd_realtime_mono_ns() + 20000000000ULL, &m_lock) == DSD_MANAGED_OK
@@ -193,9 +205,20 @@ HeldLock::~HeldLock() {
     dsd_file_lock_release(m_lock);
 }
 
-LockAfterSave::LockAfterSave() { g_take_after = true; }
+NoPatience::NoPatience() { g_patience_ns = kNoPatienceNs; }
+
+NoPatience::~NoPatience() { g_patience_ns = kPatienceNs; }
+
+LockAfterSave::LockAfterSave() {
+    g_take_after = true;
+    dsd_library::step_hook_for_test([](FileStep step, const char* /*path*/) {
+        g_take_next = g_take_next || step == FileStep::Replace;
+        return StepFate::Go;
+    });
+}
 
 LockAfterSave::~LockAfterSave() {
+    dsd_library::step_hook_for_test(nullptr);
     g_patience_ns = kPatienceNs;
     g_take_after = false;
     g_take_next = false;

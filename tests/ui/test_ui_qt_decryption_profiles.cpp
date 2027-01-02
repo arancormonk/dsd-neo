@@ -35,7 +35,6 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/file_compat.h>
-#include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
 #include <dsd-neo/runtime/log.h>
 #include <qflags.h>
 #include <utility>
@@ -58,9 +57,6 @@ expect(bool condition, int line) {
 }
 
 #define check(condition) expect(!!(condition), __LINE__)
-
-void
-LFSRN(const char*, char*, dsd_state*) {}
 
 /* A legacy ProVoice (-fp) or dPMR (-fm) system's key migrates as a mixed profile, so a key of any type stays usable.
    Read as dPMR, a ProVoice key of any type but the dPMR scrambler failed the profile's own validation and stopped the

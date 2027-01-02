@@ -753,6 +753,29 @@ test_a_system_that_is_not_shown() {
     empty_library();
 }
 
+/* A system that was removed here, and is there again: the list has it, and the next start finds it. */
+void
+test_a_system_that_is_there_again() {
+    fill_library();
+    Window window;
+    Library other;
+    expect("it reads", other.load() == Status::Ok);
+    const dsd_library::Row* const found = other.find(Store::Systems, to_text(kSystem));
+    const dsd_library::Row was = found != nullptr ? *found : dsd_library::Row();
+    expect("removed here",
+           window.systems.remove(window.systems.rowForUid(kSystem), {kList}) && window.systems.rowForUid(kSystem) < 0);
+    const QString gone = window.start(kWays[1]).value("error").toString();
+    expect("it reads", other.load() == Status::Ok);
+    expect("there again", other.add(Store::Systems, {other.mark(), was.uid, was.fields}).status == Status::Ok);
+    const QString changed = window.start(kWays[1]).value("error").toString();
+    expect("it is told otherwise", !gone.isEmpty() && !changed.isEmpty() && changed != gone);
+    expect("then it starts", window.start(kWays[1]).value("started").toBool());
+    dsd_managed_session_end();
+    window.host.state = dsd_qt::DecoderHost::Idle;
+    forget_files();
+    empty_library();
+}
+
 /* A system without an id is no record: it starts as it is. */
 void
 test_without_an_id() {
@@ -830,6 +853,7 @@ main(int argc, char** argv) {
     test_the_host_comes_first();
     test_old_rows_are_read_again();
     test_a_system_that_is_not_shown();
+    test_a_system_that_is_there_again();
     test_without_an_id();
     test_what_it_plays_is_held();
     test_without_a_record();

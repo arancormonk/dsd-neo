@@ -31,10 +31,19 @@ class DecryptionProfileProvider {
         return configuration(uid, error, nullptr);
     }
 
+    /** Profile @p uid as a start counts it (SharedStart::useNamed()): its "uid", and the "opened" record. Empty when there
+     * is none, and on the window's own list. Nothing of the profile can be read from it. */
+    virtual QVariantMap
+    startRecord(const QString& uid) const {
+        (void)uid;
+        return {};
+    }
+
     virtual void
     retainForSession(const QString& uid) {
         (void)uid;
     }
 };
+
 } // namespace dsd_qt
 #endif

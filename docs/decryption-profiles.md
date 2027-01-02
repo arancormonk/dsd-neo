@@ -130,6 +130,16 @@ strings and are not.
 Removing a profile requires removing its saved and active-session references first;
 attached profile files must be reassigned before removal from the file library.
 
+While the window and the terminal program share one library, the profiles are in
+`library/decryption_profiles.json` and the generated key files in `library/decryption/`,
+in a folder for each profile. Removing a profile there removes its generated key files.
+Generated key files that no profile, system or scan list mentions any more, such as those
+of earlier saves or of a program that ended while it was saving, go when the window starts
+the next time, once they are more than an hour old and no session uses them. Files that you
+attached stay, and so do the generated key files from before the library was made, which are in the
+window's own `decryption/` folder. When it cannot be told whether a save or a removal went
+through, or when something of the lists was lost or cannot be read, no key file is removed.
+
 Imported files → Channel decryption profiles shows each channel’s configured key
 source, protocol, identifier policy and DMR mapping scope, without exposing key
 material. Inherited rows use the defaults of the session starting the map.

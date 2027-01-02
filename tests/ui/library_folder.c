@@ -328,6 +328,18 @@ library_folder_fail_read(int nth) {
 
 static int64_t g_free_bytes = -1;
 
+static int64_t g_later = 0;
+
+void
+library_folder_later(int64_t seconds) {
+    g_later = seconds;
+}
+
+time_t
+test_time(void) {
+    return (time_t)(dsd_realtime_time() + g_later);
+}
+
 int64_t
 test_path_free_bytes(const char* path) {
     return g_free_bytes >= 0 ? g_free_bytes : dsd_path_free_bytes(path);

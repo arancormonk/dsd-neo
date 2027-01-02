@@ -80,6 +80,7 @@ ModalSheet {
         loading = true;
         draft = uid.length ? decryptionProfiles.get(uid) : {
             uid: decryptionProfiles.newReference(),
+            form: decryptionProfiles.newForm(),
             label: "",
             protocol: protocol || "mixed",
             mode: protocol === "m17" || protocol === "dpmr" ? "direct" : protocol === "dstar" || protocol === "ysf" ? "none" : "automatic",
@@ -189,7 +190,12 @@ ModalSheet {
         }
         var value = Object.assign({}, draft, {
             keys: keyRows,
-            mappings: mapRows
+            mappings: mapRows,
+            pickedFiles: {
+                legacyCsvPath: pickedFiles.keys,
+                mappingCsvPath: pickedFiles.mapping,
+                vendorCsvPath: pickedFiles.vendor
+            }
         });
         if (directMaterial.text.length)
             value.directValue = directMaterial.text;

@@ -336,6 +336,26 @@ Item {
                 verify(decryptionProfiles.removeProfile(uid).ok);
             }
         }
+        // Whether a session can have the profile, and why not, is for the bridge to say: what the sheet shows can be an
+        // old one, and that it is a vendor's is the reason only when nothing else comes first.
+        function test_a_vendor_profile_is_refused_by_the_bridge() {
+            var saved = decryptionProfiles.saveProfile({label: "Radio", protocol: "dmr", mode: "vendor", vendorType: "anytone", vendorValue: "0A0B"});
+            verify(saved.ok, saved.error);
+            var uid = saved.uid;
+            sheet.selectedProfileUid = uid;
+            var before = commands.lastDecryptionRequest();
+            visualText(sheet, "Apply profile to session defaults").activate();
+            compare(commands.lastProfileScope(), 0);
+            compare(commands.lastDecryptionRequest(), before);
+            compare(sheet.notice, "Vendor keystream profiles require Stop and a new standalone session.");
+            var first = "A profile file is missing or cannot be read. Edit the profile and reselect its key source.";
+            commands.setProfileRefusal(first);
+            visualText(sheet, "Apply profile to session defaults").activate();
+            commands.setProfileRefusal("");
+            compare(sheet.notice, first);
+            sheet.selectedProfileUid = "";
+            verify(decryptionProfiles.removeProfile(uid).ok);
+        }
         // Issue #718: a form sheet. A tap beside the panel keeps it, with or
         // without a change, and asks nothing.
         function test_outside_tap_keeps_the_sheet() {

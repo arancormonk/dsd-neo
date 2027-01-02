@@ -586,6 +586,10 @@ class SessionArgsBuilder : public QObject {
      * app's extra options hold the fault.
      */
     Q_INVOKABLE QVariantMap build(const QVariantMap& system, const QString& kind = QString()) const;
+    /** @brief What a start of @p lists is made from: they, the systems and the decryption profiles that their entries are
+     *  scanned with. @p systems and @p profiles can be null. */
+    static std::unique_ptr<SharedStart> recordsOfLists(const QVariantList& lists, const SavedSystemsModel* systems,
+                                                       const DecryptionProfileProvider* profiles);
     /**
      * @brief The first thing of every start of the window: its records are in the library that the programs share as
      * @p map and @p companions have them, and their files stay from here on. Before anything else about the start is

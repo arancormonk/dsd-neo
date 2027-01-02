@@ -152,6 +152,16 @@ only(Status status) {
 /* What a record says of a save that was to change it. */
 enum class Tells { Arrived, Not, Nothing };
 
+/* Whether the profile @p now is what @p tried would have made of it. Each save gives it a reference of its own, or else, when
+   it only compiles what is stored, files of its own. Nothing else tells: another program can have saved the same. */
+bool
+is_that_try(const dsd_library::Row& tried, const dsd_library::Row& now) {
+    const char16_t* const own = tried.fields.count(u"runtimeRef") != 0 ? u"runtimeRef" : u"compiled";
+    const auto wanted = tried.fields.find(own);
+    const auto stored = now.fields.find(own);
+    return wanted != tried.fields.end() && stored != now.fields.end() && wanted->second == stored->second;
+}
+
 /* What @p now, which was @p before, says of the edit @p tried of it: that it arrived when a field that was another one
    before is as it was tried, and nothing when no field was another one. */
 Tells
@@ -182,6 +192,8 @@ SharedLists::whatBecameOf(Store store, const Attempt& attempt) const {
             // Of a damaged store nobody can tell that something is not there.
             const bool gone = now == nullptr && m_saves.state(store) == dsd_library::StoredRows::State::Whole;
             tells = before == nullptr ? Tells::Nothing : gone ? Tells::Arrived : Tells::Not;
+        } else if (store == Store::Profiles) {
+            tells = now != nullptr && is_that_try(tried, *now) ? Tells::Arrived : Tells::Not;
         } else if (before != nullptr) {
             tells = look_at(store, *before, tried, now);
         } else if (now != nullptr) {
@@ -206,6 +218,9 @@ SharedLists::lookAtOpen(Store store) {
         return only(Status::OtherLibrary);
     }
     const Status status = whatBecameOf(store, *attempt);
+    if (attempt->removal ? status == Status::Ok : status == Status::Failed) {
+        removeMadeFor(store, attempt->tried);
+    }
     if (status != Status::Ok) {
         return only(status);
     }
@@ -216,6 +231,39 @@ SharedLists::lookAtOpen(Store store) {
     dsd_library::Saved out = only(Status::Ok);
     out.uid = attempt->tried.size() == 1 ? attempt->tried.front().uid : dsd_library::Text();
     return out;
+}
+
+void
+SharedLists::removeMadeFor(Store store, std::vector<dsd_library::Row> rows) {
+    for (dsd_library::Row& row : rows) {
+        if (store != Store::Profiles || m_removesMade == nullptr || row.fields.count(u"compiled") == 0) {
+            continue;
+        }
+        row.mark = m_saves.mark(); // they were made in the library that is there
+        const dsd_library::Saved removed = (m_saves.*m_removesMade)(row);
+        if (removed.status != Status::Ok) {
+            m_keyFilesStay = true;
+        }
+    }
+}
+
+void
+SharedLists::removeLeftKeyFiles() {
+    if (!has_library() || !m_keyFilesStay || m_removesLeft == nullptr) {
+        return;
+    }
+    m_keyFilesStay = (m_saves.*m_removesLeft)().status != Status::Ok;
+}
+
+Status
+SharedLists::canChange() {
+    if (!has_library()) {
+        return Status::NotShared;
+    }
+    if (m_shown.may_change() == Status::ReadOnly) {
+        readAgain(); // another program was busy as this one wanted a slot, and that can have been why
+    }
+    return m_shown.may_change();
 }
 
 bool
@@ -231,6 +279,7 @@ SharedLists::settle(Store store) {
 
 dsd_library::Saved
 SharedLists::carryOut(Store store, Attempt attempt, const Change& call) {
+    m_wasUncertain = false;
     if (!has_library()) {
         return only(Status::NotShared);
     }
@@ -238,6 +287,7 @@ SharedLists::carryOut(Store store, Attempt attempt, const Change& call) {
         return only(Status::Busy);
     }
     dsd_library::Saved out = call(m_saves);
+    m_wasUncertain = out.status == Status::MaybeSaved;
     if (out.status == Status::OtherLibrary) {
         readAgain(); // what is shown is of the one before
     }
@@ -247,6 +297,9 @@ SharedLists::carryOut(Store store, Attempt attempt, const Change& call) {
         }
     }
     if (out.status != Status::MaybeSaved) {
+        if (out.status == Status::Ok && attempt.removal) {
+            removeMadeFor(store, attempt.tried);
+        }
         return out;
     }
     // Until it is read again the library has the records as they were when that write began.
@@ -346,6 +399,7 @@ SharedLists::edit(Store store, const OpenedRecord& form, const QJsonObject& was,
     dsd_library::Fields draft;
     const Status status = shared_changes(store, *opened, changed_members(was, edited), &draft);
     if (status != Status::Ok) {
+        m_wasUncertain = false;
         return only(status);
     }
     return carryOut(

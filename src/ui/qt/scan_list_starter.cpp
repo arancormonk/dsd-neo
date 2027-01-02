@@ -465,11 +465,7 @@ listsRefusal(const QString& error, const QString& category = QStringLiteral("ite
 
 std::unique_ptr<SharedStart>
 ScanListStarter::beginShared(const QVariantList& lists, DecoderHost* host, QVariantMap* refusal) const {
-    std::function<QVariantMap(const QString&)> system_of;
-    if (m_systems != nullptr) {
-        system_of = [this](const QString& uid) { return m_systems->getByUid(uid); };
-    }
-    std::unique_ptr<SharedStart> shared = SharedStart::ofLists(lists, system_of);
+    std::unique_ptr<SharedStart> shared = SessionArgsBuilder::recordsOfLists(lists, m_systems, m_profiles);
     if (std::unique_ptr<SharedStart> begun = SharedStart::take(*shared)) {
         return begun;
     }
@@ -879,6 +875,20 @@ ScanListStarter::missingSystemError(const QVariantMap& list) const {
     return missing ? session_sentence({dsd_session::MessageId::TargetSystemMissing, {}}) : QString();
 }
 
+QString
+ScanListStarter::entryProfileError(const QVariantMap& list) const {
+    if (list.value("targetSource", "entries").toString() != QStringLiteral("entries")) {
+        return QString();
+    }
+    QString error;
+    const QVariantList systems = resolveSystems(list, &error);
+    QVariantMap prepared = list;
+    if (!error.isEmpty() || !resolveEntryProfiles(prepared, &error)) {
+        return error;
+    }
+    return scan_list_profile_error(prepared, systems);
+}
+
 QVariantMap
 ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const {
     const QString settingsError = scan_list_settings_error(list);
@@ -888,9 +898,10 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
     // Gate r2 R20: in memory only. The list's tuner as its start builds it (the app receiver's refusals, the app's
     // extra options, the endpoint, tuner fields and serials, the TETRA rate), then an Airspy's tuning range over the
     // targets, read from the entries or by a read-only pass over the imported CSV. Nothing is written.
-    const QString missing = missingSystemError(list);
-    if (!missing.isEmpty()) {
-        return {{"message", quotedName(list) + QStringLiteral(": ") + missing}, {"category", "item"}};
+    for (const QString& named : {missingSystemError(list), entryProfileError(list)}) {
+        if (!named.isEmpty()) {
+            return {{"message", quotedName(list) + QStringLiteral(": ") + named}, {"category", "item"}};
+        }
     }
     const SessionArgsError receiverError = session_args_scan_preflight_error(list, prefs);
     QString error;

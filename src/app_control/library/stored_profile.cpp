@@ -171,6 +171,9 @@ use_profile(const std::vector<Row>& profiles, const Text& uid, SystemInput* syst
     }
     if (live != nullptr) {
         *live = live_profile(compiled);
+        /* Also when what was compiled does not say so: without its arguments it would take the session's keys away. */
+        live->vendor =
+            live->vendor || !out.profile.vendor_args.empty() || text_of(value_in(row->fields, u"mode")) == u"vendor";
     }
     *system = std::move(out);
     return ProfileRefusal::None;

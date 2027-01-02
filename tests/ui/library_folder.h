@@ -10,6 +10,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -89,6 +90,10 @@ void library_folder_lie_about_moves(int on);
 void library_folder_fail_read(int nth);
 /** What library_window.cpp calls for dsd_path_free_bytes(); and has that answer @p bytes, below 0 what is true. */
 int64_t test_path_free_bytes(const char* path);
+
+/** What the clock shows where the library asks how old a key file is: @p seconds later than it is. */
+void library_folder_later(int64_t seconds);
+time_t test_time(void);
 void library_folder_free_bytes(int64_t bytes);
 /** Has nobody be able to tell which file a path whose end is @p end leads to; "" for none. */
 void library_folder_fail_object(const char* end);

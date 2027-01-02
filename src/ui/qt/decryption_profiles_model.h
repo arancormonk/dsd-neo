@@ -13,7 +13,10 @@
 #include <QVariant> // IWYU pragma: keep
 #include <QVariantList>
 #include <QVariantMap>
+#include <dsd-neo/app_control/library.h>
+#include <vector>
 #include "decryption_profile_provider.h"
+#include "shared_lists.h"
 
 namespace dsd_qt {
 class SavedSystemsModel;
@@ -38,10 +41,22 @@ class DecryptionProfilesModel : public QAbstractListModel, public DecryptionProf
     QVariantMap configuration(const QString& uid, QString* error, dsd_library::LiveProfile* live) const override;
     Q_INVOKABLE QVariantMap get(const QString& uid) const;
     Q_INVOKABLE QVariantMap forRuntimeReference(const QString& reference) const;
+    QVariantMap startRecord(const QString& uid) const override;
     Q_INVOKABLE void retainForSession(const QString& uid) override;
     void releaseSessionReferences();
     Q_INVOKABLE QVariantList entries() const;
+    /**
+     * @brief Saves @p draft: a new profile, or the one with its "uid".
+     *
+     * In the library it is a change of the "opened" record that get() gave, or without one a new profile, for which the
+     * form gives its newForm() as "form". "pickedFiles" has the files that the form picked (take_picked()).
+     * @return "ok", "uid" and "error"; "uncertain" when nobody can tell whether it is saved: what the same form saves
+     * next is then an edit of it if it was.
+     */
     Q_INVOKABLE QVariantMap saveProfile(const QVariantMap& draft);
+    /** @brief What a form of a new profile begins with, for saveProfile(): each time it opens another one. Undefined on
+     *  the window's own list. */
+    Q_INVOKABLE QVariant newForm() const;
     Q_INVOKABLE QVariantMap removeProfile(const QString& uid);
     Q_INVOKABLE QStringList profilesReferencingPath(const QString& path) const;
     Q_INVOKABLE int useCount(const QString& uid) const;
@@ -77,14 +92,39 @@ class DecryptionProfilesModel : public QAbstractListModel, public DecryptionProf
     /** What one compile batch found of each attached key CSV, by format and path (true: the loader takes it). */
     using KeyFileAdmissions = QHash<QString, bool>;
 
+    /** The key files that were made for a profile, by "compiled". */
+    using KeyFiles = std::vector<dsd_library::PickedFile>;
+
     int rowForUid(const QString& uid) const;
+    /** The folder that `decryption` is in, the library's while the window works on it. */
+    QString keyRoot() const;
+    void showShared();
+    void showRows(const dsd_library::Library& library);
+    void compileShared();
+    dsd_library::Status readyToSave();
+    bool knowsProfiles();
+    void takeSaved(const QString& uid);
+    QVariantMap answerOf(const dsd_library::Saved& saved, const QString& uid, const QString& label) const;
+    void putRow(const QVariantMap& row);
+    QVariantMap shareProfile(const OpenedRecord& form, const QVariantMap& row, const KeyFiles& staged,
+                             std::vector<dsd_library::PickedFile> files);
+    QVariantMap removeShared(const QString& uid);
+    QVariantMap storeProfile(QVariantMap row, const KeyFiles& staged);
     static QVariantMap metadata(QVariantMap row);
     bool persist(const QList<QVariantMap>& rows) const;
     /** @p admissions, when given, is the batch's: an attached key CSV it has judged is not read again. */
-    bool compile(QVariantMap& row, QString* error, QStringList* staged, KeyFileAdmissions* admissions = nullptr) const;
-    QVariantMap saveDraft(const QVariantMap& draft, KeyFileAdmissions* admissions);
+    bool compile(QVariantMap& row, QString* error, KeyFiles* staged, KeyFileAdmissions* admissions = nullptr) const;
+    bool compileLoaded(QVariantMap* row, KeyFiles* staged, KeyFileAdmissions* admissions) const;
+    QVariantMap ownRow(const QString& uid) const;
+    QVariantMap saveDraft(const QVariantMap& value, KeyFileAdmissions* admissions);
+    bool migrateLegacySystem(const QString& uid, KeyFileAdmissions* admissions);
+    bool moveLegacyKeys(const QVariantMap& system, const QVariantMap& draft, const QString& profile) const;
     QString migratedProfile(const QString& uid, const QVariantMap& draft, bool* made) const;
     void compileLoadedRows();
+    SharedLists* m_lists;
+    QHash<QString, SharedRow> m_records; // the library's records that m_rows were made of
+    bool m_read = false;                 // all profiles of the library could be read
+    bool m_compiling = false;
     QList<QVariantMap> m_rows;
     SavedSystemsModel* m_systems = nullptr;
     ScanListsModel* m_scans = nullptr;

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dsd-neo/app_control/import_change.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/import_list.h>
@@ -41,6 +42,12 @@
 #include "stored_record_checks.h"
 #include "test_env.h"
 #include "text_rules.h"
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 namespace library_checks {
 
@@ -1632,6 +1639,291 @@ obey_removal(Library* library, const std::vector<std::string>& order, Status* an
         return false;
     }
     return true;
+}
+
+/* ---- Key files ---- */
+
+namespace {
+
+const char* const kKeyFiles[] = {"p/0a0b0c0d-0000-4000-8000-000000000001.hex.csv",
+                                 "p/0a0b0c0d-0000-4000-8000-000000000002.dec.csv",
+                                 "p/0a0b0c0d-0000-4000-8000-000000000003.map.csv",
+                                 /* One that was being written. */
+                                 "p/0a0b0c0d-0000-4000-8000-000000000004.hex.csv.a1B2c3",
+                                 /* These were not made there. */
+                                 "p/0a0b0c0d-0000-4000-8000-000000000005.hex.csv.bak", "p/mine.csv",
+                                 "q/0a0b0c0d-0000-4000-8000-000000000007.hex.csv",
+                                 /* No id is made like that. */
+                                 "p/00000000-0000-0000-0000-000000000000.hex.csv"};
+
+std::string
+key_file(int number) {
+    return at("library/decryption/") + kKeyFiles[number - 1];
+}
+
+/* The name alone of a key file, as if it were in a folder that is not there any more. */
+std::string
+moved_key_file(int number) {
+    return in_temporary("before/") + kKeyFiles[number - 1];
+}
+
+void
+put_key_files() {
+    for (const char* const folder : {"library/decryption", "library/decryption/p", "library/decryption/q"}) {
+        CHECK(dsd_mkdir(at(folder).c_str(), 0700) == 0 || is_there(at(folder)));
+    }
+    for (int number = 1; number <= 8; ++number) {
+        put_text(key_file(number), "1,2\n");
+    }
+}
+
+/* The numbers of those that are there. */
+std::string
+key_files_left() {
+    std::string out;
+    for (int number = 1; number <= 8; ++number) {
+        out += is_there(key_file(number)) ? std::to_string(number) : "";
+    }
+    return out;
+}
+
+/* The member @p key with @p path, as a record has it. */
+std::string
+path_member(const char* key, const std::string& path) {
+    const dsd_library::Json text = dsd_library::text_json(path_text(path));
+    return "\"" + std::string(key) + "\":" + std::string(text.begin(), text.end());
+}
+
+/* The target list @p name, an import or a file of the user's own, whose target has the key file @p keys. */
+std::string
+targets_with(const std::string& keys) {
+    return "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,keys_hex_csv\n"
+           "x,p25-conventional,851000000,,,,,"
+           + keys + "\n";
+}
+
+/* Every way in which a record mentions a key file: what it has there is not where the file is. */
+void
+check_mentioned(const std::function<std::string()>& remaining) {
+    std::string upper = kKeyFiles[0];
+    std::transform(upper.begin(), upper.end(), upper.begin(),
+                   [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    put_stores(system_with(path_member("keyCsvPath", "library\\decryption\\" + upper)), "", "");
+    CHECK(remaining().find('1') != std::string::npos);
+    put_stores("", "", R"({"uid":"borrower",)" + path_member("legacyCsvPath", moved_key_file(1)) + "}");
+    CHECK(remaining().find('1') != std::string::npos);
+    put_import("t.csv", targets_with(moved_key_file(1)), kTargetsRecord);
+    put_stores("", list_naming({{u"targetsCsvPath", "t.csv"}}), "");
+    CHECK(remaining().find('1') != std::string::npos);
+    const std::string own = in_temporary("own.csv");
+    put_text(own, targets_with(moved_key_file(1)));
+    put_stores("", list_naming({{u"targetsCsvPath", own}}), "");
+    CHECK(remaining().find('1') != std::string::npos);
+    CHECK(dsd_remove_file(own.c_str()) == 0);
+}
+
+} // namespace
+
+/* The key files of a profile that is gone: those that were made for it, and that no record mentions. */
+int
+removed_made() {
+    make_library();
+    share();
+    Library library(kPatientMs);
+    const std::string profile_p = R"({"uid":"p",)" + path_member("legacyCsvPath", key_file(6)) + R"(,"compiled":{)"
+                                  + path_member("keysHexCsvPath", key_file(1)) + ","
+                                  + path_member("keysDecCsvPath", key_file(2)) + ","
+                                  + path_member("dmrTgKeyCsvPath", key_file(6)) + "}}";
+    const auto remove = [&](const std::string& mark) {
+        put_key_files();
+        CHECK(library.load() == Status::Ok);
+        return library.remove_made_files(record(mark, "p", profile_p)).status;
+    };
+    put_stores("", "", "");
+    CHECK(remove(kMark) == Status::Ok && key_files_left() == "345678");
+    check_mentioned([&]() {
+        CHECK(remove(kMark) == Status::Ok);
+        return key_files_left();
+    });
+    CHECK(remove(kOtherMark) == Status::OtherLibrary && key_files_left() == "12345678");
+    CHECK(library.remove_made_files(record(kMark, "../decryption/p", profile_p)).status == Status::Ok);
+    CHECK(key_files_left() == "12345678");
+
+    /* While nobody can tell who mentions them. */
+    put_import("t.csv", "no targets", kTargetsRecord);
+    put_stores("", list_naming({{u"targetsCsvPath", "t.csv"}}), "");
+    CHECK(remove(kMark) == Status::CannotRead && key_files_left() == "12345678");
+    put_text(store_file(Store::ScanLists), "{");
+    CHECK(remove(kMark) == Status::Lost && key_files_left() == "12345678");
+    put_stores("", "", "");
+    put_text(store_file(Store::Settings), "{");
+    CHECK(remove(kMark) == Status::Lost && key_files_left() == "12345678");
+    put_text(store_file(Store::Settings), "{}");
+    put_stores("", "", "");
+    CHECK(dsd_managed_session_begin() == DSD_MANAGED_OK);
+    CHECK(remove(kMark) == Status::InUse && key_files_left() == "12345678");
+    dsd_managed_session_end();
+
+    /* A record of this library, which is read again meanwhile. */
+    put_stores("", "", profile_p);
+    put_key_files();
+    CHECK(library.load() == Status::Ok);
+    const Row& shown = library.rows(Store::Profiles).front();
+    Library other(kPatientMs);
+    CHECK(other.remove(Store::Profiles, Row(shown)).status == Status::Ok);
+    CHECK(library.remove_made_files(shown).status == Status::Ok && key_files_left() == "345678");
+    CHECK(dsd_remove_tree(at("library/decryption").c_str()) == 0);
+    return 0;
+}
+
+/* Key files that no record mentions: of earlier saves, and of a program that ended before it saved. */
+int
+removed_key_files() {
+    static int said = 0;
+    dsd_neo_log_set_tap([](dsd_neo_log_level_t /*level*/, const char* text,
+                           void* /*ctx*/) { said += std::strstr(text, "key files stay") != nullptr ? 1 : 0; },
+                        nullptr);
+    make_library();
+    const Peer peer;
+    share();
+    Library library(kPatientMs);
+    const auto sweep = [&]() {
+        put_key_files();
+        return library.remove_left_key_files().status;
+    };
+    put_stores("", "", "");
+    CHECK(library.remove_left_key_files().status == Status::Ok);    /* there is none */
+    CHECK(sweep() == Status::Ok && key_files_left() == "12345678"); /* somebody may be about to save */
+    library_folder_later(3600); /* which is less than that for a file of a moment ago, unless the second is over */
+    const std::int64_t began = std::int64_t{dsd_realtime_time()};
+    CHECK(sweep() == Status::Ok && (key_files_left() == "12345678" || std::int64_t{dsd_realtime_time()} != began));
+    library_folder_later(3700);
+    CHECK(sweep() == Status::Ok && key_files_left() == "568");
+    CHECK(is_there(at("library/decryption/q"))); /* somebody may be about to write there */
+    check_mentioned([&]() {
+        CHECK(sweep() == Status::Ok);
+        return key_files_left();
+    });
+
+    /* Another program has the library, or something was lost, or cannot be read, or a session uses them. */
+    put_stores("", "", "");
+    peer.hold_lock();
+    Library hurried(1);
+    CHECK(said == 0);
+    CHECK(hurried.remove_left_key_files().status == Status::Busy && said == 1);
+    peer.let_go();
+    const std::pair<Store, const char*> stores[] = {
+        {Store::Systems, "[]"}, {Store::ScanLists, "[]"}, {Store::Profiles, "[]"}, {Store::Settings, "{}"}};
+    for (const auto& store : stores) {
+        put_text(store_file(store.first), "{");
+        CHECK(sweep() == Status::Lost && key_files_left() == "12345678");
+        put_text(store_file(store.first), store.second);
+    }
+    put_import("t.csv", "no targets", kTargetsRecord);
+    put_stores("", list_naming({{u"targetsCsvPath", "t.csv"}}), "");
+    CHECK(sweep() == Status::CannotRead && key_files_left() == "12345678");
+    put_stores("", "", "");
+    CHECK(dsd_managed_session_begin() == DSD_MANAGED_OK);
+    CHECK(sweep() == Status::InUse && key_files_left() == "12345678");
+    dsd_managed_session_end();
+
+    /* What they are right before they go counts. */
+    {
+        const Steps steps([](FileStep step, int /*number*/) {
+            if (step == FileStep::Lock) {
+                library_folder_later(0); /* as if they had just been written anew */
+            }
+            return StepFate::Go;
+        });
+        CHECK(sweep() == Status::Ok && key_files_left() == "12345678");
+    }
+    library_folder_later(3700);
+#ifndef _WIN32
+    {
+        bool is_moved = false;
+        const Steps steps([&is_moved](FileStep step, int /*number*/) {
+            if (step == FileStep::Lock && !is_moved) {
+                is_moved = true;
+                const std::string folder = at("library/decryption/q");
+                const std::string moved = in_temporary("moved");
+                CHECK(std::rename(folder.c_str(), moved.c_str()) == 0 && symlink(moved.c_str(), folder.c_str()) == 0);
+            }
+            return StepFate::Go;
+        });
+        CHECK(sweep() == Status::Ok && key_files_left() == "5678");
+    }
+    CHECK(sweep() == Status::Ok && key_files_left() == "5678"); /* nor is a link gone into */
+    CHECK(unlink(at("library/decryption/q").c_str()) == 0 && dsd_remove_tree(in_temporary("moved").c_str()) == 0);
+
+    /* The library itself is moved, and a link is in its place. */
+    {
+        bool is_moved = false;
+        const Steps steps([&is_moved](FileStep step, int /*number*/) {
+            if (step == FileStep::Lock && !is_moved) {
+                is_moved = true;
+                const std::string moved = at("library.moved");
+                CHECK(std::rename(at("library").c_str(), moved.c_str()) == 0
+                      && symlink(moved.c_str(), at("library").c_str()) == 0);
+            }
+            return StepFate::Go;
+        });
+        (void)sweep();
+        CHECK(key_files_left() == "12345678");
+    }
+    CHECK(unlink(at("library").c_str()) == 0 && std::rename(at("library.moved").c_str(), at("library").c_str()) == 0);
+
+    /* A channel map is at a path that leads to another one by the time that the lock is there. */
+    for (const char* const folder : {"maps1", "maps2"}) {
+        CHECK(dsd_mkdir(in_temporary(folder).c_str(), 0700) == 0);
+    }
+    const std::string link = in_temporary("current");
+    put_text(in_temporary("maps1/t.csv"), targets_with(""));
+    put_text(in_temporary("maps2/t.csv"), targets_with(moved_key_file(1)));
+    CHECK(symlink(in_temporary("maps1").c_str(), link.c_str()) == 0);
+    put_stores("", list_naming({{u"targetsCsvPath", link + "/t.csv"}}), "");
+    CHECK(library.load() == Status::Ok);
+    {
+        bool is_moved = false;
+        const Steps steps([&is_moved, &link](FileStep step, int /*number*/) {
+            if (step == FileStep::Lock && !is_moved) {
+                is_moved = true;
+                CHECK(unlink(link.c_str()) == 0 && symlink(in_temporary("maps2").c_str(), link.c_str()) == 0);
+            }
+            return StepFate::Go;
+        });
+        CHECK(sweep() == Status::Busy && key_files_left() == "12345678");
+    }
+    CHECK(unlink(link.c_str()) == 0 && dsd_remove_tree(in_temporary("maps1").c_str()) == 0
+          && dsd_remove_tree(in_temporary("maps2").c_str()) == 0);
+    put_stores("", "", "");
+
+    /* The end of this name is that of a key file, and a backslash is part of it here. */
+    const std::string notes = at("library/decryption/p/notes\\0a0b0c0d-0000-4000-8000-000000000001.hex.csv");
+    put_text(notes, "mine");
+    CHECK(sweep() == Status::Ok && is_there(notes));
+
+    /* One folder cannot be looked into, or not at what is in it: the others are, and it is not done. */
+    const std::string folder = at("library/decryption/p");
+    for (const mode_t rights : {mode_t{0}, mode_t{0400}}) {
+        put_key_files();
+        CHECK(chmod(folder.c_str(), rights) == 0);
+        if (access(key_file(1).c_str(), F_OK) != 0) { /* root can */
+            CHECK(library.remove_left_key_files().status == Status::CannotRead);
+        }
+        CHECK(chmod(folder.c_str(), 0700) == 0 && !is_there(key_file(7)));
+    }
+    /* Nor can what is in the folder with the folders. */
+    put_key_files();
+    CHECK(chmod(at("library/decryption").c_str(), 0400) == 0);
+    if (access(folder.c_str(), F_OK) != 0) {
+        CHECK(library.remove_left_key_files().status == Status::CannotRead);
+    }
+    CHECK(chmod(at("library/decryption").c_str(), 0700) == 0);
+#endif
+    CHECK(dsd_remove_tree(at("library/decryption").c_str()) == 0);
+    dsd_neo_log_set_tap(nullptr, nullptr);
+    CHECK(said == 1); /* however often it was kept from it */
+    return 0;
 }
 
 } // namespace library_checks

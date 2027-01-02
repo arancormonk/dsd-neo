@@ -65,6 +65,7 @@
 #include "scan_avoid_list_model.h"
 #include "session_args.h"
 #include "shared_lists.h"
+#include "shared_start.h"
 #include "shown_action_token.h"
 
 namespace dsd_qt {
@@ -1260,6 +1261,14 @@ CommandBridge::applyDecryptionProfile(const QString& uid, int scope, const QVari
     }
     QString error;
     dsd_library::LiveProfile live;
+    SharedStart shared;
+    shared.useNamed(
+        dsd_library::Store::Profiles, uid, [this](const QString& id) { return m_profiles->startRecord(id); }, uid);
+    const StartRefusal refusal = shared.look();
+    if (!refusal.text.isEmpty()) {
+        return refused(refusal.changed ? tr("The profile was changed meanwhile. Apply it again.")
+                                       : tr("Your lists could not be read just now. Try again."));
+    }
     const auto config = m_profiles->configuration(uid, &error, &live);
     if (!error.isEmpty() || config.isEmpty()) {
         return refused(error);

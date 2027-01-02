@@ -60,7 +60,7 @@ Namings::place(const std::string& path, bool expanded) {
 /* What the list @p path, which leads to @p where, names, as the decoder reads it. Looked at before it is read, so that
    a change in between shows. One that was not there is noted as that, whatever is there by now: it has come since. */
 const Namings::List&
-Namings::list(const std::string& path, const NamedPlace& where, bool channel_map) {
+Namings::list(const std::string& path, bool expanded, const NamedPlace& where, bool channel_map) {
     const auto key = std::make_pair(path, channel_map);
     const auto known = m_lists.find(key);
     if (known != m_lists.end()) {
@@ -68,6 +68,7 @@ Namings::list(const std::string& path, const NamedPlace& where, bool channel_map
     }
     List content;
     content.path = where.path;
+    content.expanded = expanded;
     content.understood = where.there == NamedPlace::There::No;
     if (content.understood) {
         content.look.there = FileLook::There::No;
@@ -84,13 +85,19 @@ Namings::list(const std::string& path, const NamedPlace& where, bool channel_map
    as it is written there. */
 void
 Namings::follow(const Naming& by, const std::string& path, bool channel_map, const Goes& goes, const Each& each) {
-    if (by.place->there == NamedPlace::There::Unknown || !is_kept_here(by.place->path) || goes(*by.place)) {
+    if (by.place->there == NamedPlace::There::Unknown) {
+        m_all_read = false;
         return;
     }
-    const List& content = list(path, *by.place, channel_map);
+    if ((!m_own && !is_kept_here(by.place->path)) || goes(*by.place)) {
+        return;
+    }
+    const List& content = list(path, by.through.empty(), *by.place, channel_map);
     Naming named = by;
     named.through = by.place->path;
     if (!content.understood) {
+        m_all_read = false;
+        named.written.clear();
         named.place = &place(std::string(), false); /* anywhere */
         each(named);
         return;
@@ -98,6 +105,7 @@ Namings::follow(const Naming& by, const std::string& path, bool channel_map, con
     for (const auto& name : content.names) {
         /* What opens it expands it once more: where that could make another path of it, it may be any file, whether
            anything is at this one or not. */
+        named.written = name.first;
         named.place = &place(is_plain(name.first) ? name.first : std::string(), false);
         each(named);
         if (name.second && !channel_map) {
@@ -106,8 +114,10 @@ Namings::follow(const Naming& by, const std::string& path, bool channel_map, con
     }
 }
 
-void
-Namings::read(const Loaded& now, const Goes& goes, const Each& each) {
+bool
+Namings::read(const Loaded& now, const Goes& goes, const Each& each, bool own) {
+    m_own = own;
+    m_all_read = true;
     for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
         for (const Row& row : now.at(store).stored.rows) {
             for (const NamedFile& file : files_of(store, row.fields)) {
@@ -118,6 +128,7 @@ Namings::read(const Loaded& now, const Goes& goes, const Each& each) {
                 named.name =
                     dsd_session::c_text(text_of(value_in(row.fields, store == Store::Profiles ? u"label" : u"name")));
                 named.key = file.key;
+                named.written = path;
                 named.place = &place(path, true);
                 each(named);
                 if (file.key == u"chanCsvPath" || file.key == u"targetsCsvPath") {
@@ -126,12 +137,18 @@ Namings::read(const Loaded& now, const Goes& goes, const Each& each) {
             }
         }
     }
+    return m_all_read;
 }
 
 bool
 Namings::lists_same() const {
-    return std::all_of(m_lists.begin(), m_lists.end(),
-                       [](const auto& list) { return same_look(look_at(list.second.path), list.second.look); });
+    return std::all_of(m_lists.begin(), m_lists.end(), [](const auto& list) {
+        const List& then = list.second;
+        const NamedPlace now = place_named(list.first.first, then.expanded);
+        return then.look.there == FileLook::There::No
+                   ? now.there == NamedPlace::There::No
+                   : now.path == then.path && same_look(look_at(now.path), then.look);
+    });
 }
 
 } // namespace dsd_library

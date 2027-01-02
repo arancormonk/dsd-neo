@@ -14,4 +14,6 @@ check_shared_systems() {
 }
 
 void
-check_shared_scan_lists() {}
+check_shared_scan_lists() {
+    check_shared_profiles();
+}
