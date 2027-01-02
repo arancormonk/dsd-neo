@@ -38531,6 +38531,12 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_SINGLE_INSTANCE COMMAND dsd-neo_test_gui_single_instance)
+    add_executable(dsd-neo_test_gui_come_forward gui/test_gui_come_forward.cpp)
+    target_link_libraries(
+        dsd-neo_test_gui_come_forward
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_COME_FORWARD COMMAND dsd-neo_test_gui_come_forward)
     add_executable(dsd-neo_test_gui_window_place gui/test_gui_window_place.cpp)
     target_link_libraries(
         dsd-neo_test_gui_window_place
@@ -38559,6 +38565,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
     endif()
     add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
     set_tests_properties(
+        GUI_COME_FORWARD
         GUI_CONSOLE_CAPTURE
         GUI_DECODER_HOST
         GUI_DECODER_HOST_LIBRARY

@@ -13,6 +13,7 @@ add_library(dsd-neo_gui STATIC)
 target_sources(
     dsd-neo_gui
     PRIVATE
+        come_forward.cpp
         console_capture.cpp
         decoder_host_desktop.cpp
         decoder_host_folders.cpp

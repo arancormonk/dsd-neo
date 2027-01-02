@@ -113,6 +113,8 @@ Generated (do not edit/commit):
     and output, but for the RTL performance CSV; a serial device given as the input can wait for its carrier; playback of
     files (`-r`) reads as running from its start, as on Android, also when no file then
     plays; a session whose input has ended reads as running while its last calls are uploaded, and Stop drops those.
+  - `come_forward.*`: a second start brings forward whichever window there is then, `Main.qml`'s or the small one of a
+    message. `main()` asks for it before the lock is taken. Dialogs and hidden windows are left alone.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.
@@ -28304,6 +28306,8 @@ Qt Quick frontend (`src/ui/qt`):
     Every outcome of `recover_ini_settings()` replaces what an earlier check noted for the file. A pending
     restore is Deferred while AppPrefs' file (`settings_recovery_prefs_file_name()`) is on scratch (`backup_apply.cpp`),
     so a scratch sync never counts as a restore; call history's settings alone do not hold a restore back.
+    `recover_settings_files()` returns whether AppPrefs' file was mended at this start, so that settings can be missing
+    (`test_tells_what_was_mended`).
   - Each kept or scratch file posts a `JsonStoreNotice` through `json_store_post_notice()`: `fileName` is the settings
     file's own name (`dsd-neo-app.ini`; call history's `<application>.conf`, `DSD-neo.conf` in the app), `reason` is
     for the log (in memory, it ends "; no scratch copy could be written", so the notice changes and the card shows
@@ -29291,6 +29295,8 @@ Qt Quick frontend (`src/ui/qt`):
   records, a held startup-window request, `ready`), so a thread that waited for the construction (the stderr pump, a
   session note) writes after them. Held records are formatted as `submit()` would format them, prefix included, so the
   producer-line exemptions apply to them. On Android the caller can be the main thread (the service's `nativeInit`).
+  `holdRecords()` is the half of it before the thread (facts, directory name, tap): a start that has to do without
+  threads and files for now calls it first, and the records wait as they do during the construction.
   Until the publish, the tap, `submitHostDiagnostic()` and `armStartupDiagnostics()` only touch the bounded pending
   state, and `flushDiagnostics()` waits for the publish within its own bound. Android's main-thread entry points
   (`nativeHostDiagnostic`, `nativeArmStartupDiagnostics`, `nativeFlushDiagnostics`) and

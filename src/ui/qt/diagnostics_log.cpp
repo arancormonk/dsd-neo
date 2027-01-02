@@ -62,7 +62,7 @@ struct HostDiagnostics {
     std::mutex mutex;
     std::condition_variable published;
     QList<PendingRecord> pending;
-    // Set by installTap(), on its calling thread: what the publish records, and where the log lives.
+    // Set by holdRecords(), on its calling thread: what the publish records, and where the log lives.
     bool installed = false;
     QString facts;
     QStringList following;
@@ -1008,7 +1008,7 @@ capture(dsd_neo_log_level_t level, const char* text, void* ctx) {
  * @brief The log's directory, resolved on the calling thread.
  *
  * QStandardPaths is resolved only here. On Android its location cache has no lock, and the Qt thread resolves its own
- * paths at the same time, so installTap() resolves this on its calling thread and the build only reads the result.
+ * paths at the same time, so holdRecords() resolves this on its calling thread and the build only reads the result.
  */
 QString
 resolveDirectory() {
@@ -1020,7 +1020,7 @@ resolveDirectory() {
     return directory;
 }
 
-/** @brief The directory installTap() resolved, or one resolved here when the log is built before installTap(). */
+/** @brief The directory holdRecords() resolved, or one resolved here when the log is built before that. */
 QString
 logDirectory() {
     {
@@ -1044,7 +1044,7 @@ DiagnosticsLog::instance() {
 DiagnosticsLog*
 DiagnosticsLog::create() {
     auto* log = new DiagnosticsLog(logDirectory());
-    // Published as part of the construction once installTap() has run: a thread that waited for the construction (the
+    // Published as part of the construction once holdRecords() has run: a thread that waited for the construction (the
     // stderr pump, a session note) then writes after this run's process line and the records held for it.
     publish(*log);
     return log;
@@ -1111,9 +1111,9 @@ DiagnosticsLog::reportWhenDurable(int timeoutMs, PlatformLinesLogged logged) {
 }
 
 void
-DiagnosticsLog::installTap() {
-    static std::once_flag installed;
-    std::call_once(installed, [] {
+DiagnosticsLog::holdRecords() {
+    static std::once_flag held;
+    std::call_once(held, [] {
         auto& host = hostDiagnostics();
         PlatformFactsProvider provider = nullptr;
         {
@@ -1142,6 +1142,14 @@ DiagnosticsLog::installTap() {
         }
         // From here LOG_* records are captured: held until the publish, then submitted.
         dsd_neo_log_set_tap(capture, nullptr);
+    });
+}
+
+void
+DiagnosticsLog::installTap() {
+    holdRecords();
+    static std::once_flag installed;
+    std::call_once(installed, [] {
         // The log is built on a thread of its own. Creating the directory and loading the saved records is file I/O,
         // and on Android the caller can be the main thread (the service's nativeInit). Until the publish, records,
         // startup-window requests and flushes wait in the host state, bounded. A log built before this call is
