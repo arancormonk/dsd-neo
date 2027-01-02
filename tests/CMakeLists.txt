@@ -2049,6 +2049,18 @@ dsd_neo_add_public_header_smoke_test(
 )
 # What of it the terminal needs, in C.
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_left
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_LEFT
+  dsd-neo/app_control/library_left.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_left_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_LEFT_CXX
+  dsd-neo/app_control/library_left.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_imports
   HEADERS_PUBLIC_APP_CONTROL_LIBRARY_IMPORTS
   dsd-neo/app_control/library_imports.h
@@ -5483,6 +5495,7 @@ add_executable(
     ui/test_app_control_library.cpp
     ui/test_app_control_library_adding.cpp
     ui/test_app_control_library_faults.cpp
+    ui/test_app_control_library_notices.cpp
     ui/test_app_control_library_owners.cpp
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
@@ -5503,6 +5516,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_left.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_losses.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_namings.cpp
@@ -5541,6 +5555,11 @@ set_source_files_properties(
     PROPERTIES
         COMPILE_DEFINITIONS
             "dsd_path_canonical=test_path_canonical;dsd_path_object=test_path_object"
+)
+# This asks the test for the data folder: that of the user who runs it is nobody's to write into.
+set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_left.cpp
+    PROPERTIES COMPILE_DEFINITIONS "dsd_user_data_dir=test_user_data_dir"
 )
 # This asks through the test for the room on the disk.
 set_source_files_properties(
@@ -5679,6 +5698,13 @@ foreach(
         folder_names
         folder_once_a_run
         folder_shared_with
+        notices_of_making
+        notices_told
+        notices_of_losses
+        notices_fit
+        notices_go_on
+        notices_of_owners
+        notices_in_c
         sentences
         session_started
         session_settings

@@ -423,6 +423,9 @@ terminal_systems(const dsd_app_import_list& imports) {
             out.systems.push_back(std::move(row));
         } else {
             ++out.staying[static_cast<std::size_t>(why)];
+            if (why != StaysFile::OtherKind) {
+                out.left.push_back({dsd_app_import_shown_name(import.first), why});
+            }
         }
     }
     return out;

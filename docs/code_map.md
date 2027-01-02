@@ -11374,8 +11374,19 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       always that one first. The storage limit asks the same (`recording_protection()`). What a program saves or forgets
       by itself, as an import that becomes a system, waits for `is_complete()`. `reading()` says whether the rows are
       those of now: on `Busy` they are those before, which are shown and decide nothing.
-      `library_notices.cpp` (`library_notices.h`) is for what each program says once.
-      Tests: `APP_CONTROL_LIBRARY_OWNERS_*`.
+      Tests: `APP_CONTROL_LIBRARY_OWNERS_*`, `APP_CONTROL_LIBRARY_LOSSES_*`, `APP_CONTROL_LIBRARY_FOLDER_*`.
+    - `library_notices.cpp` (`include/dsd-neo/app_control/library_notices.h`): what each program says once about the
+      library it shares, every sentence of it, so that no frontend has one of its own. The makers note in the settings
+      what they brought and what was left out (`library_made.h`, fields that begin with "made/"), and each program
+      what its user has seen (`told()`). These are nobody's settings: a start is not another one for them, no backup
+      has them, and no library that takes the place of this one. Each loss is told by itself (`Damage::One`), once
+      more when somebody saved over it meanwhile, and so is each data folder that is used with others too; that both
+      use the same lists is not said then. Who was told is noted in the library that it was said of, or nowhere. A
+      notice fits into the 110 bytes of the terminal's line, with a path cut in its middle. `go_on()` is what the
+      button does in both programs: read anew, `accept()`, then the folder, and only what the user was shown:
+      `accept_said()`, the question before it, names every other config folder and cuts none.
+      `library_left.cpp` (`library_left.h`, C) is the same for the terminal, with the rows of "What was left out" and
+      going on without what was lost. Tests: `APP_CONTROL_LIBRARY_NOTICES_*`.
     - `library_operations.cpp`: `heard()`, `pin()`, `unpin()` and `last_started()` work on what is stored now and carry the
       mark of the library their record came from. `attach_list()` names an exported talkgroup list only in a system that
       is still tuned as it was, as `SavedSystemsModel::groupListAttachable()` has it.

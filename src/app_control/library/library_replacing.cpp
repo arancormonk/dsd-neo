@@ -40,6 +40,7 @@
 #include "library_change.h"
 #include "library_commit.h"
 #include "library_files.h"
+#include "library_made.h"
 #include "library_merge.h"
 #include "library_whole.h"
 #include "record_table.h"
@@ -83,14 +84,16 @@ is_readable(const Loaded& now) {
                         [](const LoadedStore& store) { return store.stored.state == StoredRows::State::CannotRead; });
 }
 
-/* The shared settings of the backup. Those that no backup has, since a newer version made them, stay. */
+/* The shared settings of the backup. Those that no backup has, since a newer version made them, stay, but for what was
+   noted of how the old library was made. */
 Fields
 settings_of(const Backup& backup, const Adding& adding, const Loaded& now) {
     Fields out = added_settings(backup, adding);
     const std::vector<Row>& rows = now.at(Store::Settings).stored.rows;
     const Fields before = rows.empty() ? Fields() : rows.front().fields;
-    std::copy_if(before.begin(), before.end(), std::inserter(out, out.end()),
-                 [](const auto& field) { return find_row(settings_table(), field.first) == nullptr; });
+    std::copy_if(before.begin(), before.end(), std::inserter(out, out.end()), [](const auto& field) {
+        return find_row(settings_table(), field.first) == nullptr && !is_of_making(field.first);
+    });
     return out;
 }
 

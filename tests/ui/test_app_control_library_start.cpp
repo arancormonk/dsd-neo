@@ -43,6 +43,7 @@
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "library_made.h"
 #include "library_merge.h"
 #include "library_start_steps.h"
 #include "library_terminal.h"
@@ -54,6 +55,7 @@
 #include "withheld_file.h"
 
 #if !DSD_PLATFORM_WIN_NATIVE
+#include <dsd-neo/app_control/library_notices.h>
 #include <sys/stat.h>
 #endif
 
@@ -359,8 +361,12 @@ check_terminal_library(const std::string& dir, bool more = false) {
     names.resize(2);
     CHECK(names == terminal_names());
     CHECK(now.at(Store::ScanLists).stored.rows.empty() && now.at(Store::Profiles).stored.rows.empty());
-    CHECK(object(now.at(Store::Settings).stored.rows.front().fields)
+    dsd_library::Made made;
+    CHECK(settings_of_user(now.at(Store::Settings).stored.rows.front().fields, &made)
           == R"({"decode/autoPpm":true,"rr/appKey":"made-up-key","rr/username":"tester"})");
+    CHECK(made.by == dsd_library::Program::Terminal && made.of_terminal == 2 && made.of_window == 0);
+    /* The list of the user's own is none that is missing. */
+    CHECK(made.left.imports.size() == 1 && made.left.imports[0].why == dsd_library::StaysFile::Unreadable);
 }
 
 /* Waits until the system has given back the locks of a program that ended without letting go of them. */
@@ -1582,7 +1588,9 @@ start_terminal_made() {
         Fields fields_there = rows[i].fields;
         CHECK(fields_there.erase(u"uid") == 1 && fields_there == wanted.systems[i].fields);
     }
-    CHECK(wanted.settings.size() == 3 && library.rows(Store::Settings).front().fields == wanted.settings);
+    dsd_library::Made made;
+    CHECK(wanted.settings.size() == 3
+          && settings_of_user(library.rows(Store::Settings).front().fields, &made) == object(wanted.settings));
     for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
         CHECK(is_there(store_file(store)) && library.state(store) == State::Whole);
     }

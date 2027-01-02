@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_notices.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/library_window.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -34,6 +35,7 @@
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "library_made.h"
 #include "library_start_steps.h"
 #include "library_terminal.h"
 #include "second_process.h"
@@ -215,7 +217,9 @@ check_library() {
     const std::vector<Row>& profiles = now.at(Store::Profiles).stored.rows;
     CHECK(lists.size() == 1 && named_text(lists[0], u"groupCsvPath") == kOwn);
     CHECK(profiles.size() == 1 && profiles[0].uid == u"p" && named_text(profiles[0], u"legacyCsvPath") == kKeys);
-    CHECK(object(now.at(Store::Settings).stored.rows.at(0).fields) == "{\"tuner/ppm\":3}");
+    dsd_library::Made made;
+    CHECK(settings_of_user(now.at(Store::Settings).stored.rows.at(0).fields, &made) == "{\"tuner/ppm\":3}");
+    CHECK(made.by == dsd_library::Program::Window && made.of_terminal == 1 && made.of_window == 4);
 }
 
 /* How many files `imports` has: the terminal's two; five of the window with their records, and a companion. */
@@ -297,6 +301,9 @@ window_made() {
     CHECK(text_at(at("imports") + kSeparator + "Metro group.csv.rr") == record);
     CHECK(brought.systems == 2 && brought.scan_lists == 1 && brought.profiles == 1 && brought.files == 5);
     CHECK(brought.terminal_systems == 1 && brought.damaged.empty() && brought.staying.empty());
+    Library library(kPatientMs);
+    CHECK(library.load() == Status::Ok && library.left_out().imports.empty()
+          && library.left_out().window_files.empty());
     /* The terminal finds the pair by its names, and nothing by those of the user's own. */
     CHECK(text_at(at("imports") + kSeparator + "County group.csv") == kGroups);
     CHECK(text_at(at("imports") + kSeparator + "County chan.csv") == kChannels);
