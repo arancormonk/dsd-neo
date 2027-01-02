@@ -110,6 +110,13 @@ const char* lost_name(const Damage::One& one);
  * number". */
 const char* left_out_reason(StaysFile why);
 
+/** @brief What was lost, and after it what was left out, a row each in UTF-8: "Scan lists: could not be read; the file is
+ * kept as scan_lists.json.unreadable-1", "Metro: config.ini names the receiver by its number". */
+std::vector<std::string> left_rows(const LeftOut& left, const Damage& damage);
+
+/** @brief What a program says of a change of its own old lists that dsd_app_old_lists_may_change() refused for @p why. */
+dsd_session::Message old_change_said(dsd_app_lists_reason why);
+
 } // namespace dsd_library
 
 #endif /* DSD_NEO_APP_CONTROL_LIBRARY_NOTICES_H */

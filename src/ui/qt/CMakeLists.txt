@@ -103,6 +103,7 @@ target_sources(
         signal_search_model.cpp
         key_gate.cpp # Issue #902
         known_frequency_index.cpp
+        library_notices.cpp
         listen_pins.cpp # Issue #801
         local_day_watch.cpp # Issue #902
         map_tile_cache.cpp # Issue #800
@@ -129,6 +130,7 @@ target_sources(
         talkgroup_list_model.cpp
         ui_controller.cpp
         unit_activity_model.cpp
+        welcome.cpp
         position_model.cpp # Issue #800
         position_tap.cpp # Issue #800
 )
@@ -163,6 +165,8 @@ qt_add_resources(
         qml/BackupFlow.qml
         qml/BackupResultCard.qml
         qml/StoreNoticeCard.qml
+        qml/LibraryNoticeCard.qml
+        qml/LeftOutSheet.qml
         qml/CsvImportFlow.qml
         qml/DocumentPicker.qml
         qml/FileBrowser.qml

@@ -239,6 +239,26 @@ add_of_making(const Made& made, Program program, const Pairing& data, std::vecto
     }
 }
 
+/* One loss as a row of left_rows(). */
+std::string
+row_of(const Damage::One& one) {
+    static const char* const kWhy[] = {"could not be read",
+                                       "could not be found",
+                                       "were gone, and new ones were begun",
+                                       "could not be read when they were brought here",
+                                       "could not be read at an earlier time",
+                                       "could not be read whole when they were brought here",
+                                       "had an id that was replaced"};
+    if (one.why == Damage::Why::Unknown) {
+        return dsd_session::c_text(
+            dsd_session::message_text(dsd_session::message_source(MessageId::LibraryLossesUnknown), {}));
+    }
+    std::string out = lost_name(one);
+    out.front() = static_cast<char>(out.front() - 'a' + 'A');
+    return out + ": " + kWhy[static_cast<std::size_t>(one.why)]
+           + (one.kept.empty() ? "" : "; the file is kept as " + one.kept);
+}
+
 /* What @p program noted in @p settings that it has told. */
 std::vector<Json>
 told_in(const Fields& settings, Program program) {
@@ -251,6 +271,21 @@ told_in(const Fields& settings, Program program) {
 const char*
 left_out_reason(StaysFile why) {
     return kReasons[static_cast<std::size_t>(why)].reason;
+}
+
+std::vector<std::string>
+left_rows(const LeftOut& left, const Damage& damage) {
+    std::vector<std::string> out; // the losses first: the files can be many
+    std::transform(damage.all.begin(), damage.all.end(), std::back_inserter(out), row_of);
+    std::transform(left.imports.begin(), left.imports.end(), std::back_inserter(out),
+                   [](const LeftOut::Import& import) { return import.name + ": " + left_out_reason(import.why); });
+    out.insert(out.end(), left.window_files.begin(), left.window_files.end());
+    return out;
+}
+
+Message
+old_change_said(dsd_app_lists_reason why) {
+    return {why == DSD_APP_LISTS_NO_ROOM ? MessageId::LibraryOldChangeNoRoom : MessageId::LibraryOldChange, {}};
 }
 
 const char*
@@ -415,14 +450,18 @@ read_made(const Fields& settings, Made* out) {
 }
 
 std::vector<Owed>
-Library::owed(Program program, const Pairing& data, bool has_variable) const {
+Library::owed(Program program, const Pairing& data, bool has_variable, const std::vector<Owed>& besides) const {
     std::vector<Owed> out;
     const std::vector<Row>& settings = rows(Store::Settings);
     /* While they cannot be read nobody knows what was told, and it is told once more. */
     const Fields fields = settings.empty() ? Fields() : settings.front().fields;
     const std::vector<Json> before = told_in(fields, program);
-    const auto is_told = [&before](Notice what, const std::string& incident) {
-        return std::find(before.begin(), before.end(), told_word(what, incident)) != before.end();
+    const auto is_told = [&](Notice what, const std::string& incident) {
+        const bool is_shown = std::any_of(besides.begin(), besides.end(), [&](const Owed& one) {
+            return one.what == what && one.mark == mark()
+                   && std::find(one.incidents.begin(), one.incidents.end(), incident) != one.incidents.end();
+        });
+        return !is_shown && std::find(before.begin(), before.end(), told_word(what, incident)) != before.end();
     };
     Made made;
     if (read_made(fields, &made)) {

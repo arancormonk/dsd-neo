@@ -52,6 +52,7 @@
 #include "json_store.h"
 #include "realtime_clock.h"
 #include "shared_imports.h"
+#include "shared_lists.h"
 #include "staged_file.h"
 #include "stored_int.h"
 
@@ -72,6 +73,17 @@ reserved_exports() {
 QVariantMap
 failure(const QString& error) {
     return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), error}};
+}
+
+/* The list of imported files was not saved. */
+QVariantMap
+not_saved() {
+    QVariantMap result = failure(QStringLiteral("save"));
+    const QVariantMap refusal = own_lists_refusal();
+    if (!refusal.isEmpty()) {
+        result.insert(QStringLiteral("detail"), refusal.value(QStringLiteral("text")));
+    }
+    return result;
 }
 
 /* A move onto @p path that was reported as failed, and nothing shows whether it happened. */
@@ -1204,6 +1216,13 @@ QVariantMap
 ImportedFilesModel::commitStaged(const QVariantMap& staged, bool cancelled, const ImportTarget& target,
                                  const QVariantMap& origin) {
     if (!cancelled && staged.value(QStringLiteral("ok")).toBool()) {
+        if (!changeRefusal().isEmpty()) {
+            // Before any file is put in place: a library made meanwhile takes a bundle with all that is in it.
+            QVariantMap result = not_saved();
+            result.insert(QStringLiteral("name"), staged.value(QStringLiteral("name")).toString());
+            result.insert(QStringLiteral("type"), target.type);
+            return result;
+        }
         if (target.bundle) {
             return commitBundle(staged, target);
         }
@@ -1240,7 +1259,9 @@ ImportedFilesModel::commitNewFile(const QVariantMap& staged, const QVariantMap& 
         QFile::remove(path);
         error = QStringLiteral("save");
     }
-    QVariantMap result = error == QLatin1String("untold") ? untold(path) : failure(error);
+    QVariantMap result = error == QLatin1String("untold") ? untold(path)
+                         : error == QLatin1String("save") ? not_saved()
+                                                          : failure(error);
     result.insert(QStringLiteral("name"), name);
     result.insert(QStringLiteral("type"), type);
     return result;
@@ -1318,7 +1339,7 @@ ImportedFilesModel::publishBundle(const QVariantMap& staged, const QStringList& 
     }
     if (!appendRow(std::move(row))) {
         discard_created(created);
-        return failure(QStringLiteral("save"));
+        return not_saved();
     }
     ImportService::journalRemove(created);
     return rowResult(m_rows.constLast());
@@ -1415,7 +1436,7 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
     // whole, never a path that names nothing, and the old bytes never need restoring.
     if (!saveRows(next)) {
         discard_created(created);
-        return failure(QStringLiteral("save"));
+        return not_saved();
     }
     int moved = -1;
     int moveErrno = 0;
@@ -1483,7 +1504,7 @@ ImportedFilesModel::replacementFailed(int row, QList<Row> next, const QStringLis
     }
     // The index on disk describes a file that is not there, until its next save writes these rows, which still say what
     // the file is. The new directories stay journaled, since that index names them.
-    QVariantMap result = failure(QStringLiteral("save"));
+    QVariantMap result = not_saved();
     result.insert(QStringLiteral("detail"),
                   tr("The file could not be replaced, and the library could not be put back as it was."));
     return result;
@@ -1521,6 +1542,11 @@ ImportedFilesModel::importGeneratedFiles(const QVariantList& files) {
     if (m_shared) {
         return failure(QStringLiteral("local"));
     }
+    if (!changeRefusal().isEmpty()) {
+        QVariantMap refused = not_saved();
+        refused.insert(QStringLiteral("cleanupFailed"), false);
+        return refused;
+    }
     QSet<QString> taken = takenPaths();
     QList<Row> published;
     QVariantMap failed;
@@ -1537,7 +1563,7 @@ ImportedFilesModel::importGeneratedFiles(const QVariantList& files) {
     // One index save for the whole call: a batch is listed whole or not at all. Each file was journaled before it was
     // published, so one the app never got to list is the next load's to remove; once listed, the journal lets go.
     if (failed.isEmpty() && !appendRows(published)) {
-        failed = failure(QStringLiteral("save"));
+        failed = not_saved();
     }
     if (failed.isEmpty()) {
         QStringList listed;
@@ -1770,13 +1796,28 @@ ImportedFilesModel::usedBySession(int row) const {
 
 bool
 ImportedFilesModel::remove(int row) {
-    return !m_shared && canRemove(row) && removeRow(row);
+    return !m_shared && canRemove(row) && changeRefusal().isEmpty() && removeRow(row);
+}
+
+QString
+ImportedFilesModel::sentenceOf(const QVariantMap& result) {
+    // The reader's words for a line that it does not understand go into another sentence (Util.js, importMessage()).
+    const bool isSentence = result.value(QStringLiteral("error")).toString() != QLatin1String("format");
+    return isSentence ? result.value(QStringLiteral("detail")).toString() : QString();
+}
+
+QString
+ImportedFilesModel::changeRefusal() const {
+    return m_shared ? QString() : own_lists_refusal().value(QStringLiteral("text")).toString();
 }
 
 bool
 ImportedFilesModel::takeBackAdopted(const QStringList& paths) {
     if (m_shared) {
         return paths.isEmpty();
+    }
+    if (!changeRefusal().isEmpty()) {
+        return false;
     }
     // A file an import has just adopted is named by no saved system or session yet, so the removal guards
     // (canRemove()) do not apply to it. Files go before rows, as in removeRow() (issue #801), and a file that will not
@@ -2175,7 +2216,7 @@ ImportedFilesModel::saveRows(const QList<Row>& rows) const {
     for (const Row& row : rows) {
         array.append(QJsonObject::fromVariantMap(mapFromRow(row)));
     }
-    return json_store_save_array(QLatin1String(kStoreFileName), array);
+    return own_lists_refusal().isEmpty() && json_store_save_array(QLatin1String(kStoreFileName), array);
 }
 
 } // namespace dsd_qt

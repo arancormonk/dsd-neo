@@ -354,6 +354,11 @@ SignalSearchModel::defaultRange() const {
 
 bool
 SignalSearchModel::persistRanges(const QVariantList& list) {
+    const QVariantMap refusal = own_lists_refusal();
+    if (!refusal.isEmpty()) {
+        rangesDone(refusal.value(QStringLiteral("text")).toString());
+        return false;
+    }
     QJsonArray array;
     for (const auto& r : list) {
         array.append(QJsonObject::fromVariantMap(r.toMap()));

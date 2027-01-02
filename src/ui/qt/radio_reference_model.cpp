@@ -2065,12 +2065,11 @@ write_staging(const QString& path, const QString& text) {
 QVariantMap
 not_adopted(const QVariantMap& adopted) {
     // A file the library could not take back is journaled; its next load removes it. One that may be there after all is
-    // named by the library's own sentence.
+    // named by the library's own sentence, as is why nothing is saved now.
     const QString error = adopted.value(QStringLiteral("error")).toString();
-    const bool told = error == QLatin1String("untold");
     return {{QStringLiteral("ok"), false},
-            {QStringLiteral("error"), told ? error : QStringLiteral("import")},
-            {QStringLiteral("detail"), told ? adopted.value(QStringLiteral("detail")) : QVariant()},
+            {QStringLiteral("error"), error == QLatin1String("untold") ? error : QStringLiteral("import")},
+            {QStringLiteral("detail"), ImportedFilesModel::sentenceOf(adopted)},
             {QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed"))}};
 }
 
@@ -2601,10 +2600,10 @@ RadioReferenceModel::completeRefresh() {
     QFile::remove(path);
     if (result.value(QStringLiteral("error")).toString() == QLatin1String("changed")) {
         setError(ConfigError, tr("The file changed while it was refreshing, so it was left as it is."));
-    } else if (result.value(QStringLiteral("error")).toString() == QLatin1String("untold")) {
-        setError(ParseError, result.value(QStringLiteral("detail")).toString());
     } else if (!result.value(QStringLiteral("ok")).toBool()) {
-        setError(ParseError, tr("The refreshed file could not be read back, so the stored copy was kept."));
+        const QString why = ImportedFilesModel::sentenceOf(result);
+        setError(ParseError,
+                 why.isEmpty() ? tr("The refreshed file could not be read back, so the stored copy was kept.") : why);
     }
     endRefresh(result);
 }

@@ -302,6 +302,15 @@ bool was_changed_meanwhile(const QVariantMap& said);
  */
 void put_question(dsd_library::Store store, const dsd_library::Saved& saved, QVariantMap* said);
 
+/**
+ * @brief Before a change of the window's own lists, their files or a setting that goes into the library: why it is not
+ * made, as shared_answer() says it, or empty.
+ *
+ * While another program can make the library of them (dsd_app_old_lists_may_change()) a change would stay behind. Empty
+ * when the window does not work on its own lists: there a save of the library says it. On any thread.
+ */
+QVariantMap own_lists_refusal();
+
 } // namespace dsd_qt
 
 #endif /* DSD_NEO_SRC_UI_QT_SHARED_LISTS_H_ */

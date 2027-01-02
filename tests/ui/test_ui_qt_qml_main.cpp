@@ -17,6 +17,7 @@
 
 #include <QtQuickTest>
 #include <cstdint>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/runtime/decode_clock.h>
 
@@ -41,6 +42,13 @@ extern "C" std::uint64_t test_later_mono_ns(void);
 std::uint64_t
 test_later_mono_ns(void) {
     return dsd_realtime_mono_ns() + static_cast<std::uint64_t>(QmlSharedFolder::patienceNs());
+}
+
+/* Whether another program may be sharing the window's own lists: as the case has it. */
+int
+test_may_change(dsd_app_lists_reason* why) {
+    *why = Setup::listsMayChange() ? DSD_APP_LISTS_NO_REASON : DSD_APP_LISTS_THERE_NOW;
+    return Setup::listsMayChange() ? 1 : 0;
 }
 
 QUICK_TEST_MAIN_WITH_SETUP(dsd_neo_qml, Setup)

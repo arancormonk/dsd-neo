@@ -49,6 +49,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/radioreference.h>
@@ -87,6 +88,13 @@
 extern "C" int dsd_rename_noreplace(const char* from, const char* to, int* out_source_left);
 
 static bool g_moves_untold = false;
+static bool g_may_change = true;
+
+extern "C" int
+test_may_change(dsd_app_lists_reason* why) {
+    *why = g_may_change ? DSD_APP_LISTS_NO_REASON : DSD_APP_LISTS_THERE_NOW;
+    return g_may_change ? 1 : 0;
+}
 
 extern "C" int
 import_test_rename_noreplace(const char* from, const char* to, int* out_source_left) {
@@ -823,6 +831,42 @@ test_an_import_that_cannot_be_told() {
         QFile file(dsd_qt::ImportedFilesModel::libraryRoot() + QLatin1Char('/') + name);
         expect("untold import: it names the file", name.startsWith("Untold System") && file.exists() && file.remove());
         expect_int("untold import: nothing is listed", h.library.rowCount(), before);
+    }
+}
+
+/* While another program may be sharing the lists nothing is saved: an import, for one site and for a batch, and a refresh
+ * say why in the words of that refusal, and change nothing. Then they go as ever. */
+void
+test_lists_that_may_be_shared_by_now() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    const QString why = QStringLiteral("This was not saved. Start DSD-neo again: your lists may be shared now.");
+    Harness h;
+    h.model.loadSystem(12244);
+    pump(h.model);
+    const auto plan = h.model.buildImportPlan({0, 1}, QVariantMap());
+    QVariantMap refreshed;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::refreshFinished, &h.model,
+                     [&refreshed](int, const QVariantMap& result) { refreshed = result; });
+    int chan = -1;
+    for (const bool may : {false, true}) {
+        g_may_change = may;
+        const QVariantMap result = h.model.performImport(plan, "Shared System", -1);
+        expect("shared by now: the import", result.value("ok").toBool() == may);
+        expect_str("shared by now: its sentence", result.value("detail").toString(), may ? QString() : why);
+        chan = row_of_type(h.library, QStringLiteral("chan"));
+        expect("shared by now: what is listed", (chan >= 0) == may);
+    }
+    const QString path = h.library.get(chan).value("path").toString();
+    const QByteArray before = read_stored(path);
+    for (const bool may : {false, true}) {
+        g_may_change = may;
+        h.fake.replaceFrom = QByteArrayLiteral("464.525");
+        h.fake.replaceTo = QByteArrayLiteral("464.550");
+        expect("shared by now: the refresh starts", h.model.refreshRow(chan));
+        pump(h.model);
+        expect("shared by now: the refresh", refreshed.value("ok").toBool() == may);
+        expect_str("shared by now: what the screen says", h.model.errorText(), may ? QString() : why);
+        expect("shared by now: the file", (read_stored(path) == before) != may);
     }
 }
 
@@ -3487,6 +3531,7 @@ main(int argc, char** argv) {
     test_import_lands_in_the_library();
     test_per_site_import();
     test_an_import_that_cannot_be_told();
+    test_lists_that_may_be_shared_by_now();
     test_site_freqs_from_record();
     test_import_carries_site_freqs();
     test_batch_preview_is_compact();

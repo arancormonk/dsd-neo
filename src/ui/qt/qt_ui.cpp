@@ -23,6 +23,7 @@
 #include <dsd-neo/app_control/config_entries.h>
 #include <dsd-neo/app_control/history_tap.h>
 #include <dsd-neo/app_control/library_start.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/git_ver.h>
 #include <dsd-neo/runtime/log.h>
 #include <functional>
@@ -52,6 +53,7 @@
 #include "json_store.h"
 #include "key_gate.h"
 #include "known_frequency_index.h"
+#include "library_notices.h"
 #include "library_restore.h"
 #include "listen_pins.h"
 #include "location_feed.h"
@@ -88,6 +90,7 @@
 #include "text_order.h"
 #include "ui_controller.h"
 #include "unit_activity_model.h"
+#include "welcome.h"
 
 namespace dsd_qt {
 
@@ -144,8 +147,7 @@ wire_attachment(DecoderHost* host, UiController* controller, const AppPrefs* pre
         const QVariantMap target = session_args_apply_app_receiver(stored, startPrefs.appReceiver);
         const QString targetSerial = receiver.value(QStringLiteral("serial")).toString();
         // Issue #697: a scan session's other lists start with its own, as the bundle it was last started as.
-        controller->requestAutoStart(prefs->autoStartOnAttach(), prefs->onboardingDone(), kind, uid, target,
-                                     attachedKind,
+        controller->requestAutoStart(prefs->autoStartOnAttach(), prefs->welcomeDone(), kind, uid, target, attachedKind,
                                      kind == QStringLiteral("scan") ? prefs->lastStartedCompanions() : QStringList(),
                                      targetSerial, host->attachedDeviceSerial());
     });
@@ -483,6 +485,9 @@ publish_app_context(QQmlContext* context, DecoderHost* host, RadioReferenceModel
     context->setContextProperty(QStringLiteral("appVersionText"), QString::fromUtf8(GIT_TAG));
     publish_input_context(context, host, radioReference, prefs, owner);
     context->setContextProperty(QStringLiteral("storeNotices"), StoreNotices::instance());
+    const dsd_env_value config("DSD_NEO_CONFIG");
+    const bool hasVariable = config.c_str() != nullptr && config.c_str()[0] != '\0';
+    context->setContextProperty(QStringLiteral("libraryNotices"), new LibraryNotices(hasVariable, owner));
 }
 
 /* The RadioReference import, the password the user asked to keep for it (#1160), and the service that names the saved
@@ -614,6 +619,28 @@ make_restart_closer(DecoderHost* host, const ImportService* imports, const Backu
         host, [imports] { return imports->busy(); }, [backupModel] { return backupModel->busy(); }, owner);
 }
 
+/* The settings, and with them whether this run has the welcome pages. */
+static AppPrefs*
+make_prefs(QObject* owner) {
+    auto* prefs = new AppPrefs(owner);
+    if (!prefs->onboardingDone() && has_something_to_start()) {
+        prefs->passWelcome();
+    }
+    if (has_scan_lists_alone()) {
+        prefs->openListenOn(QStringLiteral("scanLists"));
+    }
+    return prefs;
+}
+
+static ScanListsModel*
+load_scan_lists(AppPrefs* prefs, QObject* owner) {
+    auto* scanLists = new ScanListsModel(owner);
+    if (scanLists->uidsRepaired()) {
+        prefs->forgetCompanionsNow(); // also where they have to stay stored
+    }
+    return scanLists;
+}
+
 bool
 ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     const backup::ApplyResult restoreOutcome = recover_settings_and_apply_restore(host);
@@ -624,7 +651,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     auto* network = new P25NetworkModel(&engine); // WP-F2
     auto* commands = make_command_bridge(engine, metrics);
     auto* diagnostics = make_diagnostics(engine);
-    auto* prefs = new AppPrefs(&engine);
+    auto* prefs = make_prefs(&engine);
     // #831: the restore reads its document on the import worker; the save writes through a transport of its own.
     auto* backupModel = new BackupModel(host, imports, host->importTransport(), restoreOutcome, &engine);
     auto* restartCloser = make_restart_closer(host, imports, backupModel, &engine);
@@ -635,7 +662,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     wire_saved_systems(sessionArgs, systems);
 
     // WP-S1: persisted lists and the pre-start validation facade.
-    auto* scanLists = new ScanListsModel(&engine);
+    auto* scanLists = load_scan_lists(prefs, &engine);
     auto* scanListStarter = new ScanListStarter(prefs, systems, &engine);
     auto* importedFiles = new ImportedFilesModel(host, imports, &engine);
     wire_target_files(scanListStarter, scanLists, importedFiles);

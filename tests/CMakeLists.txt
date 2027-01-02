@@ -8273,6 +8273,53 @@ if(DSD_ENABLE_QT_UI)
     )
     set_tests_properties(UI_QT_SHARED_PROFILES PROPERTIES SKIP_RETURN_CODE 77)
 
+    # What the window says once about the library.
+    add_executable(
+        dsd-neo_test_ui_qt_library_notices
+        ui/test_ui_qt_library_notices.cpp
+        ui/shared_imports_probe.c
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_library_notices
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_library_notices
+        PRIVATE dsd-neo_ui_qt Qt6::Test dsd-neo_crypto dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_library_notices
+        PRIVATE QT_NO_KEYWORDS
+    )
+    add_test(
+        NAME UI_QT_LIBRARY_NOTICES
+        COMMAND dsd-neo_test_ui_qt_library_notices
+    )
+    set_tests_properties(UI_QT_LIBRARY_NOTICES PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The window's own lists, which another program can bring into the library any moment. The test says whether one can.
+    add_executable(
+        dsd-neo_test_ui_qt_own_lists
+        ui/test_ui_qt_own_lists.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/shared_lists.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_own_lists
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_own_lists
+        PRIVATE dsd-neo_ui_qt Qt6::Test dsd-neo_crypto dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_own_lists
+        PRIVATE QT_NO_KEYWORDS dsd_app_old_lists_may_change=test_may_change
+    )
+    add_test(NAME UI_QT_OWN_LISTS COMMAND dsd-neo_test_ui_qt_own_lists)
+
     # The library's readers of stored records against the window's own models: the same JSON text through both.
     add_executable(
         dsd-neo_test_ui_qt_stored_record
@@ -9087,6 +9134,8 @@ if(DSD_ENABLE_QT_UI)
             "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
             # A move into the library that is reported as failed.
             dsd_rename_noreplace=import_test_rename_noreplace
+            # Whether another program may be sharing the window's own lists.
+            dsd_app_old_lists_may_change=test_may_change
     )
     set_target_properties(
         dsd-neo_test_ui_qt_radio_reference_model
@@ -9578,6 +9627,7 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/known_frequency_index.cpp
             # Issue #801: the shortcuts pinned to Listen.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/listen_pins.cpp
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/library_notices.cpp
             # Issue #782: whether a screen reader is on, as views read it.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/screen_reader_state.cpp
             # Issue #828: Home's store notice card reads the production list,
@@ -9623,6 +9673,8 @@ if(DSD_ENABLE_QT_UI)
                 QT_NO_KEYWORDS
                 # Issue #902: the local-day watch's clock and zone, which the harness's day control drives.
                 DSD_NEO_TEST_HOOKS
+                # Whether another program may be sharing the window's own lists (testContext.setListsMayChange()).
+                dsd_app_old_lists_may_change=test_may_change
                 QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ui/qml"
                 DSD_QML_UI_DIR="${PROJECT_SOURCE_DIR}/src/ui/qt/qml"
                 DSD_QML_FONT_DIR="${PROJECT_SOURCE_DIR}/src/ui/qt/fonts"
@@ -15963,6 +16015,8 @@ foreach(
     dsd-neo_test_ui_qt_shared_imports
     dsd-neo_test_ui_qt_shared_profiles
     dsd-neo_test_ui_qt_decryption_profiles
+    dsd-neo_test_ui_qt_own_lists
+    dsd-neo_test_ui_qt_library_notices
     dsd-neo_test_ui_qt_radio_reference_model
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards
@@ -38848,6 +38902,34 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 TIMEOUT 240
         )
     endif()
+    # What the window opens on where the programs share their lists.
+    add_executable(
+        dsd-neo_test_gui_welcome
+        gui/test_gui_welcome.cpp
+        ui/shared_imports_probe.c
+    )
+    target_include_directories(
+        dsd-neo_test_gui_welcome
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_welcome
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    foreach(_case IN ITEMS nothing systems scan_lists damaged)
+        string(TOUPPER "${_case}" _case_upper)
+        add_test(
+            NAME GUI_WELCOME_${_case_upper}
+            COMMAND dsd-neo_test_gui_welcome ${_case}
+        )
+        set_tests_properties(
+            GUI_WELCOME_${_case_upper}
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
+                SKIP_RETURN_CODE 77
+        )
+    endforeach()
     add_executable(dsd-neo_test_gui_quit gui/test_gui_quit.cpp)
     target_include_directories(
         dsd-neo_test_gui_quit

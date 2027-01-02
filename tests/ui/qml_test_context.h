@@ -147,6 +147,7 @@
 #include "json_store.h"
 #include "key_gate.h"
 #include "known_frequency_index.h"
+#include "library_notices.h"
 #include "listen_pins.h"
 #include "local_day_watch.h"
 #include "location_feed.h"
@@ -8113,6 +8114,18 @@ class Setup : public QObject {
         m_scan_list_queue_full = full;
     }
 
+    /** @brief Whether the window's own lists can be changed; if not, another program may be sharing them by now. */
+    Q_INVOKABLE void
+    setListsMayChange(bool may) const {
+        listsMayChange() = may;
+    }
+
+    static bool&
+    listsMayChange() {
+        static bool may = true;
+        return may;
+    }
+
     /** @brief Issue #801: no pinned Listen shortcuts, through the real AppPrefs `listenPins` reads. */
     Q_INVOKABLE void
     resetPins() {
@@ -8811,6 +8824,7 @@ class Setup : public QObject {
         prefs[QStringLiteral("appearance")] = 2;
         prefs[QStringLiteral("metricUnits")] = false;
         prefs[QStringLiteral("onboardingDone")] = true;
+        prefs[QStringLiteral("welcomeDone")] = true;
         prefs[QStringLiteral("backgroundListening")] = false;
         prefs[QStringLiteral("notificationExplained")] = true;
         /* Issue #574: AppPrefs' defaults, System default and 30 s. */
@@ -9525,7 +9539,7 @@ class Setup : public QObject {
                         dsd_qt::autoStartKindMatches(source, attachedKind)
                         && dsd_qt::autoStartSerialMatches(source, receiver.value(QStringLiteral("serial")).toString(),
                                                           attachmentHost->attachedDeviceSerial());
-                    if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->onboardingDone(),
+                    if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->welcomeDone(),
                                                  attachmentHost->sessionState(), controller->autoStartBlocked,
                                                  !stored.isEmpty(), receiverMatches)) {
                         controller->requestAutoStart(kind, uid,
@@ -9631,6 +9645,7 @@ class Setup : public QObject {
         ctx->setContextProperty(QStringLiteral("textOrder"), new dsd_qt::TextOrder(engine));
         // Issue #828: the production list, which outlives every engine here as it does in the app.
         ctx->setContextProperty(QStringLiteral("storeNotices"), dsd_qt::StoreNotices::instance());
+        ctx->setContextProperty(QStringLiteral("libraryNotices"), new dsd_qt::LibraryNotices(false, engine));
     }
 
   private:

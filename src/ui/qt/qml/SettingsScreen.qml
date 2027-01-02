@@ -177,6 +177,23 @@ Item {
         interval: 2000
     }
 
+    // Only the lists that the programs share are in the terminal too.
+    readonly property bool sharesLists: typeof libraryNotices !== "undefined" && libraryNotices.shared
+    readonly property string listsFolder: sharesLists ? libraryNotices.folder : ""
+    readonly property string listsCommand: "dsd-neo --systems"
+    function copyOfLists(what, text) {
+        if (!decoderHost.copyText(text))
+            return;
+        listsCopied.what = what;
+        listsCopied.restart();
+    }
+    Timer {
+        id: listsCopied
+        property string what: ""
+        interval: 2000
+        onTriggered: what = ""
+    }
+
     function setLockoutPersistence(value) {
         if (!lockoutEditable)
             return;
@@ -1716,6 +1733,45 @@ Item {
                             onClicked: screen.cancelRestoreRequested()
                         }
                     }
+
+                    // The lists that the window shares with the terminal program.
+                    Column {
+                        objectName: "settingsSharedLists"
+                        width: parent.width
+                        visible: screen.sharesLists
+
+                        Rectangle {
+                            x: Theme.cardPadding
+                            width: parent.width - Theme.cardPadding
+                            height: 1
+                            color: Theme.divider
+                        }
+                        DisclosureRow {
+                            objectName: "settingsListsCommandRow"
+                            title: qsTr("Your lists in a terminal")
+                            subtitle: listsCopied.what === "command" ? qsTr("Command copied") : qsTr("%1 lists the same saved systems and scan lists").arg(screen.listsCommand)
+                            showCaret: false
+                            showDivider: true
+                            onTapped: screen.copyOfLists("command", screen.listsCommand)
+                        }
+                        DisclosureRow {
+                            objectName: "settingsListsFolderRow"
+                            readonly property var others: screen.sharesLists ? libraryNotices.otherFolders : []
+                            title: qsTr("Folder of your lists")
+                            subtitle: listsCopied.what === "folder" ? qsTr("Folder copied") : screen.listsFolder + (others.length > 0 ? "\n" + qsTr("The recordings' folder is used with the lists in %1 too.").arg(others.join(", ")) : "")
+                            showCaret: false
+                            showDivider: leftOutRow.visible
+                            onTapped: screen.copyOfLists("folder", screen.listsFolder)
+                        }
+                        DisclosureRow {
+                            id: leftOutRow
+                            objectName: "settingsLeftOutRow"
+                            visible: screen.sharesLists && (libraryNotices.lost.length > 0 || libraryNotices.leftOut.length > 0 || libraryNotices.question.length > 0)
+                            title: qsTr("What was left out")
+                            subtitle: libraryNotices.question.length === 0 ? qsTr("Imports and files that are not among your saved systems") : libraryNotices.paused.length > 0 ? libraryNotices.paused : qsTr("Something of your lists was lost")
+                            onTapped: leftOutSheet.show()
+                        }
+                    }
                 }
             }
 
@@ -1777,6 +1833,10 @@ Item {
                 }
             }
         }
+    }
+
+    LeftOutSheet {
+        id: leftOutSheet
     }
 
     // The Receiver row's sheet (issue #924).

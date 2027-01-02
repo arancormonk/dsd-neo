@@ -1376,12 +1376,13 @@ Window {
     // goes, a search's ranges, and the sentence when that was not saved
     // (unsaved; "" when it was). The receiver that is set for all is not in
     // it: each start lays that over it. Retry, Reconnect and a wait start the
-    // attempt as it was.
+    // attempt as it was. On the window's own lists the settings have it all,
+    // so only what was not saved into them is such an attempt.
     function sharesLists() {
         return !!prefs.sharesLists && prefs.sharesLists();
     }
     function attemptMap(map, said) {
-        return mainRoot.sharesLists() ? Object.assign(map, {unsaved: said || ""}) : map;
+        return mainRoot.sharesLists() || said ? Object.assign(map, {unsaved: said || ""}) : map;
     }
     /**
      * @p map with the receiver of @p own, while the one that is set for all
@@ -1466,7 +1467,7 @@ Window {
     // Licenses, Call recordings, Spectrum, Talkgroups, the session's History
     // and Settings) may stay beneath; routing closes them.
     readonly property bool intakeFree: !!decoderHost && decoderHost.sessionStateKnown === true && Navigation.modals.length === 0 && !incomingDocument.busy
-        && !wizardOpen && (prefs.onboardingDone || monitorMode) && !scanListOpen && !exploreSetupOpen && !signalSearchOpen && !radioReferenceOpen && !radioReferenceAccountOpen
+        && !wizardOpen && (prefs.welcomeDone || monitorMode) && !scanListOpen && !exploreSetupOpen && !signalSearchOpen && !radioReferenceOpen && !radioReferenceAccountOpen
         && !backup.flowActive && !backup.busy && !importedFiles.importing && !importsScreen.importActive && !radioReference.busy && !replayFiles.copying
         && decoderHost.recordingTransferActive !== true && !importsScreen.mapApplyActive && !monitor.keyApplyActive && decoderHost.documentRequestPending !== true
         && !awaitingUsbAccess && decoderHost.localDeviceRequestPending !== true && !restartInFlight
@@ -1659,7 +1660,7 @@ Window {
     Binding {
         target: Navigation
         property: "rootSurfaces"
-        value: mainRoot.signalSearchOpen && mainRoot.sessionActive() ? [signalSearchScreen] : mainRoot.monitorMode ? [monitor] : !prefs.onboardingDone ? [onboarding] : [nav, mainRoot.currentTab === 0 ? homeScreen : mainRoot.currentTab === 1 ? historyRoot : settingsRoot]
+        value: mainRoot.signalSearchOpen && mainRoot.sessionActive() ? [signalSearchScreen] : mainRoot.monitorMode ? [monitor] : !prefs.welcomeDone ? [onboarding] : [nav, mainRoot.currentTab === 0 ? homeScreen : mainRoot.currentTab === 1 ? historyRoot : settingsRoot]
     }
     NavigationLayer {
         surface: wizard
@@ -3367,7 +3368,7 @@ Window {
         id: shell
 
         anchors.fill: safeArea
-        opacity: (mainRoot.monitorMode || mainRoot.wizardOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.scanListOpen || mainRoot.sessionDestination.length > 0 || !prefs.onboardingDone) ? 0.0 : 1.0
+        opacity: (mainRoot.monitorMode || mainRoot.wizardOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.scanListOpen || mainRoot.sessionDestination.length > 0 || !prefs.welcomeDone) ? 0.0 : 1.0
         visible: opacity > 0.0
         enabled: opacity > 0.9 && !siteChooser.visible
 
@@ -4481,8 +4482,9 @@ Window {
     // ---- First-run onboarding ----
     OnboardingScreen {
         id: onboarding
+        objectName: "onboardingScreen"
         anchors.fill: safeArea
-        opacity: !prefs.onboardingDone && !mainRoot.monitorMode ? 1.0 : 0.0
+        opacity: !prefs.welcomeDone && !mainRoot.monitorMode ? 1.0 : 0.0
         visible: opacity > 0.0
         enabled: opacity > 0.9
 

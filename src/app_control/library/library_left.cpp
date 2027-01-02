@@ -62,25 +62,6 @@ sentence(Status status) {
     return sentence(dsd_library::library_said(saved));
 }
 
-/* One loss as a row: "Scan lists: could not be read; the file is kept as scan_lists.json.unreadable-1". */
-std::string
-row_of(const Damage::One& one) {
-    static const char* const kWhy[] = {"could not be read",
-                                       "could not be found",
-                                       "were gone, and new ones were begun",
-                                       "could not be read when they were brought here",
-                                       "could not be read at an earlier time",
-                                       "could not be read whole when they were brought here",
-                                       "had an id that was replaced"};
-    if (one.why == Damage::Why::Unknown) {
-        return sentence({dsd_session::MessageId::LibraryLossesUnknown, {}});
-    }
-    std::string out = dsd_library::lost_name(one);
-    out.front() = static_cast<char>(out.front() - 'a' + 'A');
-    return out + ": " + kWhy[static_cast<std::size_t>(one.why)]
-           + (one.kept.empty() ? "" : "; the file is kept as " + one.kept);
-}
-
 void
 list(dsd_app_left* left) {
     left->damage = left->library.damage();
@@ -88,18 +69,12 @@ list(dsd_app_left* left) {
     left->notices.clear();
     std::transform(left->owed.begin(), left->owed.end(), std::back_inserter(left->notices),
                    [](const Owed& one) { return sentence(one.said); });
-    left->rows.clear(); /* the losses first: the files can be many */
-    std::transform(left->damage.all.begin(), left->damage.all.end(), std::back_inserter(left->rows), row_of);
-    const dsd_library::LeftOut out = left->library.left_out();
-    for (const auto& import : out.imports) {
-        left->rows.push_back(import.name + ": " + dsd_library::left_out_reason(import.why));
-    }
-    left->rows.insert(left->rows.end(), out.window_files.begin(), out.window_files.end());
+    left->rows = dsd_library::left_rows(left->library.left_out(), left->damage);
     left->question.clear();
     if (!left->damage.empty() || left->data.is != Pairing::Is::Ours) {
         /* All that it is about stands in it, whatever a list has shown. */
-        for (const Damage::One& one : left->damage.all) {
-            left->question += row_of(one) + "\n";
+        for (const std::string& row : dsd_library::left_rows(dsd_library::LeftOut(), left->damage)) {
+            left->question += row + "\n";
         }
         const char* space = "";
         for (const dsd_session::Message& message : dsd_library::accept_said(left->damage, left->data)) {

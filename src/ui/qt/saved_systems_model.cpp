@@ -3032,7 +3032,7 @@ SavedSystemsModel::normalizeLoaded(Row& row) {
 }
 
 bool
-SavedSystemsModel::save() const {
+SavedSystemsModel::save() {
     return saveRows(m_rows);
 }
 
@@ -3054,9 +3054,13 @@ SavedSystemsModel::sharePlayedPathsToo(const QList<Row>& rows) const {
 }
 
 bool
-SavedSystemsModel::saveRows(const QList<Row>& rows) const {
+SavedSystemsModel::saveRows(const QList<Row>& rows) {
     if (m_lists != nullptr) {
         LOG_ERROR("The saved systems that the programs share are not replaced as a whole. Nothing was saved.\n");
+        return false;
+    }
+    m_lastSave = own_lists_refusal();
+    if (!m_lastSave.isEmpty()) {
         return false;
     }
     QJsonArray array;

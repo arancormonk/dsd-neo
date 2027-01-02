@@ -454,6 +454,14 @@ class ImportedFilesModel : public QAbstractListModel {
      * channel map while a session runs (usedBySession()).
      */
     Q_INVOKABLE bool canRemove(int row) const;
+
+    /** @brief Why no file of the window's own lists is removed now (own_lists_refusal()); empty when one can be, and on
+     * the library. To be asked before the systems and lists let go of the file. */
+    Q_INVOKABLE QString changeRefusal() const;
+
+    /** @brief Why an import, a refresh or an update with the answer @p result did not come to anything, in the words that
+     * are for the user ("detail"); empty when there are none, and the caller has its own. */
+    static QString sentenceOf(const QVariantMap& result);
     /**
      * @brief Whether row @p row is a talkgroup list or channel map held from removal because a session runs, starts or
      * stops, or the host does not know the session state yet (#962). The decoder writes its talkgroup list as it goes,

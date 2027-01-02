@@ -355,6 +355,8 @@ enum class MessageId {
     LibraryNoneTooLarge,
     LibraryMaybeSaved,
     LibraryFailed,
+    LibraryOldChange,
+    LibraryOldChangeNoRoom,
     LibraryStartChanged,
     LibraryStartUnprotected,
     ProfileMissing,

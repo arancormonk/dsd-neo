@@ -172,7 +172,9 @@ Item {
         if (!ok) {
             end(request);
             unregisteredPath = request.path;
-            message = qsTr("Talkgroup list exported, but adding it to Imports failed; system association was not changed");
+            var refusal = typeof library.changeRefusal === "function" ? library.changeRefusal() : "";
+            message = refusal ? qsTr("Talkgroup list exported, but not added to Imports.") + " " + refusal
+                    : qsTr("Talkgroup list exported, but adding it to Imports failed; system association was not changed");
             return;
         }
         attach(request, request.startTuning);
@@ -191,8 +193,7 @@ Item {
         }
         var mark = library.shared === true ? library.markOf(request.path) : "";
         if (!systems.attachGroupList(request.uid, request.path, request.tuning, mark)) {
-            // Empty on the window's own lists.
-            var said = library.shared === true ? systems.lastSave() : {};
+            var said = typeof systems.lastSave === "function" ? systems.lastSave() : {};
             message = said.reason === "clash" || said.reason === "deleted" ? attachRefusal
                     : said.text ? qsTr("Talkgroup list saved in Imports.") + " " + said.text
                     : qsTr("Talkgroup list saved in Imports, but the system could not be saved");

@@ -110,7 +110,7 @@ Item {
     readonly property bool managementSheetOpen: manageMenu.visible || scanMenu.visible || addSystemMenu.visible
         || removeSystem.visible || systemRemovalError.visible || removeScanList.visible || scanListRemovalError.visible
         || scanTogether.visible || pinnedSheet.visible || exploreMenu.visible || searchMenu.visible || sortSheet.visible
-        || receiverChoices.visible || receiverSheet.visible
+        || receiverChoices.visible || receiverSheet.visible || leftOutSheet.visible
 
     // #647 WP6: where the host brokers USB access the title and the receiver
     // pill are pinned above the scrolling body, so the receiver's state and its
@@ -197,7 +197,7 @@ Item {
     function closeOverlays() {
         for (var overlay of [addSystemMenu, manageMenu, scanMenu, exploreMenu, searchMenu, receiverChoices, receiverSheet,
                              sortSheet, pinnedSheet, scanTogether, removeScanList, scanListRemovalError, removeSystem,
-                             systemRemovalError, recentDetail])
+                             systemRemovalError, recentDetail, leftOutSheet])
             overlay.visible = false;
         manageMenu.systemUid = "";
         manageMenu.playUid = "";
@@ -1143,6 +1143,15 @@ Item {
             BackupResultCard {
                 width: parent.width
                 outcome: backup.startupOutcome
+            }
+
+            // What is said once about the lists that the programs share.
+            LibraryNoticeCard {
+                id: libraryNotice
+                width: parent.width
+                readonly property real from: content.y + y - scrollBody.contentY
+                inView: from + height <= scrollBody.height && (from >= 0 || height > scrollBody.height)
+                onLeftOutRequested: leftOutSheet.show()
             }
 
             // Issue #828: a file this run couldn't read, and where it was kept.
@@ -2463,6 +2472,9 @@ Item {
             systemRemovalError.openFor(system, grouped, label, groupTitle, said);
         }
         onCancelled: systemUid = ""
+    }
+    LeftOutSheet {
+        id: leftOutSheet
     }
     ConfirmDialog {
         id: systemRemovalError
