@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/session_input.h>
@@ -22,6 +23,8 @@
 #include "library_checks.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "library_merge.h"
+#include "record_table.h"
 #include "stored_json.h"
 #include "stored_record_checks.h"
 
@@ -431,6 +434,165 @@ protected_recordings() {
     return 0;
 }
 
+/* What a save makes of a record that another program changed too, once it is to go over that, and what it replaces. */
+static void
+check_over() {
+    static const struct {
+        const char* what;
+        Store store;
+        const char* opened;
+        const char* draft;
+        const char* theirs;
+        const char* saved;
+        std::vector<std::string> replaced;
+    } kCases[] = {
+        {"each its own field",
+         Store::Systems,
+         R"({"name":"A","hangtime":"2"})",
+         R"({"name":"M"})",
+         R"({"name":"T","hangtime":"4","later":true})",
+         R"({"name":"M","hangtime":"4","later":true})",
+         {"name (now T)"}},
+        {"a field that is only handed over",
+         Store::Systems,
+         R"({"name":"A"})",
+         R"({"name":"M","encKeyValue":""})",
+         R"({"name":"T","decryptionProfileUid":"p"})",
+         R"({"name":"M","decryptionProfileUid":"p"})",
+         {"name (now T)"}},
+        {"both the same",
+         Store::Systems,
+         R"({"name":"A","gainDb":10})",
+         R"({"name":"M","gainDb":20})",
+         R"({"name":"T","gainDb":20})",
+         R"({"name":"M","gainDb":20})",
+         {"name (now T)"}},
+        {"power is for the receiver that had it",
+         Store::Systems,
+         R"({"sourceType":"usb","rtlSerial":"A","biasTee":0})",
+         R"({"biasTee":1})",
+         R"({"sourceType":"usb","rtlSerial":"B","biasTee":0})",
+         R"({"sourceType":"usb","rtlSerial":"A","biasTee":1})",
+         {"serial"}},
+        {"a mode is for its receiver",
+         Store::Systems,
+         R"({"sourceType":"usb","decodeFlag":"-ft"})",
+         R"({"decodeFlag":"-fA"})",
+         R"({"sourceType":"udp","decodeFlag":"-ft"})",
+         R"({"sourceType":"usb","decodeFlag":"-fA"})",
+         {"receiver"}},
+        {"another site of one system",
+         Store::Systems,
+         R"({"name":"A","rrSid":12,"rrSiteId":3})",
+         R"({"name":"M","rrSid":12,"rrSiteId":4})",
+         R"({"name":"T","rrSid":12,"rrSiteId":3})",
+         R"({"name":"M","rrSid":12,"rrSiteId":4})",
+         {"name (now T)"}},
+        {"their site is none at this frequency",
+         Store::Systems,
+         R"({"freqMhz":"851"})",
+         R"({"freqMhz":"852"})",
+         R"({"freqMhz":"853","rrSid":12,"rrSiteId":3,"siteName":"North"})",
+         R"({"freqMhz":"852"})",
+         {"frequency (now 853)", "site"}},
+        {"how it decrypts",
+         Store::Systems,
+         R"({"encKeyType":"basic","encKeyValue":"12","encForceKey":0})",
+         R"({"encForceKey":1})",
+         R"({"encKeyType":"hex","encKeyValue":"0A","encForceKey":0})",
+         R"({"encKeyType":"basic","encKeyValue":"12","encForceKey":1})",
+         {"keys"}},
+        {"keys are for the system that had them",
+         Store::Systems,
+         R"({"rrSid":12,"freqMhz":"851"})",
+         R"({"decryptionProfileUid":"mine"})",
+         R"({"rrSid":13,"freqMhz":"852","decryptionProfileUid":"theirs"})",
+         R"({"rrSid":12,"freqMhz":"851","decryptionProfileUid":"mine"})",
+         {"frequency (now 852)", "decryption", "site"}},
+        {"options can name another receiver",
+         Store::Systems,
+         R"({"sourceType":"airspy","airspy":{"serial":"A"}})",
+         R"({"airspy":{"serial":"A","bias_tee":"true"}})",
+         R"({"sourceType":"airspy","airspy":{"serial":"A"},"extraArgs":"--airspy-serial B"})",
+         R"({"sourceType":"airspy","airspy":{"serial":"A","bias_tee":"true"}})",
+         {"extra options"}},
+        {"a bandwidth is for its mode",
+         Store::Systems,
+         R"({"decodeFlag":"-ft","bandwidthKhz":-1})",
+         R"({"decodeFlag":"-fT"})",
+         R"({"decodeFlag":"-ft","bandwidthKhz":48})",
+         R"({"decodeFlag":"-fT","bandwidthKhz":-1})",
+         {"bandwidth"}},
+        {"a list that only goes badly with their site",
+         Store::Systems,
+         R"({"rrSiteId":3,"groupCsvPath":"/a.csv"})",
+         R"({"groupCsvPath":"/b.csv"})",
+         R"({"rrSiteId":4,"groupCsvPath":"/a.csv"})",
+         R"({"rrSiteId":4,"groupCsvPath":"/b.csv"})",
+         {}},
+        {"entries, and a file there",
+         Store::ScanLists,
+         R"({"targetSource":"entries","entries":[]})",
+         R"({"entries":[{"uid":"e","kind":"freq","freqMhz":"460"}]})",
+         R"({"targetSource":"csv","entries":[],"targetsCsvPath":"/t.csv"})",
+         R"({"targetSource":"entries","entries":[{"uid":"e","kind":"freq","freqMhz":"460"}]})",
+         {"what it scans"}},
+        {"a list's receiver and its times",
+         Store::ScanLists,
+         R"({"sourceType":"usb","rtlSerial":"A","defaultDwellMs":0,"defaultHoldMs":0})",
+         R"({"biasTee":1,"defaultDwellMs":900})",
+         R"({"sourceType":"usb","rtlSerial":"B","defaultDwellMs":800,"defaultHoldMs":700})",
+         R"({"sourceType":"usb","rtlSerial":"A","biasTee":1,"defaultDwellMs":900,"defaultHoldMs":700})",
+         {"serial", "default dwell"}},
+    };
+
+    for (const auto& one : kCases) {
+        const Fields theirs = fields(one.theirs);
+        const dsd_library::Merged over =
+            dsd_library::put_over(one.store, fields(one.opened), fields(one.draft), theirs, theirs);
+        const std::vector<Text> wrong = dsd_library::differing_fields(one.store, over.fields, fields(one.saved));
+        if (!wrong.empty() || dsd_library::clash_words(one.store, over.replaced) != one.replaced) {
+            std::fprintf(stderr, "over what another program changed: %s\n", one.what);
+        }
+        CHECK(wrong.empty() && over.clashes.empty());
+        CHECK(dsd_library::clash_words(one.store, over.replaced) == one.replaced);
+    }
+    /* A field is by itself only when it is named here: all others go together, also one that nobody knows yet. */
+    const auto stays = [](Store store, const Text& key, const char* draft) {
+        const Fields theirs = {{key, {'7'}}};
+        const Fields saved = dsd_library::put_over(store, Fields(), fields(draft), theirs, theirs).fields;
+        return saved.count(key) != 0 && saved.at(key) == theirs.at(key);
+    };
+    const auto check_each = [&stays](Store store, std::vector<Text> keys, const std::vector<Text>& alone) {
+        keys.emplace_back(u"later");
+        for (const Text& key : keys) {
+            const bool is_alone = std::find(alone.begin(), alone.end(), key) != alone.end();
+            CHECK(stays(store, key, R"({"gainDb":20})") == is_alone);
+            CHECK(stays(store, key, R"({"name":"M"})") == (key != u"name"));
+        }
+    };
+    std::vector<Text> keys;
+    for (const auto& row : dsd_library::system_table()) {
+        keys.push_back(row.key);
+    }
+    check_each(Store::Systems, keys,
+               {u"name", u"groupCsvPath", u"srcCsvPath", u"rememberTalkgroups", u"hangtime", u"lastHeard"});
+    keys.clear();
+    for (const auto& row : dsd_library::scan_list_table()) {
+        keys.push_back(row.key);
+    }
+    check_each(Store::ScanLists, keys,
+               {u"name", u"voiceOnly", u"skipSilent", u"defaultDwellMs", u"defaultHoldMs", u"lastHeard"});
+    /* It has changed again since it was seen: when it was heard is no change. */
+    const Fields seen = fields(R"({"name":"T"})");
+    const auto again = [&seen](const char* now) {
+        return dsd_library::put_over(Store::Systems, fields(R"({"name":"A"})"), fields(R"({"name":"M"})"), seen,
+                                     fields(now));
+    };
+    CHECK(again(R"({"name":"T","lastHeard":7})").clashes.empty());
+    CHECK(!again(R"({"name":"T","hangtime":"4"})").clashes.empty());
+}
+
 /* Every answer has a sentence. */
 int
 sentences() {
@@ -450,6 +612,25 @@ sentences() {
     (void)peer.ask("end-session", Store::Systems, "", "");
 
     CHECK(said(Saved()) == "It was not saved. The log says why.");
+
+    /* What would be replaced: in the order of a form, each once, and a value only where it was typed and may be seen. */
+    std::vector<dsd_library::Clash> replaced;
+    for (const char16_t* const key :
+         {u"encKeyValue", u"rrSid", u"decodeFlag", u"encKeyType", u"freqMhz", u"later", u"name"}) {
+        replaced.push_back({key, true, u"value"});
+    }
+    CHECK(dsd_library::clash_words(Store::Systems, replaced)
+          == std::vector<std::string>(
+              {"name (now value)", "frequency (now value)", "mode", "keys", "site", "another setting"}));
+    replaced = {{u"defaultHoldMs", false, {}},
+                {u"name", false, {}},
+                {u"entries", false, {}},
+                {u"targetsCsvPath", false, {}},
+                {u"skipSilent", true, u"1"}};
+    CHECK(dsd_library::clash_words(Store::ScanLists, replaced)
+          == std::vector<std::string>({"name", "skip silent channels", "default hold", "what it scans"}));
+    check_over();
+
     std::vector<std::string> all;
     for (int status = static_cast<int>(Status::Ok) + 1; status <= static_cast<int>(Status::Failed); ++status) {
         saved = Saved();

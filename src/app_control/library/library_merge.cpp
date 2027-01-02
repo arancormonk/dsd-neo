@@ -75,6 +75,27 @@ is_none(const Json& id) {
                                 : kind == Kind::Nothing && std::string(id.begin(), id.end()) == "null";
 }
 
+/* Whether the field @p key is one by itself for put_over(). What is not here belongs to the rest, also what comes later. */
+bool
+is_by_itself(Store store, const Text& key) {
+    static const std::vector<Text> kOfSystem = {u"name",     u"groupCsvPath", u"srcCsvPath", u"rememberTalkgroups",
+                                                u"hangtime", u"lastHeard"};
+    static const std::vector<Text> kOfList = {u"name",           u"voiceOnly",     u"skipSilent",
+                                              u"defaultDwellMs", u"defaultHoldMs", u"lastHeard"};
+    return has(store == Store::Systems ? kOfSystem : kOfList, key);
+}
+
+/* @p opened with what @p draft says. */
+Fields
+drafted(Store store, const Fields& opened, const Fields& draft) {
+    Fields mine = opened;
+    for (const auto& field : draft) {
+        mine[field.first] = field.second;
+    }
+    settle(store, opened, draft, &mine); /* what the editor does not know of an object is no change of its */
+    return mine;
+}
+
 } // namespace
 
 Text
@@ -148,12 +169,7 @@ clashes_of(Store store, const std::vector<Text>& keys, const Fields& present) {
 Merged
 merge(Store store, const Fields& opened, const Fields& draft, const Fields& present, bool insists) {
     Merged out;
-    Fields mine = opened;
-    for (const auto& field : draft) {
-        mine[field.first] = field.second;
-    }
-    settle(store, opened, draft, &mine); /* what the editor does not know of an object is no change of its */
-
+    const Fields mine = drafted(store, opened, draft);
     const std::vector<Text> theirs = differing_fields(store, opened, present);
     const std::vector<Text> left = differing_fields(store, mine, present);
     std::vector<Text> wanted = differing_fields(store, opened, mine);
@@ -194,6 +210,37 @@ merge(Store store, const Fields& opened, const Fields& draft, const Fields& pres
         out.fields[field.first] = field.second;
     }
     settle(store, present, applied, &out.fields);
+    return out;
+}
+
+Merged
+put_over(Store store, const Fields& opened, const Fields& draft, const Fields& seen, const Fields& present) {
+    const Fields mine = drafted(store, opened, draft);
+    const std::vector<Text> wanted = differing_fields(store, opened, mine);
+    const bool rest_is_mine =
+        !std::all_of(wanted.begin(), wanted.end(), [store](const Text& key) { return is_by_itself(store, key); });
+    const auto is_mine = [&](const Text& key) { return is_by_itself(store, key) ? has(wanted, key) : rest_is_mine; };
+    Merged out;
+    std::vector<Text> since = differing_fields(store, seen, present);
+    since.erase(std::remove(since.begin(), since.end(), u"lastHeard"), since.end());
+    out.clashes = clashes_of(store, since, present);
+    std::vector<Text> theirs = differing_fields(store, opened, present);
+    const std::vector<Text> left = differing_fields(store, mine, present);
+    theirs.erase(
+        std::remove_if(theirs.begin(), theirs.end(), [&](const Text& key) { return !is_mine(key) || !has(left, key); }),
+        theirs.end());
+    out.replaced = clashes_of(store, theirs, present);
+    for (const auto& field : present) {
+        if (field.first == u"uid" || !is_mine(field.first)) {
+            out.fields.insert(field);
+        }
+    }
+    for (const auto& field : mine) {
+        if (field.first != u"uid" && is_mine(field.first)) {
+            out.fields[field.first] = field.second;
+        }
+    }
+    out.changes = differing_fields(store, present, out.fields);
     return out;
 }
 

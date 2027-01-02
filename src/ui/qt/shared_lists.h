@@ -90,8 +90,19 @@ class SharedLists {
     void whenRead(QObject* owner, std::function<void()> tell);
 
     /** @brief Reads what is shown again and has every model take it over. While another program has the lock nothing new
-     * is known, and the models stay as they are: it is tried again each second then, until it was read. */
+     * is known, and the models stay as they are: lookAgain() tries again then. */
     void readAgain();
+
+    /**
+     * @brief Reads again whether the record that @p form was opened with is there, in the library that it is from, for a form
+     * that is to show it as it is now. What is shown is that then.
+     * @return Ok, or why not: Busy, CannotRead, Deleted, OtherLibrary.
+     */
+    dsd_library::Status lookFor(dsd_library::Store store, const OpenedRecord& form);
+
+    /** @brief readAgain() when the library has become another one since, or could not be had then. Costs six looks at a
+     * file; with @p content it is read in any case. */
+    void lookAgain(bool content);
 
     /* A save of which the system says that it failed, and nobody can tell whether that is so, is read at once, and the
      * answer is a plain one then: what is stored says it. A store is replaced as a whole, so one thing in it that is as it
@@ -126,10 +137,11 @@ class SharedLists {
 
     /** @brief Saves what differs in @p edited from @p was, which is the record of @p form with Qt's types
      * (changed_members()). After Ok the form has that too.
-     * @param insists As for Library::save(). */
+     * @param insists As for Library::save(), and @p seen. */
     dsd_library::Saved edit(dsd_library::Store store, const OpenedRecord& form, const QJsonObject& was,
                             const QJsonObject& edited, const std::vector<dsd_library::PickedFile>& files,
-                            const dsd_library::Library::Check& check, bool insists = false);
+                            const dsd_library::Library::Check& check, bool insists = false,
+                            const SharedRow& seen = nullptr);
 
     /** @brief Who saves profiles makes files for them, and gives Library::remove_made_files() and remove_left_key_files()
      * here: they need all that reads imports, which nobody else who has these lists does. */
@@ -219,7 +231,6 @@ class SharedLists {
     bool m_wasUncertain = false;
     bool m_keyFilesStay = true; // there can be some of an earlier run
     QList<Reader> m_readers;
-    bool m_triesAgain = false;                      /* a readAgain() waits for its second */
     std::array<std::unique_ptr<Attempt>, 4> m_open; // by store
 };
 
@@ -238,6 +249,9 @@ bool shared_fields(dsd_library::Store store, const QJsonObject& record, dsd_libr
  */
 dsd_library::Status shared_changes(dsd_library::Store store, const dsd_library::Row& opened, const QJsonObject& changed,
                                    dsd_library::Fields* fields);
+
+/** @brief Whether @p shown is the record @p read as it is; false for null. */
+bool same_record(const SharedRow& shown, const dsd_library::Row& read);
 
 /** @brief Whether the terminal program made the saved system @p row; false for null. */
 bool added_by_terminal(const SharedRow& row);
@@ -275,6 +289,18 @@ dsd_library::PickedFile picked_file(const QString& path, const QString& mark, co
  * @param name What the user calls the record (dsd_library::library_said()).
  */
 QVariantMap shared_answer(const dsd_library::Saved& saved, const QString& name = QString());
+
+/** @brief Whether the answer @p said is that another program changed the record meanwhile, or removed it. */
+bool was_changed_meanwhile(const QVariantMap& said);
+
+/**
+ * @brief Puts into the answer @p said what a form asks the user after @p saved, a save of a record of @p store, when that came
+ * to a clash:
+ *
+ *     question   what of theirs would be replaced (Saved::replaced), or that there is a clash at all
+ *     theirs     the record that the other program made, as a value: for an edit() that is to go over that (@p seen)
+ */
+void put_question(dsd_library::Store store, const dsd_library::Saved& saved, QVariantMap* said);
 
 } // namespace dsd_qt
 

@@ -205,9 +205,13 @@ ScanListsModel::ScanListsModel(QObject* parent) : QAbstractListModel(parent), m_
 
 void
 ScanListsModel::showShared() {
+    const auto state = m_lists->shown().state(dsd_library::Store::ScanLists);
+    const bool other_state = std::exchange(m_shownState, state) != state;
     // A reading that failed takes nothing off the screen: the last rows stay, and nothing starts or goes by them.
     if (isUnreadable() && !m_rows.isEmpty()) {
-        Q_EMIT countChanged(); // `unreadable`
+        if (other_state) {
+            Q_EMIT countChanged(); // `unreadable`
+        }
         return;
     }
     const std::vector<dsd_library::Row>& stored = m_lists->shown().rows(dsd_library::Store::ScanLists);
@@ -217,10 +221,32 @@ ScanListsModel::showShared() {
         rows << sharedRow(std::make_shared<const dsd_library::Row>(stored[i]),
                           objects.at(static_cast<qsizetype>(i)).toObject());
     }
-    beginResetModel();
-    m_rows = std::move(rows);
-    endResetModel();
-    Q_EMIT countChanged();
+    // The same lists in the same order: their cards stay, with the focus, and only those that changed are told.
+    const bool same_lists =
+        std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), m_rows.cend(),
+                   [](const QVariantMap& a, const QVariantMap& b) { return a.value("uid") == b.value("uid"); });
+    if (!same_lists) {
+        beginResetModel();
+        m_rows = rows;
+        endResetModel();
+    }
+    // All of them first: who hears of one looks at the others too.
+    QList<int> changed;
+    for (int row = 0; same_lists && row < count(); ++row) {
+        if (!same_record(m_rows.at(row).value(kOpened).value<SharedRow>(), stored[static_cast<std::size_t>(row)])) {
+            m_rows[row] = rows.at(row);
+            changed.append(row);
+        }
+    }
+    for (qsizetype first = 0, next = 0; first < changed.size(); first = next) {
+        for (next = first + 1; next < changed.size() && changed.at(next) == changed.at(next - 1) + 1;) {
+            ++next;
+        }
+        Q_EMIT dataChanged(index(changed.at(first)), index(changed.at(next - 1)));
+    }
+    if (!same_lists || other_state) {
+        Q_EMIT countChanged();
+    }
 }
 
 bool
@@ -304,6 +330,7 @@ ScanListsModel::isSettled() {
 bool
 ScanListsModel::isSaved(const dsd_library::Saved& saved) {
     m_lastSave = shared_answer(saved);
+    put_question(dsd_library::Store::ScanLists, saved, &m_lastSave);
     if (saved.status == dsd_library::Status::MaybeSaved) {
         m_lists->readAgain();
     }
@@ -355,10 +382,10 @@ ScanListsModel::savedRow(const QVariantMap& otherwise) const {
 
 bool
 ScanListsModel::storeRow(int row, const QVariantMap& was, const QVariantMap& edited,
-                         const std::vector<dsd_library::PickedFile>& files) {
+                         const std::vector<dsd_library::PickedFile>& files, const SharedRow& over) {
     if (!isSaved(m_lists->edit(dsd_library::Store::ScanLists, was.value(kOpened).value<OpenedRecord>(),
-                               QJsonObject::fromVariantMap(was), QJsonObject::fromVariantMap(edited), files,
-                               nullptr))) {
+                               QJsonObject::fromVariantMap(was), QJsonObject::fromVariantMap(edited), files, nullptr,
+                               false, over))) {
         return false;
     }
     m_rows[row] = savedRow(edited);
@@ -438,6 +465,7 @@ ScanListsModel::update(int row, const QVariantMap& list) {
     m_lastSave.clear();
     QVariantMap edit = list;
     const std::vector<dsd_library::PickedFile> files = take_picked(&edit);
+    const auto over = edit.take("over").value<SharedRow>();
     const QVariantMap was = openedRow(&row, &edit);
     if (was.isEmpty()) {
         return false;
@@ -445,7 +473,11 @@ ScanListsModel::update(int row, const QVariantMap& list) {
     // The list's own entries keep their uids; one another list holds is given a new one, as at load and in add().
     const QVariantMap edited = normalize(edit, was, entryUids(m_rows, row));
     if (m_lists != nullptr) {
-        return storeRow(row, was, edited, files);
+        const bool saved = storeRow(row, was, edited, files, over);
+        if (was_changed_meanwhile(m_lastSave)) {
+            m_lists->readAgain(); // what the user then asks for is for what is there now
+        }
+        return saved;
     }
     auto next = m_rows;
     next[row] = edited;

@@ -102,4 +102,84 @@ library_start_said(const Saved& saved) {
     }
 }
 
+namespace {
+
+struct FieldWord {
+    const char16_t* key;
+    const char* word;
+};
+
+/* In the order in which a form has them. */
+constexpr FieldWord kFieldWords[] = {{u"name", "name"},
+                                     {u"sourceType", "receiver"},
+                                     {u"rtlSerial", "serial"},
+                                     {u"host", "host"},
+                                     {u"port", "port"},
+                                     {u"freqMhz", "frequency"},
+                                     {u"decodeFlag", "mode"},
+                                     {u"trunking", "follow calls"},
+                                     {u"gainDb", "gain"},
+                                     {u"ppm", "PPM correction"},
+                                     {u"bandwidthKhz", "bandwidth"},
+                                     {u"biasTee", "bias tee"},
+                                     {u"hangtime", "hang time"},
+                                     {u"chanCsvPath", "channel map"},
+                                     {u"groupCsvPath", "talkgroup list"},
+                                     {u"rememberTalkgroups", "heard groups"},
+                                     {u"p25BandplanCsvPath", "band plan"},
+                                     {u"srcCsvPath", "radio IDs"},
+                                     {u"decryptionProfileUid", "decryption"},
+                                     {u"extraArgs", "extra options"},
+                                     {u"voiceOnly", "voice only"},
+                                     {u"skipSilent", "skip silent channels"},
+                                     {u"defaultDwellMs", "default dwell"},
+                                     {u"defaultHoldMs", "default hold"}};
+
+const FieldWord*
+word_of(const Text& key) {
+    return std::find_if(std::begin(kFieldWords), std::end(kFieldWords),
+                        [&key](const FieldWord& each) { return key == each.key; });
+}
+
+} // namespace
+
+const char*
+field_word(Store store, const Text& key) {
+    static const struct {
+        unsigned group;
+        const char* word;
+    } kGroups[] = {{kReceiverGroup, "receiver"},
+                   {kModeGroup, "mode"},
+                   {kSiteGroup, "site"},
+                   {kKeysGroup, "keys"},
+                   {kTargetsGroup, "what it scans"}};
+
+    const FieldWord* const field = word_of(key);
+    if (field != std::end(kFieldWords)) {
+        return field->word;
+    }
+    const unsigned group = field_rule(store, key).group;
+    const auto* const known =
+        std::find_if(std::begin(kGroups), std::end(kGroups), [group](const auto& each) { return each.group == group; });
+    return known != std::end(kGroups) ? known->word : "another setting";
+}
+
+std::vector<std::string>
+clash_words(Store store, std::vector<Clash> replaced) {
+    std::vector<std::string> words;
+    std::stable_sort(replaced.begin(), replaced.end(),
+                     [](const Clash& a, const Clash& b) { return word_of(a.key) < word_of(b.key); });
+    for (const Clash& clash : replaced) {
+        std::string word = field_word(store, clash.key);
+        const bool typed = clash.key == u"name" || clash.key == u"freqMhz" || clash.key == u"host";
+        if (typed && clash.shown && !clash.value.empty()) {
+            word += " (now " + dsd_session::c_text(clash.value) + ")";
+        }
+        if (std::find(words.begin(), words.end(), word) == words.end()) {
+            words.push_back(word);
+        }
+    }
+    return words;
+}
+
 } // namespace dsd_library

@@ -1063,25 +1063,11 @@ field_of(const dsd_app_editor& editor, int id) {
 
 /* ---- Saving ---- */
 
-/* What @p key is called in a sentence. */
+/* What @p key is called in a sentence: of a system as everywhere, of what is set for all as its line is. */
 std::string
 word_for(Store store, const Field* field, const Text& key) {
-    if (field != nullptr) {
-        return c_text(dsd_session::lower_ascii(from_c_text(field->label)));
-    }
-
-    static const struct {
-        unsigned group;
-        const char* word;
-    } kGroups[] = {{dsd_library::kReceiverGroup, "receiver"},
-                   {dsd_library::kModeGroup, "mode"},
-                   {dsd_library::kSiteGroup, "site"},
-                   {dsd_library::kKeysGroup, "keys"}};
-
-    const unsigned group = dsd_library::field_rule(store, key).group;
-    const auto* const known =
-        std::find_if(std::begin(kGroups), std::end(kGroups), [group](const auto& each) { return each.group == group; });
-    return known != std::end(kGroups) ? known->word : "another setting";
+    return store == Store::Systems || field == nullptr ? dsd_library::field_word(store, key)
+                                                       : c_text(dsd_session::lower_ascii(from_c_text(field->label)));
 }
 
 std::string

@@ -9,9 +9,13 @@
 #include <QAbstractListModel>
 #include <QByteArray>
 #include <QChar>
+#include <QDateTime>
 #include <QDebug>
+#include <QFile>
 #include <QHash>
+#include <QIODevice>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLatin1String>
@@ -137,6 +141,67 @@ test_an_edit_keeps_what_others_changed() {
     (void)other.remove(uid);
 }
 
+/* Another program changed the same: the form's own changes go over it once that is asked for, and no others. What goes
+   together is a table of its own (test_app_control_library_screens.cpp). */
+void
+test_mine_anyway() {
+    OtherProgram other(Store::Systems);
+    QJsonObject record = site();
+    record.insert("encKeyType", "basic");
+    record.insert("encKeyValue", "12");
+    const QString uid = other.add(record);
+    SharedLists::instance()->readAgain();
+    SavedSystemsModel model;
+    const auto save = [&](const QVariantMap& form, bool over) {
+        QVariantMap edit = form;
+        if (over) {
+            edit.insert("over", model.lastSave().value("theirs"));
+        }
+        return model.update(model.rowForUid(uid), edit);
+    };
+    QVariantMap form = model.getByUid(uid);
+    form.insert("name", "Mine");
+    form.insert("hangtime", "2");
+    form.insert("encKeyValue", "12"); // typed again: the form hands it over, and it is no change
+    expect("theirs", other.change(uid, {{"name", "Theirs"}, {"hangtime", "2"}, {"gainDb", 10}, {"encKeyValue", "34"}})
+                         == Status::Ok);
+    expect("a clash", !save(form, false) && said(model, "reason") == "clash");
+    expect("what would be replaced", said(model, "question") == "Another program changed this too: name (now Theirs).");
+    const QVariant first = model.lastSave().value("theirs");
+    {
+        const HeldLock held;
+        const NoPatience at_once;
+        QVariantMap edit = form;
+        edit.insert("over", first);
+        expect("busy is no answer", !model.update(model.rowForUid(uid), edit) && said(model, "reason").isEmpty());
+    }
+    // It was changed once more since the question: that is a new one, and the hang time is the user's, which both had set.
+    expect("theirs again", other.change(uid, {{"hangtime", "5"}}) == Status::Ok);
+    form.insert("over", first);
+    expect("a new question",
+           !model.update(model.rowForUid(uid), form)
+               && said(model, "question") == "Another program changed this too: name (now Theirs), hang time.");
+    form.remove("over");
+    expect("saved", save(form, true));
+    const QJsonObject stored = other.stored(uid);
+    expect("mine", stored.value("name") == "Mine" && stored.value("hangtime") == "2");
+    expect("and the rest of theirs", stored.value("gainDb") == 10 && stored.value("encKeyValue") == "34");
+    expect("the list has it", model.getByUid(uid).value("name") == "Mine" && model.getByUid(uid).value("gainDb") == 10);
+
+    // A key that the form kept is the one that it was opened with.
+    form = model.getByUid(uid);
+    form.insert("encForceKey", 1);
+    expect("their key", other.change(uid, {{"encKeyType", "hex"}, {"encKeyValue", "0A0B0C0D0E"}}) == Status::Ok);
+    expect("a clash of keys", !save(form, false) && said(model, "question").endsWith(": keys."));
+    expect("saved over the keys", save(form, true));
+    expect("all of them mine", other.stored(uid).value("encKeyType") == "basic"
+                                   && other.stored(uid).value("encKeyValue") == "34"
+                                   && other.stored(uid).value("encForceKey") == 1);
+
+    expect("gone", other.remove(uid) == Status::Ok && !save(form, false) && said(model, "reason") == "deleted"
+                       && !model.lastSave().contains("theirs") && !model.lastSave().contains("question"));
+}
+
 void
 test_refusals() {
     OtherProgram other(Store::Systems);
@@ -153,7 +218,9 @@ test_refusals() {
     expect("the other changes the name", other.change(uid, {{"name", "Theirs"}}) == Status::Ok);
     expect("a clash", !model.update(row, {{"name", "Mine"}}) && said(model, "reason") == "clash"
                           && !said(model, "text").isEmpty() && !model.lastSave().value("uncertain").toBool());
-    expect("nothing is changed", other.stored(uid).value("name") == "Theirs" && shown() == before);
+    QVariantMap theirs = before;
+    theirs["name"] = "Theirs";
+    expect("nothing is changed, and theirs is shown", other.stored(uid).value("name") == "Theirs" && shown() == theirs);
     SharedLists::instance()->readAgain();
     expect("the answer is still that of the save", said(model, "reason") == "clash");
 
@@ -300,10 +367,8 @@ test_played_files() {
     expect("as it was read", played() == QStringList{"/r/one.wav"});
     const int row = model.rowForUid(uid);
     (void)other.change(uid, {{"filePath", "/r/theirs.wav"}});
-    expect("refused",
-           !model.update(row, {{"filePath", "/r/two.wav"}}) && played() == QStringList({"/r/one.wav", "/r/two.wav"}));
-    SharedLists::instance()->readAgain();
-    expect("read again", played() == QStringList{"/r/theirs.wav"});
+    expect("refused, and read again",
+           !model.update(row, {{"filePath", "/r/two.wav"}}) && played() == QStringList{"/r/theirs.wav"});
     expect("saved", model.update(row, {{"filePath", "/r/two.wav"}}) && played() == QStringList{"/r/two.wav"});
     (void)other.remove(uid);
 }
@@ -807,7 +872,59 @@ test_a_busy_library_changes_nothing() {
     expect("as it was",
            reset == 0 && model.count() == 1 && model.filePathsAnswer()(&paths) && paths == QStringList{"/r/one.wav"});
     SharedLists::instance()->readAgain();
-    expect("read the next time", reset == 1 && model.count() == 1 && model.remove(0) && other.count() == 0);
+    expect("nothing is told of what is the same", reset == 0);
+    expect("theirs", other.change(model.get(0).value("uid").toString(), {{"name", "Theirs"}}) == Status::Ok);
+    SharedLists::instance()->readAgain();
+    expect("read the next time", reset == 1 && model.get(0).value("name") == "Theirs");
+    expect("and removed", model.remove(0) && other.count() == 0);
+}
+
+/* Puts @p text, as long as what is there, into @p path in a way that its size and its time do not tell. */
+bool
+rewrite_like_before(const QString& path, const QByteArray& text) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadWrite)) {
+        return false;
+    }
+    const QDateTime when = file.fileTime(QFileDevice::FileModificationTime);
+    return file.size() == text.size() && file.write(text) == text.size() && file.flush()
+           && file.setFileTime(when, QFileDevice::FileModificationTime);
+}
+
+/* The window's own look: at the files' sizes and times, or at what is in them. */
+void
+test_the_look() {
+    OtherProgram other(Store::Systems);
+    const QString uid = other.add(site());
+    SharedLists& lists = *SharedLists::instance();
+    lists.readAgain();
+    const SavedSystemsModel model;
+    int told = 0;
+    const QObject owner;
+    lists.whenRead(const_cast<QObject*>(&owner), [&told] { ++told; });
+    lists.lookAgain(false);
+    expect("nothing is read while nothing changed", told == 0);
+    const QString file = config_path("library/saved_systems.json");
+    const QByteArray text = QJsonDocument(QJsonArray{other.stored(uid)}).toJson();
+    expect("as it is", write_file(file, text) && rewrite_like_before(file, text)); // its time is one that Qt can say
+    lists.readAgain();
+    told = 0;
+    expect("another name of the same length", rewrite_like_before(file, QByteArray(text).replace("County", "Theirs")));
+    lists.lookAgain(false);
+    expect("its size and time say nothing", told == 0);
+    lists.lookAgain(true);
+    expect("what is in it does", told == 1 && model.getByUid(uid).value("name").toString().startsWith("Theirs"));
+    expect("put back", rewrite_like_before(file, text));
+    {
+        const HeldLock held;
+        const NoPatience at_once;
+        lists.lookAgain(true);
+        expect("nobody can read it", told == 1);
+    }
+    lists.lookAgain(false);
+    expect("so the next look does", told == 2 && model.getByUid(uid).value("name").toString().startsWith("County"));
+    expect("tidy", other.remove(uid) == Status::Ok);
+    lists.readAgain();
 }
 
 void
@@ -1322,6 +1439,7 @@ check_shared_systems() {
     test_the_lock_is_held_at_the_start();
     test_changes_of_an_unread_list();
     test_an_edit_keeps_what_others_changed();
+    test_mine_anyway();
     test_refusals();
     test_the_form_says_which_one();
     test_a_check_goes_with_the_save();
@@ -1346,6 +1464,7 @@ check_shared_systems() {
     test_remove();
     test_remove_what_was_asked();
     test_a_busy_library_changes_nothing();
+    test_the_look();
     test_touch();
     test_channels_from_the_decoder();
     test_radio_settings_from_the_decoder();

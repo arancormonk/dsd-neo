@@ -289,6 +289,7 @@ enum class MessageId {
     ScanEntryRefused,
     LibraryBusy,
     LibraryClash,
+    LibraryClashOf,
     LibraryMoved,
     LibraryNowBusy,
     LibraryNowUnreadable,

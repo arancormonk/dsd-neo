@@ -204,6 +204,17 @@ ModalSheet {
         var result = decryptionProfiles.saveProfile(value);
         if (!result.ok) {
             showError(result.error);
+            clashDialog.askAbout(result, {
+                theirs: function () {
+                    discard.askWith(function () {
+                        var there = sessionArgs.lookFor("profile", sheet.draft.opened);
+                        if (there.ok)
+                            sheet.open(sheet.draft.uid);
+                        else
+                            sheet.showError(there.text);
+                    }, qsTr("Open what the other program saved? What you changed here is lost."), qsTr("Open theirs"));
+                }
+            });
             return;
         }
         dirty = false;
@@ -241,6 +252,12 @@ ModalSheet {
     }
     DiscardDialog {
         id: discard
+        objectName: "profileDiscardDialog"
+        parent: sheet
+    }
+    ClashDialog {
+        id: clashDialog
+        objectName: "profileClashDialog"
         parent: sheet
     }
     ChoiceSheet {

@@ -610,6 +610,12 @@ class SessionArgsBuilder : public QObject {
     /** @brief When what is shown refuses a start: whether the library has become another one since it was read. It is
      *  read again then, and the answer is the sentence for the user; else empty. */
     Q_INVOKABLE static QString changedLists();
+    /** @brief Shows what another program changed in the library since it was read, by @p content when more than the files'
+     *  sizes and times is to be compared. Nothing on the window's own lists. */
+    Q_INVOKABLE static void lookAtLists(bool content);
+    /** @brief Looks at the record of @p kind ("saved", "scan" or "profile") that a form was @p opened with, for the form to show
+     *  it as it is now. shared_answer(): not "ok" when it is not there, or that cannot be told, with the sentence. */
+    Q_INVOKABLE static QVariantMap lookFor(const QString& kind, const QVariant& opened);
     /**
      * Resolve retained keys and start entirely in C++; adds a non-secret "started" boolean. A refusal carries
      * build()'s fields, "profileError" among them.

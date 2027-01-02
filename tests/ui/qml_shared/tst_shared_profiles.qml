@@ -60,6 +60,30 @@ Item {
             compare(findChild(loader.item, "profileError").text, "Another program changed this too. Nothing was changed here.");
             compare(findChild(loader.item, "profileName").text, "Mine");
             compare(stored()[0].label, "Theirs");
+            // The question has no way to save over theirs, for a key that was kept is not in the form.
+            var dialog = findChild(loader.item, "profileClashDialog");
+            verify(dialog.visible);
+            compare(findChild(dialog, "clashTitle").text, "Another program changed this too.");
+            compare(findChild(dialog, "clashMessage").text, "Nothing was saved yet. “Open theirs” shows it as it is now.");
+            verify(!findChild(dialog, "clashMine").visible);
+            findChild(dialog, "clashTheirs").clicked();
+            findChild(findChild(loader.item, "profileDiscardDialog"), "discardDialogDiscard").clicked();
+            compare(findChild(loader.item, "profileName").text, "Theirs");
+            verify(loader.item.visible && !loader.item.dirty);
+
+            // Removed while the second question is there: the form stays, and says so.
+            var again = stored();
+            again[0].label = "Theirs again";
+            verify(sharedFolder.write("library/decryption_profiles.json", JSON.stringify(again)));
+            save("Mine");
+            findChild(dialog, "clashTheirs").clicked();
+            verify(sharedFolder.write("library/decryption_profiles.json", "[]"));
+            findChild(findChild(loader.item, "profileDiscardDialog"), "discardDialogDiscard").clicked();
+            compare(loader.item.errorText, "This was removed meanwhile.");
+            compare(findChild(loader.item, "profileName").text, "Mine");
+            verify(!dialog.visible);
+            verify(sharedFolder.write("library/decryption_profiles.json", JSON.stringify(again)));
+            sharedFolder.lookAgain();
 
             sharedFolder.setBusy(true);
             save("Mine");

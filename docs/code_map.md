@@ -28740,10 +28740,10 @@ Qt Quick frontend (`src/ui/qt`):
 - The library that the programs share, as the window's lists use it (`shared_lists.{h,cpp}`): `SharedLists::instance()`,
   null while the window works on its own lists. One `Library` is what is shown and another is what saves go through, so
   that `shown().changed()` alone says whether the screen is old; `readAgain()` reads the first and has every model that
-  asked with `whenRead()` take it over. While another program has the lock it leaves them as they are and tries again
-  each second. The systems and the scan lists that were shown stay while they cannot be read; nothing starts and nothing
-  goes by them. A row of a model
-  keeps the library's record it was made from (`SharedRow`). Each form that opens gets an `OpenedRecord` of its own from
+  asked with `whenRead()` take it over. While another program has the lock it leaves them as they are, and the
+  next look of the window (`listsLook`) tries again. The systems and the scan lists that were shown stay while they
+  cannot be read; nothing starts and nothing goes by them. A row of a model keeps the library's record it was made from
+  (`SharedRow`). Each form that opens gets an `OpenedRecord` of its own from
   it as "opened", a value that QML only hands back. `take_picked()` has the files that a form picked with the marks they
   had then, and `shared_answer()` the three answers of a save, done, refused and uncertain, with their sentence. All of
   it is for the window's thread. Tests: `UI_QT_SHARED_LISTS`.
@@ -28824,6 +28824,37 @@ Qt Quick frontend (`src/ui/qt`):
     nothing of this is asked. Limit: a replay copy that is marked kept stays when the terminal removes the last system
     that plays it, since a restore keeps such copies too (`replay_store.h`). Tests: `UI_QT_SHARED_OWNERS` and
     `UI_QT_SHARED_OWNERS_LIBRARY`, the same folder on either.
+  - What another program changes in the library while the window is open (`Main.qml`, `listsLook`): once a second
+    `SessionArgsBuilder::lookAtLists()` asks `SharedLists::lookAgain()`, which looks at the files' sizes and times and
+    reads again when they are others, or when the last reading found the library busy. The first look after the window
+    came forward reads in any case. Nobody looks while something is being edited, asked or started here (`listsQuiet`:
+    `intakeFree`, and no field that takes text has the focus, or would get it back with the window), while a mouse
+    button is down, or while the window is hidden or minimized; when that ends the look comes at once. So an open form
+    never loses what it was opened with, and its save says what both changed. A model that finds its records the same
+    tells nobody, and one that could not read them says so once. `ScanListsModel` tells of the lists that changed while
+    they are the same ones in the same order; else it resets, and the card that had the keyboard gets it back
+    (`HomeScreen.returnToListCard()`). `SavedSystemsModel` resets, and `SavedSystemCards` finds out which cards are
+    others. Nothing is written for it: a pin whose system is gone stays stored and is shown as not found. A running
+    session keeps what it was started with. When its system is saved it gets the files that were changed in the form, or
+    loses them, and no others (`WizardScreen.owedFiles`, a set of parts that only a save which is in empties): what
+    another program gave the system counts from the next start on. On the window's own lists and on Android the timer
+    never runs, and the session is compared with what it was started with. Tests: `tst_shared_watch.qml`,
+    `UI_QT_SHARED_MODELS`.
+  - When both changed the same (`ClashDialog.qml`): the system wizard, the scan list editor and the decryption profile
+    editor ask what becomes of the form, which stays as it is under the question. "Save mine anyway" is the save once
+    more with `Library::save()`'s `seen`, the record that the clash gave back. `put_over()` (library_merge.cpp) works it
+    out: what the form changed is taken, and the rest of theirs stays. How a system is received is one thing there, with
+    what, where and how it is decrypted, and so is where a scan list goes: nobody has seen two halves of it together.
+    `is_by_itself()` names the few fields that are not part of it, so a field that comes later is. In all of it the
+    form's side is taken when it changed any. The same function gives `Saved::replaced`, which the question names with
+    `clash_words()`, so it says what would be done. A record that is another one by then is a new clash and a new
+    question. `field_word()` has the words, also for the terminal's editor. "Open theirs" asks once more, since what was
+    typed is lost, and opens the form anew only when `SharedLists::lookFor()`, which reads the library, finds the record
+    in the library that the form is from. Profiles have no "Save mine anyway": a key that was kept has no value in the
+    form. For a record that was removed there is the sentence alone. Every other place that saves says the sentence of
+    `lastSave()` (`Util.saveText()`). After a refusal for what another program did the models read the library again.
+    Tests: `tst_shared_forms.qml`, `tst_shared_profiles.qml`, `UI_QT_SHARED_MODELS`, and the table of `put_over()` in
+    `APP_CONTROL_LIBRARY_SENTENCES`.
   - A start from records (`SharedStart`, `shared_start.{h,cpp}`) has one way in. `Main.qml`'s `startWithMap()` calls
     `SessionArgsBuilder::beginStart()` before anything else of the start is read or decided: the host is asked first
     whether it takes one (`DecoderHost::takesStart()`), the session of the shared files begins

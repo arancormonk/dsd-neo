@@ -152,6 +152,7 @@ qt_add_resources(
         qml/NavigationLayer.qml
         qml/FocusFrame.qml
         qml/IconButton.qml
+        qml/ClashDialog.qml
         qml/DiscardDialog.qml
         qml/ConfirmDialog.qml
         qml/ChoiceSheet.qml
