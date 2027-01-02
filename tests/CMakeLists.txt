@@ -4836,10 +4836,14 @@ if(DSD_ENABLE_TERMINAL_UI)
         ui/test_ui_panels_header_footer.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/panels/header.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/panels/footer.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_notice.c
     )
     target_compile_definitions(
         dsd-neo_test_ui_panels_header_footer
-        PRIVATE NCURSES_NOMACROS
+        PRIVATE
+            NCURSES_NOMACROS
+            dsd_realtime_mono_ns=test_mono_ns
+            dsd_fd_is_console=test_is_console
     )
     target_include_directories(
         dsd-neo_test_ui_panels_header_footer
@@ -4850,7 +4854,7 @@ if(DSD_ENABLE_TERMINAL_UI)
     )
     target_link_libraries(
         dsd-neo_test_ui_panels_header_footer
-        PRIVATE ${CURSES_LIBRARIES}
+        PRIVATE dsd-neo_platform ${CURSES_LIBRARIES}
     )
     if(MSVC)
         target_compile_definitions(

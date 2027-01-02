@@ -23,6 +23,7 @@ target_sources(
         ui_mouse.c
         ui_async.c
         ui_job.c
+        ui_notice.c
         ui_read_key.c
         menu_core.c
         menu_env.c

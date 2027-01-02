@@ -23774,6 +23774,11 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     first. **All that it is about stands in that question**, each loss and every folder, and without room for all of it
     there is no answer but Esc. Tests: `UI_SHARED_SYSTEMS_*`, on the screen and with the second
     program of `UI_SHARED_IMPORTS_*`.
+  - What the library has to tell once (`library_left.h`) stands in the main screen's line for messages
+    (`ui_notice.{h,c}`, drawn by `panels/footer.c`) while neither a message nor a menu is there. It is told when it
+    stood for 3 to 8 seconds without a break, by its length, and the next one comes: every frame drew all of it, none
+    came more than a second after the one before, and stdout is a console. Else it comes again, at the next start too.
+    The library is read, and told of it, on a thread of its own. Tests: `UI_PANELS_HEADER_FOOTER`.
   - Frontend-facing controls and DSP/RTL metrics normally flow through app-control commands and
     `include/dsd-neo/app_control/frontend.h`. The terminal frontend retains a small set of terminal-private backend
     integrations.
