@@ -39149,12 +39149,15 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 GUI_FIRST_START_${_case_upper}
                 PROPERTIES TIMEOUT 180
             )
+            list(APPEND _first_start_tests GUI_FIRST_START_${_case_upper})
         endforeach()
     endif()
     add_executable(dsd-neo_test_gui_on_library gui/test_gui_on_library.cpp)
     target_include_directories(
         dsd-neo_test_gui_on_library
-        PRIVATE ${PROJECT_SOURCE_DIR}/include
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_support
     )
     target_link_libraries(dsd-neo_test_gui_on_library PRIVATE Qt6::Core)
     add_dependencies(
@@ -39246,6 +39249,14 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/config"
                 "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/cache"
     )
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Elsewhere it makes folders with a name of its own in those of the user, and removes them at its end. These
+        # cases look whether anything changes there.
+        set_property(
+            TEST GUI_SELF_TEST ${_first_start_tests}
+            PROPERTY RESOURCE_LOCK dsd_neo_folders_of_the_user
+        )
+    endif()
 endif()
 
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a

@@ -32,7 +32,7 @@ if os.name == "posix":
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cli"))
 
 from test_cli_first_start import (FIRST_QUESTION, FIXTURES, KNOWN, LEFT, MADE, NEW, STORES, SYSTEMS, User,
-                                  above_the_setup, below, page, real_ones, soon)
+                                  above_the_setup, below, check_real_ones, page, real_ones, soon)
 from test_cli_start_systems import LIMIT, QUIET, check, failures
 
 CAPTURES = os.path.join(FIXTURES, "..", "iq")
@@ -725,7 +725,7 @@ def main():
                 user.receiver.close()
                 user.leave()
             os.chdir(here)
-    check("the folders of the user who runs this are as they were", real_ones() == real)
+    check_real_ones(real)
     return 1 if failures else 0
 
 

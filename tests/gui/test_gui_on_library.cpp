@@ -7,6 +7,9 @@
  * @file
  * @brief The whole window, built to work on a library that the programs share (DSD_APP_LIBRARY in apps/dsd-gui/main.cpp).
  * Arguments: the program and the case.
+ *
+ * On Windows and macOS the environment does not move the folders of the program. first_start_eye.cpp in it puts them
+ * into Qt's test mode, for this run alone.
  */
 
 #include <QByteArray>
@@ -21,8 +24,15 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
-#include <QtLogging>
+#include <QtGlobal>
 #include <initializer_list>
+#include <qsystemdetection.h>
+
+#if !defined(Q_OS_UNIX) || defined(Q_OS_MACOS)
+#include <QStandardPaths>
+
+#include "qt_test_paths.h"
+#endif
 
 namespace {
 
@@ -49,9 +59,27 @@ set_up(QProcess& program, const QString& root) {
         environment.insert(QString::fromLatin1(name), root + QStringLiteral("/config"));
     }
     environment.insert(QStringLiteral("XDG_CACHE_HOME"), root + QStringLiteral("/cache"));
+    environment.insert(QStringLiteral("DSD_TEST_SETTINGS"), root + QStringLiteral("/config"));
+    environment.insert(QStringLiteral("DSD_TEST_RUN"), QString::number(QCoreApplication::applicationPid()));
     environment.remove(QStringLiteral("DSD_NEO_CONFIG"));
     program.setProcessEnvironment(environment);
     program.setProcessChannelMode(QProcess::ForwardedChannels);
+}
+
+/* Removes what the self-test with the process id @p pid left in Qt's test mode. On Windows it cannot remove the QML cache
+   that it has open. */
+void
+clear_self_test([[maybe_unused]] qint64 pid) {
+#if !defined(Q_OS_UNIX) || defined(Q_OS_MACOS)
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo"));
+    QCoreApplication::setApplicationName(QStringLiteral("DSD-neo-self-test-%1").arg(pid));
+    const QStringList folders = DsdTestQtStores::foldersOf(QString::number(QCoreApplication::applicationPid()));
+    DsdTestQtStores::clear(folders);
+    for (const QString& folder : folders) {
+        check("self-test: nothing is left", !QFileInfo::exists(folder));
+    }
+#endif
 }
 
 /* A self-test has folders of its own and touches no library. */
@@ -60,10 +88,12 @@ test_self_test(const QString& path, const QString& root) {
     QProcess program;
     set_up(program, root);
     program.start(path, {QStringLiteral("--self-test")});
+    const qint64 pid = program.waitForStarted(10000) ? program.processId() : 0;
     check("self-test: passes",
           program.waitForFinished(90000) && program.exitStatus() == QProcess::NormalExit && program.exitCode() == 0);
     check("self-test: no library", !QFileInfo::exists(root + QStringLiteral("/config/dsd-neo/library"))
                                        && !QFileInfo::exists(root + QStringLiteral("/data/dsd-neo/DSD-neo")));
+    clear_self_test(pid);
 }
 
 /* Whether a second start finds the first one's window and ends. On a busy computer the window can need longer than the

@@ -80,6 +80,19 @@ def real_ones():
     return found
 
 
+def check_real_ones(before):
+    """They are as they were when real_ones() gave before; else it says what of them is not, by its name alone."""
+    now = real_ones()
+    if now == before:
+        return
+    said = ["came: " + path for path in now if path not in before]
+    said += ["went: " + path for path in before if path not in now]
+    for path in before:
+        if path in now and now[path] != before[path]:
+            said.append(("came: " if before[path] is None else "went: " if now[path] is None else "changed: ") + path)
+    check("the folders of the user who runs this are as they were", False, "\n".join(said))
+
+
 def soon(done):
     """Whether done() comes true before the time is up."""
     end = time.monotonic() + LIMIT
@@ -297,7 +310,7 @@ def main():
         with user.receiver:
             CASES[sys.argv[5]](user, off, on, sys.argv[3] == "1", sys.argv[4] == "1")
         os.chdir("/")
-    check("the folders of the user who runs this are as they were", real_ones() == real)
+    check_real_ones(real)
     return 1 if failures else 0
 
 
