@@ -50,9 +50,11 @@ check(const char* label, bool cond) {
 void
 set_up(QProcess& program, const QString& root) {
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    for (const char* name : {"HOME", "XDG_RUNTIME_DIR"}) {
-        environment.insert(QString::fromLatin1(name), root);
-    }
+    environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), root);
+#if !defined(Q_OS_MACOS)
+    // Not on macOS: Qt's test mode has its folders there only while this is the home of the account.
+    environment.insert(QStringLiteral("HOME"), root);
+#endif
     environment.insert(QStringLiteral("XDG_DATA_HOME"), root + QStringLiteral("/data"));
     // Where dsd_user_config_default_path() has its folder "dsd-neo", on Windows too.
     for (const char* name : {"XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"}) {
