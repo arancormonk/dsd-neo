@@ -1600,6 +1600,20 @@ test_failed_before_any_change(const Backup& b, const Old& old) {
            apply().outcome == ApplyOutcome::None && !dsd_qt::backup::pending_exists());
     expect("the failed result stays", dsd_qt::backup::read_result_file().value("outcome") == "failed");
 
+    // One whose marker stays is applied again by the next start, so it has not failed for good.
+    prepare(b, old);
+    write_file(pending("COMMITTED"), "not a hash");
+    Faults marked;
+    marked.ioStep = "marker.remove";
+    marked.ioCall = 1;
+    marked.ioStep2 = "cleanup"; // which would take it away as well
+    marked.ioCall2 = 1;
+    result = apply(&marked);
+    expect("a failed stage that keeps its marker waits",
+           result.outcome == ApplyOutcome::Deferred && !result.reason.isEmpty());
+    expect("it is still committed", dsd_qt::backup::pending_committed());
+    expect("the next start settles it", apply().outcome == ApplyOutcome::Failed && !dsd_qt::backup::pending_exists());
+
     for (const QString& staged :
          {QStringLiteral("files/") + b.parsed.files.first().path, QStringLiteral("stores/saved_systems.json"),
           QStringLiteral("prefs.json"), QStringLiteral("avoids.json")}) {

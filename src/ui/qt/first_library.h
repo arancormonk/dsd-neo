@@ -37,11 +37,12 @@ bool settings_for_library(dsd_library::Fields* fields);
  * It may make the first library when @p makes_first says so and @p restore, what became of a waiting restore at this
  * start, has settled. Everything else is for the maker to see.
  * @param config_dir The folder of config.ini.
+ * @param brings_own As dsd_library::WindowSource::have_to_come.
  * @param mended Whether the settings were damaged at this start and mended (settings_recovery.h).
  * @param brought Outlives the start, and is set when it made the first library.
  */
 dsd_library::StartRequest first_library_request(const std::string& config_dir, bool makes_first,
-                                                backup::ApplyOutcome restore, bool mended,
+                                                backup::ApplyOutcome restore, bool brings_own, bool mended,
                                                 dsd_library::WindowBrought* brought);
 
 } // namespace dsd_qt

@@ -72,6 +72,12 @@ busy_reason() {
 }
 
 QString
+untold_reason() {
+    return QCoreApplication::translate("BackupApply",
+                                       "A restore couldn't be looked at, so it waits for the next start");
+}
+
+QString
 settings_reason() {
     return QCoreApplication::translate("BackupApply",
                                        "Settings couldn't be read or kept, so the restore waits for the next start");
@@ -782,11 +788,12 @@ class Applier {
 
     ApplyResult
     run() {
-        if (!m_root.valid() || !is_real_dir(m_pending)) {
-            return {};
+        const Confirmed confirmed = pending_confirmed();
+        if (confirmed == Confirmed::Untold) {
+            return result(ApplyOutcome::Deferred, untold_reason());
         }
-        if (!is_real_file(pendingPath(QLatin1String(kCommittedName)))) {
-            m_root.removeTree(m_pending); // never confirmed, or left over after the commit point
+        if (confirmed == Confirmed::No) {
+            m_root.removeTree(m_pending); // never confirmed, or left over after the commit point; or not there
             return {};
         }
         // Reading the staging changes nothing, and gives a deferred restore its summary.
@@ -1249,7 +1256,11 @@ apply_outcome_name(ApplyOutcome outcome) {
 ApplyResult
 apply_pending_restore(const ApplyEnv& env) {
     Applier applier(env);
-    return applier.run();
+    ApplyResult result = applier.run();
+    if (restore_settled(result.outcome) && pending_confirmed() != Confirmed::No) {
+        result.outcome = ApplyOutcome::Deferred; // whatever came of it, another start can apply it still
+    }
+    return result;
 }
 
 } // namespace backup

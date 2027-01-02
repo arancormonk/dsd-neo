@@ -146,7 +146,11 @@ Generated (do not edit/commit):
     folders, and only looks whose the folders are (`dsd_library::find_owner()`). `decide()` comes after the settings were
     mended and before anything reads a list. It starts the library by that answer and by what `probe()` and
     `folder_before()` say, and without lists it asks the user until there are some; the reasons are those of
-    `unavailable_said()`. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` run the whole window built with 1.
+    `unavailable_said()`. A restore that waits is applied before a first library is made of the lists that it is for, and
+    one that has to wait on keeps it from being made (`restored()`), as does another library that has come to have the
+    data folder by then; in any other case `main()` has `settle_restore()` see
+    to it once it is known which lists there are. `ui_load()` gets what came of it, and recovers no settings then, for
+    that was done before. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` run the whole window built with 1.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
@@ -11344,13 +11348,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
       `TerminalBrought` has the numbers for the user. `apps/dsd-cli` calls it, in a build that says so. Tests:
       `APP_CONTROL_LIBRARY_START_TERMINAL_*`.
     - The window's is `make_of_window()` (`<dsd-neo/app_control/library_window.h>`, `library_window.cpp`), with
-      `first_library_request()` (`src/ui/qt/first_library.cpp`) for `start()`: it may make one when no restore waits. It
-      reads the window's lists (`window_lists()`) the list of the imports and config.ini, shares, stages copies of the
-      window's files (`Arrivals`), and has `library.lock` from before they go in until the library is in its place.
-      **Nothing is taken back after a stop or a failure**: the files that are in are whole, and the next try uses each
-      import that is the same as one of the window's and that nobody names, so there is no list of what was copied. A
-      RadioReference pair is used whole or brought whole. A file of the terminal's that is used so keeps its system
-      unless the window has the same system (`first_stores()`). When it fails after it shared, this run goes on
+      `first_library_request()` (`src/ui/qt/first_library.cpp`) for `start()`: it may make one when no restore waits,
+      and makes none without the window's own lists when these `have_to_come` (then another one has the data folder
+      since). It reads the window's lists (`window_lists()`) the list of the imports and config.ini, shares, stages
+      copies of the window's files (`Arrivals`), and has `library.lock` from before they go in until the library is in
+      its place. **Nothing is taken back after a stop or a failure**: the files that are in are whole, and the next try
+      uses each import that is the same as one of the window's and that nobody names, so there is no list of what was
+      copied. A RadioReference pair is used whole or brought whole. A file of the terminal's that is used so keeps its
+      system unless the window has the same system (`first_stores()`). When it fails after it shared, this run goes on
       sharing on old lists. **Nothing calls it yet.** Tests: `APP_CONTROL_LIBRARY_WINDOW_*`,
       `UI_QT_BACKUP_LIBRARY_FIRST_LIBRARY`.
     - `library.made`, a file beside the library, says that there was one; it is written whenever a library with a mark
@@ -29710,10 +29715,13 @@ Qt Quick frontend (`src/ui/qt`):
     name each other's files, so a library still losing rows on its third pass (a crafted chain) is refused as `Damaged`,
     at most three dry runs a row. `promote_staging()` renames it to `restore-pending/`, and `commit_pending()` writes
     `COMMITTED` (the manifest's sha256); every check reads only a regular `COMMITTED` file as the marker, as the apply
-    does. `ui_load()` calls `apply_pending_restore()` right after the settings recovery, in a window on its own lists
-    alone (`recover_settings_and_apply_restore()`), before any model reads a store, so restored stores go through the
-    loaders and migrations like any start's; its `engineBusy` is `DecoderHost::engineBusy()`. The apply writes an undo
-    journal (`restore-pending/journal/`, `COMPLETE` last) of the old managed set: the five stores and the avoid file,
+    does (`pending_confirmed()`; where it or its folder cannot be looked at the restore waits, and nothing of it goes).
+    Whatever an apply came to, while that marker is there it is `Deferred`. `ui_load()` calls `apply_pending_restore()`
+    right after the settings recovery, in a window on its own lists alone and while these may be changed
+    (`recover_settings_and_apply_restore()`, `settle_restore()`), before any model reads a store, so restored stores go
+    through the loaders and migrations like any start's; its `engineBusy` is `DecoderHost::engineBusy()`. The apply
+    writes an undo journal (`restore-pending/journal/`, `COMPLETE` last) of the old managed set: the five stores and the
+    avoid file,
     the files under `imports/` a store's `File` value names (never
     one a `Recording` names), the owned bundle directories library rows claim (the first claim of a folded name), and
     the files the app generates under `decryption/` (`<uid>/<uuid>.(hex|dec|map).csv`) and `scan_lists/`

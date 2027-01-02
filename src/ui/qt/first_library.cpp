@@ -50,8 +50,8 @@ settings_for_library(dsd_library::Fields* fields) {
 }
 
 dsd_library::StartRequest
-first_library_request(const std::string& config_dir, bool makes_first, backup::ApplyOutcome restore, bool mended,
-                      dsd_library::WindowBrought* brought) {
+first_library_request(const std::string& config_dir, bool makes_first, backup::ApplyOutcome restore, bool brings_own,
+                      bool mended, dsd_library::WindowBrought* brought) {
     const std::string program = "desktop window";
     dsd_library::StartRequest out;
     out.config_dir = config_dir;
@@ -65,9 +65,10 @@ first_library_request(const std::string& config_dir, bool makes_first, backup::A
         return dsd_library::Obstacle{
             backup::restore_settled(restore) ? DSD_APP_LISTS_NO_REASON : DSD_APP_LISTS_RESTORE_WAITS, ""};
     };
-    out.make = [config_dir, program, mended, brought]() {
+    out.make = [config_dir, program, brings_own, mended, brought]() {
         dsd_library::WindowSource lists;
         lists.data_dir = json_store_root().toStdString();
+        lists.have_to_come = brings_own;
         lists.settings_mended = mended;
         lists.settings_file =
             settings_file_path(QSettings::IniFormat, AppPrefs::settingsOrganization(), AppPrefs::settingsApplication())

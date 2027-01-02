@@ -78,6 +78,7 @@
 #include "screen_reader_state.h"
 #include "session_args.h"
 #include "settings_recovery.h"
+#include "shared_lists.h"
 #include "sign_in_autofill.h"
 #include "signal_search_model.h"
 #include "site_groups.h"
@@ -418,11 +419,22 @@ register_qml_types() {
 backup::ApplyResult
 recover_settings_and_apply_restore(const DecoderHost* host) {
     recover_settings_files();
+    return settle_restore(host);
+}
+
+backup::ApplyResult
+settle_restore(const DecoderHost* host) {
     const dsd_library::Source lists = dsd_library::source();
     if (lists != DSD_APP_LISTS_OLD) {
         backup::ApplyResult left;
         left.outcome = lists == DSD_APP_LISTS_LIBRARY ? backup::ApplyOutcome::None : backup::ApplyOutcome::Deferred;
         return left;
+    }
+    if (backup::pending_confirmed() != backup::Confirmed::No && !own_lists_refusal().isEmpty()) {
+        return {backup::ApplyOutcome::Deferred,
+                QCoreApplication::translate("BackupApply", "Your lists may be shared now, so the restore waits for the "
+                                                           "next start"),
+                {}};
     }
     backup::ApplyEnv env;
     env.engineBusy = [host]() { return host != nullptr && host->engineBusy(); };
@@ -642,8 +654,8 @@ load_scan_lists(AppPrefs* prefs, QObject* owner) {
 }
 
 bool
-ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
-    const backup::ApplyResult restoreOutcome = recover_settings_and_apply_restore(host);
+ui_load(QQmlApplicationEngine& engine, DecoderHost* host, const backup::ApplyResult* restore) {
+    const backup::ApplyResult restoreOutcome = restore != nullptr ? *restore : recover_settings_and_apply_restore(host);
     auto* imports = start_imports(engine, host);
     load_fonts(engine.rootContext());
 

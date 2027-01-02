@@ -34,11 +34,13 @@
 #include <utility>
 
 #include "app_prefs.h"
+#include "backup_apply.h"
 #include "decryption_profiles_model.h"
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "listen_pins.h"
 #include "qt_test_paths.h"
+#include "qt_ui.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
 #include "signal_search_model.h"
@@ -330,6 +332,29 @@ check_repair_at_load() {
     expect("nor in the next, once it may", dsd_qt::AppPrefs().lastStartedCompanions().isEmpty());
 }
 
+/* A restore that waits would change these lists too: it waits on, whole, until they may be changed. */
+void
+check_restore_waits() {
+    const QString pending = dsd_qt::json_store_path(QStringLiteral("restore-pending"));
+    QFile manifest(pending + QStringLiteral("/manifest.json"));
+    QFile marker(pending + QStringLiteral("/COMMITTED"));
+    expect("a restore", QDir().mkpath(pending) && manifest.open(QIODevice::WriteOnly) && manifest.write("{}") > 0
+                            && marker.open(QIODevice::WriteOnly) && marker.write("0") > 0);
+    manifest.close();
+    marker.close();
+    g_why = DSD_APP_LISTS_THERE_NOW;
+    const dsd_qt::backup::ApplyResult waits = dsd_qt::settle_restore(nullptr);
+    expect("it waits", waits.outcome == dsd_qt::backup::ApplyOutcome::Deferred && !waits.reason.isEmpty());
+    expect("all of it", manifest.exists() && marker.exists());
+    g_why = DSD_APP_LISTS_NO_REASON;
+    expect("this one cannot be read, and goes",
+           dsd_qt::settle_restore(nullptr).outcome == dsd_qt::backup::ApplyOutcome::Failed && !QDir(pending).exists());
+    g_why = DSD_APP_LISTS_THERE_NOW;
+    expect("without one there is nothing to say",
+           dsd_qt::settle_restore(nullptr).outcome == dsd_qt::backup::ApplyOutcome::None);
+    g_why = DSD_APP_LISTS_NO_REASON;
+}
+
 } // namespace
 
 int
@@ -379,5 +404,6 @@ main(int argc, char** argv) {
                                   && window.files.changeRefusal().isEmpty() && window.files.remove(0));
     check_each_place(window, source);
     check_repair_at_load();
+    check_restore_waits();
     return g_failures == 0 ? 0 : 1;
 }

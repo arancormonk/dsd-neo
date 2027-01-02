@@ -748,11 +748,11 @@ case_first_library() {
     dsd_library::WindowBrought brought;
     const std::string folder = platform_path(config()).toStdString();
     for (const auto waits : {dsd_qt::backup::ApplyOutcome::Deferred, dsd_qt::backup::ApplyOutcome::Stuck}) {
-        CHECK(dsd_qt::first_library_request(folder, true, waits, false, &brought).may_make().reason
+        CHECK(dsd_qt::first_library_request(folder, true, waits, true, false, &brought).may_make().reason
               == DSD_APP_LISTS_RESTORE_WAITS);
     }
     const auto request =
-        dsd_qt::first_library_request(folder, true, dsd_qt::backup::ApplyOutcome::Applied, false, &brought);
+        dsd_qt::first_library_request(folder, true, dsd_qt::backup::ApplyOutcome::Applied, true, false, &brought);
     dsd_library::Library library;
     const dsd_library::Started started = dsd_library::start(request, &library);
     CHECK(started.source == DSD_APP_LISTS_LIBRARY && started.made == DSD_APP_LISTS_MADE);

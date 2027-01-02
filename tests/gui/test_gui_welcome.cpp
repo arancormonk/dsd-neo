@@ -19,8 +19,10 @@
 #include <QIODevice>
 #include <QLatin1String>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QQmlApplicationEngine>
+#include <QSettings>
 #include <QString>
 #include <QTemporaryDir>
 #include <QVariant>
@@ -30,12 +32,16 @@
 #include <qtenvironmentvariables.h>
 
 #include "app_prefs.h"
+#include "backup_apply.h"
+#include "backup_model.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
 #include "qml_gc_policy.h"
 #include "qt_library_start.h"
 #include "qt_test_paths.h"
 #include "qt_ui.h"
+#include "settings_path.h"
+#include "settings_recovery.h"
 
 namespace {
 
@@ -91,6 +97,30 @@ run(const Case& one) {
     check("nothing of it is stored", !prefs->onboardingDone() && dsd_qt::AppPrefs().listenSection() == "systems");
 }
 
+/* A start that has recovered the settings and settled the restore hands that on: ui_load() does neither once more. */
+void
+run_settled() {
+    const QString file = dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
+                                                    dsd_qt::AppPrefs::settingsApplication());
+    const auto damage = [&file] {
+        QFile settings(file);
+        return QDir().mkpath(QFileInfo(file).path()) && settings.open(QIODevice::WriteOnly)
+               && settings.write(QByteArray("[tuner]\nppm=3\n\0\0[", 18)) > 0;
+    };
+    check("damaged settings", damage() && dsd_qt::recover_settings_files());
+    check("they are kept", QFileInfo::exists(file + QStringLiteral(".unreadable-1")) && damage());
+    dsd_qt::backup::ApplyResult restore;
+    restore.outcome = dsd_qt::backup::ApplyOutcome::Applied;
+    dsd_gui::DecoderHostDesktop host;
+    const auto engine = std::make_unique<QQmlApplicationEngine>();
+    check("the UI loads", dsd_qt::ui_load(*engine, &host, &restore));
+    check("nothing is recovered again", !QFileInfo::exists(file + QStringLiteral(".unreadable-2")));
+    const auto* backup = engine->findChild<dsd_qt::BackupModel*>();
+    check("the restore is told",
+          backup != nullptr
+              && backup->property("startupOutcome").toMap().value("kind").toString() == QLatin1String("applied"));
+}
+
 } // namespace
 
 int
@@ -112,7 +142,10 @@ main(int argc, char** argv) {
         return ended;
     }
     dsd_qt::ui_apply_style();
-    bool known = false;
+    bool known = argc == 2 && std::strcmp(argv[1], "settled") == 0;
+    if (known) {
+        run_settled();
+    }
     for (const Case& one : kCases) {
         if (argc == 2 && std::strcmp(argv[1], one.name) == 0) {
             known = true;

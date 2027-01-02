@@ -136,6 +136,19 @@ add_lost_settings(const WindowSource& lists, std::vector<Damage::One>* lost) {
     }
 }
 
+/* Why nothing is made of @p lists in a data folder that is @p before by now, which @p folder holds. */
+Obstacle
+folder_refuses(const FolderMaker& folder, FolderBefore before, const WindowSource& lists) {
+    if (before == FolderBefore::Untold) {
+        return folder.obstacle();
+    }
+    if (before != FolderBefore::Free && lists.have_to_come) {
+        LOG_WARN("Library: none is made, for another one came to have %s meanwhile\n", lists.data_dir.c_str());
+        return {DSD_APP_LISTS_OTHERS_RUN, ""};
+    }
+    return Obstacle();
+}
+
 using ManagedLock = std::unique_ptr<dsd_file_lock, decltype(&dsd_file_lock_release)>;
 
 } // namespace
@@ -146,8 +159,9 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     FolderMaker folder(lists.data_dir, config_dir,
                        kLockWaitNs); /* its lock comes before the one between the programs */
     const FolderBefore before = folder.before();
-    if (before == FolderBefore::Untold) {
-        return folder.obstacle();
+    Obstacle failed = folder_refuses(folder, before, lists);
+    if (failed.reason != DSD_APP_LISTS_NO_REASON) {
+        return failed;
     }
     /* Else what is there is another library's, or was left on purpose. */
     WindowLists window = window_lists(before == FolderBefore::Free ? lists.data_dir : std::string(), lists.settings);
@@ -163,7 +177,7 @@ make_of_window(const std::string& config_dir, const std::string& program, const 
     if (terminal.config_unread) {
         return {DSD_APP_LISTS_UNREADABLE, dsd_user_config_default_path()};
     }
-    Obstacle failed = share(config_dir, program);
+    failed = share(config_dir, program);
     if (failed.reason != DSD_APP_LISTS_NO_REASON) {
         return failed;
     }
