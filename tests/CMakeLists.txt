@@ -14338,6 +14338,19 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             PROPERTIES TIMEOUT 300
         )
     endforeach()
+    # And the program as it is built for its users, which makes the first library and works on it.
+    if(DSD_SHARED_LISTS EQUAL 1)
+        add_test(
+            NAME CLI_LIBRARY_START_AS_BUILT
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_library_start.py
+                $<TARGET_FILE:dsd-neo_test_cli_library_0> $<TARGET_FILE:dsd-neo>
+                $<TARGET_FILE:dsd-neo_test_cli_library_2>
+                $<BOOL:${DSD_ENABLE_TERMINAL_UI}> no_screen
+        )
+        set_tests_properties(CLI_LIBRARY_START_AS_BUILT PROPERTIES TIMEOUT 300)
+    endif()
     # The first start on it with the files of an older version (tests/fixtures/first_start), and the one after it.
     foreach(_case IN ITEMS terminal_user nobody left_out old_version_runs)
         string(TOUPPER ${_case} _case_upper)
@@ -39184,6 +39197,20 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 TIMEOUT 180
         )
     endforeach()
+    # The window as it is built for its users, in the same way.
+    if(UNIX AND NOT APPLE AND DSD_SHARED_LISTS EQUAL 1)
+        add_test(
+            NAME GUI_ON_LIBRARY_AS_BUILT
+            COMMAND dsd-neo_test_gui_on_library $<TARGET_FILE:dsd-neo-gui> start
+        )
+        set_tests_properties(
+            GUI_ON_LIBRARY_AS_BUILT
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
+                TIMEOUT 180
+        )
+    endif()
     add_executable(dsd-neo_test_gui_window_place gui/test_gui_window_place.cpp)
     target_link_libraries(
         dsd-neo_test_gui_window_place

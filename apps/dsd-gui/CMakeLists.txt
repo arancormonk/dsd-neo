@@ -86,6 +86,10 @@ target_link_libraries(
         dsd-neo_feature_codec2
         ${LIBS}
 )
+target_compile_definitions(
+    dsd-neo-gui
+    PRIVATE DSD_APP_LIBRARY=${DSD_SHARED_LISTS}
+)
 target_include_directories(
     dsd-neo-gui
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt

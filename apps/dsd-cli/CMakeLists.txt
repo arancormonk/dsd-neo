@@ -86,7 +86,7 @@ function(dsd_neo_cli_program _program _library)
     target_compile_definitions(${_program} PRIVATE DSD_APP_LIBRARY=${_library})
 endfunction()
 
-dsd_neo_cli_program(dsd-neo ${DSD_APP_LIBRARY})
+dsd_neo_cli_program(dsd-neo ${DSD_SHARED_LISTS})
 
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Each test names the program it needs, so none depends on what dsd-neo itself does.
