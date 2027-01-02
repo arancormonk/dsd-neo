@@ -74,3 +74,26 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 elseif(MSVC)
     target_compile_options(dsd-neo_library PRIVATE /fp:precise)
 endif()
+
+if(BUILD_TESTING)
+    # The files that have test hooks at the steps of a start, with them: for whole programs, which link this beside the
+    # library (tests/gui/first_start_hand.cpp). Here, as the tests' folder compiles these files with functions of its own.
+    add_library(
+        dsd-neo_library_steps
+        OBJECT
+        EXCLUDE_FROM_ALL
+        library_files.cpp
+        library_start.cpp
+        library_whole.cpp
+    )
+    target_compile_definitions(dsd-neo_library_steps PRIVATE DSD_NEO_TEST_HOOKS)
+    target_link_libraries(
+        dsd-neo_library_steps
+        PRIVATE
+            dsd-neo_session_plan
+            dsd-neo_app_control
+            dsd-neo_core
+            dsd-neo_platform
+            dsd-neo_warnings
+    )
+endif()

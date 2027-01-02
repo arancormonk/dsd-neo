@@ -39035,39 +39035,134 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 SKIP_RETURN_CODE 77
         )
     endforeach()
-    # The program itself, but that it works on the library of the programs.
-    add_executable(
-        dsd-neo_test_gui_library_window
-        ${PROJECT_SOURCE_DIR}/apps/dsd-gui/main.cpp
+    # The program itself with each way to go about the library of the programs: it works on it, or knows of none.
+    foreach(_value IN ITEMS 0 1)
+        add_executable(
+            dsd-neo_test_gui_library_window_${_value}
+            ${PROJECT_SOURCE_DIR}/apps/dsd-gui/main.cpp
+            gui/first_start_eye.cpp
+        )
+        target_compile_definitions(
+            dsd-neo_test_gui_library_window_${_value}
+            PRIVATE DSD_APP_LIBRARY=${_value}
+        )
+        target_include_directories(
+            dsd-neo_test_gui_library_window_${_value}
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/ui/qt
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_support
+        )
+        target_link_libraries(
+            dsd-neo_test_gui_library_window_${_value}
+            PRIVATE
+                dsd-neo_warnings
+                dsd-neo_gui
+                dsd-neo_engine
+                dsd-neo_app_control
+                dsd-neo_feature_rtlsdr
+                dsd-neo_feature_codec2
+                Qt6::Network
+                ${LIBS}
+        )
+    endforeach()
+    # Who holds a whole program at a step of its start on the library. Its code alone is compiled with the hooks:
+    # with them the window's main.cpp would see other classes than the library that it is linked with.
+    add_library(
+        dsd-neo_test_first_start_hand_code
+        OBJECT
+        gui/first_start_hand.cpp
     )
     target_compile_definitions(
-        dsd-neo_test_gui_library_window
-        PRIVATE DSD_APP_LIBRARY=1
+        dsd-neo_test_first_start_hand_code
+        PRIVATE DSD_NEO_TEST_HOOKS
     )
     target_include_directories(
-        dsd-neo_test_gui_library_window
-        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+        dsd-neo_test_first_start_hand_code
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control/library
     )
     target_link_libraries(
-        dsd-neo_test_gui_library_window
-        PRIVATE
-            dsd-neo_warnings
-            dsd-neo_gui
-            dsd-neo_engine
-            dsd-neo_app_control
-            dsd-neo_feature_rtlsdr
-            dsd-neo_feature_codec2
-            ${LIBS}
+        dsd-neo_test_first_start_hand_code
+        PRIVATE dsd-neo_platform dsd-neo_app_control dsd-neo_warnings
     )
+    add_library(dsd-neo_test_first_start_hand INTERFACE)
+    target_sources(
+        dsd-neo_test_first_start_hand
+        INTERFACE
+            $<TARGET_OBJECTS:dsd-neo_test_first_start_hand_code>
+            $<TARGET_OBJECTS:dsd-neo_library_steps>
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_library_window_1
+        PRIVATE dsd-neo_test_first_start_hand
+    )
+    if(Python3_Interpreter_FOUND)
+        set(_first_start_cases window_user nobody_window_first)
+        set(_first_start_programs
+            $<TARGET_FILE:dsd-neo_test_gui_library_window_1>
+        )
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_libraries(
+                dsd-neo_test_cli_library_1
+                PRIVATE dsd-neo_test_first_start_hand
+            )
+            list(
+                APPEND _first_start_cases
+                both_window_first
+                both_terminal_first
+                nobody_terminal_first
+                config_alone
+                import_left_alone
+                not_ready
+                window_held
+                terminal_held
+                terminal_made
+                both_killed
+                damaged
+                two_folders
+                restore_waits
+                config_variable
+                old_lists_in_use
+                old_version_again
+                joins_only
+            )
+            list(
+                APPEND _first_start_programs
+                $<TARGET_FILE:dsd-neo_test_gui_library_window_0>
+                $<TARGET_FILE:dsd-neo_test_cli_library_0>
+                $<TARGET_FILE:dsd-neo_test_cli_library_1>
+                $<TARGET_FILE:dsd-neo_test_cli_library_2>
+            )
+        endif()
+        foreach(_case IN LISTS _first_start_cases)
+            string(TOUPPER ${_case} _case_upper)
+            add_test(
+                NAME GUI_FIRST_START_${_case_upper}
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/gui/test_gui_first_start.py
+                    ${_case} ${_first_start_programs}
+            )
+            set_tests_properties(
+                GUI_FIRST_START_${_case_upper}
+                PROPERTIES TIMEOUT 180
+            )
+            list(APPEND _first_start_tests GUI_FIRST_START_${_case_upper})
+        endforeach()
+    endif()
     add_executable(dsd-neo_test_gui_on_library gui/test_gui_on_library.cpp)
     target_include_directories(
         dsd-neo_test_gui_on_library
-        PRIVATE ${PROJECT_SOURCE_DIR}/include
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_support
     )
     target_link_libraries(dsd-neo_test_gui_on_library PRIVATE Qt6::Core)
     add_dependencies(
         dsd-neo_test_gui_on_library
-        dsd-neo_test_gui_library_window
+        dsd-neo_test_gui_library_window_1
     )
     set(_on_library_cases self_test)
     # Only there can another program ask it to end, and give it all its folders by the environment.
@@ -39080,7 +39175,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
             NAME GUI_ON_LIBRARY_${_case_upper}
             COMMAND
                 dsd-neo_test_gui_on_library
-                $<TARGET_FILE:dsd-neo_test_gui_library_window> ${_case}
+                $<TARGET_FILE:dsd-neo_test_gui_library_window_1> ${_case}
         )
         set_tests_properties(
             GUI_ON_LIBRARY_${_case_upper}
@@ -39154,6 +39249,14 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
                 "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/config"
                 "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/cache"
     )
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Elsewhere it makes folders with a name of its own in those of the user, and removes them at its end. These
+        # cases look whether anything changes there.
+        set_property(
+            TEST GUI_SELF_TEST ${_first_start_tests}
+            PROPERTY RESOURCE_LOCK dsd_neo_folders_of_the_user
+        )
+    endif()
 endif()
 
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a
@@ -39177,6 +39280,14 @@ if(DSD_ENABLE_QT_UI)
     endforeach()
     if(TEST UI_QT_SHARED_TOGETHER) # the terminal's half of it
         add_dependencies(dsd-neo_qt_ui_tests dsd-neo_test_ui_shared_wizard)
+    endif()
+    if(TEST GUI_FIRST_START_BOTH_WINDOW_FIRST) # the terminal beside the window
+        foreach(_value IN ITEMS 0 1 2)
+            add_dependencies(
+                dsd-neo_qt_ui_tests
+                dsd-neo_test_cli_library_${_value}
+            )
+        endforeach()
     endif()
 endif()
 

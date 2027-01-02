@@ -86,7 +86,7 @@ Generated (do not edit/commit):
     name is asked with them, and it is saved once the input is open, before the terminal's front end takes the screen.
     Tests: `CLI_START_*`, `CLI_STORAGE_LIMIT`; `CLI_START_SYSTEMS_*` run the program on a library
     (`cli_on_a_library.c`), `CLI_LIBRARY_START_*` the programs of all three values, `CLI_FIRST_START_*` the first start
-    with the files of an older version (`docs/testing.md`).
+    with the files of an older version, `GUI_FIRST_START_*` the same with the window (`docs/testing.md`).
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
@@ -152,7 +152,8 @@ Generated (do not edit/commit):
     one that has to wait on keeps it from being made (`restored()`), as does another library that has come to have the
     data folder by then; in any other case `main()` has `settle_restore()` see
     to it once it is known which lists there are. `ui_load()` gets what came of it, and recovers no settings then, for
-    that was done before. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` run the whole window built with 1.
+    that was done before. `GUI_LISTS_START_*`; `GUI_ON_LIBRARY_*` and `GUI_FIRST_START_*`
+    run the whole window built with 1.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed. It ends with 3, and a line on stderr, when the close takes longer than 10 s.
 - `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words

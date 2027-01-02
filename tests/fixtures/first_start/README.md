@@ -1,8 +1,9 @@
 # Files of users of older versions
 
-What a start on the shared library finds (`tests/cli/test_cli_first_start.py`). Each folder was written by the version
-that it is named after, not by hand, so that a change of today's writers cannot change it. All names, ids and
-frequencies are made up, and no key is in them. The tests work on copies, with the receiver's address replaced.
+What a start on the shared library finds (`tests/cli/test_cli_first_start.py`, `tests/gui/test_gui_first_start.py`).
+Each folder was written by the version that it is named after, not by hand, so that a change of today's writers cannot
+change it. All names, ids and frequencies are made up, and the one key is no real one. The tests work on copies, with
+the receiver's address replaced.
 
 ## v2.14.1
 
@@ -158,5 +159,202 @@ main(int argc, char** argv) {
         failed = import(argv[1], &imports[i]);
     }
     return failed;
+}
+```
+
+## window
+
+The data and settings of somebody who uses the desktop window, as it was at commit 0e74430c1, the last one before it
+could work on the shared library:
+
+- three systems: `Lakeside` on the receiver TEST0001 with an imported group list and the decryption profile `Keys`,
+  `Depot` on an rtl_tcp server, and `Recording`, which plays a capture of `tests/fixtures/iq`
+- two scan lists: `Patrol`, and the draft `Someday`
+- what it recorded and noted as `Recording` was played once. The sound itself is not here: the test makes a silent file
+  of its length
+- `restore-pending`: a backup with one system more, `From the backup`, that was confirmed and not applied yet. Only the
+  case that asks for it gets it
+
+`@HOME@` stands for the home folder and `@CAPTURES@` for `tests/fixtures/iq`. The test puts its own folders there, and
+the new sums into `restore-pending`. The ids are new ones each time the files are made. On Windows the path of the temp
+folder has to be one that the system's code page can write: the programs read `APPDATA` in it.
+
+The window's own models wrote it all, in the program below. At that commit it was built like `dsd-neo_test_gui_session`,
+with its include folders and `dsd-neo_gui`, and run offscreen with `TZ=UTC`, and with `HOME` and the XDG folders in an
+empty folder. Its logs, locks and cache were left out.
+
+```cpp
+// The data and settings of a window user, by the window's own models. Usage: make_window <capture.iq>, offscreen, with
+// HOME and the XDG folders in an empty folder.
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QUrl>
+#include <functional>
+
+#include "app_prefs.h"
+#include "backup_model.h"
+#include "call_history_model.h"
+#include "decoder_host_desktop.h"
+#include "decryption_profiles_model.h"
+#include "diagnostics_log.h"
+#include "imported_files_model.h"
+#include "qt_ui.h"
+#include "saved_systems_model.h"
+#include "scan_lists_model.h"
+
+static int g_failed;
+
+static void
+expect(const char* what, bool ok) {
+    if (!ok) {
+        qWarning("FAIL: %s", what);
+        g_failed = 1;
+    }
+}
+
+static bool
+wait_until(const std::function<bool()>& done) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done() && timer.elapsed() < 60000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return done();
+}
+
+class SilentHost : public dsd_gui::DecoderHostDesktop {
+  public:
+    bool
+    start(const QStringList& argv) override {
+        QStringList silent = argv;
+        silent[silent.indexOf(QStringLiteral("-o")) + 1] = QStringLiteral("null");
+        return dsd_gui::DecoderHostDesktop::start(silent);
+    }
+};
+
+static void
+make(QQmlApplicationEngine& engine, const dsd_gui::DecoderHostDesktop& host, const QString& capture) {
+    auto* systems = engine.findChild<dsd_qt::SavedSystemsModel*>();
+    auto* lists = engine.findChild<dsd_qt::ScanListsModel*>();
+    auto* files = engine.findChild<dsd_qt::ImportedFilesModel*>();
+    auto* profiles = engine.findChild<dsd_qt::DecryptionProfilesModel*>();
+    auto* prefs = engine.findChild<dsd_qt::AppPrefs*>();
+
+    QFile source(QDir::homePath() + "/group.csv");
+    expect("a list",
+           source.open(QIODevice::WriteOnly) && source.write("DEC,Mode,Name\n1001,A,Dispatch\n1002,DE,Two\n") > 0);
+    source.close();
+    QVariantMap imported;
+    QObject::connect(files, &dsd_qt::ImportedFilesModel::importFinished, files,
+                     [&imported](int, const QVariantMap& result) { imported = result; });
+    (void)files->beginImport(source.fileName(), "group.csv", "group", {}, {});
+    expect("is imported", wait_until([&] { return !imported.isEmpty(); }) && imported.value("ok").toBool());
+
+    const QVariantMap key{{"uid", "first-key"},
+                          {"label", "Dispatch"},
+                          {"keyId", 17},
+                          {"kind", "aes128"},
+                          {"material", "00112233445566778899aabbccddeeff"}};
+    expect("a profile", profiles
+                            ->saveProfile({{"uid", "keys"},
+                                           {"label", "Keys"},
+                                           {"protocol", "p25"},
+                                           {"mode", "automatic"},
+                                           {"keys", QVariantList{key}}})
+                            .value("ok")
+                            .toBool());
+    expect("three systems", systems->add({{"name", "Lakeside"},
+                                          {"sourceType", "usb"},
+                                          {"rtlSerial", "TEST0001"},
+                                          {"freqMhz", "851.0375"},
+                                          {"decodeFlag", "-ft"},
+                                          {"trunking", true},
+                                          {"decryptionProfileUid", "keys"},
+                                          {"groupCsvPath", imported.value("path")}})
+                                && systems->add({{"name", "Depot"},
+                                                 {"sourceType", "rtltcp"},
+                                                 {"host", "192.0.2.10"},
+                                                 {"port", 1234},
+                                                 {"freqMhz", "452.0125"},
+                                                 {"decodeFlag", "-fs"}})
+                                && systems->add({{"name", "Recording"},
+                                                 {"sourceType", "file"},
+                                                 {"filePath", QString()},
+                                                 {"decodeFlag", "-fs"},
+                                                 {"extraArgs", "--iq-replay " + capture + " --iq-replay-rate fast"}}));
+    const QVariantMap entry{
+        {"uid", "one"}, {"kind", "freq"}, {"protocol", "nfm"}, {"freqMhz", "154.43"}, {"enabled", true}};
+    expect("a scan list and a draft",
+           lists->add(
+               {{"name", "Patrol"}, {"sourceType", "usb"}, {"rtlSerial", "TEST0001"}, {"entries", QVariantList{entry}}})
+               && lists->add(
+                   {{"name", "Someday"}, {"sourceType", "usb"}, {"entries", QVariantList()}, {"isDraft", true}}));
+    prefs->setOnboardingDone(true);
+    prefs->setMetricUnits(true);
+    prefs->setRecordCalls(true);
+    prefs->setRecordingLimitMb(250);
+
+    QString uid;
+    for (int row = 0; row < systems->count(); row++) {
+        if (systems->get(row).value("name") == "Recording") {
+            uid = systems->get(row).value("uid").toString();
+        }
+    }
+    const auto* history = engine.findChild<dsd_qt::CallHistoryModel*>();
+    expect("the UI plays it",
+           QMetaObject::invokeMethod(engine.rootObjects().value(0), "startSavedByUid", Q_ARG(QVariant, uid),
+                                     Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, QVariant())));
+    expect("to its end", wait_until([&] {
+               return history->rowCount() > 0 && !host.isRunning() && host.sessionState() == dsd_qt::DecoderHost::Idle;
+           }));
+}
+
+/* A backup with one system more, confirmed to be restored: the next start applies it. */
+static void
+leave_a_restore(const QQmlApplicationEngine& engine) {
+    auto* systems = engine.findChild<dsd_qt::SavedSystemsModel*>();
+    auto* backup = engine.findChild<dsd_qt::BackupModel*>();
+    const QString passphrase = QStringLiteral("correct horse battery");
+    const QString document = QUrl::fromLocalFile(QDir::homePath() + "/backup").toString();
+    QVariantMap answer;
+    for (const auto told : {&dsd_qt::BackupModel::exportPrepared, &dsd_qt::BackupModel::exportFinished,
+                            &dsd_qt::BackupModel::inspectFinished}) {
+        QObject::connect(backup, told, backup, [&answer](const QVariantMap& result) { answer = result; });
+    }
+    const auto goes = [&](const std::function<void()>& ask) {
+        answer.clear();
+        ask();
+        return wait_until([&] { return !answer.isEmpty() && !backup->busy(); }) && answer.value("ok").toBool();
+    };
+    expect("a system for the backup",
+           systems->add(
+               {{"name", "From the backup"}, {"sourceType", "usb"}, {"freqMhz", "460.0125"}, {"decodeFlag", "-fs"}}));
+    expect("the backup",
+           goes([&] { backup->prepareExport(passphrase); }) && goes([&] { backup->saveExport(document); }));
+    expect("the system goes again", systems->remove(systems->count() - 1));
+    expect("the restore waits",
+           goes([&] { backup->inspectRestore(document, passphrase); }) && backup->commitRestore().value("ok").toBool());
+}
+
+int
+main(int argc, char** argv) {
+    const QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName("DSD-neo"); // as apps/dsd-gui/main.cpp
+    QCoreApplication::setOrganizationName("dsd-neo");
+    dsd_qt::ui_apply_style();
+    SilentHost host;
+    {
+        QQmlApplicationEngine engine;
+        expect("the UI loads", argc == 2 && dsd_qt::ui_load(engine, &host));
+        if (g_failed == 0) {
+            make(engine, host, QString::fromLocal8Bit(argv[1]));
+            leave_a_restore(engine);
+        }
+    }
+    dsd_qt::DiagnosticsLog::closeFiles();
+    return g_failed;
 }
 ```
