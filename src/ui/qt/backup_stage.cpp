@@ -38,6 +38,7 @@
 #include "backup_apply_fs.h"
 #include "backup_archive_rules.h"
 #include "imported_files_model.h"
+#include "json_store.h"
 #include "platform_path.h"
 #include "ui_words.h"
 
@@ -389,10 +390,26 @@ class Stager {
     QString m_detail;
 };
 
+/** Whether a stage is in @p pending, and has its marker. Nothing else with the name of either marks anything. */
+Confirmed
+confirmed(const QString& pending) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    const int folder = dsd_path_type_nofollow(platform_path(pending).constData(), &type);
+    if (folder < 0) {
+        return Confirmed::Untold;
+    }
+    if (folder == 0 || type != DSD_PATH_TYPE_DIR) {
+        return Confirmed::No;
+    }
+    const QString marker = pending + QLatin1Char('/') + QLatin1String(kCommittedName);
+    const int there = dsd_path_type_nofollow(platform_path(marker).constData(), &type);
+    return there < 0 ? Confirmed::Untold : there > 0 && type == DSD_PATH_TYPE_FILE ? Confirmed::Yes : Confirmed::No;
+}
+
 /** Whether @p pending holds the commit marker: a regular file, as the apply reads it (anything else there is not). */
 bool
 marked(const QString& pending) {
-    return is_real_file(pending + QLatin1Char('/') + QLatin1String(kCommittedName));
+    return confirmed(pending) == Confirmed::Yes;
 }
 
 /** A committed stage whose journal is complete: its apply has started. */
@@ -458,8 +475,7 @@ promote_staging(const QString& stagingDir) {
     if (entry_exists(pending)) {
         // A committed restore belongs to the user's confirmation; only an unconfirmed one (or anything else of that
         // name, which the apply ignores) is replaced.
-        const bool committed = is_real_dir(pending) && marked(pending);
-        if (committed || !root.removeEntry(pending)) {
+        if (confirmed(pending) != Confirmed::No || !root.removeEntry(pending)) { // or may be
             return false;
         }
     }
@@ -513,12 +529,8 @@ discard_unconfirmed() {
         return false;
     }
     const QString pending = pending_dir(root);
-    const QString marker = pending + QLatin1Char('/') + QLatin1String(kCommittedName);
-    const int there = dsd_path_exists_nofollow(platform_path(pending).constData());
-    if (there <= 0) {
-        return there == 0;
-    }
-    return dsd_path_exists_nofollow(platform_path(marker).constData()) == 0 && root.removeEntry(pending);
+    return confirmed(pending) == Confirmed::No
+           && (dsd_path_exists_nofollow(platform_path(pending).constData()) == 0 || root.removeEntry(pending));
 }
 
 bool
@@ -527,10 +539,19 @@ pending_exists() {
     return root.valid() && is_real_dir(pending_dir(root));
 }
 
+Confirmed
+pending_confirmed() {
+    const DataRoot root;
+    if (!root.valid()) {
+        const int there = dsd_path_exists_nofollow(platform_path(json_store_root()).constData());
+        return there == 0 ? Confirmed::No : Confirmed::Untold;
+    }
+    return confirmed(pending_dir(root));
+}
+
 bool
 pending_committed() {
-    const DataRoot root;
-    return pending_exists() && marked(pending_dir(root));
+    return pending_confirmed() == Confirmed::Yes;
 }
 
 qint64

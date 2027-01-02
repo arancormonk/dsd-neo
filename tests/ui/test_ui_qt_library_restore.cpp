@@ -563,9 +563,27 @@ test_an_unconfirmed_stage() {
     expect("closed", QFile::setPermissions(pending, QFileDevice::Permissions()));
     if (!QFileInfo(pending + QStringLiteral("/stores")).exists()) { /* not so for a user who may do everything */
         expect("nobody can tell", !dsd_qt::backup::discard_unconfirmed() && QDir(pending).exists());
+        expect("nor whether it was confirmed", dsd_qt::backup::pending_confirmed() == dsd_qt::backup::Confirmed::Untold
+                                                   && !dsd_qt::backup::pending_committed());
+        expect("so a start takes nothing away",
+               dsd_qt::backup::apply_pending_restore({}).outcome == dsd_qt::backup::ApplyOutcome::Deferred
+                   && QDir(pending).exists());
     }
     expect("open again", QFile::setPermissions(pending, was));
+
+    // Not even whether it is there: the same answer, and no start goes by lists that it may replace.
+    const QString data = dsd_qt::json_store_root();
+    const QFileDevice::Permissions was_data = QFile::permissions(data);
+    expect("the folder is closed", QFile::setPermissions(data, QFileDevice::ReadOwner));
+    if (!QFileInfo::exists(pending)) {
+        expect("it may be there", dsd_qt::backup::pending_confirmed() == dsd_qt::backup::Confirmed::Untold
+                                      && !dsd_qt::backup::discard_unconfirmed());
+        expect("a start waits",
+               dsd_qt::backup::apply_pending_restore({}).outcome == dsd_qt::backup::ApplyOutcome::Deferred);
+    }
+    expect("and open again", QFile::setPermissions(data, was_data) && QDir(pending).exists());
 #endif
+    expect("it was not", dsd_qt::backup::pending_confirmed() == dsd_qt::backup::Confirmed::No);
     {
         const Window window;
         expect("it goes", !QDir(pending).exists() && !window.model->restorePending());

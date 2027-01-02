@@ -62,6 +62,15 @@ class SharedOwners {
     bool m_certain = true;
 };
 
+/**
+ * @brief Before a pass over what no saved system of the window's own lists owns: false while a copy of them is kept that
+ * could not be read whole (`saved_systems.json.unreadable-N`), for what was in it may own something.
+ *
+ * Only a program that asks for the library (dsd_library::has_asked()) looks for one. True on the library, which notes
+ * itself what was lost.
+ */
+bool own_systems_are_complete();
+
 /** @brief The library's word on what its systems play, and on the recordings' storage limit, for one thread: for
  * RecordingStore::setLimitOwner() and for the copies of replays. Null on the window's own lists. */
 std::unique_ptr<RecordingLimitOwner> shared_recording_limit();

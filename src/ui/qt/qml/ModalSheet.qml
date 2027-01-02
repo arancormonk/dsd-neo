@@ -132,6 +132,24 @@ Rectangle {
         if (treeRefresh !== null)
             treeRefresh.destroy();
     }
+    // What is higher than the panel is read by the keys too: those that the control with the focus has no use for come
+    // here. So do those of a sheet over this one, which are not for what it covers. In a field the keys are the field's,
+    // whatever it makes of them.
+    // Until the focus moves, it stays where they brought it.
+    property bool readByKeys: false
+    Keys.onPressed: function (event) {
+        var most = scroll.contentHeight - scroll.height;
+        var focused = sheet.Window.window ? sheet.Window.window.activeFocusItem : null;
+        if (!isTopModal || most <= 0 || event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier) || focused && "cursorPosition" in focused)
+            return;
+        var page = Math.max(48, scroll.height * 0.8);
+        var by = {[Qt.Key_PageUp]: -page, [Qt.Key_PageDown]: page, [Qt.Key_Up]: -48, [Qt.Key_Down]: 48, [Qt.Key_Home]: -scroll.contentHeight, [Qt.Key_End]: scroll.contentHeight}[event.key];
+        if (by === undefined)
+            return;
+        readByKeys = true;
+        scroll.contentY = Math.max(0, Math.min(most, scroll.contentY + by));
+        event.accepted = true;
+    }
     Keys.onEscapePressed: Navigation.back(sheet.Window.window)
     Keys.onBackPressed: Navigation.back(sheet.Window.window)
     // It takes its own Escape and Back (Navigation.keyOwner()).
@@ -153,18 +171,21 @@ Rectangle {
     function showFromTop(item) {
         item.forceActiveFocus();
         waitsOn = item;
+        readByKeys = false;
         Qt.callLater(revealFocus);
     }
     function revealFocus() {
+        if (readByKeys)
+            return;
         if (waitsOn !== null)
             scroll.contentY = 0;
         else
-            Theme.revealFocus(scroll, column, sheet.Window.window ? sheet.Window.window.activeFocusItem : null);
+            Theme.revealFocus(scroll, column, sheet.Window.window ? sheet.Window.window.activeFocusItem : null, scroll.ringRoom);
     }
     /** Scroll @p item, one of the panel's children, into view: an error that appeared below the fold. */
     function reveal(item) {
         column.forceLayout();
-        Theme.revealFocus(scroll, column, item);
+        Theme.revealFocus(scroll, column, item, scroll.ringRoom);
     }
 
     Connections {
@@ -174,6 +195,7 @@ Rectangle {
             var item = sheet.Window.window.activeFocusItem;
             if (item !== null && item !== sheet.waitsOn)
                 sheet.waitsOn = null;
+            sheet.readByKeys = false;
             Qt.callLater(sheet.focusInside);
             Qt.callLater(sheet.revealFocus);
         }
@@ -273,19 +295,22 @@ Rectangle {
             id: scroll
             objectName: "modalSheetScroll"
             barBeside: true
-            x: Theme.cardPadding
-            y: Theme.cardPadding
-            width: Math.max(0, parent.width - 2 * Theme.cardPadding)
-            height: Math.max(0, parent.height - 2 * Theme.cardPadding)
+            ringRoom: 2
+            x: Theme.cardPadding - ringRoom
+            y: Theme.cardPadding - ringRoom
+            width: Math.max(0, parent.width - 2 * x)
+            height: Math.max(0, parent.height - 2 * y)
             clip: true
             contentWidth: width
-            contentHeight: column.height
+            contentHeight: column.height + 2 * ringRoom
             boundsBehavior: Flickable.StopAtBounds
             onHeightChanged: Qt.callLater(sheet.revealFocus)
 
             Column {
                 id: column
-                width: scroll.width
+                x: scroll.ringRoom
+                y: scroll.ringRoom
+                width: Math.max(0, scroll.width - 2 * scroll.ringRoom)
                 spacing: 12
             }
         }

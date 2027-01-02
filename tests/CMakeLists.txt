@@ -38916,7 +38916,11 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         dsd-neo_test_gui_welcome
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
-    foreach(_case IN ITEMS nothing systems scan_lists damaged)
+    foreach(
+        _case
+        IN
+        ITEMS nothing systems scan_lists damaged settled
+    )
         string(TOUPPER "${_case}" _case_upper)
         add_test(
             NAME GUI_WELCOME_${_case_upper}
@@ -38992,9 +38996,17 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
             made
             many_files
             there
+            restore_applied
+            restore_failed
             restore_waits
+            restore_stuck
+            restore_marker
             restore_not_brought
             restore_untold
+            restore_stays_confirmed
+            restore_and_another
+            restore_applied_again
+            restore_waits_again
             makes_none
             makes_none_removed
             other_user
@@ -39009,7 +39021,10 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         )
         set_tests_properties(
             GUI_LISTS_START_${_case_upper}
-            PROPERTIES ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1" TIMEOUT 120
+            PROPERTIES
+                ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
+                TIMEOUT 120
+                SKIP_RETURN_CODE 77
         )
     endforeach()
     # The program itself, but that it works on the library of the programs.

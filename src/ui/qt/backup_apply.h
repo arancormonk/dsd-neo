@@ -96,9 +96,17 @@ bool discard_unconfirmed();
 /** Whether `restore-pending/` exists. */
 bool pending_exists();
 
-/**
- * Whether `restore-pending/` exists and is committed: its COMMITTED marker is a regular file, as the apply reads it.
- */
+/** Whether the user has confirmed the restore that waits. */
+enum class Confirmed {
+    No,     /**< There is none, or surely no marker of it. */
+    Yes,    /**< Its COMMITTED marker is there, a regular file. */
+    Untold, /**< It cannot be looked at now: it may have been, so nothing of it goes, and nothing goes by lists that it
+                 may replace. */
+};
+
+Confirmed pending_confirmed();
+
+/** pending_confirmed() is Yes. */
 bool pending_committed();
 
 /** When the pending restore was committed, in milliseconds since the epoch; 0 when there is none. */
@@ -150,7 +158,8 @@ enum class ApplyOutcome {
     None,     /**< Nothing to apply (or an unconfirmed stage was removed). */
     Applied,  /**< The backup is the configuration now. */
     Failed,   /**< Nothing was changed; the pending restore is gone. */
-    Deferred, /**< Not tried now (the engine is busy, or storage is short); the pending restore is kept. */
+    Deferred, /**< Not tried now (the engine is busy, or storage is short), or it failed and its marker could not be
+                   removed, or nobody can tell whether there is one: the pending restore is kept. */
     Stuck,    /**< Neither finishing nor undoing worked; the next start tries again. */
 };
 
@@ -189,6 +198,8 @@ struct ApplyResult {
  *  5. A failure in 3, or a staging that no longer verifies after the journal is complete → roll back from the
  *     journal, then the same ending → Failed.
  *  6. The rollback or the marker removal failing → Stuck, everything kept.
+ * Whatever came of it, as long as the marker is still there, or cannot be looked at, it is Deferred at least: the next
+ * start can apply it.
  */
 ApplyResult apply_pending_restore(const ApplyEnv& env);
 

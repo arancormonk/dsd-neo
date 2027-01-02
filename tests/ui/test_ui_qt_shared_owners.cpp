@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/core/safe_api.h>
@@ -673,6 +674,30 @@ test_refused_removal_ends_the_pass() {
     SharedLists::instance()->readAgain();
 }
 
+/* A copy of the saved systems is kept that could not be read whole: nothing goes that could belong to one of it, in a
+   program that asks for the library. Its own lists are what it gets here. */
+void
+test_an_unreadable_copy_of_its_own(const QString& config) {
+    dsd_library::StartRequest request;
+    request.config_dir = QDir::toNativeSeparators(config).toStdString();
+    request.only_joins = true;
+    const QString kept = json_store_path(QStringLiteral("saved_systems.json.unreadable-3"));
+    const auto left = [] { /* of the heard talkgroups, and of the replay copies: a cleaner each */
+                           make_folder();
+                           SavedSystemsModel systems;
+                           clean_up(&systems);
+                           return std::pair<bool, bool>(remembers(kGone), QFileInfo::exists(copy_of("unused.wav")));
+    };
+    const std::pair<bool, bool> none(false, false);
+    const std::pair<bool, bool> both(true, true);
+    expect("a copy", write_file(kept, "["));
+    expect("one that knows nothing of libraries goes on as before", !dsd_library::has_asked() && left() == none);
+    expect("its own lists", dsd_library::start(request, nullptr).source == DSD_APP_LISTS_OLD);
+    expect("nothing goes", write_file(kept, "[") && left() == both);
+    expect("the copy goes", QFile::remove(kept));
+    expect("they are all there is", left() == none);
+}
+
 } // namespace
 
 int
@@ -705,6 +730,8 @@ main(int argc, char** argv) {
         test_refused_removal_ends_the_pass();
         test_another_library_in_the_folder();
         dsd_test_leave_library(config);
+    } else {
+        test_an_unreadable_copy_of_its_own(config);
     }
     QDir(dsd_qt::json_store_root()).removeRecursively();
     return g_failures == 0 ? 0 : 1;

@@ -46,6 +46,37 @@ Item {
         onTriggered: Qt.callLater(function () { opener.forceActiveFocus(); })
     }
 
+    Ui.ModalSheet {
+        id: sheet
+        anchors.fill: parent
+        Ui.OutlineButton {
+            id: first
+            width: parent.width
+            text: "Go on"
+        }
+        Item {
+            id: between
+            width: parent.width
+            height: 10
+        }
+        Ui.OutlineButton {
+            id: last
+            width: parent.width
+            text: "Done"
+        }
+    }
+    // As a form's question whether to let go of its changes.
+    Ui.ModalSheet {
+        id: over
+        parent: sheet
+        anchors.fill: parent
+        Ui.OutlineButton {
+            id: overButton
+            width: parent.width
+            text: "Keep"
+        }
+    }
+
     TestCase {
         name: "FocusRing"
         when: windowShown
@@ -62,6 +93,10 @@ Item {
         }
         function cleanup() {
             menu.visible = false;
+            over.visible = false;
+            sheet.visible = false;
+            between.height = 10;
+            testRoot.width = 420;
             toggle.checked = false;
         }
         // Tap the opener, tap a row: the menu hands the keyboard back to the
@@ -104,6 +139,82 @@ Item {
             verify(!menu.visible);
             tryVerify(function () { return opener.activeFocus; }, 1000, "the opener takes the keyboard back");
             verify(frameOf(opener).visible, "the ring after a key");
+        }
+        // A control as wide as its sheet has the whole ring inside what the
+        // sheet clips, also where the sheet is scrolled to it, and the sheet
+        // is no larger for it.
+        function test_a_sheet_cuts_no_ring_data() {
+            return [{tag: "360", width: 360, between: 10}, {tag: "1100", width: 1100, between: 10},
+                    {tag: "360, scrolled", width: 360, between: 2000}];
+        }
+        function test_a_sheet_cuts_no_ring(data) {
+            testRoot.width = data.width;
+            between.height = data.between;
+            sheet.open();
+            waitForRendering(sheet);
+            var scroll = findChild(sheet, "modalSheetScroll");
+            for (var button of [first, last, first]) {
+                button.forceActiveFocus(Qt.TabFocusReason);
+                waitForRendering(sheet);
+                var frame = frameOf(button);
+                var at = frame.mapToItem(scroll, 0, 0);
+                verify(at.x >= 0 && at.x + frame.width <= scroll.width, "its sides");
+                tryVerify(function () {
+                    var y = frame.mapToItem(scroll, 0, 0).y;
+                    return y >= 0 && y + frame.height <= scroll.height;
+                }, 1000, "above and below");
+            }
+            var panel = scroll.parent;
+            compare(first.mapToItem(panel, 0, 0).x, Ui.Theme.cardPadding);
+            compare(first.width, panel.width - 2 * Ui.Theme.cardPadding);
+            if (data.between === 10) {
+                compare(panel.height, first.height + last.height + 10 + 2 * 12 + 2 * Ui.Theme.cardPadding);
+                compare(scroll.contentHeight, scroll.height, "nothing to scroll");
+            }
+        }
+        // A sheet that is higher than the window is read by the keys that the
+        // control with the focus leaves alone; the next Tab brings its control
+        // into view again.
+        function test_a_sheet_scrolls_by_keys() {
+            between.height = 2000;
+            sheet.open();
+            waitForRendering(sheet);
+            var scroll = findChild(sheet, "modalSheetScroll");
+            var most = scroll.contentHeight - scroll.height;
+            keyClick(Qt.Key_Tab);
+            verify(first.activeFocus);
+            for (var step of [[Qt.Key_Down, 48], [Qt.Key_Up, 0], [Qt.Key_PageDown, scroll.height * 0.8], [Qt.Key_PageUp, 0], [Qt.Key_End, most], [Qt.Key_Home, 0]]) {
+                keyClick(step[0]);
+                fuzzyCompare(scroll.contentY, step[1], 0.5);
+                wait(20);
+                fuzzyCompare(scroll.contentY, step[1], 0.5, "it stays there");
+            }
+            keyClick(Qt.Key_End);
+            verify(first.activeFocus, "the focus is where it was");
+            keyClick(Qt.Key_PageUp, Qt.ControlModifier);
+            fuzzyCompare(scroll.contentY, most, 0.5);
+            keyClick(Qt.Key_Tab, Qt.ShiftModifier);
+            keyClick(Qt.Key_Tab);
+            tryVerify(function () { return first.mapToItem(scroll, 0, 0).y >= 0; }, 1000, "the focus is in view");
+        }
+        // The keys that a sheet over it has no use for come here by way of its
+        // parent, and are not for the one that is covered.
+        function test_a_covered_sheet_is_not_scrolled() {
+            between.height = 2000;
+            sheet.open();
+            waitForRendering(sheet);
+            over.open();
+            waitForRendering(over);
+            overButton.forceActiveFocus();
+            var scroll = findChild(sheet, "modalSheetScroll");
+            for (var key of [Qt.Key_End, Qt.Key_PageDown, Qt.Key_Down]) {
+                keyClick(key);
+                compare(scroll.contentY, 0);
+            }
+            over.visible = false;
+            first.forceActiveFocus();
+            keyClick(Qt.Key_End);
+            verify(scroll.contentY > 0);
         }
         // PlexToggle has two focus marks: the custom ring, which follows the
         // input modality, and Basic's own indicator, which follows Qt's

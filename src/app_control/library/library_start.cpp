@@ -71,6 +71,7 @@ struct Decided {
 std::mutex g_mutex;
 Decided g_decided;
 std::atomic<int> g_source{DSD_APP_LISTS_OLD};
+std::atomic<bool> g_has_asked{false};
 
 /* What was decided goes in together with its lock. */
 static_assert(std::is_nothrow_move_assignable<Started>::value, "nothing may fail between the two");
@@ -739,12 +740,14 @@ start_forget_for_test() {
     dsd_file_lock_release(g_decided.held);
     g_decided = Decided();
     g_source.store(DSD_APP_LISTS_OLD);
+    g_has_asked.store(false);
 }
 #endif
 
 Started
 start(const StartRequest& request, Library* library) {
     Started out;
+    g_has_asked.store(true);
     const Obstacle thrown = obstacle_from(
         [&]() {
             out = decide(request, library);
@@ -763,6 +766,11 @@ start(const StartRequest& request, Library* library) {
 Source
 source() {
     return static_cast<Source>(g_source.load());
+}
+
+bool
+has_asked() {
+    return g_has_asked.load();
 }
 
 bool

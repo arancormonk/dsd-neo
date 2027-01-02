@@ -61,6 +61,9 @@ constexpr std::size_t kStaysFileReasons = 9;
 struct WindowSource {
     /** Its data folder, with '/', as the paths in its records begin. */
     std::string data_dir;
+    /** Nothing is made when the lists in there are to stay where they are by now: the data folder is another library's,
+     * or they were left on purpose. Else it is made without them. */
+    bool have_to_come = false;
     /** What the programs share of its settings, by the names of read_settings(). */
     Fields settings;
     /** They were damaged at this start and mended: some can be missing. */

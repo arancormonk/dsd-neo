@@ -1332,9 +1332,10 @@ start_old_lists_changed() {
     /* Before a start, and with the lock. */
     begin_anew();
     may_change(DSD_APP_LISTS_NO_REASON);
+    CHECK(!dsd_library::has_asked());
     StartRequest asked = request();
     asked.may_make = nullptr;
-    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD);
+    CHECK(dsd_library::start(asked, nullptr).source == DSD_APP_LISTS_OLD && dsd_library::has_asked());
     may_change(DSD_APP_LISTS_NO_REASON);
     CHECK(!takeover_is_free(false));
     /* A run that only joined stands in nobody's way, and asks for it at its first change: somebody can have been there

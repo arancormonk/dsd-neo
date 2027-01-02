@@ -42,17 +42,23 @@ void ui_apply_style(void);
  * @brief Register QML types, expose @p host, and load the root QML document.
  * @param engine Engine owned by the caller; must outlive the UI.
  * @param host Decoder lifecycle implementation owned by the caller.
+ * @param restore What came of a restore that waited, from a caller who has recovered the settings
+ * (recover_settings_files()) and settled that before; neither is done once more then. Null has both done here.
  * @return true when the root document instantiated a window.
  */
-bool ui_load(QQmlApplicationEngine& engine, DecoderHost* host);
+bool ui_load(QQmlApplicationEngine& engine, DecoderHost* host, const backup::ApplyResult* restore = nullptr);
 
 /**
- * @brief What ui_load() does first: checks the settings files, and applies a restore that waits.
+ * @brief Applies a restore that waits, once it is known which lists the window works on and before any model reads one.
  *
- * Only a window that works on its own lists applies one. With the library nobody reads the lists that it is for, and
+ * Only a window that works on its own lists applies one, and only while these may be changed
+ * (dsd_app_old_lists_may_change()); else it is Deferred. With the library nobody reads the lists that it is for, and
  * while it is not known which lists there are nobody can tell: it stays as it is then, and the second is Deferred, so
  * that nothing is removed on the strength of lists that are not settled.
  */
+backup::ApplyResult settle_restore(const DecoderHost* host);
+
+/** @brief What ui_load() does first when nobody has: recover_settings_files(), and settle_restore(). */
 backup::ApplyResult recover_settings_and_apply_restore(const DecoderHost* host);
 
 /**

@@ -12,6 +12,7 @@
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/runtime/config.h>
 #include <qflags.h>
+#include <utility>
 
 #include "backup_apply.h"
 #include "first_library.h"
@@ -38,6 +39,12 @@ data_folder() {
     return dsd_qt::json_store_root().toStdString();
 }
 
+/* No session runs before the window is there. */
+dsd_qt::backup::ApplyResult
+apply_restore() {
+    return dsd_qt::backup::apply_pending_restore({});
+}
+
 } // namespace
 
 bool
@@ -52,31 +59,52 @@ brings_more_files_than(int most) {
     return count > most;
 }
 
-ListsStart::ListsStart(bool makesFirst) : m_makesFirst(makesFirst), m_config(config_folder()) {}
+ListsStart::ListsStart(bool makesFirst, std::function<dsd_qt::backup::ApplyResult()> applyRestore)
+    : m_makesFirst(makesFirst), m_applyRestore(applyRestore ? std::move(applyRestore) : apply_restore),
+      m_config(config_folder()) {}
 
 void
 ListsStart::askOwner() {
     m_owner = dsd_library::find_owner(m_config, data_folder());
 }
 
+/* Before a first library is made of the window's lists a restore that the user confirmed goes into them. What the maker is
+   told of it: lists that stay where they are have no part in it, and where nobody can tell which these are it waits. */
+dsd_qt::backup::ApplyOutcome
+ListsStart::settleRestore(dsd_library::Present present) {
+    using dsd_library::FolderBefore;
+    using dsd_qt::backup::ApplyOutcome;
+    const FolderBefore before = dsd_library::folder_before(data_folder(), m_config);
+    if (present == dsd_library::Present::Untold || before == FolderBefore::Untold) {
+        return ApplyOutcome::Deferred;
+    }
+    m_bringsLists = m_makesFirst && m_owner.is == dsd_library::FolderOwner::Is::Ours
+                    && present == dsd_library::Present::Nothing && before == FolderBefore::Free;
+    if (!m_bringsLists) {
+        return ApplyOutcome::None;
+    }
+    dsd_qt::backup::ApplyResult result = m_applyRestore();
+    const ApplyOutcome outcome = result.outcome;
+    // At another try nothing is left of one that was settled, and what came of it then is what the user is told.
+    const bool wasSettled =
+        m_restored && (m_restored->outcome == ApplyOutcome::Applied || m_restored->outcome == ApplyOutcome::Failed);
+    if (outcome != ApplyOutcome::None || !wasSettled) {
+        m_restored = std::move(result);
+    }
+    return outcome;
+}
+
 void
 ListsStart::start(bool mended, const ListsStartWindows& windows) {
-    using dsd_qt::backup::ApplyOutcome;
-    const dsd_library::Present present = dsd_library::probe(m_config);
-    const dsd_library::FolderBefore before = dsd_library::folder_before(data_folder(), m_config);
-    // What the maker is told of a restore. One that the user confirmed is not in the lists yet, so these are not what a first
-    // library is made of; lists that stay where they are have no part in it.
-    const bool isTold = present != dsd_library::Present::Untold && before != dsd_library::FolderBefore::Untold;
-    const bool waits = before == dsd_library::FolderBefore::Free && dsd_qt::backup::pending_committed();
-    const ApplyOutcome restore = !isTold || waits ? ApplyOutcome::Deferred : ApplyOutcome::None;
-    const bool takesLong = m_makesFirst && m_owner.is == dsd_library::FolderOwner::Is::Ours
-                           && restore == ApplyOutcome::None && present == dsd_library::Present::Nothing
-                           && before == dsd_library::FolderBefore::Free && brings_more_files_than(kFilesInNoTime);
+    m_bringsLists = false;
+    const dsd_qt::backup::ApplyOutcome restore = settleRestore(dsd_library::probe(m_config));
+    const bool takesLong =
+        m_bringsLists && dsd_qt::backup::restore_settled(restore) && brings_more_files_than(kFilesInNoTime);
     if (takesLong) {
         windows.showStill();
     }
     dsd_library::StartRequest request =
-        dsd_qt::first_library_request(m_config, m_makesFirst, restore, mended, &m_brought);
+        dsd_qt::first_library_request(m_config, m_makesFirst, restore, m_bringsLists, mended, &m_brought);
     request.owner = m_owner;
     m_started = dsd_library::start(request, nullptr);
     if (takesLong) {

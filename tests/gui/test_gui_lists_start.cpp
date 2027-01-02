@@ -34,12 +34,15 @@
 #include <dsd-neo/platform/private_dir.h>
 #include <dsd-neo/runtime/config.h>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 
+#include "../test_support/file_system_probe.h"
 #include "../test_support/qt_library_start.h"
 #include "../test_support/qt_test_paths.h"
 #include "../test_support/test_env.h"
+#include "backup_apply.h"
 #include "json_store.h"
 #include "library_start_steps.h"
 #include "lists_start.h"
@@ -50,6 +53,9 @@ int test_path_exists(const char* path);
 int test_path_type(const char* path, dsd_path_type* out_type);
 int test_path_is_own(const char* path);
 }
+
+using dsd_qt::backup::ApplyOutcome;
+using dsd_qt::backup::ApplyResult;
 
 namespace {
 
@@ -193,38 +199,199 @@ case_there() {
     return 0;
 }
 
-/* A restore that the user confirmed is not in the lists yet: no library is made of them. */
+/* What applies a restore that waits, for a test that says what comes of it. */
+struct Restore {
+    ApplyOutcome outcome = ApplyOutcome::None;
+    int times = 0;
+    bool first = false;              /* there was no library yet */
+    std::function<void()> meanwhile; /* what another program does then */
+
+    std::function<ApplyResult()>
+    apply() {
+        return [this] {
+            times++;
+            first = !has_library();
+            ApplyResult result;
+            result.outcome = times == 1 ? outcome : ApplyOutcome::None;
+            if (result.outcome == ApplyOutcome::Applied) {
+                own_lists(3);
+                write(dsd_qt::json_store_path(QStringLiteral("saved_systems.json")),
+                      R"([{"name":"Restored"},{"name":"Restored too"}])");
+            }
+            if (meanwhile) {
+                meanwhile();
+            }
+            return result;
+        };
+    }
+};
+
+/* A restore that the user confirmed goes into the lists before a library is made of them; one that has to wait keeps
+   it from being made. */
+int
+restore_first(ApplyOutcome outcome, bool makes) {
+    own_lists(60);
+    Restore restore;
+    restore.outcome = outcome;
+    dsd_gui::ListsStart lists(true, restore.apply());
+    lists.askOwner();
+    Shown shown;
+    check("nothing is applied before", restore.times == 0 && !lists.restored());
+    check("goes on", lists.decide(false, shown.windows));
+    check("applied once, and first", restore.times == 1 && restore.first);
+    check("what came of it", lists.restored() && lists.restored()->outcome == outcome);
+    check("the library, or its own lists",
+          lists.started().source == (makes ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_OLD) && has_library() == makes);
+    check("why", makes || lists.started().obstacle.reason == DSD_APP_LISTS_RESTORE_WAITS);
+    check("made of what is there then", lists.brought().systems
+                                            == (!makes                             ? 0U
+                                                : outcome == ApplyOutcome::Applied ? 2U
+                                                                                   : 1U));
+    check("the still window is for a library that is made", shown.still == (makes ? 2 : 0) && shown.asked == 0);
+    return 0;
+}
+
+int
+case_restore_applied() {
+    return restore_first(ApplyOutcome::Applied, true);
+}
+
+int
+case_restore_failed() {
+    return restore_first(ApplyOutcome::Failed, true);
+}
+
 int
 case_restore_waits() {
-    own_lists(60);
-    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/manifest.json")), "{}");
-    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/COMMITTED")), "0");
+    return restore_first(ApplyOutcome::Deferred, false);
+}
+
+int
+case_restore_stuck() {
+    return restore_first(ApplyOutcome::Stuck, false);
+}
+
+/* It fails, and its marker cannot be removed: the next start can apply it still. */
+int
+case_restore_stays_confirmed() {
+    own_lists(3);
+    const QString pending = dsd_qt::json_store_path(QStringLiteral("restore-pending"));
+    write(pending + QStringLiteral("/manifest.json"), "{}");
+    write(pending + QStringLiteral("/COMMITTED"), "0");
+    const QFileDevice::Permissions was = QFile::permissions(pending);
+    (void)QFile::setPermissions(pending, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    if (QFile::remove(pending + QStringLiteral("/manifest.json"))) { // on Windows, or by who may do everything
+        (void)QFile::setPermissions(pending, was);
+        return dsd_test_not_checked("a folder that keeps its files: this user can remove them");
+    }
+    dsd_gui::ListsStart lists(true);
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("open again", QFile::setPermissions(pending, was));
+    check("its own lists", lists.started().source == DSD_APP_LISTS_OLD
+                               && lists.started().obstacle.reason == DSD_APP_LISTS_RESTORE_WAITS && !has_library());
+    check("it waits", lists.restored() && lists.restored()->outcome == ApplyOutcome::Deferred);
+    return 0;
+}
+
+/* Another library comes to have the data folder once it was applied: none is made without the lists that it is in. */
+int
+case_restore_and_another() {
+    own_lists(3);
+    Restore restore;
+    restore.outcome = ApplyOutcome::Applied;
+    restore.meanwhile = [] { write(dsd_qt::json_store_path(QStringLiteral("shared-with")), R"({"notBrought":true})"); };
+    dsd_gui::ListsStart lists(true, restore.apply());
+    lists.askOwner();
+    Shown shown;
+    check("goes on", lists.decide(false, shown.windows));
+    check("its own lists", lists.started().source == DSD_APP_LISTS_OLD && !has_library());
+    check("why", lists.started().obstacle.reason == DSD_APP_LISTS_OTHERS_RUN);
+    check("applied", restore.times == 1 && lists.restored() && lists.restored()->outcome == ApplyOutcome::Applied);
+    return 0;
+}
+
+/* Another program has the lock between them, and the user tries again once it is free. By then nothing of the restore is
+   left: what came of it stays when it was settled, and is forgotten when it only waited. */
+int
+restore_and_again(ApplyOutcome first, ApplyOutcome last) {
+    own_lists(3);
+    check("folder", QDir().mkpath(config()));
+    dsd_file_lock* lock = nullptr;
+    const QByteArray path = QFile::encodeName(config("library.takeover.lock"));
+    check("locked", dsd_file_lock_take(path.constData(), 0, 0U, &lock) == DSD_FILE_LOCK_OK);
+    Restore restore;
+    restore.outcome = first;
+    dsd_gui::ListsStart lists(true, restore.apply());
+    lists.askOwner();
+    Shown shown;
+    shown.answer = [&lock] {
+        dsd_file_lock_release(lock);
+        lock = nullptr;
+        return true;
+    };
+    check("goes on", lists.decide(false, shown.windows));
+    check("asked once", shown.asked == 1 && shown.why == DSD_APP_LISTS_OTHERS_RUN && restore.times == 2);
+    check("made then", lists.started().source == DSD_APP_LISTS_LIBRARY && has_library());
+    check("what came of it", lists.restored() && lists.restored()->outcome == last);
+    return 0;
+}
+
+int
+case_restore_applied_again() {
+    return restore_and_again(ApplyOutcome::Applied, ApplyOutcome::Applied);
+}
+
+int
+case_restore_waits_again() {
+    return restore_and_again(ApplyOutcome::Deferred, ApplyOutcome::None);
+}
+
+/* Nobody can tell whether one was confirmed: these may not be the lists that the user wants, and nothing of it goes. */
+int
+case_restore_marker() {
+    own_lists(3);
+    const QString pending = dsd_qt::json_store_path(QStringLiteral("restore-pending"));
+    write(pending + QStringLiteral("/manifest.json"), "{}");
+    write(pending + QStringLiteral("/COMMITTED"), "0");
+    const QFileDevice::Permissions was = QFile::permissions(pending);
+    (void)QFile::setPermissions(pending,
+                                QFileDevice::Permissions()); // no use on Windows, nor for who may do everything
+    if (QFileInfo::exists(pending + QStringLiteral("/COMMITTED"))) {
+        (void)QFile::setPermissions(pending, was);
+        return dsd_test_not_checked("a folder that cannot be looked into: this user can look into each");
+    }
     dsd_gui::ListsStart lists(true);
     lists.askOwner();
     Shown shown;
     check("goes on", lists.decide(false, shown.windows));
     check("its own lists", lists.started().source == DSD_APP_LISTS_OLD
                                && lists.started().obstacle.reason == DSD_APP_LISTS_RESTORE_WAITS && !has_library());
-    check("nothing is shown", shown.still == 0 && shown.asked == 0);
+    check("it waits", lists.restored() && lists.restored()->outcome == ApplyOutcome::Deferred);
+    check("open again", QFile::setPermissions(pending, was));
+    check("all of it is there", QFileInfo::exists(pending + QStringLiteral("/COMMITTED")));
     return 0;
 }
 
-/* A restore that the user confirmed has no part in lists that stay where they are: this data folder is another library's,
-   and one is made without them. Nobody knows what they would be where that cannot be told. */
+/* It has no part in lists that stay where they are: this data folder is another library's, and one is made without
+   them. Nobody knows what they would be where that cannot be told. */
 int
 restore_beside_a_note(const char* note, bool makes) {
     own_lists(60);
-    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/manifest.json")), "{}");
-    write(dsd_qt::json_store_path(QStringLiteral("restore-pending/COMMITTED")), "0");
     write(dsd_qt::json_store_path(QStringLiteral("shared-with")), note);
     check("folder", QDir().mkpath(config()));
-    dsd_gui::ListsStart lists(true);
+    Restore restore;
+    restore.outcome = ApplyOutcome::Applied;
+    dsd_gui::ListsStart lists(true, restore.apply());
     lists.askOwner();
     Shown shown;
     check("goes on", lists.decide(false, shown.windows));
     check("made without them, or not at all",
           has_library() == makes && lists.started().source == (makes ? DSD_APP_LISTS_LIBRARY : DSD_APP_LISTS_OLD));
     check("none of them came along", lists.brought().systems == 0);
+    check("the restore is left for later", restore.times == 0 && !lists.restored());
+    check("which is why", makes || lists.started().obstacle.reason == DSD_APP_LISTS_RESTORE_WAITS);
     check("nothing is shown", shown.still == 0 && shown.asked == 0);
     return 0;
 }
@@ -349,7 +516,15 @@ constexpr Case kCases[] = {
     {"made", case_made},
     {"many_files", case_many_files},
     {"there", case_there},
+    {"restore_applied", case_restore_applied},
+    {"restore_failed", case_restore_failed},
     {"restore_waits", case_restore_waits},
+    {"restore_stuck", case_restore_stuck},
+    {"restore_stays_confirmed", case_restore_stays_confirmed},
+    {"restore_and_another", case_restore_and_another},
+    {"restore_applied_again", case_restore_applied_again},
+    {"restore_waits_again", case_restore_waits_again},
+    {"restore_marker", case_restore_marker},
     {"restore_not_brought", case_restore_not_brought},
     {"restore_untold", case_restore_untold},
     {"makes_none", case_makes_none},

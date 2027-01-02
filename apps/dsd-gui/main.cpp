@@ -36,6 +36,7 @@
 #include <signal.h>
 
 #include "app_prefs.h"
+#include "backup_apply.h"
 #include "backup_model.h"
 #include "call_history_exporter.h"
 #include "call_history_model.h"
@@ -205,9 +206,9 @@ decide_on_lists(dsd_gui::ListsStart& lists) {
 int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
            dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest,
-           std::unique_ptr<dsd_gui::WindowPlaceKeeper>& place) {
+           const dsd_qt::backup::ApplyResult* restore, std::unique_ptr<dsd_gui::WindowPlaceKeeper>& place) {
     dsd_qt::use_computer_words();
-    if (!dsd_qt::ui_load(engine, &host)) {
+    if (!dsd_qt::ui_load(engine, &host, restore)) {
         return cannot_open(selfTest.asked, QCoreApplication::translate(
                                                "main", "The window could not be loaded. A part of Qt it needs may be "
                                                        "missing: install DSD-neo again."));
@@ -312,6 +313,7 @@ main(int argc, char* argv[]) {
     // The signals are the window's, not a session's: it closes on them as it does from its own button.
     (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_NO_SIGNAL_HANDLERS", "1");
 
+    std::optional<dsd_qt::backup::ApplyResult> restore; // none where ui_load() is to see to that and to the settings
     if (lists) {
         dsd_qt::DiagnosticsLog::holdRecords(); // without a thread or a file, until the lists are there
         if (!decide_on_lists(*lists)) {
@@ -320,6 +322,7 @@ main(int argc, char* argv[]) {
             dsd_qt::DiagnosticsLog::closeFiles();
             return 1;
         }
+        restore = lists->restored() ? lists->restored() : dsd_qt::settle_restore(nullptr);
     }
 
     // What the decoder prints; the log's messages reach Diagnostics by its own tap, which ui_load() installs.
@@ -329,7 +332,7 @@ main(int argc, char* argv[]) {
     auto host = std::make_unique<dsd_gui::DecoderHostDesktop>();
     auto engine = std::make_unique<QQmlApplicationEngine>();
     std::unique_ptr<dsd_gui::WindowPlaceKeeper> place;
-    const int rc = run_window(app, *engine, *host, instance, selfTest, place);
+    const int rc = run_window(app, *engine, *host, instance, selfTest, restore ? &*restore : nullptr, place);
     host->refuseStarts();
     // What is left waits for disks and threads, and nobody is asked any more.
     if (selfTest.asked) {

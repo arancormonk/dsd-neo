@@ -6,6 +6,7 @@
 #include "shared_owners.h"
 
 #include <QByteArray>
+#include <QDir>
 #include <QFileInfo>
 #include <QList>
 #include <QString>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_owners.h>
+#include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -147,6 +149,8 @@ SharedOwners::SharedOwners(bool saved) {
         m_data = data_folder();
         m_certain = m_library->owners(m_data, kUse) == dsd_library::Owners::Certain;
         m_seen = m_library->revision();
+    } else if (!saved) {
+        m_certain = own_systems_are_complete();
     }
 }
 
@@ -158,6 +162,23 @@ SharedOwners::remove(const QString& uid, const std::function<void()>& removal) c
         return false;
     }
     removal();
+    return true;
+}
+
+bool
+own_systems_are_complete() {
+    if (!dsd_library::has_asked() || SharedLists::instance() != nullptr) {
+        return true;
+    }
+    constexpr int kMost = 99; // as many as the store keeps
+    for (int n = 1; n <= kMost; n++) {
+        const QString kept = json_store_path(QStringLiteral("saved_systems.json.unreadable-%1").arg(n));
+        if (dsd_path_exists_nofollow(platform_path(kept).constData()) != 0) { // or nobody can tell
+            LOG_WARN("Nothing that seems to belong to no saved system is removed while there may be %s.\n",
+                     qUtf8Printable(QDir::toNativeSeparators(kept)));
+            return false;
+        }
+    }
     return true;
 }
 
