@@ -64,7 +64,7 @@ int files_named(const std::string& part);
 /** @brief The path of @p name beside the config folder. */
 std::string in_temporary(const std::string& name);
 
-/** @brief Makes the library with its mark. */
+/** @brief Makes the library with its mark and its four stores, with nothing in them. */
 void make_library();
 
 /** @brief dsd_managed_share() as the terminal program. After the second program was started: fork() hands it on. */
@@ -79,7 +79,9 @@ constexpr const char* kOwnRecord = "kind = group\nsid = 0\n";
 std::string profile(const std::string& uid, const std::string& protocol, const std::string& mode = "automatic");
 /** @brief The system kSystem with the members @p more. */
 std::string system_with(const std::string& more);
-/** @brief Writes three stores, each with the records that are in it. */
+/** @brief The path of the note of what was lost. */
+std::string loss_note_file();
+/** @brief Writes three stores, each with the records that are in it, of which nothing was lost. */
 void put_stores(const std::string& systems, const std::string& lists, const std::string& profiles);
 /** @brief The path of the import @p name. */
 std::string import_file(const std::string& name);
@@ -232,6 +234,19 @@ int added_again();
 int needed_systems();
 int start_holding();
 int protected_recordings();
+int owners_told();
+int owners_no_lock();
+int losses_noted();
+int losses_again();
+int losses_written();
+int losses_known();
+int losses_unknown();
+int losses_stopped();
+int losses_without_room();
+int losses_of_ids();
+int losses_accepted();
+int losses_accepted_halfway();
+int losses_of_settings();
 int sentences();
 int session_started();
 int session_settings();

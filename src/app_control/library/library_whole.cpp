@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
@@ -28,6 +29,7 @@
 
 #include "library_commit.h"
 #include "library_files.h"
+#include "library_losses.h"
 
 namespace dsd_library {
 
@@ -92,9 +94,22 @@ write_file(const std::string& path, const Json& text) {
     return there ? Obstacle() : obstacle_of(file.cause(), path);
 }
 
-/* The stores first, and the mark, without which nobody takes the folder for a library, last. */
+/* @p stores, and the others with nothing in them. */
+std::vector<Change::Write>
+with_all_stores(std::vector<Change::Write> stores) {
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        if (std::none_of(stores.begin(), stores.end(),
+                         [store](const Change::Write& write) { return write.store == store; })) {
+            stores.push_back({store, std::vector<Row>(store == Store::Settings ? 1 : 0)});
+        }
+    }
+    return stores;
+}
+
+/* The stores first, then @p note, if there is one, and the mark, without which nobody takes the folder for a library,
+   last. */
 Obstacle
-write_all(const std::string& dir, const std::vector<Change::Write>& stores, const Json& mark) {
+write_all(const std::string& dir, const std::vector<Change::Write>& stores, const Json& note, const Json& mark) {
     for (const Change::Write& write : stores) {
         const Json text = join_rows(write.store, write.rows);
         if (split_rows(write.store, text.data(), text.size(), "").state == StoredRows::State::CannotRead) {
@@ -105,14 +120,23 @@ write_all(const std::string& dir, const std::vector<Change::Write>& stores, cons
             return failed;
         }
     }
-    return write_file(dir + "/mark", mark);
+    Obstacle failed = note.empty() ? Obstacle() : write_file(dir + "/" + kLossNoteName, note);
+    return failed.reason != DSD_APP_LISTS_NO_REASON ? failed : write_file(dir + "/mark", mark);
+}
+
+std::string
+note_id(const Json& note) {
+    FileText text;
+    text.state = note.empty() ? FileText::State::Missing : FileText::State::Read;
+    text.text = note;
+    return loss_note(text).id;
 }
 
 /* Reads what was written in @p dir. */
 Obstacle
-read_back(const std::string& dir, const std::vector<Change::Write>& stores, const Json& mark) {
+read_back(const std::string& dir, const std::vector<Change::Write>& stores, const Json& note, const Json& mark) {
     const Loaded now = read_folder(dir);
-    if (now.status != Status::Ok || now.mark != std::string(mark.begin(), mark.end())) {
+    if (now.status != Status::Ok || now.mark != std::string(mark.begin(), mark.end()) || now.note.id != note_id(note)) {
         return {DSD_APP_LISTS_UNREADABLE, dir};
     }
     const auto other = std::find_if_not(stores.begin(), stores.end(), [&now](const Change::Write& write) {
@@ -286,7 +310,9 @@ check_mark(const std::string& dir) {
 }
 
 Obstacle
-build_new(const std::string& config_dir, const std::vector<Change::Write>& stores) {
+build_new(const std::string& config_dir, const std::vector<Change::Write>& stores,
+          const std::vector<Damage::One>& lost) {
+    const std::vector<Change::Write> all = with_all_stores(stores);
     Trouble sessions = check_sessions(config_dir, true); /* or what is removed here can be somebody else's */
     if (sessions) {
         return std::move(sessions.what);
@@ -298,9 +324,10 @@ build_new(const std::string& config_dir, const std::vector<Change::Write>& store
         return obstacle_of(errno, dir);
     }
     const Json mark = new_mark();
-    Obstacle failed = write_all(dir, stores, mark);
+    const Json note = lost.empty() ? Json() : loss_text(lost);
+    Obstacle failed = write_all(dir, all, note, mark);
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
-        failed = dsd_sync_tree(dir.c_str()) == 0 ? read_back(dir, stores, mark) : obstacle_of(errno, dir);
+        failed = dsd_sync_tree(dir.c_str()) == 0 ? read_back(dir, all, note, mark) : obstacle_of(errno, dir);
     }
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         made.keep();
@@ -317,9 +344,9 @@ put_new(const std::string& config_dir) {
 
 Obstacle
 make_whole(const std::string& config_dir, const std::vector<Change::Write>& stores,
-           const std::function<Obstacle()>& last_look) {
+           const std::vector<Damage::One>& lost, const std::function<Obstacle()>& last_look) {
     std::string dir = beside(config_dir, kNew);
-    Obstacle failed = build_new(config_dir, stores);
+    Obstacle failed = build_new(config_dir, stores, lost);
     if (failed.reason != DSD_APP_LISTS_NO_REASON) {
         return failed;
     }
@@ -336,7 +363,16 @@ make_whole(const std::string& config_dir, const std::vector<Change::Write>& stor
 
 Obstacle
 make_empty(const std::string& config_dir) {
-    return make_whole(config_dir, {}, nullptr);
+    return make_whole(config_dir, {}, {}, nullptr);
+}
+
+Obstacle
+make_anew(const std::string& config_dir) {
+    std::vector<Damage::One> lost;
+    for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles, Store::Settings}) {
+        add_loss(store, Damage::Why::BeganEmpty, std::string(), &lost);
+    }
+    return make_whole(config_dir, {}, lost, nullptr);
 }
 
 ProgramsLock

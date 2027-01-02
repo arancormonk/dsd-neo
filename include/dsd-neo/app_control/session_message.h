@@ -305,6 +305,7 @@ enum class MessageId {
     LibraryNotShared,
     LibraryReadOnly,
     LibraryCannotRead,
+    LibraryLost,
     LibraryMaybeSaved,
     LibraryFailed,
     LibraryStartChanged,

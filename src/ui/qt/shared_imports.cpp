@@ -6,6 +6,7 @@
 #include "shared_imports.h"
 
 #include <QChar>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -41,6 +42,7 @@
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
+#include <dsd-neo/app_control/session_message.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_file.h>
 #include <dsd-neo/core/managed_share.h>
@@ -1040,6 +1042,9 @@ trouble_text(const Removed& said) {
         case Status::ReadOnly:
             return SharedImports::tr("The saved systems, scan lists and decryption profiles cannot be changed now, so "
                                      "nothing was removed. Try again.");
+        case Status::Lost:
+            return QCoreApplication::translate("Session",
+                                               dsd_session::message_source(dsd_session::MessageId::LibraryLost));
         case Status::Ok:
         case Status::Failed:
         case Status::MaybeSaved: break;

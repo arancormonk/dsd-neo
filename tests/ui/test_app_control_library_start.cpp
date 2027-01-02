@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_start.h>
@@ -42,6 +43,7 @@
 #include "library_commit.h"
 #include "library_files.h"
 #include "library_folder.h"
+#include "library_merge.h"
 #include "library_start_steps.h"
 #include "library_terminal.h"
 #include "library_whole.h"
@@ -164,7 +166,7 @@ bring_old_list() {
     const std::string text = text_at(old_list());
     dsd_library::Change::Write systems;
     systems.rows = dsd_library::split_rows(Store::Systems, text.data(), text.size(), "").rows;
-    Obstacle failed = dsd_library::build_new(library_folder_config(), {systems});
+    Obstacle failed = dsd_library::build_new(library_folder_config(), {systems}, {});
     if (failed.reason != DSD_APP_LISTS_NO_REASON) {
         remove_file(in_temporary("maker"));
         return failed;
@@ -645,7 +647,7 @@ start_maker_fails() {
             }
             return StepFate::Go;
         });
-        return dsd_library::build_new(library_folder_config(), {settings});
+        return dsd_library::build_new(library_folder_config(), {settings}, {});
     };
     check_old(dsd_library::start(asked, nullptr), DSD_APP_LISTS_UNREADABLE,
               library_folder_config() + std::string("/library.sessions/new/settings.json"), true);
@@ -657,7 +659,7 @@ start_maker_fails() {
         const std::string name = "\"" + std::string(17U << 20, 'x') + "\"";
         lists.rows.emplace_back();
         lists.rows.back().fields[u"name"] = dsd_library::Json(name.begin(), name.end());
-        return dsd_library::build_new(library_folder_config(), {lists});
+        return dsd_library::build_new(library_folder_config(), {lists}, {});
     };
     check_old(dsd_library::start(asked, nullptr), DSD_APP_LISTS_TOO_LARGE, "scan_lists.json", true);
     begin_anew();
@@ -1112,14 +1114,26 @@ start_brought_back() {
     put_library();
     put_text(store_file(Store::Profiles), "[");
     CHECK(start_now().source == DSD_APP_LISTS_LIBRARY && names_in(at(kBefore)) == Names({"before"}));
-    /* Else the replacement was finished: it goes, and does not come back when the library is removed by hand. */
     remove_file(store_file(Store::Profiles));
+    dsd_library::start_forget_for_test();
+    CHECK(start_now().source == DSD_APP_LISTS_LIBRARY && names_in(at(kBefore)) == Names({"before"}));
+    /* Else the replacement was finished: it goes, and does not come back when the library is removed by hand. */
+    put_text(store_file(Store::Profiles), "[]");
     dsd_library::start_forget_for_test();
     check_library(start_now(), DSD_APP_LISTS_NOT_MADE, {});
     CHECK(!is_there(at("library.sessions" SEPARATOR "old-1")));
     remove_tree(at("library"));
     dsd_library::start_forget_for_test();
+    /* Not with a note of it that is not what it was to be. */
+    dsd_library::step_hook_for_test([](FileStep step, const char* path) {
+        errno = EIO;
+        return step == FileStep::Read && std::strstr(path, "incomplete") != nullptr ? StepFate::Fail : StepFate::Go;
+    });
+    CHECK(start_now().obstacle.reason == DSD_APP_LISTS_UNREADABLE && !is_there(at("library")));
+    dsd_library::step_hook_for_test(nullptr);
+    dsd_library::start_forget_for_test();
     check_library(start_now(), DSD_APP_LISTS_EMPTIED, {});
+    CHECK(text_at(loss_note_file()).find(R"("store":"systems","why":"beganEmpty"},{)") != std::string::npos);
     /* The library goes to be replaced right after it was seen, and that is not finished. */
     begin_anew();
     put_library();
@@ -1218,10 +1232,11 @@ start_reader() {
     const int waits = library_folder_waits();
     const dsd_library::Loaded now = dsd_library::read_folder(dir);
     CHECK(now.status == Status::Ok && now.mark == kMark && now.dir == dir && now.read_only);
-    CHECK(now.at(Store::Systems).stored.state == State::Whole && now.at(Store::Systems).stored.rows.empty());
+    CHECK(now.at(Store::Systems).stored.state == State::Missing && now.at(Store::Systems).stored.rows.empty());
     CHECK(now.at(Store::Profiles).stored.state == State::Damaged && now.at(Store::Profiles).stored.rows.size() == 1);
     const std::vector<Row>& rows = now.at(Store::ScanLists).stored.rows;
-    CHECK(rows.size() == 3 && rows[0].uid.empty() && rows[1].uid == u"a" && rows[2].uid == u"a");
+    CHECK(rows.size() == 3 && !rows[0].uid.empty() && rows[1].uid == u"a" && rows[2].uid != u"a");
+    CHECK(now.at(Store::ScanLists).given.lost);
     CHECK(library_folder_waits() == waits && !is_there(at("library.lock")));
     CHECK(text_at(dir + SEPARATOR "scan_lists.json") == lists);
     CHECK(text_at(dir + SEPARATOR "decryption_profiles.json") == broken);

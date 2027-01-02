@@ -47,7 +47,8 @@ struct SetupSystem {
 };
 
 /** @brief Whether @p library, as it was read last, can take a system that nobody asked it to take: its systems and its
- * settings are whole. Else a save would put a list with what is left of it in the place of the damaged one. */
+ * settings are whole, and nothing of its lists was lost. Else a save would put a list with what is left of it in the
+ * place of the damaged one, or add the system that was lost a second time. */
 bool takes_systems(const Library& library);
 
 /**

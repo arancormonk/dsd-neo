@@ -267,6 +267,9 @@ test_same_deletions(const QString& dir) {
     const QString library = dir + QStringLiteral("/config/library");
     CHECK(dsd_mkdir(platform_path(dir + QStringLiteral("/config")).constData(), 0700) == 0);
     CHECK(dsd_mkdir(platform_path(library).constData(), 0700) == 0);
+    write(library + QStringLiteral("/scan_lists.json"), "[]");
+    write(library + QStringLiteral("/decryption_profiles.json"), "[]");
+    write(library + QStringLiteral("/settings.json"), "{}");
     write(library + QStringLiteral("/mark"), "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
     tidy_host_share(platform_path(dir + QStringLiteral("/config")).constData());
     int removed_in_all = 0;

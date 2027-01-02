@@ -2006,6 +2006,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/library_backup.h
   CXX
 )
+# Whether it knows all who own something, and what the programs say once about it. C++ only.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_owners_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_OWNERS_CXX
+  dsd-neo/app_control/library_owners.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_library_notices_cxx
+  HEADERS_PUBLIC_APP_CONTROL_LIBRARY_NOTICES_CXX
+  dsd-neo/app_control/library_notices.h
+  CXX
+)
 # A session on one of its systems. C++ only.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_library_session_cxx
@@ -5470,6 +5483,7 @@ add_executable(
     ui/test_app_control_library.cpp
     ui/test_app_control_library_adding.cpp
     ui/test_app_control_library_faults.cpp
+    ui/test_app_control_library_owners.cpp
     ui/test_app_control_library_references.cpp
     ui/test_app_control_library_removal.cpp
     ui/test_app_control_library_screens.cpp
@@ -5489,9 +5503,12 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_change.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_commit.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_files.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_losses.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_merge.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_namings.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_notices.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_operations.cpp
+    ${PROJECT_SOURCE_DIR}/src/app_control/library/library_owners.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_references.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_removal.cpp
     ${PROJECT_SOURCE_DIR}/src/app_control/library/library_replacing.cpp
@@ -5643,6 +5660,19 @@ foreach(
         needed_systems
         start_holding
         protected_recordings
+        owners_told
+        owners_no_lock
+        losses_noted
+        losses_again
+        losses_written
+        losses_known
+        losses_unknown
+        losses_stopped
+        losses_without_room
+        losses_of_ids
+        losses_accepted
+        losses_accepted_halfway
+        losses_of_settings
         sentences
         session_started
         session_settings

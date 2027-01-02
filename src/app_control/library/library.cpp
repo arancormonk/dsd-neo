@@ -340,7 +340,7 @@ Library::load() {
     } catch (const std::exception& error) {
         LOG_ERROR("Library: it cannot be read now: %s\n", error.what());
     }
-    *m_loaded = Loaded();
+    forget(m_loaded.get());
     return Status::CannotRead;
 }
 
@@ -351,6 +351,21 @@ Library::changed(bool read_again) const {
     } catch (const std::exception&) {
         return true; /* load() says what is wrong */
     }
+}
+
+Status
+Library::reading() const {
+    return m_loaded->last;
+}
+
+Status
+Library::may_change() const {
+    return m_loaded->status != Status::Ok ? m_loaded->last : m_loaded->read_only ? Status::ReadOnly : Status::Ok;
+}
+
+std::uint64_t
+Library::revision() const {
+    return m_loaded->revision;
 }
 
 const std::string&

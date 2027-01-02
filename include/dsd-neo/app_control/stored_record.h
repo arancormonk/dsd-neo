@@ -110,7 +110,10 @@ struct StoredRows {
         Damaged,
         /** Over 16 MB, as it is or as the window would write it, over a million values or 32 levels, or there is too
             little memory. Not damaged, for all this can tell. It has no rows. */
-        CannotRead
+        CannotRead,
+        /** Of a library: there is no file, and it always has one. It has no rows; of the settings there is one without
+            fields. It can be saved like a damaged one. */
+        Missing
     };
 
     State state = State::Whole;
@@ -356,6 +359,9 @@ struct StoredSettings {
 };
 
 StoredSettings read_settings(const Fields& fields);
+
+/** @brief Whether @p fields have a storage limit of the recordings, one that read_settings() takes. */
+bool has_recording_limit(const Fields& fields);
 
 /* ---- Comparing and saving ---- */
 

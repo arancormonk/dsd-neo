@@ -43,6 +43,10 @@ class QmlSharedFolder : public QObject {
     QmlSharedFolder() {
         if (!m_temp.isValid() || !QDir().mkpath(path(QStringLiteral("imports")))
             || !QDir().mkpath(path(QStringLiteral("library")))
+            || !write(QStringLiteral("library/saved_systems.json"), QStringLiteral("[]"))
+            || !write(QStringLiteral("library/scan_lists.json"), QStringLiteral("[]"))
+            || !write(QStringLiteral("library/decryption_profiles.json"), QStringLiteral("[]"))
+            || !write(QStringLiteral("library/settings.json"), QStringLiteral("{}"))
             || !write(QStringLiteral("library/mark"), QStringLiteral("0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d"))
             || !dsd_test_start_on_library(m_temp.path())) {
             qFatal("the shared folder could not be made");
@@ -159,7 +163,7 @@ class QmlSharedFolder : public QObject {
         return QFileInfo::exists(path(name));
     }
 
-    /** @brief No imports and empty stores. */
+    /** @brief No imports, empty stores, and nothing lost. */
     Q_INVOKABLE bool
     clear() const {
         const Turn turn;
@@ -168,7 +172,8 @@ class QmlSharedFolder : public QObject {
         for (const char* const store : {"saved_systems", "scan_lists", "decryption_profiles"}) {
             done = write(QStringLiteral("library/%1.json").arg(QLatin1String(store)), QStringLiteral("[]")) && done;
         }
-        return done;
+        const QString lost = path(QStringLiteral("library/incomplete"));
+        return (!QFile::exists(lost) || QFile::remove(lost)) && done;
     }
 
     /** @brief Whether the settings are away, a folder being in their place, so that nobody can read them. They are read

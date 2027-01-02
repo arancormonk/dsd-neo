@@ -349,6 +349,19 @@ setup_saved() {
     CHECK(text_at(store_file(Store::Systems)) == damaged && files_named("saved_systems") == 1);
     CHECK(dsd_library::not_saved_text("Not saved in your list.", late)
           == "Not saved in your list. Your lists cannot be read now. Nothing was changed.");
+    /* Nor is one begun where it is gone, nor added to while something is noted as lost, whenever that comes. */
+    const auto is_refused = [&](const std::function<void()>& meanwhile) {
+        put_text(store_file(Store::Systems), "[]");
+        CHECK(library.load() == Status::Ok && dsd_library::takes_systems(library));
+        CHECK(change_while([&]() { return save(other, u"B"); }, meanwhile).status == Status::CannotRead);
+        CHECK(library.load() == Status::Ok && !dsd_library::takes_systems(library));
+        CHECK(save(other, u"B").status == Status::CannotRead);
+    };
+    is_refused([]() { CHECK(dsd_remove_file(store_file(Store::Systems).c_str()) == 0); });
+    CHECK(!library_checks::is_there(store_file(Store::Systems)));
+    is_refused(
+        []() { put_text(loss_note_file(), R"({"id":"1","lost":[{"id":"2","store":"systems","why":"gone"}]})"); });
+    CHECK(text_at(store_file(Store::Systems)) == "[]" && dsd_remove_file(loss_note_file().c_str()) == 0);
     /* Of one that may be saved nobody says that it is not. */
     Saved unknown;
     unknown.status = Status::MaybeSaved;
@@ -375,7 +388,7 @@ setup_saved_as_compared() {
     };
     for (const char* const settings :
          {R"({"decode/hangtimeSec":9,"receiver/choice":"{\"kind\":\"usb\",\"rtlSerial\":\"0042\"}"})",
-          R"({"decode/hangtimeSec":9,"decode/extraArgs":"-v 1"})", "["}) {
+          R"({"decode/hangtimeSec":9,"decode/extraArgs":"-v 1"})"}) {
         const Saved saved = save_while(settings);
         CHECK(saved.status == Status::Clash && !is_there && text_at(store_file(Store::Systems)) == systems);
         CHECK(dsd_library::not_saved_text("Not saved in your list.", saved).find("Your lists have changed meanwhile.")
@@ -383,6 +396,9 @@ setup_saved_as_compared() {
         put_text(store_file(Store::Settings), R"({"decode/hangtimeSec":9})");
         CHECK(library.load() == Status::Ok);
     }
+    CHECK(save_while("[").status == Status::CannotRead && text_at(store_file(Store::Systems)) == systems);
+    put_text(store_file(Store::Settings), R"({"decode/hangtimeSec":9})");
+    CHECK(library.load() == Status::Ok);
     /* What no start reads can be another by then, as when the window has started something. */
     CHECK(save_while(R"({"decode/hangtimeSec":9,"listen/lastStartedUid":"b","explore/freqMhz":"1"})").status
           == Status::Ok);

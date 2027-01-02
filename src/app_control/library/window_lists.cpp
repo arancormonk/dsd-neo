@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_start.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
@@ -27,6 +28,7 @@
 #include "backup_content.h"
 #include "library_commit.h"
 #include "library_files.h"
+#include "library_losses.h"
 #include "library_merge.h"
 #include "library_references.h"
 #include "library_whole.h"
@@ -40,6 +42,8 @@ namespace {
 
 /* One change of the imports takes no more (<dsd-neo/app_control/import_change.h>). */
 constexpr std::size_t kMostImports = 4096;
+/* The window gives an unreadable store the first free name of so many. */
+constexpr int kMostKept = 99;
 
 #ifdef _WIN32
 constexpr const char* kSeparators = "/\\";
@@ -174,9 +178,32 @@ class WindowReader {
             }
         }
         m_out->staying.assign(m_staying.begin(), m_staying.end());
+        note_lost();
     }
 
   private:
+    /* What may be missing. Of the imported files nobody else says whose they were; the ranges of a Signal search own
+       nothing. */
+    void
+    note_lost() {
+        const auto look = [this](const char* name, Store store) {
+            const std::vector<std::string>& damaged = m_out->damaged;
+            if (std::find(damaged.begin(), damaged.end(), name) != damaged.end()) {
+                add_loss(store, Damage::Why::OldStore, name, &m_out->lost);
+            }
+            for (int n = 1; n <= kMostKept; ++n) {
+                const std::string kept = std::string(name) + ".unreadable-" + std::to_string(n);
+                if (dsd_path_exists_nofollow((m_dir + "/" + kept).c_str()) != 0) {
+                    add_loss(store, Damage::Why::KeptBefore, kept, &m_out->lost);
+                }
+            }
+        };
+        for (const Store store : {Store::Systems, Store::ScanLists, Store::Profiles}) {
+            look(name_of(store), store);
+        }
+        look(kWindowIndex, Store::Systems);
+    }
+
     /* The text of the store @p name, empty when there is none or when something that is no file is in its place. */
     Json
     read_text(const char* name) {
@@ -410,7 +437,7 @@ window_lists(const std::string& data_dir, Fields settings) {
 }
 
 std::vector<Change::Write>
-first_stores(const WindowLists& window, const TerminalSystems& terminal,
+first_stores(const WindowLists& window, const TerminalSystems& terminal, std::vector<Damage::One>* lost,
              const std::function<Text(const ImportPlace& place)>& path_of) {
     std::vector<Change::Write> out;
     Row settings;
@@ -430,9 +457,8 @@ first_stores(const WindowLists& window, const TerminalSystems& terminal,
         if (store == Store::Systems) {
             add_terminals(terminal.systems, &rows);
         }
-        const IdsGiven given = give_ids(store, &rows, rows.size());
-        if (store == Store::ScanLists && given.records) { /* they may name another one now */
-            settings.fields.erase(u"listen/lastStartedCompanions");
+        if (give_ids(store, &rows, rows.size()).lost) {
+            add_loss(store, Damage::Why::OtherId, std::string(), lost);
         }
         out.push_back({store, std::move(rows)});
     }

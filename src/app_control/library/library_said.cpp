@@ -67,6 +67,7 @@ constexpr Said kSaid[] = {
     {Status::Absent, MessageId::LibraryNotShared},
     {Status::ReadOnly, MessageId::LibraryReadOnly},
     {Status::CannotRead, MessageId::LibraryCannotRead},
+    {Status::Lost, MessageId::LibraryLost},
     {Status::MaybeSaved, MessageId::LibraryMaybeSaved},
 };
 

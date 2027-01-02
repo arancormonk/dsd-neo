@@ -13,11 +13,11 @@
 #include <dsd-neo/app_control/import_list.h>
 #include <dsd-neo/app_control/library.h>
 #include <dsd-neo/app_control/library_editor.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/library_systems.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/core/managed_share.h>
 #include <dsd-neo/platform/file_compat.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <functional>
 #include <memory>
 #include <new>
@@ -178,7 +178,14 @@ stop_at_each_step(const char* before) {
         const bool done = check_whole(before);
         seen[done ? 1 : 0] = true;
         CHECK(stopped == 0 || stopped >= kStopped);
-        CHECK(done == (stopped == 0 || stopped == code_of(FileStep::SyncFolder) || stopped == code_of(FileStep::Done)));
+        const bool after = stopped == 0 || stopped == code_of(FileStep::Done);
+        const bool either = stopped == code_of(FileStep::SyncFolder);
+        if (before == std::string(kDamaged)) {
+            /* The note of it is put in place first and, with the name of the copy, last, in the same steps. */
+            CHECK(done ? after || either || stopped == code_of(FileStep::Replace) : !after);
+        } else {
+            CHECK(done == (after || either));
+        }
         library_folder_await_slots();
         CHECK(run_part("go-on", "") == 0);
         library_folder_await_slots();
@@ -196,11 +203,13 @@ fail_step(const char* before, int number, StepFate fate) {
     Library library(kPatientMs);
     CHECK(library.load() == Status::Ok);
     FileStep failed = FileStep::Done;
+    int replaced = 0;
     Saved saved;
     int count = 0;
     {
         const Steps steps([&](FileStep step, int at) {
             if (at != number) {
+                replaced += at < number && step == FileStep::Replace ? 1 : 0;
                 return StepFate::Go;
             }
             failed = step;
@@ -214,7 +223,9 @@ fail_step(const char* before, int number, StepFate fate) {
     CHECK(done == (saved.status == Status::Ok));
     CHECK(done || saved.status == Status::Failed || saved.status == Status::CannotRead);
     CHECK(files_named(".tmp.") == 0);
-    if (failed == FileStep::Replace) {
+    /* The name of the copy of a damaged store comes into the note after that, and is for the user alone. */
+    const bool of_name = before == std::string(kDamaged) && replaced == 2;
+    if (failed == FileStep::Replace && !of_name) {
         CHECK(done == (fate == StepFate::DoneButFails)); /* done is done, whatever is reported */
     }
     CHECK(done || (failed != FileStep::SyncFolder && failed != FileStep::Lock && failed != FileStep::Locked));
@@ -588,10 +599,32 @@ check_change_memory(Library* library, const char* before, std::size_t count, con
             CHECK(failed || saved.status == Status::Ok);
             CHECK(done == (saved.status == Status::Ok));
             CHECK(done || saved.status == Status::Failed || saved.status == Status::CannotRead);
-            CHECK(before != kDamaged || !done || text_at(kept_file()) == before);
+            CHECK(before != kDamaged || (done ? text_at(kept_file()) == before : files_named("unreadable") == 0));
             CHECK(files_named(".tmp.") == 0);
             CHECK(library->state(Store::Systems) == State::CannotRead
                   || library->rows(Store::Systems).size() == (done ? count : 1));
+        });
+}
+
+/* Going on without what was lost is done or not, and what is known of it then is what is stored. */
+void
+check_accept_memory(Library* library) {
+    Saved saved;
+    dsd_library::Damage shown;
+    with_each_failure(
+        [&] {
+            start_with(kDamaged);
+            CHECK(library->load() == Status::Ok);
+            shown = library->damage();
+        },
+        [&] { saved = library->accept(shown); },
+        [&](bool failed) {
+            CHECK(failed || saved.status == Status::Ok);
+            const bool is_known = library->reading() == Status::Ok;
+            const dsd_library::Damage damage = library->damage();
+            Library now(kPatientMs);
+            CHECK(now.load() == Status::Ok && now.damage().empty() == (saved.status == Status::Ok));
+            CHECK(!is_known || damage == now.damage());
         });
 }
 
@@ -650,6 +683,7 @@ check_memory() {
     check_change_memory(&library, kDamaged, 2, [&](const Row&) { return library.add(Store::Systems, added); });
     check_change_memory(&library, kDamaged, 0,
                         [&](const Row& opened) { return library.remove(Store::Systems, opened); });
+    check_accept_memory(&library);
     check_removal_memory(&library);
 }
 #endif
@@ -718,36 +752,31 @@ failures_reading() {
     return 0;
 }
 
-/* A save of two stores changes neither when the damaged one cannot be kept aside. */
+/* Going on without what was lost writes two stores here, and neither when a damaged one cannot be kept aside. */
 int
 failures_of_two() {
-    const std::string settings = R"({"listen/lastStartedCompanions":["a"]})";
+    const std::string systems = R"([{"name":"old"},7])";
     make_library();
-    put_text(store_file(Store::ScanLists), R"([{"uid":"a"},{"uid":"a"},7])");
-    put_text(store_file(Store::Settings), settings);
+    put_text(store_file(Store::Systems), systems);
+    put_text(store_file(Store::ScanLists), "[8]");
     share();
     Library library(kPatientMs);
     CHECK(library.load() == Status::Ok);
-    const Row opened = library.rows(Store::ScanLists)[0];
+    const dsd_library::Damage lost = library.damage();
     {
-        const Steps steps([](FileStep step, int /*number*/) {
+        int kept = 0;
+        const Steps steps([&kept](FileStep step, int /*number*/) {
             errno = EIO;
-            return step == FileStep::Aside ? StepFate::Fail : StepFate::Go;
+            kept += step == FileStep::Aside ? 1 : 0;
+            return step == FileStep::Aside && kept == 2 ? StepFate::Fail : StepFate::Go;
         });
-        CHECK(library.save(Store::ScanLists, opened, fields(kEdit)).status == Status::Failed);
+        CHECK(library.accept(lost).status == Status::Failed && kept == 2);
     }
-    CHECK(text_at(store_file(Store::Settings)) == settings);
-    CHECK(library.save(Store::ScanLists, opened, fields(kEdit)).status == Status::Ok);
-    CHECK(text_at(store_file(Store::Settings)) == "{}");
-    /* Settings that cannot be read stand in the way, but not for longer than that. */
-    put_text(store_file(Store::ScanLists), R"([{"uid":"a"},{"uid":"a"}])");
-    CHECK(dsd_remove_file(store_file(Store::Settings).c_str()) == 0);
-    CHECK(dsd_mkdir(store_file(Store::Settings).c_str(), 0700) == 0);
-    CHECK(library.load() == Status::Ok);
-    const Row twice = library.rows(Store::ScanLists)[0];
-    CHECK(library.save(Store::ScanLists, twice, fields(kEdit)).status == Status::CannotRead);
-    CHECK(dsd_rmdir(store_file(Store::Settings).c_str()) == 0);
-    CHECK(library.save(Store::ScanLists, twice, fields(kEdit)).status == Status::Ok);
+    CHECK(text_at(store_file(Store::Systems)) == systems && text_at(store_file(Store::ScanLists)) == "[8]");
+    /* That one was kept has been noted, so the user is asked anew. */
+    CHECK(library.accept(lost).status == Status::Clash);
+    CHECK(library.accept(library.damage()).status == Status::Ok && library.damage().empty());
+    CHECK(text_at(store_file(Store::ScanLists)) == "[]" && library.rows(Store::Systems).size() == 1);
     return 0;
 }
 

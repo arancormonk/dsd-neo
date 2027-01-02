@@ -207,6 +207,9 @@ share() {
     CHECK(dsd_mkdir(platform_path(in(config, "library")).constData(), 0700) == 0);
     write(in(config, "library/mark"), "0a0b0c0d0a0b0c0d0a0b0c0d0a0b0c0d");
     write(in(config, "library/saved_systems.json"), "[]");
+    write(in(config, "library/scan_lists.json"), "[]");
+    write(in(config, "library/decryption_profiles.json"), "[]");
+    write(in(config, "library/settings.json"), "{}");
     tidy_host_share(platform_path(config).constData());
 }
 

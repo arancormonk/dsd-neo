@@ -79,6 +79,7 @@ finish(QQuickWindow* window, const QString& picture) {
     DSD_FPRINTF(stdout, "self-test: drawn on platform '%s', graphics API %d, %dx%d\n",
                 qPrintable(QGuiApplication::platformName()),
                 static_cast<int>(window->rendererInterface()->graphicsApi()), window->width(), window->height());
+    (void)fflush(stdout); // whatever ends the process from here on, it was drawn
     if (!picture.isEmpty() && !window->grabWindow().save(picture)) {
         DSD_FPRINTF(stderr, "self-test: the picture could not be written\n");
         QCoreApplication::exit(1);

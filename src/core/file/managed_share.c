@@ -1227,7 +1227,7 @@ managed_remove_in(const char* name, void* user) {
 static int
 managed_is_leftover(const char* name) {
     static const char* const k_stores[] = {"saved_systems.json", "scan_lists.json", "decryption_profiles.json",
-                                           "settings.json"};
+                                           "settings.json", "incomplete"};
     static const char k_mark[] = ".tmp.";
     for (size_t i = 0; i < sizeof k_stores / sizeof k_stores[0]; i++) {
         const size_t len = strlen(k_stores[i]);

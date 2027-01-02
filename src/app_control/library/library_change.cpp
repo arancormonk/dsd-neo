@@ -5,9 +5,11 @@
 
 #include "library_change.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <dsd-neo/app_control/library.h>
+#include <dsd-neo/app_control/library_owners.h>
 #include <dsd-neo/app_control/session_input.h>
 #include <dsd-neo/app_control/stored_record.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -16,6 +18,7 @@
 #include <vector>
 
 #include "library_commit.h"
+#include "library_losses.h"
 #include "library_merge.h"
 
 namespace dsd_library {
@@ -64,6 +67,18 @@ write_record(const Loaded& now, Store store, const Row& row, Fields fields) {
 bool
 unreadable(const Loaded& now, Store store) {
     return now.at(store).stored.state == StoredRows::State::CannotRead;
+}
+
+Status
+who_names(const Loaded& now) {
+    if (unreadable(now, Store::Systems) || unreadable(now, Store::ScanLists) || unreadable(now, Store::Profiles)) {
+        return Status::CannotRead;
+    }
+    const Damage lost = losses_of(now);
+    return std::all_of(lost.all.begin(), lost.all.end(),
+                       [](const Damage::One& one) { return one.store == Store::Settings; })
+               ? Status::Ok
+               : Status::Lost;
 }
 
 Change

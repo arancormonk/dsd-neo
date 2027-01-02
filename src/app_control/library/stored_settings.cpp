@@ -367,6 +367,17 @@ read_settings(const Fields& fields) {
     return settings;
 }
 
+bool
+has_recording_limit(const Fields& fields) {
+    const auto stored = fields.find(u"recording/limitMb");
+    StoredSettings settings;
+    settings.recording_limit_mb = -1;
+    if (stored != fields.end()) {
+        read_recording_limit(stored->second, &settings);
+    }
+    return settings.recording_limit_mb != -1;
+}
+
 void
 settle_settings(const Fields& before, const Fields& draft, Fields* row) {
     forget_companions(before, draft, row);

@@ -108,7 +108,7 @@ save_system(const dsd_app_library_pair_result& installed, const dsd_import_recor
     halves.erase(std::remove_if(halves.begin(), halves.end(), [](const Half& half) { return half.path[0] == '\0'; }),
                  halves.end());
     Library library;
-    if (library.load() != Status::Ok || library.state(Store::Systems) != StoredRows::State::Whole) {
+    if (library.load() != Status::Ok || !library.is_complete(Store::Systems)) {
         return not_saved("your lists cannot be read whole now");
     }
     std::vector<dsd_file_object_t> files;

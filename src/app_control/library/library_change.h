@@ -53,6 +53,10 @@ Change write_record(const Loaded& now, Store store, const Row& row, Fields field
 
 bool unreadable(const Loaded& now, Store store);
 
+/** @brief Whether all who can name a file or a profile are in the lists: Ok, CannotRead or Lost. The settings name none.
+ * For what removes one because nobody names it, inside its own change. */
+Status who_names(const Loaded& now);
+
 /** @brief @p answer for a record that is not among the rows of @p store, or CannotRead when it may be in what could not be
  * read of a damaged one. */
 Change not_there(const Loaded& now, Store store, Status answer);

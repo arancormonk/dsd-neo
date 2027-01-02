@@ -357,7 +357,11 @@ class Start {
         }
         if (!trouble) {
             trouble.what = obstacle_from(
-                [&]() { return first && m_request.make ? m_request.make() : make_empty(m_request.config_dir); },
+                [&]() {
+                    return !first           ? make_anew(m_request.config_dir)
+                           : m_request.make ? m_request.make()
+                                            : make_empty(m_request.config_dir);
+                },
                 m_request.config_dir);
         }
         reached(StartStep::Made);

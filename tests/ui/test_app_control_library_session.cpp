@@ -347,10 +347,17 @@ session_refused() {
     put_text(store_file(Store::Settings), "{");
     CHECK(refused(chosen()) == unreadable);
     CHECK(g_log.find("the settings cannot be read whole") != std::string::npos);
+    const auto lose = [](Store store) { CHECK(dsd_remove_file(store_file(store).c_str()) == 0); };
+    lose(Store::Settings); /* one that is gone is no empty one */
+    CHECK(refused(chosen()) == unreadable);
     put_text(store_file(Store::Settings), "{}");
     put_text(store_file(Store::Profiles), "{");
     CHECK(with(sound + R"("decryptionProfileUid":"p")") == unreadable);
+    lose(Store::Profiles);
+    CHECK(with(sound + R"("decryptionProfileUid":"p")") == unreadable);
     put_text(store_file(Store::Systems), "{");
+    CHECK(refused(chosen()) == unreadable);
+    lose(Store::Systems);
     CHECK(refused(chosen()) == unreadable);
 
     /* Somebody saves for longer than a start waits. */
@@ -997,7 +1004,10 @@ session_scan_refused() {
     /* A store that the list needs cannot be read whole; one that it does not need is not asked. */
     const std::string unreadable = "It cannot start: your lists cannot be read now. The log says why.";
     const std::string alone = R"("entries":[{"uid":"b","kind":"freq","protocol":"p25","freqMhz":"851.0125"}])";
+    const auto lose = [](Store store) { CHECK(dsd_remove_file(store_file(store).c_str()) == 0); };
     put_text(store_file(Store::Profiles), "{");
+    CHECK(refused(chosen_list()) == unreadable);
+    lose(Store::Profiles); /* one that is gone is no empty one */
     CHECK(refused(chosen_list()) == unreadable);
     put_text(store_file(Store::Systems), "{");
     put_text(store_file(Store::ScanLists), "[" + list_with(alone) + "]");
@@ -1007,7 +1017,11 @@ session_scan_refused() {
     put_text(store_file(Store::ScanLists), "[" + list_with(kTwoTargets) + "]");
     put_text(store_file(Store::Profiles), "[" + profile("p", "p25") + "]");
     CHECK(refused(chosen_list()) == unreadable);
+    lose(Store::Systems);
+    CHECK(refused(chosen_list()) == unreadable);
     put_text(store_file(Store::ScanLists), "{");
+    CHECK(refused(chosen_list()) == unreadable);
+    lose(Store::ScanLists);
     CHECK(refused(chosen_list()) == unreadable);
     return finish();
 }

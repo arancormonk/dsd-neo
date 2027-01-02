@@ -86,6 +86,8 @@ enum class Status {
     ReadOnly,
     /** The library has no mark that can be read, or the store cannot be read now. Neither is ever taken for empty. */
     CannotRead,
+    /** Something of the lists was lost (damage()), so nobody can tell who uses what is to go. */
+    Lost,
     /** The system said that it is not saved, and nobody can tell whether that is so: load() again, and look. */
     MaybeSaved,
     /** Not saved, and the log says why. */
@@ -109,9 +111,7 @@ struct ListUser {
     Text name;
 };
 
-/** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed. What the settings
- * remember of a scan's other lists may be gone all the same, when the scan lists had ids that were missing or came
- * twice. */
+/** What became of a change. Anything but Ok and MaybeSaved means that the record was not changed. */
 struct Saved {
     Status status = Status::Failed;
     /** The record that was added or changed. */
@@ -244,6 +244,17 @@ struct AddedAll;
 struct ReplacePlan;
 struct ReplacedAll;
 
+/* Who owns something: <dsd-neo/app_control/library_owners.h>. */
+enum class Owners;
+enum class OwnerUse;
+struct Pairing;
+struct Damage;
+
+/* What is said once: <dsd-neo/app_control/library_notices.h>. */
+enum class Program;
+struct Owed;
+struct LeftOut;
+
 /** One for a program, used by one thread at a time. References and pointers to rows are good until the next call that
  * is not const. */
 class Library {
@@ -269,6 +280,17 @@ class Library {
     /** @brief Whether the files are others than those that were read or written last, by their size and time; with
      * @p read_again by their content, and yes for a store that could not be read. Then load(). */
     bool changed(bool read_again) const;
+
+    /** @brief What the last reading came to, by load() or by a change: Ok, or why the rows are not those of now. On Busy
+     * they are those of the reading before: they can be shown, and nothing is decided by them. */
+    Status reading() const;
+
+    /** @brief Whether the library could be changed when it was read: Ok, ReadOnly, or reading() when that is not Ok. Each
+     * change finds out anew. */
+    Status may_change() const;
+
+    /** @brief Another number each time the rows became others, by a reading or by a change. */
+    std::uint64_t revision() const;
 
     /** @brief The mark of the library that was read last; empty for none. */
     const std::string& mark() const;
@@ -385,6 +407,48 @@ class Library {
      *             locks and for the answer no.
      */
     bool protection_holds(dsd_file_lock** lock) const;
+
+    /* Who owns something (<dsd-neo/app_control/library_owners.h>). */
+
+    /** @brief Whether all who can own something are in the lists that were read last. */
+    Owners owners(const Pairing& data, OwnerUse use) const;
+
+    /**
+     * @brief Whether owners() is still Certain for the rows of @p seen, a revision(), and stays so until @p lock is given
+     * back: no program saves meanwhile. For one removal of what lies outside of the library. It does not wait: no also
+     * when another program has the lock right now.
+     *
+     * @param lock Receives what the caller gives to dsd_file_lock_release() right after it, NULL for the answer no.
+     */
+    bool owners_hold(const Pairing& data, OwnerUse use, std::uint64_t seen, dsd_file_lock** lock) const;
+
+    /** @brief What was lost of the lists, as they were read last. */
+    Damage damage() const;
+
+    /** @brief Whether @p store was read just now and is whole, and nothing of the lists was lost (damage()): what is
+     * not in it somebody removed, or it was never there. For what a program saves or forgets without being asked. */
+    bool is_complete(Store store) const;
+
+    /**
+     * @brief Goes on with what is here: what was lost is not waited for any more, and owners() can be Certain again.
+     *
+     * A store that is damaged is kept beside the new one, and what could be read of it is saved. When the settings are
+     * among it no limit of the recordings is set then, and none goes until the user sets one.
+     * @param shown What the user was told (damage()). When it is something else by then, nothing is changed: a Clash.
+     */
+    Saved accept(const Damage& shown);
+
+    /* What is said once (<dsd-neo/app_control/library_notices.h>). */
+
+    /** @brief What @p program has not told the user yet, in the order in which it is said. @p has_variable: whether
+     * DSD_NEO_CONFIG is set. */
+    std::vector<Owed> owed(Program program, const Pairing& data, bool has_variable) const;
+
+    /** @brief Notes that the user has seen @p notices, some of owed(), in @p program. */
+    Saved told(Program program, const std::vector<Owed>& notices);
+
+    /** @brief What stayed out of the library when it was made. */
+    LeftOut left_out() const;
 
     /* What goes over more than one record, or says something new whatever is stored. Each is for the library that the
        record came @p from, told by its mark. */

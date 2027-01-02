@@ -1199,6 +1199,8 @@ begin_again() {
     put(at(std::string("library") + kSeparator + "mark"), kMark);
     put(store_file(Store::Systems), kOldSystems);
     put(store_file(Store::Settings), kOldSettings);
+    put(store_file(Store::ScanLists), "[]");
+    put(store_file(Store::Profiles), "[]");
 }
 
 /* @p parts with settings and a search range. */
@@ -1214,7 +1216,7 @@ bool
 is_old() {
     return text_at(at(std::string("library") + kSeparator + "mark")) == kMark
            && text_at(store_file(Store::Systems)) == kOldSystems && text_at(store_file(Store::Settings)) == kOldSettings
-           && !is_there(store_file(Store::ScanLists)) && !is_there(store_file(Store::Profiles));
+           && text_at(store_file(Store::ScanLists)) == "[]" && text_at(store_file(Store::Profiles)) == "[]";
 }
 
 /* Whether the store @p store has one record, @p expected once each path in it is the text of the file there. */

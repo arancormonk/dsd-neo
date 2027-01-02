@@ -446,8 +446,7 @@ setup_difference(const dsd_opts& setup, const dsd_opts& saved) {
 
 bool
 takes_systems(const Library& library) {
-    return library.state(Store::Systems) == StoredRows::State::Whole
-           && library.state(Store::Settings) == StoredRows::State::Whole;
+    return library.is_complete(Store::Systems) && library.is_complete(Store::Settings);
 }
 
 SetupSystem
@@ -491,7 +490,7 @@ add_new_system(Library* library, const Row& row, const std::vector<PickedFile>& 
     Saved saved = library->add(
         Store::Systems, {row}, files,
         [&is_new, &is_whole](const Library& now) {
-            is_whole = now.state(Store::Systems) == StoredRows::State::Whole;
+            is_whole = now.is_complete(Store::Systems);
             return is_whole && is_new(now);
         },
         nullptr);

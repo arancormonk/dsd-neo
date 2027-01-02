@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 #ifndef _WIN32
+#include <dsd-neo/app_control/library_owners.h>
 #include <unistd.h>
 #endif
 
@@ -40,6 +41,7 @@
 
 namespace {
 
+using dsd_library::Damage;
 using dsd_library::Fields;
 using dsd_library::ImportCopy;
 using dsd_library::ImportPlace;
@@ -134,11 +136,29 @@ called(const WindowLists& lists, const std::string& name) {
 
 /* The place of a file in the library: "/new/<what it is called>", or "/new/<the import>/<the companion>". */
 std::vector<Change::Write>
-stores_of(const WindowLists& lists, const TerminalSystems& terminal = TerminalSystems()) {
-    return dsd_library::first_stores(lists, terminal, [&lists](const ImportPlace& place) {
+stores_of(const WindowLists& lists, const TerminalSystems& terminal = TerminalSystems(),
+          std::vector<Damage::One>* lost = nullptr) {
+    std::vector<Damage::One> all = lists.lost;
+    std::vector<Damage::One>* const told = lost != nullptr ? lost : &all;
+    return dsd_library::first_stores(lists, terminal, told, [&lists](const ImportPlace& place) {
         const std::string name = lists.holding.imports[place.import].name;
         return wide("/new/" + name + (place.companion.empty() ? "" : "/" + place.companion));
     });
+}
+
+std::string
+losses(const std::vector<Damage::One>& lost) {
+    static const char* const kStores[] = {"systems", "lists", "profiles", "settings"};
+    std::string out;
+    for (const Damage::One& one : lost) {
+        out += (out.empty() ? "" : ", ") + std::string(kStores[static_cast<std::size_t>(one.store)])
+               + (one.why == Damage::Why::OldStore     ? " old "
+                  : one.why == Damage::Why::KeptBefore ? " kept "
+                  : one.why == Damage::Why::OtherId    ? " ids"
+                                                       : " ?")
+               + one.kept;
+    }
+    return out;
 }
 
 const std::vector<Row>&
@@ -466,7 +486,7 @@ gone_files() {
 void
 damaged() {
     const WindowLists nothing = lists_of({});
-    CHECK(nothing.obstacle.reason == DSD_APP_LISTS_NO_REASON && nothing.damaged.empty());
+    CHECK(nothing.obstacle.reason == DSD_APP_LISTS_NO_REASON && nothing.damaged.empty() && nothing.lost.empty());
     CHECK(rows_of(stores_of(nothing), Store::Systems).empty());
     CHECK(rows_of(stores_of(nothing), Store::Settings).size() == 1);
 
@@ -479,6 +499,19 @@ damaged() {
     CHECK(lists.obstacle.reason == DSD_APP_LISTS_NO_REASON && lists.holding.imports.size() == 1);
     CHECK(lists.damaged == std::vector<std::string>({kSystems, kLists, kProfiles, kRanges, kIndex}));
     CHECK(value(rows_of(stores_of(lists), Store::Systems).at(0).fields, u"groupCsvPath") == u"/new/g.csv");
+    /* Whoever was in one of them may still own something; the ranges own nothing. */
+    CHECK(losses(lists.lost)
+          == "systems old saved_systems.json, lists old scan_lists.json, "
+             "profiles old decryption_profiles.json, systems old imported_files.json");
+    /* So may those of an earlier one that was saved over since, however long ago that is. */
+    const WindowLists again = lists_of({{kSystems, "[]"},
+                                        {std::string(kSystems) + ".unreadable-3", "["},
+                                        {std::string(kLists) + ".unreadable-1", "["},
+                                        {std::string(kRanges) + ".unreadable-1", "["}});
+    CHECK(again.damaged.empty()
+          && losses(again.lost)
+                 == "systems kept saved_systems.json.unreadable-3, "
+                    "lists kept scan_lists.json.unreadable-1");
 }
 
 /* What was made of a profile is as it was, whatever it is, and a name that no file can have holds nothing up. */
@@ -596,9 +629,12 @@ with_the_terminals() {
     terminal.systems.back().fields = stored_record_checks::fields("{\"name\":\"T\",\"addedBy\":\"terminal\"}");
     terminal.settings =
         stored_record_checks::fields(filled("{'rr/username':'somebody','rr/appKey':'made up','decode/autoPpm':true}"));
-    const std::vector<Change::Write> stores = stores_of(lists, terminal);
+    std::vector<Damage::One> lost;
+    const std::vector<Change::Write> stores = stores_of(lists, terminal, &lost);
+    CHECK(losses(lost) == "systems ids"); /* of the second one with an id; who never had one lost nothing */
     CHECK(stored_record_checks::object(rows_of(stores, Store::Settings)[0].fields)
-          == filled("{'decode/autoPpm':false,'rr/appKey':'made up','rr/username':'somebody','search/ranges':"
+          == filled("{'decode/autoPpm':false,'listen/lastStartedCompanions':['m'],'rr/appKey':'made up',"
+                    "'rr/username':'somebody','search/ranges':"
                     "[{'name':'Marine'}],'tuner/ppm':3}"));
     const std::vector<Row>& systems = rows_of(stores, Store::Systems);
     CHECK(systems.size() == 4 && systems[0].uid == wide(filled("#1")) && value(systems[3].fields, u"name") == u"T");
@@ -607,9 +643,6 @@ with_the_terminals() {
         CHECK(std::none_of(systems.begin(), systems.begin() + static_cast<std::ptrdiff_t>(i),
                            [&](const Row& other) { return other.uid == systems[i].uid; }));
     }
-    /* A list got a new id, so nobody knows which were started together; without that they stay. */
-    const WindowLists whole = lists_of({{kLists, "[{'uid':'m','name':'L','entries':[{'kind':'freq'}]}]"}}, settings);
-    CHECK(rows_of(stores_of(whole), Store::Settings)[0].fields.count(u"listen/lastStartedCompanions") == 1);
     const Row& list = rows_of(stores, Store::ScanLists)[0];
     CHECK(!list.uid.empty() && !dsd_library::read_scan_list(list.fields).entries.at(0).uid.empty());
 }

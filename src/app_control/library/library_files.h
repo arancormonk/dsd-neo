@@ -45,6 +45,8 @@ struct FileLook {
     enum class There { No, Yes, Unknown };
 
     There there = There::Unknown;
+    /** What it is when it is no regular file, or cannot be looked at as one. */
+    dsd_path_type kind = DSD_PATH_TYPE_FILE;
     /** Zero-filled unless something is there. */
     dsd_file_mark_t mark = {};
 };
@@ -123,8 +125,8 @@ class StagedFile {
         return m_path;
     }
 
-    /** @brief Renames it to the first free one of "<file>.unreadable-1" to 99, and returns that without the folder; empty
-     * when it could not. */
+    /** @brief Renames it to the first free one of "<file>.unreadable-1" to 99, and returns the path of that; empty when
+     * it could not. */
     std::string keep_aside();
 
   private:

@@ -134,7 +134,7 @@ make_of_terminal(const std::string& config_dir, const std::string& window_dir, T
     out.systems = all.systems.size();
     out.staying = all.staying;
     Obstacle failed =
-        make_whole(config_dir, stores_of(std::move(all)), [&]() { return terminal_may_make(window_dir); });
+        make_whole(config_dir, stores_of(std::move(all)), {}, [&]() { return terminal_may_make(window_dir); });
     if (failed.reason == DSD_APP_LISTS_NO_REASON) {
         *brought = out;
     }
